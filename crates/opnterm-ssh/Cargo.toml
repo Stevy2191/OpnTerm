@@ -13,3 +13,4 @@ opnterm-core = { path = "../opnterm-core" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+tempfile = "3"
