@@ -16,3 +16,7 @@ opnterm-skin = { path = "../../crates/opnterm-skin" }
 opnterm-state = { path = "../../crates/opnterm-state" }
 opnterm-core = { path = "../../crates/opnterm-core" }
 opnterm-term = { path = "../../crates/opnterm-term" }
+opnterm-connect = { path = "../../crates/opnterm-connect" }
+opnterm-ssh = { path = "../../crates/opnterm-ssh" }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+chrono.workspace = true

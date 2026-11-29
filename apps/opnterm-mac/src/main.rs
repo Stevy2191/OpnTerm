@@ -3,7 +3,9 @@
 //! OpnTerm desktop application.
 
 mod app;
+mod connect;
 mod menus;
+mod prompter;
 mod runtime;
 
 fn main() {

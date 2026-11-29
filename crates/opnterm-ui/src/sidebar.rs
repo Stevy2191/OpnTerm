@@ -1,0 +1,1226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The sidebar (mockup `Main.dc.html`): host search, workspace sections,
+//! folders with a Custom / A–Z toggle, drag and drop, a context menu, and
+//! the "New host" footer. Row building and drop planning live in
+//! `opnterm-state` (`build_rows`, `plan_move`).
+
+use std::collections::HashSet;
+
+use gpui::{
+    AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, DragMoveEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::*,
+    px,
+};
+use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_core::model::{Folder, Protocol, SortMode};
+use opnterm_core::order::NodeRef;
+use opnterm_state::{
+    AppData, DropError, DropPlace, DropTarget, Record, Row, TabKind, TabStatus, Workbench,
+    build_rows, drop_place, export_file_name, export_selection, next_order_key, plan_move,
+    sort_label, subtree, toggled_sort,
+};
+
+use crate::credentials::CredentialsView;
+use crate::dialogs::{ConfirmDialog, ExportDialog, NameDialog};
+use crate::folder_panel::FolderPanel;
+use crate::host_editor::HostEditor;
+use crate::modal::ModalLayer;
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::Theme;
+use crate::widgets::{ButtonKind, button};
+
+/// What the window must do for the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarEvent {
+    /// Open a tab connected to the host.
+    OpenHost(WorkspaceId, HostId),
+    /// Open a local terminal tab.
+    OpenLocal,
+    /// The user clicked a locked workspace.
+    Unlock(WorkspaceId),
+}
+
+/// The value carried while dragging a row.
+#[derive(Clone, Debug)]
+pub struct DraggedRow {
+    workspace: WorkspaceId,
+    node: NodeRef,
+    label: SharedString,
+}
+
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        div()
+            .flex()
+            .items_center()
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(self.0.clone())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuTarget {
+    Workspace(WorkspaceId),
+    Node(WorkspaceId, NodeRef),
+}
+
+struct ContextMenu {
+    position: Point<Pixels>,
+    target: MenuTarget,
+}
+
+pub struct SidebarView {
+    data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
+    workbench: Entity<Workbench>,
+    search: Entity<TextField>,
+    focus: FocusHandle,
+    expanded: HashSet<FolderId>,
+    known_folders: HashSet<FolderId>,
+    selected: Option<(WorkspaceId, NodeRef)>,
+    menu: Option<ContextMenu>,
+    drop_hover: Option<(WorkspaceId, DropTarget)>,
+    notice: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<SidebarEvent> for SidebarView {}
+
+impl Focusable for SidebarView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Left padding of a row at `depth` (mockup: 8 px, then 18 px per level).
+fn indent(depth: u8) -> Pixels {
+    px(8.0 + 18.0 * f32::from(depth))
+}
+
+fn protocol_label(p: Protocol) -> &'static str {
+    match p {
+        Protocol::Ssh => "SSH",
+        Protocol::Telnet => "Telnet",
+        Protocol::Serial => "Serial",
+        Protocol::Rdp => "RDP",
+        Protocol::Vnc => "VNC",
+    }
+}
+
+fn drop_error_text(e: DropError) -> &'static str {
+    match e {
+        DropError::IntoOwnDescendant => "A folder cannot go inside itself.",
+        DropError::AlphabeticalFolder => {
+            "This folder sorts A\u{2013}Z. Switch it to Custom to reorder."
+        }
+    }
+}
+
+impl SidebarView {
+    pub fn new(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workbench: Entity<Workbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = format!(
+            "{}  {}",
+            Theme::get(cx).strings.get("search_hosts", false),
+            if cfg!(target_os = "macos") {
+                "\u{2318}K"
+            } else {
+                "Ctrl+Shift+K"
+            }
+        );
+        let search = cx.new(|cx| TextField::new("", cx).placeholder(placeholder));
+        let subs = vec![
+            cx.subscribe(&search, |this: &mut Self, field, ev, cx| match ev {
+                TextFieldEvent::Changed => {
+                    this.drop_hover = None;
+                    cx.notify();
+                }
+                TextFieldEvent::Submit => this.open_first_match(cx),
+                TextFieldEvent::Cancel => field.update(cx, |f, cx| f.set_text("", cx)),
+            }),
+            cx.observe(&data, |this: &mut Self, _, cx| {
+                this.learn_folders(cx);
+                cx.notify();
+            }),
+            cx.observe(&workbench, |_, _, cx| cx.notify()),
+        ];
+        let mut this = SidebarView {
+            data,
+            modals,
+            workbench,
+            search,
+            focus: cx.focus_handle(),
+            expanded: HashSet::new(),
+            known_folders: HashSet::new(),
+            selected: None,
+            menu: None,
+            drop_hover: None,
+            notice: None,
+            _subs: subs,
+        };
+        this.learn_folders(cx);
+        this
+    }
+
+    /// New folders start expanded.
+    fn learn_folders(&mut self, cx: &App) {
+        let data = self.data.read(cx);
+        for w in data.workspaces() {
+            if let Some(s) = data.snapshot(w.id) {
+                for f in &s.folders {
+                    if self.known_folders.insert(f.id) {
+                        self.expanded.insert(f.id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Focuses the search field (⌘K).
+    pub fn focus_search(&self, window: &mut Window, cx: &App) {
+        self.search.read(cx).focus(window);
+    }
+
+    fn filter(&self, cx: &App) -> String {
+        self.search.read(cx).text().to_string()
+    }
+
+    fn rows(&self, cx: &App) -> Vec<(WorkspaceId, Row)> {
+        let views = self.data.read(cx).views();
+        let rows = build_rows(&views, &self.filter(cx), &self.expanded);
+        let mut ws = None;
+        rows.into_iter()
+            .filter_map(|r| {
+                if let Row::WorkspaceHeader { id, .. } = &r {
+                    ws = Some(*id);
+                }
+                ws.map(|w| (w, r))
+            })
+            .collect()
+    }
+
+    fn open_first_match(&mut self, cx: &mut Context<Self>) {
+        let hit = self.rows(cx).into_iter().find_map(|(w, r)| match r {
+            Row::Host { id, .. } => Some((w, id)),
+            _ => None,
+        });
+        if let Some((w, id)) = hit {
+            self.selected = Some((w, NodeRef::Host(id)));
+            cx.emit(SidebarEvent::OpenHost(w, id));
+        }
+    }
+
+    // ----- keyboard -----
+
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let rows: Vec<(WorkspaceId, NodeRef)> = self
+            .rows(cx)
+            .into_iter()
+            .filter_map(|(w, r)| match r {
+                Row::Folder { id, .. } => Some((w, NodeRef::Folder(id))),
+                Row::Host { id, .. } => Some((w, NodeRef::Host(id))),
+                _ => None,
+            })
+            .collect();
+        if rows.is_empty() || e.keystroke.modifiers.modified() {
+            return;
+        }
+        let cur = self
+            .selected
+            .and_then(|s| rows.iter().position(|r| *r == s));
+        match e.keystroke.key.as_str() {
+            "down" => {
+                let next = cur.map_or(0, |i| (i + 1).min(rows.len() - 1));
+                self.selected = Some(rows[next]);
+            }
+            "up" => {
+                let next = cur.map_or(0, |i| i.saturating_sub(1));
+                self.selected = Some(rows[next]);
+            }
+            "enter" => match self.selected {
+                Some((w, NodeRef::Host(h))) => cx.emit(SidebarEvent::OpenHost(w, h)),
+                Some((_, NodeRef::Folder(f))) => self.toggle_expanded(f),
+                None => {}
+            },
+            "left" => {
+                if let Some((_, NodeRef::Folder(f))) = self.selected {
+                    self.expanded.remove(&f);
+                }
+            }
+            "right" => {
+                if let Some((_, NodeRef::Folder(f))) = self.selected {
+                    self.expanded.insert(f);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn toggle_expanded(&mut self, f: FolderId) {
+        if !self.expanded.remove(&f) {
+            self.expanded.insert(f);
+        }
+    }
+
+    // ----- edits -----
+
+    fn report(&mut self, r: Result<(), String>, cx: &mut Context<Self>) {
+        self.notice = r.err();
+        cx.notify();
+    }
+
+    fn toggle_sort(&mut self, w: WorkspaceId, f: FolderId, cx: &mut Context<Self>) {
+        let folder: Option<Folder> = self
+            .data
+            .read(cx)
+            .snapshot(w)
+            .and_then(|s| s.folders.iter().find(|x| x.id == f))
+            .map(toggled_sort);
+        if let Some(folder) = folder {
+            let r = self
+                .data
+                .update(cx, |d, cx| {
+                    let r = d.save_folder(&folder);
+                    cx.notify();
+                    r
+                })
+                .map_err(|e| e.to_string());
+            self.report(r, cx);
+        }
+    }
+
+    fn drop_row(&mut self, item: &DraggedRow, cx: &mut Context<Self>) {
+        let hover = self.drop_hover.take();
+        let Some((w, target)) = hover else { return };
+        if w != item.workspace || !self.filter(cx).trim().is_empty() {
+            return;
+        }
+        let planned = match self.data.read(cx).snapshot(w) {
+            Some(s) => plan_move(s, item.node, target),
+            None => return,
+        };
+        let r = match planned {
+            Ok(None) => Ok(()),
+            Ok(Some(record)) => self
+                .data
+                .update(cx, |d, cx| {
+                    let r = match &record {
+                        Record::Folder(f) => d.save_folder(f),
+                        Record::Host(h) => d.save_host(h),
+                    };
+                    cx.notify();
+                    r
+                })
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(drop_error_text(e).to_string()),
+        };
+        if let (Ok(()), DropTarget::Node(NodeRef::Folder(f), DropPlace::Into)) = (&r, target) {
+            self.expanded.insert(f);
+        }
+        self.report(r, cx);
+    }
+
+    fn drag_move(
+        &mut self,
+        w: WorkspaceId,
+        target: Option<NodeRef>,
+        e: &DragMoveEvent<DraggedRow>,
+        cx: &mut Context<Self>,
+    ) {
+        if !e.bounds.contains(&e.event.position) {
+            return;
+        }
+        let item = e.drag(cx);
+        if item.workspace != w {
+            if self.drop_hover.is_some() {
+                self.drop_hover = None;
+                cx.notify();
+            }
+            return;
+        }
+        let new = match target {
+            None => DropTarget::Root,
+            Some(node) => {
+                let h = f32::from(e.bounds.size.height).max(1.0);
+                let frac = f32::from(e.event.position.y - e.bounds.origin.y) / h;
+                DropTarget::Node(node, drop_place(frac, matches!(node, NodeRef::Folder(_))))
+            }
+        };
+        if self.drop_hover != Some((w, new)) {
+            self.drop_hover = Some((w, new));
+            cx.notify();
+        }
+    }
+
+    // ----- dialogs -----
+
+    fn new_folder(&mut self, w: WorkspaceId, parent: Option<FolderId>, cx: &mut Context<Self>) {
+        let data = self.data.clone();
+        let title = Theme::get(cx).strings.get("new_folder", false).to_string();
+        let view = cx.new(|cx| {
+            NameDialog::new(
+                title,
+                "Create",
+                "",
+                move |name, cx| {
+                    data.update(cx, |d, cx| {
+                        let Some(snap) = d.snapshot(w) else {
+                            return Err("The workspace is locked.".to_string());
+                        };
+                        let folder = Folder {
+                            id: FolderId::new(),
+                            workspace: w,
+                            parent,
+                            name,
+                            sort_mode: SortMode::Custom,
+                            order_key: next_order_key(snap, parent, true),
+                            defaults: Default::default(),
+                        };
+                        let r = d.save_folder(&folder).map_err(|e| e.to_string());
+                        cx.notify();
+                        r
+                    })
+                },
+                cx,
+            )
+        });
+        if let Some(p) = parent {
+            self.expanded.insert(p);
+        }
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn rename(&mut self, w: WorkspaceId, node: NodeRef, cx: &mut Context<Self>) {
+        let Some(name) = self.node_name(w, node, cx) else {
+            return;
+        };
+        let data = self.data.clone();
+        let title = Theme::get(cx).strings.get("rename", false).to_string();
+        let view = cx.new(|cx| {
+            NameDialog::new(
+                title.clone(),
+                title,
+                &name,
+                move |name, cx| {
+                    data.update(cx, |d, cx| {
+                        let Some(snap) = d.snapshot(w) else {
+                            return Err("The workspace is locked.".to_string());
+                        };
+                        let r = match node {
+                            NodeRef::Folder(id) => match snap.folders.iter().find(|f| f.id == id) {
+                                Some(f) => {
+                                    let mut f = f.clone();
+                                    f.name = name;
+                                    d.save_folder(&f)
+                                }
+                                None => Ok(()),
+                            },
+                            NodeRef::Host(id) => match snap.hosts.iter().find(|h| h.id == id) {
+                                Some(h) => {
+                                    let mut h = h.clone();
+                                    h.name = name;
+                                    d.save_host(&h)
+                                }
+                                None => Ok(()),
+                            },
+                        };
+                        cx.notify();
+                        r.map_err(|e| e.to_string())
+                    })
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn node_name(&self, w: WorkspaceId, node: NodeRef, cx: &App) -> Option<String> {
+        let snap = self.data.read(cx).snapshot(w)?;
+        match node {
+            NodeRef::Folder(id) => snap
+                .folders
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| f.name.clone()),
+            NodeRef::Host(id) => snap
+                .hosts
+                .iter()
+                .find(|h| h.id == id)
+                .map(|h| h.name.clone()),
+        }
+    }
+
+    fn delete(&mut self, w: WorkspaceId, node: NodeRef, cx: &mut Context<Self>) {
+        let Some(name) = self.node_name(w, node, cx) else {
+            return;
+        };
+        let (title, body) = match node {
+            NodeRef::Folder(f) => {
+                let (folders, hosts) = self
+                    .data
+                    .read(cx)
+                    .snapshot(w)
+                    .map(|s| subtree(s, f))
+                    .unwrap_or_default();
+                let inner = folders.len().saturating_sub(1);
+                let mut body = "This cannot be undone.".to_string();
+                if !hosts.is_empty() || inner > 0 {
+                    body = format!(
+                        "Everything inside goes too: {} and {}. {body}",
+                        opnterm_state::hosts_text(hosts.len()),
+                        if inner == 1 {
+                            "1 folder".to_string()
+                        } else {
+                            format!("{inner} folders")
+                        }
+                    );
+                }
+                (format!("Delete folder \u{201c}{name}\u{201d}?"), body)
+            }
+            NodeRef::Host(_) => (
+                format!("Delete host \u{201c}{name}\u{201d}?"),
+                "This cannot be undone.".to_string(),
+            ),
+        };
+        let data = self.data.clone();
+        let action = Theme::get(cx).strings.get("delete", false).to_string();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                title,
+                body,
+                action,
+                move |cx| {
+                    data.update(cx, |d, cx| {
+                        let r = match node {
+                            NodeRef::Folder(f) => d.delete_folder_tree(w, f),
+                            NodeRef::Host(h) => d.delete(w, h.0),
+                        };
+                        cx.notify();
+                        r.map_err(|e| e.to_string())
+                    })
+                },
+                cx,
+            )
+        });
+        if self.selected == Some((w, node)) {
+            self.selected = None;
+        }
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn export(&mut self, w: WorkspaceId, node: NodeRef, cx: &mut Context<Self>) {
+        let Some(name) = self.node_name(w, node, cx) else {
+            return;
+        };
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let path = home.join(export_file_name(&name));
+        let data = self.data.clone();
+        let view = cx.new(|cx| ExportDialog::new(data, w, export_selection(node), &name, path, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn edit_host(
+        &mut self,
+        w: WorkspaceId,
+        host: Option<HostId>,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        let view = cx.new(|cx| HostEditor::new(data, modals, w, host, folder, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn folder_settings(&mut self, w: WorkspaceId, f: FolderId, cx: &mut Context<Self>) {
+        FolderPanel::show(self.data.clone(), self.modals.clone(), w, f, cx);
+    }
+
+    fn credentials(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        let view = cx.new(|cx| CredentialsView::new(data, modals.clone(), w, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// The workspace "New host" and "Credentials" act on: the selection's,
+    /// else the first unlocked one.
+    fn current_workspace(&self, cx: &App) -> Option<WorkspaceId> {
+        let data = self.data.read(cx);
+        self.selected
+            .map(|(w, _)| w)
+            .filter(|w| data.is_unlocked(*w))
+            .or_else(|| {
+                data.workspaces()
+                    .iter()
+                    .map(|w| w.id)
+                    .find(|w| data.is_unlocked(*w))
+            })
+    }
+
+    /// The folder a new host goes into: the selected folder, or the
+    /// selected host's folder.
+    fn current_folder(&self, cx: &App) -> Option<FolderId> {
+        let (w, node) = self.selected?;
+        match node {
+            NodeRef::Folder(f) => Some(f),
+            NodeRef::Host(h) => {
+                self.data
+                    .read(cx)
+                    .snapshot(w)?
+                    .hosts
+                    .iter()
+                    .find(|x| x.id == h)?
+                    .folder
+            }
+        }
+    }
+
+    fn run_menu(&mut self, item: MenuItem, target: MenuTarget, cx: &mut Context<Self>) {
+        self.menu = None;
+        match (item, target) {
+            (MenuItem::NewFolder, MenuTarget::Workspace(w)) => self.new_folder(w, None, cx),
+            (MenuItem::NewHost, MenuTarget::Workspace(w)) => self.edit_host(w, None, None, cx),
+            (MenuItem::NewFolder, MenuTarget::Node(w, NodeRef::Folder(f))) => {
+                self.new_folder(w, Some(f), cx)
+            }
+            (MenuItem::NewHost, MenuTarget::Node(w, NodeRef::Folder(f))) => {
+                self.edit_host(w, None, Some(f), cx)
+            }
+            (MenuItem::NewHost, MenuTarget::Node(w, NodeRef::Host(_))) => {
+                let folder = self.current_folder(cx);
+                self.edit_host(w, None, folder, cx)
+            }
+            (MenuItem::Connect, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::OpenHost(w, h))
+            }
+            (MenuItem::Edit, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                self.edit_host(w, Some(h), None, cx)
+            }
+            (MenuItem::Rename, MenuTarget::Node(w, n)) => self.rename(w, n, cx),
+            (MenuItem::Delete, MenuTarget::Node(w, n)) => self.delete(w, n, cx),
+            (MenuItem::FolderSettings, MenuTarget::Node(w, NodeRef::Folder(f))) => {
+                self.folder_settings(w, f, cx)
+            }
+            (MenuItem::Export, MenuTarget::Node(w, n)) => self.export(w, n, cx),
+            (MenuItem::Credentials, MenuTarget::Workspace(w)) => self.credentials(w, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn open_menu(&mut self, target: MenuTarget, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        if let MenuTarget::Node(w, n) = target {
+            self.selected = Some((w, n));
+        }
+        self.menu = Some(ContextMenu {
+            position: e.position,
+            target,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    // ----- rendering -----
+
+    fn host_status(&self, id: HostId, cx: &App) -> Option<Hsla> {
+        let theme = Theme::get(cx);
+        let mut best: Option<Hsla> = None;
+        for t in self.workbench.read(cx).tabs() {
+            if t.kind == TabKind::Host(id) {
+                let c = match t.status {
+                    TabStatus::Connected => return Some(theme.success),
+                    TabStatus::Connecting => theme.warning,
+                    TabStatus::Disconnected(_) => theme.danger,
+                };
+                best = best.or(Some(c));
+            }
+        }
+        best
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        w: WorkspaceId,
+        row: &Row,
+        drag_enabled: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dragging = cx.has_active_drag();
+        let hover = if dragging { self.drop_hover } else { None };
+        match row {
+            Row::WorkspaceHeader { id, name, subtitle } => {
+                let id = *id;
+                let target = hover == Some((id, DropTarget::Root));
+                div()
+                    .id(("ws", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .pt(px(14.0))
+                    .pb(px(4.0))
+                    .rounded(px(6.0))
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .when(target, |d| d.bg(theme.accent_soft))
+                    .child(name.to_uppercase())
+                    .children(subtitle.clone().map(|s| {
+                        div()
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(theme.text_muted)
+                            .child(format!("\u{b7} {s}"))
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e, _, cx| {
+                            if this.data.read(cx).is_unlocked(id) {
+                                this.open_menu(MenuTarget::Workspace(id), e, cx)
+                            }
+                        }),
+                    )
+                    .on_drag_move(
+                        cx.listener(move |this, e: &DragMoveEvent<DraggedRow>, _, cx| {
+                            this.drag_move(id, None, e, cx)
+                        }),
+                    )
+                    .on_drop(cx.listener(|this, item: &DraggedRow, _, cx| this.drop_row(item, cx)))
+                    .into_any_element()
+            }
+            Row::Locked { workspace } => {
+                let ws = *workspace;
+                div()
+                    .id(("locked", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(30.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .text_color(theme.text_muted)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(theme.bg_input))
+                    .child(format!(
+                        "{} \u{2014} click to {}",
+                        theme.strings.get("vault_locked", false),
+                        theme.strings.get("unlock", false).to_lowercase()
+                    ))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Unlock(ws))))
+                    .into_any_element()
+            }
+            Row::Folder {
+                id,
+                depth,
+                name,
+                sort,
+                expanded,
+            } => {
+                let (fid, node) = (*id, NodeRef::Folder(*id));
+                let selected = self.selected == Some((w, node));
+                let place = match hover {
+                    Some((hw, DropTarget::Node(n, p))) if hw == w && n == node => Some(p),
+                    _ => None,
+                };
+                let sort_btn = div()
+                    .id(("sort", index))
+                    .ml_auto()
+                    .px(px(4.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.text_color(theme.text).bg(theme.bg_input))
+                    .child(sort_label(*sort))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_sort(w, fid, cx);
+                    }));
+                let row = div()
+                    .id(("folder", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(28.0))
+                    .pl(indent(*depth))
+                    .pr(px(8.0))
+                    .rounded(px(6.0))
+                    .text_color(theme.text)
+                    .cursor(CursorStyle::PointingHand)
+                    .when(selected, |d| d.bg(theme.accent_soft))
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
+                    .when(place == Some(DropPlace::Into), |d| {
+                        d.bg(theme.accent_soft)
+                            .border_1()
+                            .border_color(theme.accent)
+                    })
+                    .child(
+                        div()
+                            .id(("chevron", index))
+                            .w(px(12.0))
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(if *expanded { "\u{25be}" } else { "\u{25b8}" })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_expanded(fid);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(name.clone()),
+                    )
+                    .child(sort_btn)
+                    // Click selects; the chevron or a double click opens/closes.
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.selected = Some((w, node));
+                        this.menu = None;
+                        if e.click_count() >= 2 {
+                            this.toggle_expanded(fid);
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e, _, cx| {
+                            this.open_menu(MenuTarget::Node(w, node), e, cx)
+                        }),
+                    );
+                self.with_drop_line(
+                    self.draggable(row, w, node, name, drag_enabled, cx),
+                    place,
+                    *depth,
+                    theme,
+                )
+            }
+            Row::Host {
+                id,
+                depth,
+                name,
+                protocol,
+            } => {
+                let (hid, node) = (*id, NodeRef::Host(*id));
+                let selected = self.selected == Some((w, node));
+                let place = match hover {
+                    Some((hw, DropTarget::Node(n, p))) if hw == w && n == node => Some(p),
+                    _ => None,
+                };
+                let status = self.host_status(hid, cx);
+                let row = div()
+                    .id(("host", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(30.0))
+                    .pl(indent(*depth))
+                    .pr(px(8.0))
+                    .rounded(px(6.0))
+                    .text_color(theme.text)
+                    .cursor(CursorStyle::PointingHand)
+                    .when(selected, |d| d.bg(theme.accent_soft))
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(protocol_label(*protocol)),
+                    )
+                    .children(
+                        status.map(|c| div().flex_shrink_0().size(px(7.0)).rounded_full().bg(c)),
+                    )
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.selected = Some((w, node));
+                        this.menu = None;
+                        if e.click_count() >= 2 {
+                            cx.emit(SidebarEvent::OpenHost(w, hid));
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e, _, cx| {
+                            this.open_menu(MenuTarget::Node(w, node), e, cx)
+                        }),
+                    );
+                self.with_drop_line(
+                    self.draggable(row, w, node, name, drag_enabled, cx),
+                    place,
+                    *depth,
+                    theme,
+                )
+            }
+        }
+    }
+
+    fn draggable(
+        &self,
+        row: gpui::Stateful<gpui::Div>,
+        w: WorkspaceId,
+        node: NodeRef,
+        name: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        // Drop positions are planned on the unfiltered tree, so dragging is
+        // off while the search filter is in use.
+        if !enabled {
+            return row;
+        }
+        let item = DraggedRow {
+            workspace: w,
+            node,
+            label: name.to_string().into(),
+        };
+        row.on_drag(item, |item, _, _, cx| {
+            let label = item.label.clone();
+            cx.new(|_| DragPreview(label))
+        })
+        .on_drag_move(
+            cx.listener(move |this, e: &DragMoveEvent<DraggedRow>, _, cx| {
+                this.drag_move(w, Some(node), e, cx)
+            }),
+        )
+        .on_drop(cx.listener(|this, item: &DraggedRow, _, cx| this.drop_row(item, cx)))
+    }
+
+    fn with_drop_line(
+        &self,
+        row: gpui::Stateful<gpui::Div>,
+        place: Option<DropPlace>,
+        depth: u8,
+        theme: &Theme,
+    ) -> AnyElement {
+        let line = |show: bool| {
+            div()
+                .h(px(2.0))
+                .ml(indent(depth))
+                .mr(px(8.0))
+                .rounded(px(1.0))
+                .when(show, |d| d.bg(theme.accent))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(line(place == Some(DropPlace::Before)))
+            .child(row)
+            .child(line(place == Some(DropPlace::After)))
+            .into_any_element()
+    }
+
+    fn render_menu(&self, menu: &ContextMenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let s = &theme.strings;
+        let items: Vec<(MenuItem, String)> = match menu.target {
+            MenuTarget::Workspace(_) => vec![
+                (MenuItem::NewFolder, s.get("new_folder", false).into()),
+                (MenuItem::NewHost, s.get("new_host", false).into()),
+                (
+                    MenuItem::Credentials,
+                    format!("{}\u{2026}", s.get("credentials", false)),
+                ),
+            ],
+            MenuTarget::Node(_, NodeRef::Folder(_)) => vec![
+                (MenuItem::NewFolder, s.get("new_folder", false).into()),
+                (MenuItem::NewHost, s.get("new_host", false).into()),
+                (
+                    MenuItem::Rename,
+                    format!("{}\u{2026}", s.get("rename", false)),
+                ),
+                (
+                    MenuItem::Delete,
+                    format!("{}\u{2026}", s.get("delete", false)),
+                ),
+                (
+                    MenuItem::FolderSettings,
+                    format!("{}\u{2026}", s.get("folder_settings", false)),
+                ),
+                (
+                    MenuItem::Export,
+                    format!("{}\u{2026}", s.get("export", false)),
+                ),
+            ],
+            MenuTarget::Node(_, NodeRef::Host(_)) => vec![
+                (MenuItem::Connect, s.get("connect", false).into()),
+                (MenuItem::Edit, "Edit host\u{2026}".into()),
+                (MenuItem::NewHost, s.get("new_host", false).into()),
+                (
+                    MenuItem::Rename,
+                    format!("{}\u{2026}", s.get("rename", false)),
+                ),
+                (
+                    MenuItem::Delete,
+                    format!("{}\u{2026}", s.get("delete", false)),
+                ),
+                (
+                    MenuItem::Export,
+                    format!("{}\u{2026}", s.get("export", false)),
+                ),
+            ],
+        };
+        let target = menu.target;
+        let mut list = div()
+            .id("context-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(180.0))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
+        for (i, (item, label)) in items.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(("menu-item", i))
+                    .flex()
+                    .items_center()
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(5.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(theme.accent_soft))
+                    .when(item == MenuItem::Delete, |d| d.text_color(theme.danger))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.run_menu(item, target, cx))),
+            );
+        }
+        deferred(
+            anchored()
+                .position(menu.position)
+                .snap_to_window()
+                .child(list),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuItem {
+    NewFolder,
+    NewHost,
+    Connect,
+    Edit,
+    Rename,
+    Delete,
+    FolderSettings,
+    Export,
+    Credentials,
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let rows = self.rows(cx);
+        let drag_enabled = self.filter(cx).trim().is_empty();
+        let mut list = div()
+            .id("sidebar-rows")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(8.0))
+            .py(px(4.0))
+            .gap(px(2.0))
+            .track_focus(&self.focus)
+            .key_context("Sidebar")
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window);
+                    if this.menu.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            );
+
+        // This Mac: a local shell.
+        list = list
+            .child(
+                div()
+                    .px(px(8.0))
+                    .pt(px(8.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .child("LOCAL"),
+            )
+            .child(
+                div()
+                    .id("this-mac")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(30.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(theme.bg_input))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(">_"),
+                    )
+                    .child("This Mac")
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child("shell"),
+                    )
+                    .on_click(cx.listener(|_, e: &ClickEvent, _, cx| {
+                        if e.click_count() >= 2 {
+                            cx.emit(SidebarEvent::OpenLocal);
+                        }
+                    })),
+            );
+
+        for (i, (w, row)) in rows.iter().enumerate() {
+            list = list.child(self.render_row(i, *w, row, drag_enabled, &theme, cx));
+        }
+        if rows
+            .iter()
+            .all(|(_, r)| matches!(r, Row::WorkspaceHeader { .. } | Row::Locked { .. }))
+            && !drag_enabled
+        {
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .text_color(theme.text_muted)
+                    .child("No hosts match."),
+            );
+        }
+
+        let new_host = theme.strings.get("new_host", false).to_string();
+        let creds = theme.strings.get("credentials", false).to_string();
+        let footer = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme.border)
+            .children(self.notice.clone().map(|n| {
+                div()
+                    .px(px(12.0))
+                    .pt(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.warning)
+                    .child(n)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .child(
+                        button(
+                            "new-host",
+                            format!("+  {new_host}"),
+                            ButtonKind::Primary,
+                            &theme,
+                        )
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(w) = this.current_workspace(cx) {
+                                let folder = this.current_folder(cx);
+                                this.edit_host(w, None, folder, cx);
+                            }
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button("credentials", creds, ButtonKind::Ghost, &theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(w) = this.current_workspace(cx) {
+                                    this.credentials(w, cx);
+                                }
+                            }),
+                        ),
+                    ),
+            );
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(crate::theme::metrics::SIDEBAR_WIDTH))
+            .h_full()
+            .bg(theme.bg_sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pt(px(12.0))
+                    .pb(px(8.0))
+                    .child(self.search.clone()),
+            )
+            .child(list)
+            .child(footer);
+        if let Some(menu) = &self.menu {
+            root = root.child(self.render_menu(menu, &theme, cx));
+        }
+        root
+    }
+}

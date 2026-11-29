@@ -67,6 +67,8 @@ pub struct TerminalView {
     pub(crate) geometry: Option<GridGeometry>,
     focus: FocusHandle,
     zoom_steps: i32,
+    /// Base font size for this tab (a host setting); `None` uses the skin's.
+    base_font: Option<f32>,
     pub(crate) selection: Option<Selection>,
     selecting: bool,
     pub(crate) search: Option<SearchState>,
@@ -96,29 +98,65 @@ impl TerminalView {
         cx: &mut App,
     ) -> Entity<TerminalView> {
         cx.new(|cx| {
-            let mut view = TerminalView {
-                model: TerminalModel::new(INITIAL_SIZE, scrollback),
-                outbox: None,
-                _pump: Task::ready(()),
-                _forward: Task::ready(()),
-                log,
-                size: INITIAL_SIZE,
-                sent_size: None,
-                geometry: None,
-                focus: cx.focus_handle(),
-                zoom_steps: 0,
-                selection: None,
-                selecting: false,
-                search: None,
-                pending_paste: None,
-                closed: None,
-                prefs: TerminalPrefs::DEFAULT,
-                wheel: ScrollAccumulator::default(),
-                overlay_click: false,
-            };
+            let mut view = TerminalView::empty(scrollback, log, cx);
             view.attach(session, cx);
             view
         })
+    }
+
+    /// A view with no session yet, showing the disconnected banner with
+    /// `reason` (e.g. a connection that failed). Reconnect works as usual.
+    pub fn disconnected(
+        reason: String,
+        scrollback: u32,
+        log: Option<SessionLog>,
+        cx: &mut App,
+    ) -> Entity<TerminalView> {
+        cx.new(|cx| {
+            let mut view = TerminalView::empty(scrollback, log, cx);
+            view.closed = Some(reason);
+            view
+        })
+    }
+
+    fn empty(scrollback: u32, log: Option<SessionLog>, cx: &mut Context<Self>) -> TerminalView {
+        TerminalView {
+            model: TerminalModel::new(INITIAL_SIZE, scrollback),
+            outbox: None,
+            _pump: Task::ready(()),
+            _forward: Task::ready(()),
+            log,
+            size: INITIAL_SIZE,
+            sent_size: None,
+            geometry: None,
+            focus: cx.focus_handle(),
+            zoom_steps: 0,
+            base_font: None,
+            selection: None,
+            selecting: false,
+            search: None,
+            pending_paste: None,
+            closed: None,
+            prefs: TerminalPrefs::DEFAULT,
+            wheel: ScrollAccumulator::default(),
+            overlay_click: false,
+        }
+    }
+
+    /// Shows the disconnected banner with `reason` (a failed reconnect).
+    pub fn show_error(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.outbox = None;
+        self._pump = Task::ready(());
+        self._forward = Task::ready(());
+        self.closed = Some(reason.clone());
+        cx.emit(TerminalEvent::Closed(reason));
+        cx.notify();
+    }
+
+    /// Sets the tab's base font size (`None`: the skin's).
+    pub fn set_base_font(&mut self, size: Option<f32>, cx: &mut Context<Self>) {
+        self.base_font = size;
+        cx.notify();
     }
 
     /// Connects a (new) session, e.g. after Reconnect. Output so far stays.
@@ -157,7 +195,10 @@ impl TerminalView {
     }
 
     pub(crate) fn font_size(&self, theme: &Theme) -> f32 {
-        zoom(f32::from(theme.mono_size), self.zoom_steps)
+        zoom(
+            self.base_font.unwrap_or(f32::from(theme.mono_size)),
+            self.zoom_steps,
+        )
     }
 
     pub(crate) fn is_focused(&self, window: &Window) -> bool {

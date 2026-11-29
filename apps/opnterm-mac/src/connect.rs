@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Glue between a [`ConnectPlan`] (from `opnterm-state`) and
+//! `opnterm-connect`: the target to open, error texts, the log folder.
+
+use std::path::PathBuf;
+
+use opnterm_connect::{ConnectError, Target};
+use opnterm_ssh::client::SshError;
+use opnterm_state::ConnectPlan;
+
+pub fn target(plan: &ConnectPlan) -> Target {
+    Target::Remote {
+        host: plan.host.clone(),
+        settings: plan.settings.clone(),
+        known_hosts: plan.known_hosts.clone(),
+    }
+}
+
+/// The text shown in a tab's banner (and the editor's test result).
+pub fn error_text(e: &ConnectError) -> String {
+    match e {
+        ConnectError::Cancelled => "connection cancelled".into(),
+        ConnectError::Ssh(SshError::HostKeyRejected) => "host key not trusted".into(),
+        ConnectError::Ssh(SshError::HostKeyMismatch { expected, got }) => {
+            format!("the host key changed (expected {expected}, got {got}); this may be an attack")
+        }
+        e => format!("could not connect: {e}"),
+    }
+}
+
+/// `~/OpnTerm Logs`.
+pub fn log_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("OpnTerm Logs")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_core::model::*;
+    use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
+    use opnterm_state::connect_plan;
+
+    #[test]
+    fn target_carries_host_settings_and_known_hosts() {
+        let w = Workspace {
+            id: Default::default(),
+            name: "w".into(),
+            kind: WorkspaceKind::Local,
+            defaults: HostSettings::default(),
+        };
+        let mut h = Host {
+            id: Default::default(),
+            workspace: w.id,
+            folder: None,
+            name: "sshd".into(),
+            protocol: Protocol::Ssh,
+            address: "127.0.0.1".into(),
+            port: Some(2222),
+            order_key: opnterm_core::order::OrderKey::first(),
+            settings: HostSettings::default(),
+        };
+        h.settings.algorithms =
+            Inheritable::Value(opnterm_core::algorithms::AlgorithmPolicy::with_legacy());
+        let snap = WorkspaceSnapshot {
+            hosts: vec![h.clone()],
+            known_hosts: vec![KnownHostEntry {
+                host: "127.0.0.1".into(),
+                port: 2222,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint_sha256: "SHA256:x".into(),
+            }],
+            ..Default::default()
+        };
+        let plan = connect_plan(&h, &snap, &w);
+        match target(&plan) {
+            Target::Remote {
+                host,
+                settings,
+                known_hosts,
+            } => {
+                assert_eq!(host, h);
+                assert!(settings.algorithms.value.legacy_enabled);
+                assert_eq!(known_hosts.len(), 1);
+            }
+            Target::Local => panic!("remote expected"),
+        }
+    }
+
+    #[test]
+    fn error_texts() {
+        assert_eq!(error_text(&ConnectError::Cancelled), "connection cancelled");
+        assert_eq!(
+            error_text(&ConnectError::Ssh(SshError::AuthFailed)),
+            "could not connect: authentication failed"
+        );
+        assert!(
+            error_text(&ConnectError::Ssh(SshError::HostKeyMismatch {
+                expected: "A".into(),
+                got: "B".into()
+            }))
+            .contains("expected A, got B")
+        );
+        assert!(log_dir().ends_with("OpnTerm Logs"));
+    }
+}

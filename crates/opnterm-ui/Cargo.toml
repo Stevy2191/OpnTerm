@@ -13,6 +13,7 @@ opnterm-skin = { path = "../opnterm-skin" }
 opnterm-state = { path = "../opnterm-state" }
 opnterm-core = { path = "../opnterm-core" }
 opnterm-term = { path = "../opnterm-term" }
+opnterm-ssh = { path = "../opnterm-ssh" }
 async-channel.workspace = true
 tokio.workspace = true
 bytes.workspace = true

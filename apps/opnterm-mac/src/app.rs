@@ -4,26 +4,35 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Focusable, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, TitlebarOptions,
     Window, WindowBounds, WindowOptions, div, px, size,
 };
+use opnterm_connect::{ConnectError, Opened};
+use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_skin::{Builtin, builtin};
 use opnterm_state::{
-    LOCAL_TAB_TITLE, SplitDir, TabId, TabKind, TabStatus, TerminalPrefs, Workbench,
+    AppData, ConnectPlan, LOCAL_TAB_TITLE, SplitDir, TabId, TabKind, TabStatus, TerminalPrefs,
+    Workbench, connect_plan,
 };
-use opnterm_term::{resolve_shell, spawn_local};
+use opnterm_term::{SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
+#[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
-    CloseTab, NewLocalTab, NextTab, PaneContent, PaneView, PreviousTab, Quit, SplitDown,
-    SplitRight, TerminalEvent, TerminalView, Theme, TitleBar, ToggleLightSkin,
+    CloseTab, Connector, ConnectorHandle, FocusHostSearch, ModalLayer, ModalsClosed, NewLocalTab,
+    NextTab, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, SidebarEvent,
+    SidebarView, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
+    ToggleLightSkin,
 };
 
+use crate::connect::{error_text, log_dir, target};
 use crate::menus;
+use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
 
 // TEMP(task-23): which built-in skin is active; Task 23's settings replace it.
@@ -55,6 +64,20 @@ pub fn run() {
         Theme::install(&builtin(Builtin::DefaultDark).skin, cx);
         cx.set_global(ActiveSkin(Builtin::DefaultDark)); // TEMP(task-23)
 
+        // TEMP(task-23): in-memory store with one unlocked workspace and a
+        // throwaway vault; Task 23 opens the real store and unlocks it.
+        let name = Theme::get(cx)
+            .strings
+            .get("local_workspace", false)
+            .to_string();
+        let data = match AppData::dev_bootstrap(&name) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("OpnTerm: cannot open the data store: {e}");
+                std::process::exit(1);
+            }
+        };
+
         cx.bind_keys(menus::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(toggle_light_skin); // TEMP(task-23)
@@ -66,7 +89,7 @@ pub fn run() {
         })
         .detach();
 
-        if let Err(e) = open_main_window(cx) {
+        if let Err(e) = open_main_window(data, cx) {
             eprintln!("OpnTerm: cannot open the main window: {e}");
             cx.quit();
             return;
@@ -112,7 +135,7 @@ fn titlebar_options() -> TitlebarOptions {
     }
 }
 
-fn open_main_window(cx: &mut App) -> Result<(), String> {
+fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
     let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -122,7 +145,8 @@ fn open_main_window(cx: &mut App) -> Result<(), String> {
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        let shell = cx.new(Shell::new);
+        let data = cx.new(|_| data);
+        let shell = cx.new(|cx| Shell::new(data, window, cx));
         shell.read(cx).focus.focus(window);
         shell
     })
@@ -138,9 +162,50 @@ fn spawn_login_shell(size: TermSize) -> Result<SessionHandle, String> {
     spawn_local(&shell, &["-l"], home.as_deref(), size).map_err(|e| e.to_string())
 }
 
-/// The main window's root view: title bar, sidebar placeholder, panes.
+/// Runs connection tests for the host editor on the tokio runtime.
+struct AppConnector {
+    prompts: async_channel::Sender<PromptRequest>,
+}
+
+impl Connector for AppConnector {
+    fn test(&self, plan: ConnectPlan, cx: &mut App, done: TestDone) {
+        let prompter = Arc::new(GpuiPrompter::new(
+            self.prompts.clone(),
+            plan.host.name.clone(),
+            plan.username_hint.clone(),
+        ));
+        let target = target(&plan);
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move {
+                    opnterm_connect::test_connection(&target, prompter)
+                        .await
+                        .map_err(|e| error_text(&e))
+                },
+                done,
+            )
+            .detach();
+    }
+}
+
+/// The host a tab connects to.
+#[derive(Clone, Copy)]
+struct HostTab {
+    workspace: WorkspaceId,
+    host: HostId,
+}
+
+/// The main window's root view: title bar, sidebar, panes, modals.
 struct Shell {
     workbench: Entity<Workbench>,
+    data: Entity<AppData>,
+    sidebar: Entity<SidebarView>,
+    modals: Entity<ModalLayer>,
+    prompts: async_channel::Sender<PromptRequest>,
+    host_tabs: HashMap<TabId, HostTab>,
+    _prompt_loop: gpui::Task<()>,
+    _subs: Vec<Subscription>,
     focus: FocusHandle,
     _observe: Subscription,
     /// Terminal views (and start-up errors) by tab.
@@ -154,7 +219,7 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(data: Entity<AppData>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workbench = cx.new(|_| {
             let mut w = Workbench::new();
             w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
@@ -164,8 +229,44 @@ impl Shell {
             this.sync_terminals(cx);
             cx.notify();
         });
+        let modals = cx.new(|_| ModalLayer::new());
+        let sidebar =
+            cx.new(|cx| SidebarView::new(data.clone(), modals.clone(), workbench.clone(), cx));
+        let (prompts, prompt_rx) = async_channel::unbounded::<PromptRequest>();
+        cx.set_global(ConnectorHandle(Rc::new(AppConnector {
+            prompts: prompts.clone(),
+        })));
+        // Connection prompts arrive from tokio and are shown as dialogs.
+        let prompt_loop = cx.spawn(async move |this, cx| {
+            while let Ok(req) = prompt_rx.recv().await {
+                let shown = this.update(cx, |shell: &mut Shell, cx| {
+                    let view = cx.new(|cx| PromptDialog::new(req, cx));
+                    shell.modals.update(cx, |m, cx| m.show(view, cx));
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        });
+        let subs = vec![
+            cx.subscribe(&sidebar, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
+                this.sidebar_event(ev, cx)
+            }),
+            cx.subscribe(&modals, |this: &mut Shell, _, _: &ModalsClosed, cx| {
+                // Give the keyboard back to the active terminal.
+                this.focused_tab = None;
+                cx.notify();
+            }),
+        ];
         let mut shell = Shell {
             workbench,
+            data,
+            sidebar,
+            modals,
+            prompts,
+            host_tabs: HashMap::new(),
+            _prompt_loop: prompt_loop,
+            _subs: subs,
             focus: cx.focus_handle(),
             _observe: observe,
             content: Rc::new(PaneContent::default()),
@@ -202,6 +303,7 @@ impl Shell {
         }
         self.subscriptions.retain(|t, _| open.contains(t));
         self.starting.retain(|t| open.contains(t));
+        self.host_tabs.retain(|t, _| open.contains(t));
         for tab in new_local {
             self.start_local(tab, INITIAL_SIZE, cx);
         }
@@ -243,11 +345,7 @@ impl Shell {
                     view.update(cx, |v, cx| v.attach(session, cx));
                 } else {
                     let view = TerminalView::new(session, self.prefs.scrollback, None, cx);
-                    let sub = cx.subscribe(&view, move |this: &mut Shell, view, ev, cx| {
-                        this.terminal_event(tab, &view, ev, cx);
-                    });
-                    self.subscriptions.insert(tab, sub);
-                    Rc::make_mut(&mut self.content).terminals.insert(tab, view);
+                    self.add_view(tab, view, cx);
                     self.set_status(tab, TabStatus::Connected, cx);
                 }
             }
@@ -274,12 +372,171 @@ impl Shell {
             TerminalEvent::Closed(reason) => {
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
-            // Local tabs reconnect by starting a fresh shell.
+            // Local tabs reconnect by starting a fresh shell; host tabs by
+            // connecting again.
             TerminalEvent::ReconnectRequested => {
                 let size = view.read(cx).size();
-                self.start_local(tab, size, cx);
+                if self.host_tabs.contains_key(&tab) {
+                    self.start_remote(tab, size, cx);
+                } else {
+                    self.start_local(tab, size, cx);
+                }
             }
         }
+    }
+
+    fn sidebar_event(&mut self, ev: &SidebarEvent, cx: &mut Context<Self>) {
+        match ev {
+            SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
+            SidebarEvent::OpenLocal => self.update(cx, |w| {
+                w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+            }),
+            // TEMP(task-23): the bootstrap workspace is always unlocked;
+            // Task 23 adds the unlock dialog.
+            SidebarEvent::Unlock(_) => {}
+        }
+    }
+
+    fn plan(&self, tab: TabId, cx: &App) -> Result<ConnectPlan, String> {
+        let HostTab { workspace, host } = *self.host_tabs.get(&tab).ok_or("not a host tab")?;
+        let data = self.data.read(cx);
+        let ws = data.workspace(workspace).ok_or("the workspace is gone")?;
+        let snap = data.snapshot(workspace).ok_or("the workspace is locked")?;
+        let host = snap
+            .hosts
+            .iter()
+            .find(|h| h.id == host)
+            .ok_or("the host was deleted")?;
+        Ok(connect_plan(host, snap, ws))
+    }
+
+    fn open_host(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
+        let name = self
+            .data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map(|h| h.name.clone());
+        let Some(name) = name else { return };
+        let mut tab = None;
+        self.update(cx, |w| {
+            tab = Some(w.open(TabKind::Host(host), name.clone()))
+        });
+        let Some(tab) = tab else { return };
+        self.host_tabs.insert(tab, HostTab { workspace, host });
+        Rc::make_mut(&mut self.content)
+            .messages
+            .insert(tab, format!("Connecting to {name}\u{2026}"));
+        self.start_remote(tab, INITIAL_SIZE, cx);
+    }
+
+    fn start_remote(&mut self, tab: TabId, size: TermSize, cx: &mut Context<Self>) {
+        if !self.starting.insert(tab) {
+            return;
+        }
+        self.set_status(tab, TabStatus::Connecting, cx);
+        let plan = match self.plan(tab, cx) {
+            Ok(p) => p,
+            Err(e) => {
+                self.starting.remove(&tab);
+                self.remote_failed(tab, None, e, cx);
+                return;
+            }
+        };
+        let prompter = Arc::new(GpuiPrompter::new(
+            self.prompts.clone(),
+            plan.host.name.clone(),
+            plan.username_hint.clone(),
+        ));
+        let target = target(&plan);
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move { opnterm_connect::open(&target, size, prompter).await },
+                move |result, cx| {
+                    let _ = this.update(cx, |shell, cx| shell.remote_ready(tab, plan, result, cx));
+                },
+            )
+            .detach();
+    }
+
+    fn remote_ready(
+        &mut self,
+        tab: TabId,
+        plan: ConnectPlan,
+        result: Result<Opened, ConnectError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.starting.remove(&tab);
+        if self.workbench.read(cx).tab(tab).is_none() {
+            return; // closed meanwhile; dropping the session ends it
+        }
+        let opened = match result {
+            Ok(o) => o,
+            Err(e) => return self.remote_failed(tab, Some(&plan), error_text(&e), cx),
+        };
+        if let (Some(k), Some(ht)) = (&opened.new_known_host, self.host_tabs.get(&tab).copied()) {
+            let saved = self.data.update(cx, |d, cx| {
+                let r = d.save_known_host(ht.workspace, k);
+                cx.notify();
+                r
+            });
+            if let Err(e) = saved {
+                eprintln!("OpnTerm: could not save the host key: {e}");
+            }
+        }
+        let log = plan.log_session.then(|| {
+            SessionLog::create(&log_dir(), &plan.host.name, chrono::Local::now())
+                .map_err(|e| eprintln!("OpnTerm: cannot start the session log: {e}"))
+                .ok()
+        });
+        let log = log.flatten();
+        Rc::make_mut(&mut self.content).messages.remove(&tab);
+        if let Some(view) = self.content.terminals.get(&tab).cloned() {
+            view.update(cx, |v, cx| {
+                v.set_base_font(plan.font_size, cx);
+                v.attach(opened.session, cx);
+            });
+        } else {
+            let view = TerminalView::new(opened.session, plan.scrollback, log, cx);
+            view.update(cx, |v, cx| v.set_base_font(plan.font_size, cx));
+            self.add_view(tab, view, cx);
+        }
+        self.set_status(tab, TabStatus::Connected, cx);
+        cx.notify();
+    }
+
+    fn remote_failed(
+        &mut self,
+        tab: TabId,
+        plan: Option<&ConnectPlan>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        Rc::make_mut(&mut self.content).messages.remove(&tab);
+        if let Some(view) = self.content.terminals.get(&tab).cloned() {
+            view.update(cx, |v, cx| v.show_error(text.clone(), cx));
+        } else {
+            let scrollback = plan.map_or(self.prefs.scrollback, |p| p.scrollback);
+            let view = TerminalView::disconnected(text.clone(), scrollback, None, cx);
+            if let Some(p) = plan {
+                view.update(cx, |v, cx| v.set_base_font(p.font_size, cx));
+            }
+            self.add_view(tab, view, cx);
+        }
+        self.set_status(tab, TabStatus::Disconnected(text), cx);
+        cx.notify();
+    }
+
+    fn add_view(&mut self, tab: TabId, view: Entity<TerminalView>, cx: &mut Context<Self>) {
+        let sub = cx.subscribe(&view, move |this: &mut Shell, view, ev, cx| {
+            this.terminal_event(tab, &view, ev, cx);
+        });
+        self.subscriptions.insert(tab, sub);
+        Rc::make_mut(&mut self.content).terminals.insert(tab, view);
+        // The new view takes the keyboard if its tab is active.
+        self.focused_tab = None;
     }
 
     fn set_status(&mut self, tab: TabId, status: TabStatus, cx: &mut Context<Self>) {
@@ -294,6 +551,9 @@ impl Shell {
     /// Gives keyboard focus to the active tab's terminal when the active tab
     /// changes (or its terminal appears).
     fn focus_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modals.read(cx).is_open() {
+            return;
+        }
         let active = self.workbench.read(cx).active_tab();
         if active == self.focused_tab {
             return;
@@ -319,10 +579,13 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_active_terminal(window, cx);
         let theme = Theme::get(cx);
-        // ⌘, (Settings) and ⌘K (host search) have no handler yet, so their
-        // menu items stay disabled until Tasks 22/23 add the views.
+        // ⌘, (Settings) has no handler yet, so its menu item stays
+        // disabled until Task 23 adds the view.
         div()
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
+                this.sidebar.read(cx).focus_search(window, cx);
+            }))
             .key_context("Workbench")
             .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
                 this.update(cx, |w| {
@@ -348,6 +611,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 this.update(cx, |w| w.cycle(true));
             }))
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -362,17 +626,9 @@ impl Render for Shell {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    // Sidebar placeholder; Task 22 adds `SidebarView`.
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(m::SIDEBAR_WIDTH))
-                            .h_full()
-                            .bg(theme.bg_sidebar)
-                            .border_r_1()
-                            .border_color(theme.border),
-                    )
+                    .child(self.sidebar.clone())
                     .child(PaneView::new(self.workbench.clone(), self.content.clone())),
             )
+            .child(self.modals.clone())
     }
 }
