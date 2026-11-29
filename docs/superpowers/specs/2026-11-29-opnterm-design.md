@@ -1,6 +1,6 @@
 # OpnTerm — Design
 
-Status: draft for owner approval · 2026-11-29
+Status: approved by owner · 2026-11-29
 
 ## 1. What this is, and why
 
