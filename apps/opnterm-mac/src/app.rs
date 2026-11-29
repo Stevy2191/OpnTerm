@@ -18,22 +18,24 @@ use opnterm_connect::{ConnectError, Opened};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
-    AppData, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup, StatusLine,
-    StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench,
-    banner_text, connect_plan, data_dir, ensure_private_dir, lock_allowed, mismatch_replacement,
-    settings_path, should_check, startup, startup_error_text, status_line, update_confirm_text,
+    AppData, CheckStatus, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup,
+    StatusLine, StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase,
+    Workbench, banner_text, connect_plan, data_dir, ensure_private_dir, lock_allowed,
+    mismatch_replacement, settings_path, should_check, startup, startup_error_text, status_line,
+    update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
-    AppSettings, CloseTab, ConfirmDialog, Connector, ConnectorHandle, FocusHostSearch,
-    HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer, ModalsClosed, NetworkScanner,
-    NewLocalTab, NextTab, Offload, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog,
-    PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView,
-    SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight, TerminalEvent, TerminalView,
-    TestDone, Theme, TitleBar, UnlockDialog, apply_appearance, status_bar,
+    AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector, ConnectorHandle,
+    FocusHostSearch, HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer, ModalsClosed,
+    NetworkScanner, NewLocalTab, NextTab, Offload, OpenSettings, PaneContent, PaneView,
+    PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork,
+    ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight,
+    TerminalEvent, TerminalView, TestDone, Theme, TitleBar, UnlockDialog, UpdateCheck,
+    apply_appearance, status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams};
 
@@ -524,27 +526,60 @@ impl Shell {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
-    /// At most once a day, asks GitHub for the latest release.
+    /// At launch: at most once a day, asks GitHub for the latest release.
     fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         let s = AppSettings::get(cx);
         if !should_check(s.last_update_check_time(), update::now(), s.update_check) {
             return;
+        }
+        self.run_update_check(false, cx);
+    }
+
+    /// Asks GitHub for the latest release and shows the banner when it is
+    /// newer. `manual` (Settings > Check now) also reports the outcome in
+    /// Settings and brings back a banner that was closed.
+    fn run_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if manual {
+            if cx
+                .try_global::<UpdateCheck>()
+                .is_some_and(|c| c.0 == CheckStatus::Checking)
+            {
+                return;
+            }
+            cx.set_global(UpdateCheck(CheckStatus::Checking));
         }
         let this = cx.weak_entity();
         cx.global::<Runtime>()
             .spawn_bridged(cx, update::fetch_latest(), move |result, cx| match result {
                 Ok(info) => {
                     AppSettings::update(cx, |s| s.set_last_update_check(update::now()));
+                    let tag = info.version.clone();
                     let banner = update::banner_for(env!("CARGO_PKG_VERSION"), info);
+                    if manual {
+                        cx.set_global(UpdateCheck(match &banner {
+                            Some(_) => CheckStatus::Available(tag),
+                            None => CheckStatus::UpToDate,
+                        }));
+                    }
                     let _ = this.update(cx, |shell, cx| {
                         // A check never interrupts an update in progress.
-                        if shell.update_phase == UpdatePhase::Available {
+                        if matches!(
+                            shell.update_phase,
+                            UpdatePhase::Available | UpdatePhase::Failed(_)
+                        ) && (banner.is_some() || !manual)
+                        {
                             shell.update = banner;
+                            shell.update_phase = UpdatePhase::Available;
                             cx.notify();
                         }
                     });
                 }
-                Err(e) => update::log_failure(&e),
+                Err(e) => {
+                    update::log_failure(&e);
+                    if manual {
+                        cx.set_global(UpdateCheck(CheckStatus::Failed(e)));
+                    }
+                }
             })
             .detach();
     }
@@ -1054,6 +1089,9 @@ impl Render for Shell {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(
+                cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
+            )
             .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.import_current(cx));
             }))

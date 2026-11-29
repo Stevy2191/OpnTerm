@@ -34,7 +34,7 @@ pub use modal::{ModalLayer, ModalsClosed};
 pub use offload::{Offload, Spawner, offload};
 pub use panes::{PaneContent, PaneView};
 pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
-pub use settings::{AppSettings, SettingsView, apply_appearance};
+pub use settings::{AppSettings, SettingsView, UpdateCheck, apply_appearance};
 pub use sidebar::{SidebarEvent, SidebarView};
 pub use status_bar::status_bar;
 pub use tabs::TabStrip;
@@ -62,6 +62,8 @@ gpui::actions!(
         NextTab,
         /// Open Settings.
         OpenSettings,
+        /// Ask GitHub for the latest release now (Settings > Check now).
+        CheckForUpdates,
         /// Focus the sidebar's host search field.
         FocusHostSearch,
         /// Quit OpnTerm.

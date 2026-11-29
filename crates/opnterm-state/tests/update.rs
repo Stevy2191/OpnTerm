@@ -115,3 +115,21 @@ fn banner_texts() {
     assert!(update_confirm_text(1).unwrap().contains("1 open session."));
     assert!(update_confirm_text(3).unwrap().contains("3 open sessions."));
 }
+
+#[test]
+fn check_now_texts() {
+    assert_eq!(check_status_text(&CheckStatus::Idle, "0.1.3"), None);
+    assert_eq!(
+        check_status_text(&CheckStatus::UpToDate, "0.1.3").unwrap(),
+        "OpnTerm 0.1.3 is the latest version."
+    );
+    assert!(
+        check_status_text(&CheckStatus::Available("v0.1.4".into()), "0.1.3")
+            .unwrap()
+            .starts_with("OpnTerm 0.1.4 is available.")
+    );
+    assert_eq!(
+        check_status_text(&CheckStatus::Failed("offline".into()), "0.1.3").unwrap(),
+        "Could not check: offline"
+    );
+}

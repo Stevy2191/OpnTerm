@@ -96,7 +96,8 @@ switched on once an Apple Developer account is available.
 ### Updating
 
 When a new release is out, OpnTerm shows a banner (it checks GitHub at most once a
-day; you can turn this off in Settings). Click **Update now**: it downloads the new
+day; you can turn this off in Settings, or check right away with Settings > General >
+**Check now**). Click **Update now**: it downloads the new
 version, checks it against the release's `SHA256SUMS`, replaces the app and restarts.
 If sessions are open it asks first, because restarting closes them. Your hosts, vault
 and settings are kept. You can also update by hand: download the new dmg and drag

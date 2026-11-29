@@ -170,3 +170,29 @@ pub fn should_check(last: Option<SystemTime>, now: SystemTime, enabled: bool) ->
         },
     }
 }
+
+/// Where a "Check now" (from Settings) stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CheckStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    /// A newer release, by tag.
+    Available(String),
+    Failed(String),
+}
+
+/// The line shown next to "Check now", or `None` before the first check.
+pub fn check_status_text(status: &CheckStatus, current: &str) -> Option<String> {
+    match status {
+        CheckStatus::Idle => None,
+        CheckStatus::Checking => Some("Checking\u{2026}".into()),
+        CheckStatus::UpToDate => Some(format!("OpnTerm {current} is the latest version.")),
+        CheckStatus::Available(tag) => Some(format!(
+            "OpnTerm {} is available. Use Update now in the banner.",
+            tag.trim_start_matches('v')
+        )),
+        CheckStatus::Failed(why) => Some(format!("Could not check: {why}")),
+    }
+}

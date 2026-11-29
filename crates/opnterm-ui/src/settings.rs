@@ -12,12 +12,14 @@ use std::sync::Arc;
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowAppearance, div, font, prelude::*, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance, div, font,
+    prelude::*, px,
 };
 use opnterm_core::ids::WorkspaceId;
 use opnterm_skin::{Builtin, builtin};
 use opnterm_state::{
-    AppData, Settings, SettingsFile, SkinChoice, font_choice_label, mono_families, sort_families,
+    AppData, CheckStatus, Settings, SettingsFile, SkinChoice, check_status_text, font_choice_label,
+    mono_families, sort_families,
 };
 
 use crate::LockVault;
@@ -197,7 +199,15 @@ fn size_label(size: Option<f32>, skin: f32) -> String {
 }
 
 /// The Settings panel.
+/// The result of the last "Check now", set by the app and shown in
+/// Settings > General.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateCheck(pub CheckStatus);
+
+impl Global for UpdateCheck {}
+
 pub struct SettingsView {
+    _check: Subscription,
     data: Entity<AppData>,
     modals: Entity<ModalLayer>,
     section: Section,
@@ -218,6 +228,7 @@ impl SettingsView {
     pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
         let fonts = font_lists(cx);
         SettingsView {
+            _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             data,
             modals,
             section: Section::General,
@@ -336,6 +347,28 @@ impl SettingsView {
                 ),
                 theme,
             ))
+            .child({
+                let status = cx
+                    .try_global::<UpdateCheck>()
+                    .map(|c| c.0.clone())
+                    .unwrap_or_default();
+                let checking = status == CheckStatus::Checking;
+                let text = check_status_text(&status, env!("CARGO_PKG_VERSION"));
+                let ok = button("check-now", "Check now", ButtonKind::Secondary, theme).h(px(30.0));
+                Self::row(
+                    "Check for updates now",
+                    text.as_deref(),
+                    // A button of its own width, not the whole column.
+                    div().flex().child(if checking {
+                        disabled(ok)
+                    } else {
+                        ok.on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::CheckForUpdates), cx)
+                        })
+                    }),
+                    theme,
+                )
+            })
             .child(Self::row(
                 "Plain wording",
                 Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s."),
