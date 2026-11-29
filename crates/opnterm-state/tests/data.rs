@@ -173,6 +173,45 @@ fn username_hint_reaches_ask_every_time() {
 }
 
 #[test]
+fn credential_draft_empty_stored_secret_is_not_kept() {
+    let w = ws();
+    let stripped = |kind| Credential {
+        id: opnterm_core::ids::CredentialId::new(),
+        workspace: w.id,
+        name: "imported".into(),
+        username: "admin".into(),
+        domain: None,
+        kind,
+    };
+    let pw = stripped(CredentialKind::VaultPassword {
+        password: Secret::from(""),
+    });
+    let d = CredentialDraft::from_credential(&pw);
+    assert!(!d.keeps_secret(Some(&pw)));
+    assert_eq!(
+        d.validate(Some(&pw)),
+        vec![CredentialFieldError::PasswordRequired]
+    );
+
+    let key = stripped(CredentialKind::VaultKey {
+        private_key: Secret::from(""),
+        passphrase: Some(Secret::from("")),
+    });
+    let d = CredentialDraft::from_credential(&key);
+    assert!(!d.keeps_secret(Some(&key)));
+    assert_eq!(
+        d.validate(Some(&key)),
+        vec![CredentialFieldError::KeyRequired]
+    );
+
+    // A real saved secret is still kept.
+    let full = stripped(CredentialKind::VaultPassword {
+        password: Secret::from("pw"),
+    });
+    assert!(CredentialDraft::from_credential(&full).keeps_secret(Some(&full)));
+}
+
+#[test]
 fn credential_draft_new_and_edit_keep_secrets() {
     let w = ws();
     let mut d = CredentialDraft {

@@ -72,6 +72,18 @@ pub enum CredentialKind {
     AskEveryTime,
 }
 
+impl CredentialKind {
+    /// A vault password or key whose secret is empty, e.g. one stripped by a
+    /// plain (no-passphrase) export. It must be asked for, not sent.
+    pub fn secret_missing(&self) -> bool {
+        match self {
+            CredentialKind::VaultPassword { password } => password.expose().is_empty(),
+            CredentialKind::VaultKey { private_key, .. } => private_key.expose().trim().is_empty(),
+            CredentialKind::Agent { .. } | CredentialKind::AskEveryTime => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CredentialChoice {
     Inherit,

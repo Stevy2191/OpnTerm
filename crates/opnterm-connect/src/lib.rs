@@ -305,6 +305,15 @@ async fn resolve_auth(
                 .ok_or(ConnectError::Cancelled)?;
             Ok((user, SshAuth::Password(password)))
         }
+        // A password or key stripped by a plain export: ask, never send "".
+        ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) if c.kind.secret_missing() => {
+            let hint = (!c.username.is_empty()).then(|| c.username.clone());
+            let (user, password) = prompter
+                .ask_credentials(host, hint)
+                .await
+                .ok_or(ConnectError::Cancelled)?;
+            Ok((user, SshAuth::Password(password)))
+        }
         ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => {
             Ok((c.username.clone(), saved_auth(c)?))
         }
@@ -411,5 +420,113 @@ mod tests {
             7
         };
         assert_eq!(with_deadline(work, &counter).await, Ok(7));
+    }
+
+    /// Records the username hint and answers with fixed credentials.
+    struct Recorder {
+        answer: Option<(String, Secret)>,
+        hints: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl Prompter for Recorder {
+        fn keyboard_interactive(
+            &self,
+            _: String,
+            _: String,
+            _: Vec<(String, bool)>,
+        ) -> BoxFuture<'static, Option<Vec<Secret>>> {
+            Box::pin(async { None })
+        }
+        fn confirm_host_key(&self, _: HostKeyStatus) -> BoxFuture<'static, bool> {
+            Box::pin(async { false })
+        }
+    }
+
+    impl CredentialPrompter for Recorder {
+        fn ask_credentials(
+            &self,
+            _: &Host,
+            hint: Option<String>,
+        ) -> BoxFuture<'static, Option<(String, Secret)>> {
+            self.hints.lock().unwrap().push(hint);
+            let a = self.answer.clone();
+            Box::pin(async move { a })
+        }
+    }
+
+    fn recorder(answer: Option<(&str, &str)>) -> Recorder {
+        Recorder {
+            answer: answer.map(|(u, p)| (u.to_string(), Secret::from(p))),
+            hints: Default::default(),
+        }
+    }
+
+    fn test_host() -> Host {
+        Host {
+            id: opnterm_core::ids::HostId::new(),
+            workspace: opnterm_core::ids::WorkspaceId::new(),
+            folder: None,
+            name: "h".into(),
+            protocol: Protocol::Ssh,
+            address: "127.0.0.1".into(),
+            port: Some(1),
+            order_key: opnterm_core::order::OrderKey::first(),
+            settings: Default::default(),
+        }
+    }
+
+    fn cred(kind: CredentialKind) -> Credential {
+        Credential {
+            id: opnterm_core::ids::CredentialId::new(),
+            workspace: opnterm_core::ids::WorkspaceId::new(),
+            name: "imported".into(),
+            username: "admin".into(),
+            domain: None,
+            kind,
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_saved_secret_prompts_with_username() {
+        let stripped = [
+            CredentialKind::VaultPassword {
+                password: Secret::from(""),
+            },
+            CredentialKind::VaultKey {
+                private_key: Secret::from(""),
+                passphrase: Some(Secret::from("")),
+            },
+        ];
+        for kind in stripped {
+            for rc in [
+                ResolvedCredential::Saved(cred(kind.clone())),
+                ResolvedCredential::Own(cred(kind.clone())),
+            ] {
+                let p = recorder(Some(("admin", "typed")));
+                let (user, auth) = resolve_auth(&test_host(), &rc, &p).await.unwrap();
+                assert_eq!(user, "admin");
+                assert!(
+                    matches!(&auth, SshAuth::Password(pw) if pw.expose() == "typed"),
+                    "{auth:?}"
+                );
+                assert_eq!(*p.hints.lock().unwrap(), vec![Some("admin".to_string())]);
+
+                let cancel = recorder(None);
+                let e = resolve_auth(&test_host(), &rc, &cancel).await.err();
+                assert_eq!(e, Some(ConnectError::Cancelled));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn non_empty_saved_secret_does_not_prompt() {
+        let p = recorder(None);
+        let rc = ResolvedCredential::Saved(cred(CredentialKind::VaultPassword {
+            password: Secret::from("pw"),
+        }));
+        let (user, auth) = resolve_auth(&test_host(), &rc, &p).await.unwrap();
+        assert_eq!(user, "admin");
+        assert!(matches!(&auth, SshAuth::Password(pw) if pw.expose() == "pw"));
+        assert!(p.hints.lock().unwrap().is_empty());
     }
 }

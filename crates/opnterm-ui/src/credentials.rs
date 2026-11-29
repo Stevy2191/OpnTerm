@@ -320,9 +320,7 @@ impl CredentialDialog {
             }
         };
         let has_pw = d.keeps_secret(base.as_ref()) && d.sign_in == SignInKind::Password;
-        let has_key = base.as_ref().is_some_and(|b| {
-            matches!(b.kind, opnterm_core::model::CredentialKind::VaultKey { .. })
-        });
+        let has_key = d.keeps_secret(base.as_ref()) && d.sign_in == SignInKind::Key;
         let name = cx.new(|cx| TextField::new(&d.name, cx).placeholder("netadmin (switches)"));
         let username = cx.new(|cx| {
             TextField::new(&d.username, cx)

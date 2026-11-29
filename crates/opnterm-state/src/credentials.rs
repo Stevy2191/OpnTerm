@@ -254,15 +254,17 @@ impl CredentialDraft {
     }
 
     /// Whether `base` already stores the secret this sign-in kind needs, so
-    /// an empty field keeps it.
+    /// an empty field keeps it. An empty stored secret (stripped by a plain
+    /// export) is missing, not kept.
     pub fn keeps_secret(&self, base: Option<&Credential>) -> bool {
-        matches!(
-            (self.sign_in, base.map(|b| &b.kind)),
-            (
-                SignInKind::Password,
-                Some(CredentialKind::VaultPassword { .. })
-            ) | (SignInKind::Key, Some(CredentialKind::VaultKey { .. }))
-        )
+        base.is_some_and(|b| !b.kind.secret_missing())
+            && matches!(
+                (self.sign_in, base.map(|b| &b.kind)),
+                (
+                    SignInKind::Password,
+                    Some(CredentialKind::VaultPassword { .. })
+                ) | (SignInKind::Key, Some(CredentialKind::VaultKey { .. }))
+            )
     }
 
     pub fn validate(&self, base: Option<&Credential>) -> Vec<CredentialFieldError> {

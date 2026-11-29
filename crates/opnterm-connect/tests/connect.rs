@@ -167,6 +167,25 @@ async fn ask_every_time_cancel_never_connects() {
 }
 
 #[tokio::test]
+async fn stripped_saved_password_prompts_and_cancel_never_connects() {
+    // A credential imported from a plain export has an empty password.
+    let t = remote(
+        host(Protocol::Ssh, "127.0.0.1", 1),
+        ResolvedCredential::Saved(cred(CredentialKind::VaultPassword {
+            password: Secret::from(""),
+        })),
+    );
+    let p = FakePrompter::new(None);
+    // Port 1 is closed: reaching it would give an Io/Ssh error, not Cancelled.
+    let e = open(&t, SIZE, p.clone()).await.err().unwrap();
+    assert_eq!(e, ConnectError::Cancelled);
+    assert_eq!(p.asked.load(Ordering::SeqCst), 1);
+    let e = test_connection(&t, p.clone()).await.err().unwrap();
+    assert_eq!(e, ConnectError::Cancelled);
+    assert_eq!(p.asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn closed_port_is_io_error() {
     let t = remote(
         host(Protocol::Ssh, "127.0.0.1", 1),
