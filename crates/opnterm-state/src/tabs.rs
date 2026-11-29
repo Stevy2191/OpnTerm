@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::collections::HashMap;
+
+use opnterm_core::ids::HostId;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PaneId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKind {
+    Local,
+    Host(HostId),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabStatus {
+    Connecting,
+    Connected,
+    Disconnected(String),
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tab {
+    pub id: TabId,
+    pub kind: TabKind,
+    pub title: String,
+    pub status: TabStatus,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitDir {
+    Horizontal,
+    Vertical,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Layout {
+    Pane {
+        id: PaneId,
+        tabs: Vec<TabId>,
+        active: Option<TabId>,
+    },
+    Split {
+        dir: SplitDir,
+        ratio: f32,
+        a: Box<Layout>,
+        b: Box<Layout>,
+    },
+}
+pub struct Workbench {
+    layout: Layout,
+    tabs: HashMap<TabId, Tab>,
+    focused: PaneId,
+    next_tab: u64,
+    next_pane: u64,
+}
+
+fn find_pane(l: &Layout, id: PaneId) -> bool {
+    match l {
+        Layout::Pane { id: i, .. } => *i == id,
+        Layout::Split { a, b, .. } => find_pane(a, id) || find_pane(b, id),
+    }
+}
+
+fn pane_mut(l: &mut Layout, id: PaneId) -> Option<(&mut Vec<TabId>, &mut Option<TabId>)> {
+    match l {
+        Layout::Pane {
+            id: i,
+            tabs,
+            active,
+        } => (*i == id).then_some((tabs, active)),
+        Layout::Split { a, b, .. } => pane_mut(a, id).or_else(|| pane_mut(b, id)),
+    }
+}
+
+fn pane_with_tab(l: &Layout, tab: TabId) -> Option<PaneId> {
+    match l {
+        Layout::Pane { id, tabs, .. } => tabs.contains(&tab).then_some(*id),
+        Layout::Split { a, b, .. } => pane_with_tab(a, tab).or_else(|| pane_with_tab(b, tab)),
+    }
+}
+
+fn first_pane(l: &Layout) -> PaneId {
+    match l {
+        Layout::Pane { id, .. } => *id,
+        Layout::Split { a, .. } => first_pane(a),
+    }
+}
+
+/// Removes pane `id`, collapsing its parent split. Returns the first pane of
+/// the surviving sibling. Never removes a root pane.
+fn remove_pane(l: &mut Layout, id: PaneId) -> Option<PaneId> {
+    let Layout::Split { a, b, .. } = l else {
+        return None;
+    };
+    let a_is = matches!(**a, Layout::Pane { id: i, .. } if i == id);
+    let b_is = matches!(**b, Layout::Pane { id: i, .. } if i == id);
+    if a_is || b_is {
+        let placeholder = Layout::Pane {
+            id,
+            tabs: Vec::new(),
+            active: None,
+        };
+        let keep = if a_is {
+            std::mem::replace(&mut **b, placeholder)
+        } else {
+            std::mem::replace(&mut **a, placeholder)
+        };
+        let focus = first_pane(&keep);
+        *l = keep;
+        return Some(focus);
+    }
+    remove_pane(a, id).or_else(|| remove_pane(b, id))
+}
+
+/// Replaces pane `id` with a split of the old pane (a) and `new` (b).
+fn split_pane(l: &mut Layout, id: PaneId, dir: SplitDir, new: Layout) -> bool {
+    match l {
+        Layout::Pane { id: i, .. } if *i == id => {
+            let old = std::mem::replace(
+                l,
+                Layout::Pane {
+                    id,
+                    tabs: Vec::new(),
+                    active: None,
+                },
+            );
+            *l = Layout::Split {
+                dir,
+                ratio: 0.5,
+                a: Box::new(old),
+                b: Box::new(new),
+            };
+            true
+        }
+        Layout::Pane { .. } => false,
+        Layout::Split { a, b, .. } => {
+            split_pane(a, id, dir, new.clone()) || split_pane(b, id, dir, new)
+        }
+    }
+}
+
+impl Workbench {
+    pub fn new() -> Self {
+        let pane = PaneId(1);
+        Self {
+            layout: Layout::Pane {
+                id: pane,
+                tabs: Vec::new(),
+                active: None,
+            },
+            tabs: HashMap::new(),
+            focused: pane,
+            next_tab: 1,
+            next_pane: 2,
+        }
+    }
+
+    fn new_tab(&mut self, kind: TabKind, title: String) -> TabId {
+        let id = TabId(self.next_tab);
+        self.next_tab += 1;
+        self.tabs.insert(
+            id,
+            Tab {
+                id,
+                kind,
+                title,
+                status: TabStatus::Connecting,
+            },
+        );
+        id
+    }
+
+    /// Opens a tab in the focused pane and activates it.
+    pub fn open(&mut self, kind: TabKind, title: String) -> TabId {
+        let id = self.new_tab(kind, title);
+        if let Some((tabs, active)) = pane_mut(&mut self.layout, self.focused) {
+            tabs.push(id);
+            *active = Some(id);
+        }
+        id
+    }
+
+    /// Closes a tab. Closing a pane's last tab removes the pane (unless it is
+    /// the only pane).
+    pub fn close(&mut self, tab: TabId) {
+        let Some(pane) = pane_with_tab(&self.layout, tab) else {
+            return;
+        };
+        self.tabs.remove(&tab);
+        let (tabs, active) = pane_mut(&mut self.layout, pane).expect("pane exists");
+        let idx = tabs.iter().position(|t| *t == tab).expect("tab in pane");
+        tabs.remove(idx);
+        if *active == Some(tab) {
+            *active = tabs.get(idx).or_else(|| tabs.last()).copied();
+        }
+        if tabs.is_empty() {
+            self.drop_pane(pane);
+        }
+    }
+
+    fn drop_pane(&mut self, pane: PaneId) {
+        if let Some(next) = remove_pane(&mut self.layout, pane)
+            && self.focused == pane
+        {
+            self.focused = next;
+        }
+    }
+
+    /// Makes the tab active in its pane and focuses that pane.
+    pub fn activate(&mut self, tab: TabId) {
+        if let Some(pane) = pane_with_tab(&self.layout, tab) {
+            if let Some((_, active)) = pane_mut(&mut self.layout, pane) {
+                *active = Some(tab);
+            }
+            self.focused = pane;
+        }
+    }
+
+    /// Moves a tab to `to_pane` at `index` (clamped). The tab becomes active
+    /// there. A source pane left empty is removed.
+    pub fn move_tab(&mut self, tab: TabId, to_pane: PaneId, index: usize) {
+        let Some(from) = pane_with_tab(&self.layout, tab) else {
+            return;
+        };
+        if !find_pane(&self.layout, to_pane) {
+            return;
+        }
+        let (tabs, active) = pane_mut(&mut self.layout, from).expect("pane exists");
+        let idx = tabs.iter().position(|t| *t == tab).expect("tab in pane");
+        tabs.remove(idx);
+        if *active == Some(tab) {
+            *active = tabs.get(idx).or_else(|| tabs.last()).copied();
+        }
+        let emptied = tabs.is_empty();
+        let (dst, dst_active) = pane_mut(&mut self.layout, to_pane).expect("dest exists");
+        dst.insert(index.min(dst.len()), tab);
+        *dst_active = Some(tab);
+        if emptied && from != to_pane {
+            self.drop_pane(from);
+        }
+    }
+
+    /// Splits `pane`; the new pane goes after it (right/below), holds a new
+    /// Local tab, and is focused. Unknown pane: no-op, returns focused pane.
+    pub fn split(&mut self, pane: PaneId, dir: SplitDir) -> PaneId {
+        if !find_pane(&self.layout, pane) {
+            return self.focused;
+        }
+        let new_id = PaneId(self.next_pane);
+        self.next_pane += 1;
+        let tab = self.new_tab(TabKind::Local, "zsh \u{2014} This Mac".to_string());
+        let new = Layout::Pane {
+            id: new_id,
+            tabs: vec![tab],
+            active: Some(tab),
+        };
+        split_pane(&mut self.layout, pane, dir, new);
+        self.focused = new_id;
+        new_id
+    }
+
+    pub fn focus(&mut self, pane: PaneId) {
+        if find_pane(&self.layout, pane) {
+            self.focused = pane;
+        }
+    }
+
+    pub fn focused(&self) -> PaneId {
+        self.focused
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.get(&id)
+    }
+
+    pub fn set_status(&mut self, id: TabId, status: TabStatus) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.status = status;
+        }
+    }
+}
+
+impl Default for Workbench {
+    fn default() -> Self {
+        Self::new()
+    }
+}

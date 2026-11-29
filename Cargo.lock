@@ -1268,6 +1268,9 @@ dependencies = [
 [[package]]
 name = "opnterm-state"
 version = "0.1.0"
+dependencies = [
+ "opnterm-core",
+]
 
 [[package]]
 name = "opnterm-telnet"
