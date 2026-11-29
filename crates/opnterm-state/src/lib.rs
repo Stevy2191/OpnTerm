@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
+pub mod appdata;
+pub mod credentials;
+pub mod folder_settings;
 pub mod forms;
+pub mod host_draft;
+pub mod library;
+pub mod line_edit;
 pub mod prefs;
 pub mod sidebar;
 pub mod tabs;
 pub mod unlock;
 pub mod update;
+pub use appdata::*;
+pub use credentials::*;
+pub use folder_settings::*;
 pub use forms::*;
+pub use host_draft::*;
+pub use library::*;
+pub use line_edit::*;
 pub use prefs::*;
 pub use sidebar::*;
 pub use tabs::*;

@@ -127,6 +127,31 @@ fn port_text(p: Protocol) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialFieldError {
     NameRequired,
+    /// A password credential needs a password (unless one is stored).
+    PasswordRequired,
+    /// A key credential needs a private key (unless one is stored).
+    KeyRequired,
+}
+
+impl CredentialFieldError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NameRequired => "Enter a name.",
+            Self::PasswordRequired => "Enter the password.",
+            Self::KeyRequired => "Paste the private key.",
+        }
+    }
+}
+
+impl FieldError {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NameRequired => "Enter a name.",
+            Self::AddressRequired => "Enter an address.",
+            Self::PortInvalid => "The port must be a number from 1 to 65535.",
+            Self::ProtocolNotAvailable => "This protocol is coming in a later release.",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! AppData, credentials library, folder panel and host editor glue.
+mod common;
+use common::*;
+use opnterm_core::inherit::{InheritField, Source};
+use opnterm_core::model::*;
+use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
+use opnterm_core::secret::Secret;
+use opnterm_state::*;
+
+// ----- AppData -----
+
+#[test]
+fn appdata_saves_reloads_and_deletes() {
+    let mut data = AppData::dev_bootstrap("Local").unwrap();
+    assert_eq!(data.workspaces().len(), 1);
+    let w = data.workspaces()[0].clone();
+    assert!(data.is_unlocked(w.id));
+    let r0 = data.revision();
+
+    let net = folder(&w, None, "Network", 1);
+    data.save_folder(&net).unwrap();
+    let mut h = host(&w, Some(net.id), "sw1", 1);
+    h.order_key = next_order_key(data.snapshot(w.id).unwrap(), Some(net.id), false);
+    data.save_host(&h).unwrap();
+    let c = cred(&w, "admin", "root", CredentialKind::AskEveryTime);
+    data.save_credential(&c).unwrap();
+    data.save_known_host(
+        w.id,
+        &KnownHostEntry {
+            host: "sw1.lan".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:x".into(),
+        },
+    )
+    .unwrap();
+    assert!(data.revision() > r0);
+    let snap = data.snapshot(w.id).unwrap();
+    assert_eq!(snap.folders.len(), 1);
+    assert_eq!(snap.hosts, vec![h.clone()]);
+    assert_eq!(snap.credentials.len(), 1);
+    assert_eq!(snap.known_hosts.len(), 1);
+
+    let d = HostSettings {
+        credential: CredentialChoice::Saved(c.id),
+        ..Default::default()
+    };
+    data.save_workspace_defaults(w.id, &d).unwrap();
+    assert_eq!(data.workspace(w.id).unwrap().defaults, d);
+
+    let views = data.views();
+    assert_eq!(views.len(), 1);
+    assert!(!views[0].locked);
+
+    data.delete_folder_tree(w.id, net.id).unwrap();
+    let snap = data.snapshot(w.id).unwrap();
+    assert!(snap.folders.is_empty() && snap.hosts.is_empty());
+    data.delete(w.id, c.id.0).unwrap();
+    assert!(data.snapshot(w.id).unwrap().credentials.is_empty());
+}
+
+#[test]
+fn appdata_refuses_other_workspace_records() {
+    let mut data = AppData::dev_bootstrap("Local").unwrap();
+    let other = ws();
+    let h = host(&other, None, "x", 1);
+    assert_eq!(data.save_host(&h), Err(DataError::Locked));
+    assert!(data.snapshot(other.id).is_none());
+}
+
+// ----- credentials -----
+
+fn library() -> (Workspace, WorkspaceSnapshot, Credential) {
+    let w = ws();
+    let c = cred(
+        &w,
+        "netadmin (switches)",
+        "netadmin",
+        CredentialKind::Agent {
+            socket: Some("/Users/me/.bitwarden-ssh-agent.sock".into()),
+            key_hint: None,
+        },
+    );
+    let mut net = folder(&w, None, "Network", 1);
+    net.defaults.credential = CredentialChoice::Saved(c.id);
+    let mut leg = folder(&w, Some(net.id), "Legacy", 1);
+    let other = cred(&w, "legacy", "admin", CredentialKind::AskEveryTime);
+    leg.defaults.credential = CredentialChoice::Saved(other.id);
+    let a = host(&w, Some(net.id), "a", 1);
+    let b = host(&w, Some(net.id), "b", 2);
+    let mut own = host(&w, Some(net.id), "own", 3);
+    own.settings.credential = CredentialChoice::Saved(other.id);
+    let l = host(&w, Some(leg.id), "l", 1);
+    let mut direct = host(&w, None, "direct", 1);
+    direct.settings.credential = CredentialChoice::Saved(c.id);
+    let snap = WorkspaceSnapshot {
+        folders: vec![net, leg],
+        hosts: vec![a, b, own, l, direct],
+        credentials: vec![c.clone(), other],
+        known_hosts: vec![],
+    };
+    (w, snap, c)
+}
+
+#[test]
+fn signs_in_with_labels() {
+    let w = ws();
+    let (_, _, agent) = library();
+    assert_eq!(signs_in_with(&agent), "SSH agent \u{b7} Bitwarden");
+    let pw = cred(
+        &w,
+        "p",
+        "u",
+        CredentialKind::VaultPassword {
+            password: Secret::from("x"),
+        },
+    );
+    assert_eq!(signs_in_with(&pw), "Password in vault");
+    let ask = cred(&w, "a", "", CredentialKind::AskEveryTime);
+    assert_eq!(signs_in_with(&ask), "Ask every time");
+}
+
+#[test]
+fn used_by_counts() {
+    let (w, snap, c) = library();
+    let u = credential_usage(&snap, &w, c.id);
+    assert_eq!(u.folders.len(), 1);
+    assert_eq!(u.folders[0].1, "Network");
+    assert_eq!(u.folders[0].2, 2, "a and b; own and l get another one");
+    assert_eq!(u.direct_hosts, 1);
+    assert_eq!(u.total_hosts(), 3);
+    assert_eq!(
+        used_by_label(&u),
+        "Folder \u{201c}Network\u{201d} \u{2192} 2 hosts, 1 host"
+    );
+    let other = snap.credentials[1].id;
+    let u2 = credential_usage(&snap, &w, other);
+    assert_eq!(
+        used_by_label(&u2),
+        "Folder \u{201c}Legacy\u{201d} \u{2192} 1 host, 1 host"
+    );
+    let unused = cred(&w, "x", "y", CredentialKind::AskEveryTime);
+    assert_eq!(
+        used_by_label(&credential_usage(&snap, &w, unused.id)),
+        "Not used"
+    );
+}
+
+#[test]
+fn username_hint_reaches_ask_every_time() {
+    let (w, snap, _) = library();
+    let l = snap.hosts.iter().find(|h| h.name == "l").unwrap();
+    assert_eq!(username_hint(l, &snap, &w).as_deref(), Some("admin"));
+    let a = snap.hosts.iter().find(|h| h.name == "a").unwrap();
+    assert_eq!(username_hint(a, &snap, &w).as_deref(), Some("netadmin"));
+    let (src, _) = winning_credential(a, &snap, &w).unwrap();
+    assert!(matches!(src, Source::Folder(_)));
+}
+
+#[test]
+fn credential_draft_new_and_edit_keep_secrets() {
+    let w = ws();
+    let mut d = CredentialDraft {
+        name: " Windows admin ".into(),
+        username: "HOME\\admin".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        d.validate(None),
+        vec![CredentialFieldError::PasswordRequired]
+    );
+    d.password = "pw1".into();
+    let c = d.to_credential(None, w.id).unwrap();
+    assert_eq!(c.name, "Windows admin");
+    assert_eq!(c.username, "admin");
+    assert_eq!(c.domain.as_deref(), Some("HOME"));
+    assert_eq!(
+        c.kind,
+        CredentialKind::VaultPassword {
+            password: Secret::from("pw1")
+        }
+    );
+
+    // Editing: secrets are not read back, and an empty field keeps them.
+    let mut e = CredentialDraft::from_credential(&c);
+    assert!(e.password.is_empty());
+    assert!(e.validate(Some(&c)).is_empty());
+    e.name = "Renamed".into();
+    let c2 = e.to_credential(Some(&c), w.id).unwrap();
+    assert_eq!(c2.id, c.id);
+    assert_eq!(c2.kind, c.kind);
+    e.password = "pw2".into();
+    let c3 = e.to_credential(Some(&c), w.id).unwrap();
+    assert_eq!(
+        c3.kind,
+        CredentialKind::VaultPassword {
+            password: Secret::from("pw2")
+        }
+    );
+
+    // Switching to a key needs a key.
+    e.sign_in = SignInKind::Key;
+    assert_eq!(
+        e.validate(Some(&c)),
+        vec![CredentialFieldError::KeyRequired]
+    );
+    e.private_key = "-----BEGIN-----\nabc\n-----END-----".into();
+    let k = e.to_credential(Some(&c), w.id).unwrap();
+    assert!(matches!(
+        k.kind,
+        CredentialKind::VaultKey {
+            passphrase: None,
+            ..
+        }
+    ));
+
+    // Agent: socket from "Detect", empty means default agent.
+    e.sign_in = SignInKind::Agent;
+    e.socket = "/tmp/agent.sock".into();
+    let a = e.to_credential(Some(&c), w.id).unwrap();
+    assert_eq!(
+        a.kind,
+        CredentialKind::Agent {
+            socket: Some("/tmp/agent.sock".into()),
+            key_hint: None
+        }
+    );
+    let back = CredentialDraft::from_credential(&a);
+    assert_eq!(back.socket, "/tmp/agent.sock");
+    assert_eq!(back.sign_in, SignInKind::Agent);
+}
+
+// ----- folder panel -----
+
+#[test]
+fn inherit_summary_counts() {
+    let (_, snap, _) = library();
+    let net = snap
+        .folders
+        .iter()
+        .find(|f| f.name == "Network")
+        .unwrap()
+        .id;
+    let s = inherit_summary(&snap, net, InheritField::Credential);
+    assert_eq!(s.hosts, 4);
+    assert_eq!(s.subfolders, vec!["Legacy".to_string()]);
+    assert_eq!(s.inheriting, 2);
+    assert_eq!(s.own, 1);
+    assert_eq!(s.overridden_by, vec![("Legacy".to_string(), 1)]);
+    assert_eq!(summary_header(&s), "4 hosts \u{b7} 1 subfolder (Legacy)");
+    assert_eq!(
+        summary_lines(&s, "credential"),
+        vec![
+            "2 hosts use the folder\u{2019}s settings.".to_string(),
+            "1 host sets its own credential and keeps it.".to_string(),
+            "Subfolder \u{201c}Legacy\u{201d} overrides it for 1 host.".to_string(),
+        ]
+    );
+    assert_eq!(
+        apply_to_own_label(3),
+        "Also apply to the 3 hosts with their own"
+    );
+
+    let cleared = apply_to_own(&snap, net, InheritField::Credential);
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].name, "own");
+    assert_eq!(cleared[0].settings.credential, CredentialChoice::Inherit);
+    assert_eq!(
+        hosts_with_own(&snap, net, InheritField::DeviceProfile),
+        vec![]
+    );
+}
+
+// ----- host editor -----
+
+#[test]
+fn inheritable_fields_parse() {
+    assert_eq!(parse_scrollback(""), Ok(Inheritable::Inherit));
+    assert_eq!(parse_scrollback(" 5000 "), Ok(Inheritable::Value(5000)));
+    assert_eq!(parse_scrollback("x"), Err(InvalidNumber));
+    assert_eq!(parse_scrollback("2000000"), Err(InvalidNumber));
+    assert_eq!(parse_font_size("14.5"), Ok(Inheritable::Value(14.5)));
+    assert_eq!(parse_font_size("3"), Err(InvalidNumber));
+    assert_eq!(inheritable_text(&Inheritable::Value(12u32)), "12");
+    assert_eq!(inheritable_text::<u32>(&Inheritable::Inherit), "");
+    assert_eq!(
+        CredentialMode::of(&CredentialChoice::Inherit),
+        CredentialMode::Inherit
+    );
+}
+
+#[test]
+fn inherited_card_shows_folder_credential() {
+    let (w, snap, _) = library();
+    let a = snap.hosts.iter().find(|h| h.name == "a").unwrap();
+    let card = inherited_credential_card(a, &snap, &w);
+    assert_eq!(card.title, "netadmin (switches)");
+    assert_eq!(
+        card.detail,
+        "From folder \u{201c}Network\u{201d} \u{b7} user netadmin \u{b7} SSH agent \u{b7} Bitwarden"
+    );
+    assert!(card.folder.is_some());
+    // The card ignores the host's own choice.
+    let own = snap.hosts.iter().find(|h| h.name == "own").unwrap();
+    assert_eq!(
+        inherited_credential_card(own, &snap, &w).title,
+        "netadmin (switches)"
+    );
+    // No folder credential: app default.
+    let w2 = ws();
+    let h = host(&w2, None, "x", 1);
+    let card = inherited_credential_card(&h, &WorkspaceSnapshot::default(), &w2);
+    assert_eq!(card.title, "Ask every time");
+    assert_eq!(card.detail, "App default");
+}
+
+#[test]
+fn preview_host_and_connect_plan() {
+    let (w, snap, _) = library();
+    let mut f = HostForm::new_in(None);
+    f.name = " web ".into();
+    f.address = "127.0.0.1".into();
+    f.port = "abc".into();
+    let h = preview_host(&f, None, w.id);
+    assert_eq!(h.name, "web");
+    assert_eq!(h.port, None);
+    assert_eq!(h.effective_port(), Some(22));
+
+    let a = snap.hosts.iter().find(|h| h.name == "a").unwrap();
+    let mut a2 = a.clone();
+    a2.settings.scrollback = Inheritable::Value(500);
+    let plan = connect_plan(&a2, &snap, &w);
+    assert_eq!(plan.scrollback, 500);
+    assert_eq!(plan.font_size, None, "app default font follows the skin");
+    assert!(!plan.log_session);
+    assert_eq!(plan.username_hint.as_deref(), Some("netadmin"));
+    a2.settings.font_size = Inheritable::Value(15.0);
+    assert_eq!(connect_plan(&a2, &snap, &w).font_size, Some(15.0));
+}
+
+#[test]
+fn finalize_host_places_new_and_moved_hosts_last() {
+    let w = ws();
+    let net = folder(&w, None, "Network", 1);
+    let a = host(&w, Some(net.id), "a", 5);
+    let b = host(&w, None, "b", 1);
+    let snap = WorkspaceSnapshot {
+        folders: vec![net.clone()],
+        hosts: vec![a.clone(), b.clone()],
+        ..Default::default()
+    };
+    let mut f = HostForm::new_in(Some(net.id));
+    f.name = "new".into();
+    f.address = "10.0.0.9".into();
+    let h = finalize_host(&f, None, w.id, &snap).unwrap();
+    assert!(h.order_key > a.order_key);
+    assert_eq!(h.folder, Some(net.id));
+    // Unchanged folder keeps its key.
+    let fb = HostForm::from_host(&b);
+    assert_eq!(
+        finalize_host(&fb, Some(&b), w.id, &snap).unwrap().order_key,
+        b.order_key
+    );
+    // Moved into Network: goes last there.
+    let mut fm = HostForm::from_host(&b);
+    fm.folder = Some(net.id);
+    assert!(finalize_host(&fm, Some(&b), w.id, &snap).unwrap().order_key > a.order_key);
+    // Invalid forms are refused.
+    assert!(finalize_host(&HostForm::new_in(None), None, w.id, &snap).is_err());
+}
+
+// ----- line edit -----
+
+#[test]
+fn line_edit_basics() {
+    let mut e = LineEdit::new("ab");
+    assert_eq!(e.cursor(), 2);
+    e.left();
+    e.insert("é\n");
+    assert_eq!(e.text(), "aé b");
+    e.home();
+    e.delete();
+    assert_eq!(e.text(), "é b");
+    e.end();
+    e.backspace();
+    assert_eq!(e.text(), "é ");
+    e.right();
+    assert_eq!(e.split(), ("é ", ""));
+    e.insert("\u{7}x");
+    assert_eq!(e.text(), "é x");
+    let mut m = LineEdit::multiline("a\r\nb");
+    m.insert("\nc");
+    assert_eq!(m.text(), "a\nb\nc");
+}

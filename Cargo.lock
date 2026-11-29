@@ -4347,9 +4347,13 @@ name = "opnterm-mac"
 version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
+ "chrono",
+ "futures",
  "gpui",
+ "opnterm-connect",
  "opnterm-core",
  "opnterm-skin",
+ "opnterm-ssh",
  "opnterm-state",
  "opnterm-term",
  "opnterm-ui",
@@ -4384,9 +4388,11 @@ name = "opnterm-state"
 version = "0.1.0"
 dependencies = [
  "opnterm-core",
+ "opnterm-vault",
  "semver",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -4420,6 +4426,7 @@ dependencies = [
  "gpui",
  "opnterm-core",
  "opnterm-skin",
+ "opnterm-ssh",
  "opnterm-state",
  "opnterm-term",
  "tokio",
