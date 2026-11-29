@@ -14,6 +14,8 @@ pub struct FileEntry {
     pub mode: Option<u32>,
     /// The owning user's name (or uid), when known.
     pub owner: Option<String>,
+    /// Where a symbolic link points, when known.
+    pub link_target: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

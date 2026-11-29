@@ -99,6 +99,8 @@ pub struct Settings {
     pub right_click_paste: bool,
     /// The Files tab shows this Mac next to the server (side by side).
     pub files_show_mac: bool,
+    /// The Files tab shows the server as a grid of icons (else a list).
+    pub files_grid: bool,
     pub update_check: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
@@ -118,6 +120,7 @@ impl Default for Settings {
             copy_on_select: false,
             right_click_paste: false,
             files_show_mac: false,
+            files_grid: true,
             update_check: true,
             last_update_check: None,
         }
@@ -173,6 +176,7 @@ const KNOWN: &[&str] = &[
     "copy_on_select",
     "right_click_paste",
     "files_show_mac",
+    "files_grid",
     "update_check",
     "last_update_check",
 ];
@@ -227,6 +231,7 @@ impl SettingsFile {
             copy_on_select: flag("copy_on_select", d.copy_on_select),
             right_click_paste: flag("right_click_paste", d.right_click_paste),
             files_show_mac: flag("files_show_mac", d.files_show_mac),
+            files_grid: flag("files_grid", d.files_grid),
             update_check: flag("update_check", d.update_check),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
         };
@@ -270,6 +275,7 @@ impl SettingsFile {
             "copy_on_select": s.copy_on_select,
             "right_click_paste": s.right_click_paste,
             "files_show_mac": s.files_show_mac,
+            "files_grid": s.files_grid,
             "update_check": s.update_check,
             "last_update_check": s.last_update_check,
         });

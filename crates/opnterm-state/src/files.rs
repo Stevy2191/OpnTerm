@@ -90,6 +90,8 @@ pub fn mode_text(e: &FileEntry) -> String {
         return String::new();
     };
     let kind = match e.kind {
+        // A link shows as a link even when it points to a folder.
+        _ if e.link_target.is_some() => 'l',
         FileKind::Folder => 'd',
         FileKind::Link => 'l',
         _ => '-',
@@ -217,6 +219,13 @@ pub fn read_local_dir(dir: &Path) -> Result<Vec<FileEntry>, String> {
                 .map(|d| d.as_secs()),
             mode: unix_mode(meta),
             owner: None,
+            link_target: if is_link {
+                std::fs::read_link(item.path())
+                    .ok()
+                    .map(|p| p.display().to_string())
+            } else {
+                None
+            },
         });
     }
     Ok(out)
@@ -397,4 +406,136 @@ fn prompt_folder(line: &str) -> Option<String> {
 
 fn is_path(s: &str) -> bool {
     !s.is_empty() && (s.starts_with('/') || s == "~" || s.starts_with("~/"))
+}
+
+/// The parts of a server path for the breadcrumb bar, each with the path it
+/// opens: `/opt/stacks` → `/`, `opt`, `stacks`.
+pub fn breadcrumbs(path: &str) -> Vec<(String, String)> {
+    let mut out = vec![("/".to_string(), "/".to_string())];
+    let mut acc = String::new();
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        acc.push('/');
+        acc.push_str(part);
+        out.push((part.to_string(), acc.clone()));
+    }
+    out
+}
+
+/// `path` and every folder above it, from the root down (for opening the
+/// folder tree to the current folder).
+pub fn ancestors(path: &str) -> Vec<String> {
+    breadcrumbs(path).into_iter().map(|(_, p)| p).collect()
+}
+
+/// Back and forward for a Files tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    back: Vec<String>,
+    forward: Vec<String>,
+}
+
+impl History {
+    /// Going from `from` to a new folder: `from` goes on the back stack and
+    /// forward is cleared.
+    pub fn visit(&mut self, from: &str, to: &str) {
+        if from.is_empty() || from == to {
+            return;
+        }
+        self.back.push(from.to_string());
+        self.forward.clear();
+    }
+
+    /// The folder Back opens, given the current one.
+    pub fn back(&mut self, current: &str) -> Option<String> {
+        let to = self.back.pop()?;
+        self.forward.push(current.to_string());
+        Some(to)
+    }
+
+    /// The folder Forward opens, given the current one.
+    pub fn forward(&mut self, current: &str) -> Option<String> {
+        let to = self.forward.pop()?;
+        self.back.push(current.to_string());
+        Some(to)
+    }
+
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+}
+
+/// How a listing is sorted (folders always come first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortBy {
+    Name,
+    Size,
+    Modified,
+}
+
+impl SortBy {
+    pub const ALL: [SortBy; 3] = [SortBy::Name, SortBy::Size, SortBy::Modified];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortBy::Name => "Name",
+            SortBy::Size => "Size",
+            SortBy::Modified => "Modified",
+        }
+    }
+}
+
+/// The entries to show: without dot-files unless `show_hidden`, matching
+/// `query` (case-insensitive, in the name) when given, folders first, then
+/// by `by`, ascending or not.
+pub fn shown_entries(
+    entries: &[FileEntry],
+    show_hidden: bool,
+    query: &str,
+    by: SortBy,
+    ascending: bool,
+) -> Vec<FileEntry> {
+    let q = query.trim().to_lowercase();
+    let mut out: Vec<FileEntry> = entries
+        .iter()
+        .filter(|e| show_hidden || !e.is_hidden())
+        .filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q))
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        let order = match by {
+            SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortBy::Size => a.size.unwrap_or(0).cmp(&b.size.unwrap_or(0)),
+            SortBy::Modified => a.modified.unwrap_or(0).cmp(&b.modified.unwrap_or(0)),
+        }
+        .then_with(|| a.name.cmp(&b.name));
+        b.is_folder()
+            .cmp(&a.is_folder())
+            .then(if ascending { order } else { order.reverse() })
+    });
+    out
+}
+
+/// The line under a tile: where a link points, a file's size, or nothing.
+pub fn tile_subtitle(e: &FileEntry) -> String {
+    if let Some(t) = &e.link_target {
+        return format!("\u{2192} {t}");
+    }
+    match (e.kind, e.size) {
+        (FileKind::File, Some(n)) => bytes_text(n),
+        _ => String::new(),
+    }
+}
+
+/// "24 items", "1 item", or "3 of 24 items" while searching.
+pub fn items_text(shown: usize, total: usize, searching: bool) -> String {
+    let noun = |n: usize| if n == 1 { "item" } else { "items" };
+    if searching && shown != total {
+        format!("{shown} of {total} {}", noun(total))
+    } else {
+        format!("{shown} {}", noun(shown))
+    }
 }

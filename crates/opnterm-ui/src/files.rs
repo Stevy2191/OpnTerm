@@ -4,7 +4,7 @@
 //! [`RemoteFs`] once it has signed in; listings, texts and paths live in
 //! `opnterm-state` (`files`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,16 +12,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px, relative,
-    uniform_list,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
+    deferred, div, prelude::*, px, relative, uniform_list,
 };
 use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_state::{
-    Direction, TransferRow, TransferState, delete_question, local_display, local_resolve,
-    mode_text, modified_text, read_local_dir, remote_join, remote_parent, remote_resolve,
-    size_text, transfers_summary, visible_entries,
+    Direction, History, SortBy, TransferRow, TransferState, ancestors, breadcrumbs,
+    delete_question, items_text, local_display, local_resolve, mode_text, modified_text,
+    read_local_dir, remote_join, remote_parent, remote_resolve, shown_entries, size_text,
+    tile_subtitle, transfers_summary, visible_entries,
 };
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
@@ -29,7 +30,9 @@ use crate::modal::ModalLayer;
 use crate::settings::AppSettings;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
-use crate::widgets::{ButtonKind, button, checkbox, disabled, tooltip};
+use crate::widgets::{
+    ButtonKind, DropdownItem, button, checkbox, disabled, dropdown, segment, segments, tooltip,
+};
 
 /// Called once with an operation's outcome (or an error sentence).
 pub type FsDone<T> = Box<dyn FnOnce(Result<T, String>, &mut App)>;
@@ -53,6 +56,8 @@ pub trait RemoteFs {
     /// The absolute path of `path` and its entries.
     fn list(&self, path: String, cx: &mut App, done: FsDone<(String, Vec<FileEntry>)>);
     fn mkdir(&self, path: String, cx: &mut App, done: FsDone<()>);
+    /// Creates an empty file (fails if it exists).
+    fn create_file(&self, path: String, cx: &mut App, done: FsDone<()>);
     fn rename(&self, from: String, to: String, cx: &mut App, done: FsDone<()>);
     fn remove(&self, path: String, folder: bool, cx: &mut App, done: FsDone<()>);
     /// Starts a transfer; setting the returned flag cancels it.
@@ -122,6 +127,22 @@ pub struct FilesView {
     /// tab, Upload picks files with the open panel and Download saves to
     /// the Mac folder, normally Downloads).
     show_mac: bool,
+    /// The server shows as icons (else a list).
+    grid: bool,
+    /// The folder tree is shown (server-only view).
+    show_tree: bool,
+    history: History,
+    sort_by: SortBy,
+    ascending: bool,
+    sort_open: bool,
+    /// The server path is being typed (else the breadcrumb shows).
+    editing_path: bool,
+    search: Entity<TextField>,
+    /// Folder tree: the folders inside each listed folder, by path.
+    tree: HashMap<String, Vec<String>>,
+    expanded: HashSet<String>,
+    /// The right-click menu of a server item.
+    item_menu: Option<(Point<Pixels>, FileEntry)>,
     local_field: Entity<TextField>,
     server_field: Entity<TextField>,
     transfers: Vec<TransferRow>,
@@ -165,6 +186,7 @@ impl FilesView {
             .unwrap_or_else(|| PathBuf::from("/"));
         let local_field = cx.new(|cx| TextField::new("", cx).mono());
         let server_field = cx.new(|cx| TextField::new("", cx).mono());
+        let search = cx.new(|cx| TextField::new("", cx).placeholder("Search files\u{2026}"));
         let subs = vec![
             cx.subscribe(&local_field, |this: &mut Self, f, ev, cx| {
                 if *ev == TextFieldEvent::Submit {
@@ -173,12 +195,24 @@ impl FilesView {
                     this.open_local(to, cx);
                 }
             }),
-            cx.subscribe(&server_field, |this: &mut Self, f, ev, cx| {
-                if *ev == TextFieldEvent::Submit {
+            cx.subscribe(&server_field, |this: &mut Self, f, ev, cx| match ev {
+                TextFieldEvent::Submit => {
                     let typed = f.read(cx).text().to_string();
                     let to = remote_resolve(&typed, &this.server.path, &this.server_home);
-                    this.open_remote(to, cx);
+                    this.go_remote(to, cx);
                 }
+                TextFieldEvent::Cancel => {
+                    this.editing_path = false;
+                    cx.notify();
+                }
+                TextFieldEvent::Changed => {}
+            }),
+            cx.subscribe(&search, |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Cancel => {
+                    this.search.update(cx, |f, cx| f.set_text("", cx));
+                    cx.notify();
+                }
+                _ => cx.notify(),
             }),
         ];
         let mut view = FilesView {
@@ -206,6 +240,17 @@ impl FilesView {
             active: Side::Remote,
             show_hidden: false,
             show_mac: AppSettings::get(cx).files_show_mac,
+            grid: AppSettings::get(cx).files_grid,
+            show_tree: true,
+            history: History::default(),
+            sort_by: SortBy::Name,
+            ascending: true,
+            sort_open: false,
+            editing_path: false,
+            search,
+            tree: HashMap::new(),
+            expanded: HashSet::new(),
+            item_menu: None,
             local_field,
             server_field,
             transfers: Vec::new(),
@@ -303,6 +348,16 @@ impl FilesView {
                 let _ = this.update(cx, |v, cx| {
                     match r {
                         Ok((canonical, entries)) => {
+                            // The tree learns this folder's folders and
+                            // opens down to it.
+                            v.tree.insert(canonical.clone(), folder_names(&entries));
+                            for a in ancestors(&canonical) {
+                                v.expanded.insert(a.clone());
+                                if !v.tree.contains_key(&a) {
+                                    v.load_tree(a, cx);
+                                }
+                            }
+                            v.editing_path = false;
                             v.server.path = canonical;
                             v.server.entries = entries;
                             v.server.error = None;
@@ -329,6 +384,133 @@ impl FilesView {
                 });
             }),
         );
+    }
+
+    /// Opens a server folder and remembers where we came from (Back).
+    fn go_remote(&mut self, path: String, cx: &mut Context<Self>) {
+        let from = self.server.path.clone();
+        self.history.visit(&from, &path);
+        self.open_remote(path, cx);
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.history.back(&self.server.path) {
+            self.open_remote(p, cx);
+        }
+    }
+
+    fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.history.forward(&self.server.path) {
+            self.open_remote(p, cx);
+        }
+    }
+
+    /// Lists `path` for the folder tree only.
+    fn load_tree(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(remote) = self.remote.clone() else {
+            return;
+        };
+        let this = cx.weak_entity();
+        remote.list(
+            path,
+            cx,
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    if let Ok((canonical, entries)) = r {
+                        v.tree.insert(canonical, folder_names(&entries));
+                        cx.notify();
+                    }
+                });
+            }),
+        );
+    }
+
+    fn toggle_tree_node(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&path) {
+            self.expanded.insert(path.clone());
+            if !self.tree.contains_key(&path) {
+                self.load_tree(path, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The tree's visible rows: path, name, depth, open.
+    fn tree_rows(&self) -> Vec<(String, String, usize, bool)> {
+        let mut out = Vec::new();
+        self.walk_tree("/", "/", 0, &mut out);
+        out
+    }
+
+    fn walk_tree(
+        &self,
+        path: &str,
+        name: &str,
+        depth: usize,
+        out: &mut Vec<(String, String, usize, bool)>,
+    ) {
+        let open = self.expanded.contains(path);
+        out.push((path.to_string(), name.to_string(), depth, open));
+        if open && let Some(kids) = self.tree.get(path) {
+            for k in kids
+                .iter()
+                .filter(|k| self.show_hidden || !k.starts_with('.'))
+            {
+                self.walk_tree(&remote_join(path, k), k, depth + 1, out);
+            }
+        }
+    }
+
+    fn set_grid(&mut self, grid: bool, cx: &mut Context<Self>) {
+        self.grid = grid;
+        AppSettings::update(cx, |s| s.files_grid = grid);
+        cx.notify();
+    }
+
+    /// The server entries to show (search, hidden files, sort).
+    fn server_shown(&self, cx: &App) -> Vec<FileEntry> {
+        shown_entries(
+            &self.server.entries,
+            self.show_hidden,
+            self.search.read(cx).text(),
+            self.sort_by,
+            self.ascending,
+        )
+    }
+
+    fn new_file(&mut self, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let view = cx.new(|cx| {
+            NameDialog::new(
+                "New file",
+                "Create",
+                "",
+                move |name, cx| {
+                    let name = name.trim().to_string();
+                    if name.is_empty() || name.contains('/') {
+                        return Err("Enter a name without \u{201c}/\u{201d}.".into());
+                    }
+                    this.update(cx, |v, cx| {
+                        let Some(remote) = v.remote.clone() else {
+                            return Err("Not connected.".to_string());
+                        };
+                        let path = remote_join(&v.server.path, &name);
+                        let this = cx.weak_entity();
+                        remote.create_file(
+                            path,
+                            cx,
+                            Box::new(move |r, cx| {
+                                let _ = this.update(cx, |v, cx| v.after_remote_change(r, cx));
+                            }),
+                        );
+                        Ok(())
+                    })
+                    .map_err(|_| "The tab is closed.".to_string())?
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -360,7 +542,7 @@ impl FilesView {
             }
             Side::Remote => {
                 let to = remote_join(&self.server.path, &entry.name);
-                self.open_remote(to, cx);
+                self.go_remote(to, cx);
             }
         }
     }
@@ -374,7 +556,7 @@ impl FilesView {
             }
             Side::Remote => {
                 let p = remote_parent(&self.server.path);
-                self.open_remote(p, cx);
+                self.go_remote(p, cx);
             }
         }
     }
@@ -779,7 +961,7 @@ impl FilesView {
                 self.server_field.clone(),
                 self.server.error.clone(),
                 self.server.note.clone(),
-                visible_entries(&self.server.entries, self.show_hidden),
+                self.server_shown(cx),
                 self.server.selected.clone(),
                 self.conn == Conn::Ready && !self.server.path.is_empty(),
             ),
@@ -789,52 +971,31 @@ impl FilesView {
             Side::Local => "local",
             Side::Remote => "remote",
         };
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .when(side == Side::Remote, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(div().size(px(7.0)).rounded_full().bg(match &self.conn {
-                                    Conn::Ready => theme.success,
-                                    Conn::Connecting => theme.warning,
-                                    Conn::Failed(_) => theme.danger,
-                                }))
-                                .child(SharedString::from(title.clone())),
-                        )
-                    })
-                    .when(side == Side::Local, |d| {
-                        d.child(SharedString::from(title.clone()))
-                    }),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id_base}-up")))
-                    .flex_shrink_0()
-                    .px(px(6.0))
-                    .rounded(px(5.0))
-                    .text_color(theme.text_muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
-                    .child("\u{2191}")
-                    .tooltip(tooltip("Up one folder"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go_up(side, cx))),
-            )
-            .child(div().flex_1().min_w_0().child(path_field));
+        let header = match side {
+            Side::Remote => self.render_nav(theme, cx),
+            Side::Local => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(6.0))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(SharedString::from(title.clone())),
+                )
+                .child(
+                    icon_button(SharedString::from(format!("{id_base}-up")), theme)
+                        .child("\u{2191}")
+                        .tooltip(tooltip("Up one folder"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go_up(side, cx))),
+                )
+                .child(div().flex_1().min_w_0().child(path_field)),
+        };
 
         let mut body = div().flex().flex_col().flex_1().min_h_0();
         if let Some(n) = note {
@@ -899,56 +1060,95 @@ impl FilesView {
         }
 
         let remote_cols = side == Side::Remote;
-        let col_head = |label: &'static str, w: Option<f32>| {
-            let d = div().overflow_hidden().whitespace_nowrap().child(label);
-            match w {
-                Some(w) => d.w(px(w)).flex_shrink_0(),
-                None => d.flex_1().min_w_0(),
-            }
+        let total = match side {
+            Side::Local => entries.len(),
+            Side::Remote => self
+                .server
+                .entries
+                .iter()
+                .filter(|e| self.show_hidden || !e.is_hidden())
+                .count(),
         };
-        body = body.child(
+        let shown_count = entries.len();
+        let content = if side == Side::Remote && self.grid {
+            self.render_grid(entries, selected, theme, cx)
+        } else {
+            let col_head = |label: &'static str, w: Option<f32>| {
+                let d = div().overflow_hidden().whitespace_nowrap().child(label);
+                match w {
+                    Some(w) => d.w(px(w)).flex_shrink_0(),
+                    None => d.flex_1().min_w_0(),
+                }
+            };
+            // Row 0 is "..", then the entries.
+            let count = entries.len() + 1;
+            let rows = Rc::new(entries);
+            let theme_c = theme.clone();
+            let list = uniform_list(
+                SharedString::from(format!("{id_base}-rows")),
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    let now = SystemTime::now();
+                    range
+                        .map(|i| {
+                            let entry = (i > 0).then(|| rows[i - 1].clone());
+                            let is_sel = entry
+                                .as_ref()
+                                .is_some_and(|e| Some(&e.name) == selected.as_ref());
+                            this.render_row(
+                                side,
+                                i,
+                                entry,
+                                is_sel && active,
+                                is_sel,
+                                now,
+                                &theme_c,
+                                cx,
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .flex_1()
+            .min_h_0();
             div()
                 .flex()
-                .flex_row()
-                .px(px(12.0))
-                .py(px(5.0))
-                .gap(px(8.0))
-                .text_size(px(11.5))
-                .text_color(theme.text_muted)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(col_head("Name", None))
-                .child(col_head("Size", Some(72.0)))
-                .child(col_head("Modified", Some(110.0)))
-                .when(remote_cols, |d| {
-                    d.child(col_head("Permissions", Some(92.0)))
-                }),
-        );
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .px(px(12.0))
+                        .py(px(5.0))
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(theme.text_muted)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(col_head("Name", None))
+                        .child(col_head("Size", Some(72.0)))
+                        .child(col_head("Modified", Some(110.0)))
+                        .when(remote_cols, |d| {
+                            d.child(col_head("Permissions", Some(92.0)))
+                        }),
+                )
+                .child(list)
+        };
+        body = body.child(content);
 
-        // Row 0 is "..", then the entries.
-        let count = entries.len() + 1;
-        let rows = Rc::new(entries);
-        let theme_c = theme.clone();
-        let list = uniform_list(
-            SharedString::from(format!("{id_base}-rows")),
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let now = SystemTime::now();
-                range
-                    .map(|i| {
-                        let entry = (i > 0).then(|| rows[i - 1].clone());
-                        let is_sel = entry
-                            .as_ref()
-                            .is_some_and(|e| Some(&e.name) == selected.as_ref());
-                        this.render_row(side, i, entry, is_sel && active, is_sel, now, &theme_c, cx)
-                    })
-                    .collect()
-            }),
-        )
-        .flex_1()
-        .min_h_0();
-        body = body.child(list);
-
+        if side == Side::Local {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(header)
+                .child(body);
+        }
+        let searching = !self.search.read(cx).text().trim().is_empty();
         div()
             .flex()
             .flex_col()
@@ -956,7 +1156,467 @@ impl FilesView {
             .min_w_0()
             .min_h_0()
             .child(header)
-            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.show_tree && !self.show_mac, |d| {
+                        d.child(self.render_tree(theme, cx))
+                            .child(div().w(px(1.0)).h_full().bg(theme.border))
+                    })
+                    .child(body),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .py(px(5.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .child(items_text(shown_count, total, searching)),
+            )
+    }
+
+    /// The server pane's navigation: folder tree, back, forward, up, the
+    /// path (a breadcrumb, or a field when typing) and search.
+    fn render_nav(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let dot = match &self.conn {
+            Conn::Ready => theme.success,
+            Conn::Connecting => theme.warning,
+            Conn::Failed(_) => theme.danger,
+        };
+        let nav = |id: &'static str, label: &'static str, enabled: bool, tip: &'static str| {
+            let b = icon_button(id, theme).child(label).tooltip(tooltip(tip));
+            if enabled { b } else { disabled(b) }
+        };
+        let path: gpui::AnyElement = if self.editing_path || self.server.path.is_empty() {
+            self.server_field.clone().into_any_element()
+        } else {
+            let mut crumbs = div()
+                .id("breadcrumb")
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(30.0))
+                .px(px(6.0))
+                .rounded(px(7.0))
+                .bg(theme.bg_input)
+                .border_1()
+                .border_color(theme.border)
+                .overflow_hidden()
+                .font_family(theme.mono_font.clone())
+                .text_size(px(12.5));
+            for (i, (label, to)) in breadcrumbs(&self.server.path).into_iter().enumerate() {
+                if i > 1 {
+                    crumbs = crumbs.child(
+                        div()
+                            .px(px(2.0))
+                            .text_color(theme.text_muted)
+                            .child("\u{203a}"),
+                    );
+                }
+                crumbs = crumbs.child(
+                    div()
+                        .id(("crumb", i))
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.border))
+                        .child(label)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.go_remote(to.clone(), cx)),
+                        ),
+                );
+            }
+            // The empty space switches to typing a path.
+            crumbs = crumbs.child(
+                div()
+                    .id("crumb-edit")
+                    .flex_1()
+                    .h_full()
+                    .cursor(gpui::CursorStyle::IBeam)
+                    .tooltip(tooltip("Type a path"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.editing_path = true;
+                        this.server_field.read(cx).focus(window);
+                        cx.notify();
+                    })),
+            );
+            crumbs.into_any_element()
+        };
+        // Sort and view, for the server side.
+        let sorts: Vec<DropdownItem> = SortBy::ALL
+            .into_iter()
+            .flat_map(|by| [(by, true), (by, false)])
+            .map(|(by, asc)| {
+                let selected = self.sort_by == by && self.ascending == asc;
+                let this = cx.weak_entity();
+                DropdownItem::new(sort_label(by, asc), selected, move |_, _, cx| {
+                    let _ = this.update(cx, |v, cx| {
+                        v.sort_by = by;
+                        v.ascending = asc;
+                        v.sort_open = false;
+                        cx.notify();
+                    });
+                })
+            })
+            .collect();
+        let (toggle, dismiss) = (cx.weak_entity(), cx.weak_entity());
+        let sort = dropdown(
+            "files-sort",
+            format!("Sort: {}", sort_label(self.sort_by, self.ascending)),
+            self.sort_open,
+            self.conn == Conn::Ready,
+            sorts,
+            move |_, _, cx| {
+                let _ = toggle.update(cx, |v, cx| {
+                    v.sort_open = !v.sort_open;
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = dismiss.update(cx, |v, cx| {
+                    v.sort_open = false;
+                    cx.notify();
+                });
+            },
+            theme,
+        );
+        let view = segments(theme)
+            .flex_none()
+            .child(
+                segment("files-grid", "Grid", self.grid, true, theme)
+                    .h(px(24.0))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_grid(true, cx))),
+            )
+            .child(
+                segment("files-list", "List", !self.grid, true, theme)
+                    .h(px(24.0))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_grid(false, cx))),
+            );
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(div().size(px(7.0)).rounded_full().bg(dot))
+                    .child(SharedString::from(self.host_name.clone())),
+            )
+            .when(!self.show_mac, |d| {
+                d.child(
+                    icon_button("tree-toggle", theme)
+                        .child(sidebar_glyph(if self.show_tree {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        }))
+                        .tooltip(tooltip("Show or hide the folder tree"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_tree = !this.show_tree;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                nav("nav-back", "\u{2039}", self.history.can_back(), "Back")
+                    .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
+            )
+            .child(
+                nav(
+                    "nav-forward",
+                    "\u{203a}",
+                    self.history.can_forward(),
+                    "Forward",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
+            )
+            .child(
+                nav(
+                    "nav-up",
+                    "\u{2191}",
+                    self.server.path != "/",
+                    "Up one folder",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.go_up(Side::Remote, cx))),
+            )
+            .child(
+                nav("nav-refresh", "\u{21bb}", true, "Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(div().flex_1().min_w_0().child(path))
+            .child(
+                div()
+                    .w(px(180.0))
+                    .flex_shrink_0()
+                    .child(self.search.clone()),
+            )
+            .child(div().w(px(130.0)).flex_shrink_0().child(sort))
+            .child(view)
+    }
+
+    /// The folder tree, from `/`, opened down to the current folder.
+    fn render_tree(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let mut list = div()
+            .id("folder-tree")
+            .flex()
+            .flex_col()
+            .w(px(230.0))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .py(px(6.0))
+            .child(
+                div()
+                    .px(px(12.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .child("FOLDERS"),
+            );
+        for (i, (path, name, depth, open)) in self.tree_rows().into_iter().enumerate() {
+            let current = path == self.server.path;
+            let (toggle_path, go_path) = (path.clone(), path.clone());
+            list = list.child(
+                div()
+                    .id(("tree-row", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .h(px(26.0))
+                    .pl(px(8.0 + depth as f32 * 14.0))
+                    .pr(px(8.0))
+                    .mx(px(4.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .when(current, |d| d.bg(theme.accent_soft))
+                    .when(!current, |d| d.hover(|s| s.bg(theme.bg_input)))
+                    .child(
+                        div()
+                            .id(("tree-toggle", i))
+                            .w(px(12.0))
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(if open { "\u{25be}" } else { "\u{25b8}" })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_tree_node(toggle_path.clone(), cx)
+                            })),
+                    )
+                    .child(folder_glyph(px(15.0), px(12.0), theme.accent))
+                    .child(div().min_w_0().truncate().child(name))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.go_remote(go_path.clone(), cx)),
+                    ),
+            );
+        }
+        list
+    }
+
+    /// The server folder as a grid of icons.
+    fn render_grid(
+        &self,
+        entries: Vec<FileEntry>,
+        selected: Option<String>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut grid = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(10.0))
+            .p(px(12.0));
+        for (i, e) in entries.into_iter().enumerate() {
+            let is_sel = Some(&e.name) == selected.as_ref();
+            let sub = tile_subtitle(&e);
+            let icon: gpui::AnyElement = match e.kind {
+                FileKind::Folder => {
+                    folder_glyph(px(34.0), px(27.0), theme.accent).into_any_element()
+                }
+                _ if e.link_target.is_some() => file_glyph(theme.accent).into_any_element(),
+                _ => file_glyph(theme.text_muted).into_any_element(),
+            };
+            let (clicked, menu_entry) = (e.clone(), e.clone());
+            grid = grid.child(
+                div()
+                    .id(("tile", i))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0))
+                    .w(px(118.0))
+                    .h(px(104.0))
+                    .px(px(6.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .cursor_pointer()
+                    .when(is_sel, |d| {
+                        d.bg(theme.accent_soft).border_color(theme.accent)
+                    })
+                    .when(!is_sel, |d| {
+                        d.border_color(theme.border)
+                            .bg(theme.bg_sidebar)
+                            .hover(|s| s.bg(theme.bg_input))
+                    })
+                    .child(icon)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(12.5))
+                            .when(e.is_hidden(), |d| d.text_color(theme.text_muted))
+                            .child(div().min_w_0().truncate().child(e.name.clone())),
+                    )
+                    .when(!sub.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .text_size(px(11.0))
+                                .text_color(if e.link_target.is_some() {
+                                    theme.accent
+                                } else {
+                                    theme.text_muted
+                                })
+                                .child(div().min_w_0().truncate().child(sub)),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        this.focus.focus(window);
+                        this.select(Side::Remote, Some(clicked.name.clone()), cx);
+                        if ev.click_count() >= 2 {
+                            this.activate(Side::Remote, &clicked, cx);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.open_item_menu(ev.position, menu_entry.clone(), cx)
+                        }),
+                    ),
+            );
+        }
+        div().flex().flex_col().flex_1().min_h_0().child(
+            div()
+                .id("grid-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(grid),
+        )
+    }
+
+    fn open_item_menu(&mut self, at: Point<Pixels>, entry: FileEntry, cx: &mut Context<Self>) {
+        self.active = Side::Remote;
+        self.server.selected = Some(entry.name.clone());
+        self.item_menu = Some((at, entry));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The right-click menu of a server item.
+    fn render_item_menu(
+        &self,
+        at: Point<Pixels>,
+        entry: &FileEntry,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let item = |id: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .when(danger, |d| d.text_color(theme.danger))
+                .hover(|s| s.bg(theme.accent_soft))
+                .child(label)
+        };
+        let path = remote_join(&self.server.path, &entry.name);
+        let folder = entry.clone();
+        let mut list = div()
+            .id("files-item-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(170.0))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.item_menu = None;
+                cx.notify();
+            }));
+        if entry.is_folder() {
+            list = list.child(item("im-open", "Open", false).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.item_menu = None;
+                    this.activate(Side::Remote, &folder, cx);
+                },
+            )));
+        }
+        list = list
+            .child(item("im-download", "Download", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.item_menu = None;
+                    this.download(cx);
+                },
+            )))
+            .child(
+                item("im-rename", "Rename\u{2026}", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.item_menu = None;
+                        this.rename(cx);
+                    },
+                )),
+            )
+            .child(item("im-copy", "Copy path", false).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.item_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+                    cx.notify();
+                },
+            )))
+            .child(div().my(px(4.0)).h(px(1.0)).bg(theme.border))
+            .child(
+                item("im-delete", "Delete\u{2026}", true).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.item_menu = None;
+                        this.delete(cx);
+                    },
+                )),
+            );
+        deferred(anchored().position(at).snap_to_window().child(list))
+            .with_priority(1)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1024,6 +1684,7 @@ impl FilesView {
                 .child(text)
         };
         let clicked = e.clone();
+        let menu_entry = e.clone();
         row.child(
             div()
                 .flex()
@@ -1065,6 +1726,14 @@ impl FilesView {
                 this.activate(side, &clicked, cx);
             }
         }))
+        .when(side == Side::Remote, |d| {
+            d.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.open_item_menu(ev.position, menu_entry.clone(), cx)
+                }),
+            )
+        })
         .into_any_element()
     }
 
@@ -1261,6 +1930,19 @@ impl Render for FilesView {
             },
             {
                 let (b, e) = tool(
+                    "files-newfile",
+                    "New file",
+                    self.active == Side::Remote && ready,
+                    ButtonKind::Secondary,
+                );
+                (
+                    b.tooltip(tooltip("Create an empty file in the server folder")),
+                    e,
+                    FilesView::new_file,
+                )
+            },
+            {
+                let (b, e) = tool(
                     "files-rename",
                     "Rename",
                     active_sel && (self.active == Side::Local || ready),
@@ -1282,10 +1964,6 @@ impl Render for FilesView {
                     e,
                     FilesView::delete,
                 )
-            },
-            {
-                let (b, e) = tool("files-refresh", "Refresh", true, ButtonKind::Ghost);
-                (b, e, FilesView::refresh)
             },
         ];
         for (b, enabled, action) in buttons {
@@ -1348,7 +2026,21 @@ impl Render for FilesView {
             .when(!self.transfers.is_empty(), |d| {
                 d.child(self.render_transfers(&theme, cx))
             })
+            .children(
+                self.item_menu
+                    .clone()
+                    .map(|(at, e)| self.render_item_menu(at, &e, &theme, cx)),
+            )
     }
+}
+
+/// "Name ↑", "Size ↓".
+fn sort_label(by: SortBy, ascending: bool) -> String {
+    format!(
+        "{} {}",
+        by.label(),
+        if ascending { "\u{2191}" } else { "\u{2193}" }
+    )
 }
 
 /// `text` with its first letter in upper case.
@@ -1358,4 +2050,106 @@ fn upper_first(text: &str) -> String {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
     }
+}
+
+/// The names of the folders in `entries`, sorted, for the folder tree.
+fn folder_names(entries: &[FileEntry]) -> Vec<String> {
+    let mut v: Vec<String> = entries
+        .iter()
+        .filter(|e| e.is_folder())
+        .map(|e| e.name.clone())
+        .collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v
+}
+
+/// A small square button for the Files navigation bar.
+fn icon_button(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(26.0))
+        .rounded(px(6.0))
+        .text_size(px(16.0))
+        .text_color(theme.text_muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
+}
+
+/// A line-drawn folder of the given size.
+fn folder_glyph(w: Pixels, h: Pixels, color: Hsla) -> gpui::Div {
+    let tab_h = h * 0.28;
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(w)
+        .h(h)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(w * 0.45)
+                .h(tab_h + px(1.0))
+                .border_1()
+                .border_b_0()
+                .border_color(color)
+                .rounded_tl(px(2.0))
+                .rounded_tr(px(2.0)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(tab_h)
+                .left_0()
+                .w(w)
+                .h(h - tab_h)
+                .border_1()
+                .border_color(color)
+                .rounded(px(2.5)),
+        )
+}
+
+/// A line-drawn page with a folded corner (24 x 30).
+fn file_glyph(color: Hsla) -> gpui::Div {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(24.0))
+        .h(px(30.0))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .border_1()
+                .border_color(color)
+                .rounded(px(2.5)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .size(px(8.0))
+                .border_l_1()
+                .border_b_1()
+                .border_color(color)
+                .rounded_bl(px(2.0)),
+        )
+}
+
+/// A panel-with-sidebar outline, for the folder tree toggle.
+fn sidebar_glyph(color: Hsla) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .w(px(15.0))
+        .h(px(12.0))
+        .border_1()
+        .border_color(color)
+        .rounded(px(2.0))
+        .child(div().w(px(4.0)).h_full().border_r_1().border_color(color))
 }

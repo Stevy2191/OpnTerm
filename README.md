@@ -59,8 +59,10 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 
 **Files (SFTP)**
 - Every SSH host in the sidebar has a **>_** button (terminal) and a folder button
-  (files). The Files tab is a file manager for the server: open folders, type a
-  path, upload and download files or whole folders with progress, new folder,
+  (files). The Files tab is a file manager for the server: a folder tree, Back /
+  Forward / Up, a clickable path (or type one), search, sort by name, size or date,
+  a grid of icons or a list (links show where they point), and a right-click menu.
+  Upload and download files or whole folders with progress, new folder or file,
   rename, delete (with a confirmation), hidden files. Upload picks files with the
   Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
   side-by-side view with your Mac's folders (remembered).

@@ -429,6 +429,12 @@ async fn sftp_lists_transfers_renames_and_deletes() {
     let e = sftp.list(&format!("{dir}/nope")).await.unwrap_err();
     assert!(e.0.ends_with("it does not exist"), "{}", e.0);
 
+    // An empty file, once.
+    let empty = format!("{dir}/sub/empty.txt");
+    sftp.create_file(&empty).await.unwrap();
+    assert_eq!(sftp.stat(&empty).await.unwrap().size, Some(0));
+    assert!(sftp.create_file(&empty).await.is_err());
+
     // Delete the whole tree.
     sftp.remove(&dir, true).await.unwrap();
     assert!(sftp.stat(&dir).await.is_err());

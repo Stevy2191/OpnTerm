@@ -57,6 +57,14 @@ impl RemoteFs for AppRemoteFs {
         );
     }
 
+    fn create_file(&self, path: String, cx: &mut App, done: FsDone<()>) {
+        self.run(
+            cx,
+            |s| async move { s.create_file(&path).await.map_err(|e| e.0) },
+            done,
+        );
+    }
+
     fn rename(&self, from: String, to: String, cx: &mut App, done: FsDone<()>) {
         self.run(
             cx,

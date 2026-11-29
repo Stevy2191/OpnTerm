@@ -13,6 +13,7 @@ fn e(name: &str, kind: FileKind, size: Option<u64>) -> FileEntry {
         modified: None,
         mode: None,
         owner: None,
+        link_target: None,
     }
 }
 
@@ -85,6 +86,10 @@ fn permissions() {
     f.mode = Some(0o640);
     assert_eq!(mode_text(&f), "-rw-r-----");
     assert_eq!(mode_text(&e("x", FileKind::File, None)), "");
+    let mut link = e("bin", FileKind::Folder, None);
+    link.mode = Some(0o777);
+    link.link_target = Some("usr/bin".into());
+    assert_eq!(mode_text(&link), "lrwxrwxrwx");
 }
 
 #[test]
@@ -232,4 +237,75 @@ fn shell_folder_sources() {
     assert_eq!(shell_folder(None, None, Some("core-sw01#")), None);
     assert_eq!(shell_folder(None, Some("htop"), Some("$ ")), None);
     assert_eq!(shell_folder(None, None, Some("echo a@b: c$ d")), None);
+}
+
+#[test]
+fn breadcrumbs_and_ancestors() {
+    assert_eq!(breadcrumbs("/"), vec![("/".to_string(), "/".to_string())]);
+    let b = breadcrumbs("/opt/stacks/app");
+    let labels: Vec<_> = b.iter().map(|(l, _)| l.as_str()).collect();
+    let paths: Vec<_> = b.iter().map(|(_, p)| p.as_str()).collect();
+    assert_eq!(labels, ["/", "opt", "stacks", "app"]);
+    assert_eq!(paths, ["/", "/opt", "/opt/stacks", "/opt/stacks/app"]);
+    assert_eq!(ancestors("/opt/stacks"), ["/", "/opt", "/opt/stacks"]);
+}
+
+#[test]
+fn back_and_forward() {
+    let mut h = History::default();
+    assert!(!h.can_back());
+    h.visit("/home", "/opt");
+    h.visit("/opt", "/opt/stacks");
+    assert_eq!(h.back("/opt/stacks").as_deref(), Some("/opt"));
+    assert_eq!(h.back("/opt").as_deref(), Some("/home"));
+    assert!(!h.can_back() && h.can_forward());
+    assert_eq!(h.forward("/home").as_deref(), Some("/opt"));
+    // A new visit clears forward.
+    h.visit("/opt", "/etc");
+    assert!(!h.can_forward());
+    // Visiting the same folder or from nothing is not history.
+    h.visit("/etc", "/etc");
+    h.visit("", "/x");
+    assert_eq!(h.back("/etc").as_deref(), Some("/opt"));
+}
+
+#[test]
+fn sorting_searching_and_tiles() {
+    let mut big = e("big.iso", FileKind::File, Some(3_800_000_000));
+    big.modified = Some(10);
+    let mut small = e("a.txt", FileKind::File, Some(5));
+    small.modified = Some(20);
+    let mut link = e("bin", FileKind::Folder, None);
+    link.link_target = Some("usr/bin".into());
+    let list = vec![
+        big.clone(),
+        small.clone(),
+        link.clone(),
+        e("etc", FileKind::Folder, None),
+        e(".env", FileKind::File, Some(1)),
+    ];
+    let names = |v: Vec<FileEntry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(shown_entries(&list, false, "", SortBy::Name, true)),
+        ["bin", "etc", "a.txt", "big.iso"]
+    );
+    assert_eq!(
+        names(shown_entries(&list, false, "", SortBy::Size, false)),
+        ["etc", "bin", "big.iso", "a.txt"]
+    );
+    assert_eq!(
+        names(shown_entries(&list, false, "", SortBy::Modified, false)),
+        ["etc", "bin", "a.txt", "big.iso"]
+    );
+    assert_eq!(
+        names(shown_entries(&list, true, "ENV", SortBy::Name, true)),
+        [".env"]
+    );
+    assert_eq!(tile_subtitle(&link), "\u{2192} usr/bin");
+    assert_eq!(tile_subtitle(&big), "3.8 GB");
+    assert_eq!(tile_subtitle(&e("etc", FileKind::Folder, None)), "");
+    assert_eq!(items_text(24, 24, false), "24 items");
+    assert_eq!(items_text(1, 1, false), "1 item");
+    assert_eq!(items_text(3, 24, true), "3 of 24 items");
+    assert_eq!(SortBy::ALL.map(SortBy::label), ["Name", "Size", "Modified"]);
 }

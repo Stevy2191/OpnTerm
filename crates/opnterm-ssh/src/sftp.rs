@@ -112,12 +112,15 @@ impl Sftp {
             }
             let attrs = d.metadata();
             let mut e = entry(name, &attrs);
-            // A link to a folder opens like a folder.
-            if e.kind == FileKind::Link
-                && let Ok(target) = self.session.metadata(join(path, &e.name)).await
-                && target.is_dir()
-            {
-                e.kind = FileKind::Folder;
+            if e.kind == FileKind::Link {
+                let full = join(path, &e.name);
+                e.link_target = self.session.read_link(full.clone()).await.ok();
+                // A link to a folder opens like a folder.
+                if let Ok(target) = self.session.metadata(full).await
+                    && target.is_dir()
+                {
+                    e.kind = FileKind::Folder;
+                }
             }
             out.push(e);
         }
@@ -127,6 +130,21 @@ impl Sftp {
     pub async fn mkdir(&self, path: &str) -> Result<(), SftpError> {
         self.session
             .create_dir(path)
+            .await
+            .map_err(|e| err("Could not create", path, e))
+    }
+
+    /// Creates an empty file; fails if `path` already exists.
+    pub async fn create_file(&self, path: &str) -> Result<(), SftpError> {
+        let mut f = self
+            .session
+            .open_with_flags(
+                path,
+                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+            )
+            .await
+            .map_err(|e| err("Could not create", path, e))?;
+        f.shutdown()
             .await
             .map_err(|e| err("Could not create", path, e))
     }
@@ -353,6 +371,7 @@ fn entry(name: String, a: &FileAttributes) -> FileEntry {
         modified: a.mtime.map(u64::from),
         mode: a.permissions.map(|p| p & 0o7777),
         owner: a.user.clone().or_else(|| a.uid.map(|u| u.to_string())),
+        link_target: None,
     }
 }
 
