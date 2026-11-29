@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_vault::{
+    KdfParams, Key32, VaultError, derive_key, item_aad, open, open_with_passphrase, seal,
+    seal_with_passphrase,
+};
+use uuid::Uuid;
+
+const SMALL: KdfParams = KdfParams {
+    m_kib: 64,
+    t: 1,
+    p: 1,
+};
+
+fn key(salt_byte: u8) -> Key32 {
+    derive_key(b"correct horse", &[salt_byte; 16], &SMALL).unwrap()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[test]
+fn seal_open_roundtrip() {
+    let k = key(1);
+    let aad = item_aad(Uuid::from_u128(7), 1);
+    let sealed = seal(&k, &aad, b"hello secret");
+    assert_eq!(open(&k, &aad, &sealed).unwrap(), b"hello secret");
+}
+
+#[test]
+fn wrong_key_fails() {
+    let aad = item_aad(Uuid::from_u128(7), 1);
+    let sealed = seal(&key(1), &aad, b"x");
+    assert!(matches!(
+        open(&key(2), &aad, &sealed),
+        Err(VaultError::Tampered)
+    ));
+}
+
+#[test]
+fn flipped_bit_fails() {
+    let k = key(1);
+    let aad = item_aad(Uuid::from_u128(7), 1);
+    let sealed = seal(&k, &aad, b"payload");
+    for i in [0, 24, sealed.len() - 1] {
+        let mut bad = sealed.clone();
+        bad[i] ^= 1;
+        assert!(matches!(open(&k, &aad, &bad), Err(VaultError::Tampered)));
+    }
+}
+
+#[test]
+fn aad_mismatch_fails() {
+    let k = key(1);
+    let id = Uuid::from_u128(7);
+    let sealed = seal(&k, &item_aad(id, 1), b"payload");
+    assert!(matches!(
+        open(&k, &item_aad(id, 2), &sealed),
+        Err(VaultError::Tampered)
+    ));
+}
+
+#[test]
+fn short_input_is_malformed() {
+    assert!(matches!(
+        open(&key(1), b"", &[0u8; 10]),
+        Err(VaultError::Malformed)
+    ));
+}
+
+#[test]
+fn item_aad_layout() {
+    let id = Uuid::from_u128(0x0102030405060708090a0b0c0d0e0f10);
+    let aad = item_aad(id, 0x1122334455667788);
+    assert_eq!(&aad[..16], id.as_bytes());
+    assert_eq!(&aad[16..], &0x1122334455667788u64.to_be_bytes());
+}
+
+#[test]
+fn nonces_differ() {
+    let k = key(1);
+    let a = seal(&k, b"", b"same");
+    let b = seal(&k, b"", b"same");
+    assert_ne!(a, b);
+    assert_eq!(a.len(), 24 + 4 + 16);
+}
+
+#[test]
+fn argon2_known_answer() {
+    let k = derive_key(b"password", &[0x02; 16], &SMALL).unwrap();
+    assert_eq!(
+        hex(k.as_bytes()),
+        "74918277366de18108628ffd064a70ba7976d61e72c89c22a835fc81897567e0"
+    );
+}
+
+#[test]
+fn kdf_defaults() {
+    let d = KdfParams::default();
+    assert_eq!((d.m_kib, d.t, d.p), (65536, 3, 1));
+}
+
+#[test]
+fn passphrase_roundtrip_and_wrong_passphrase() {
+    let sealed = seal_with_passphrase("a long passphrase", b"export data");
+    assert_eq!(
+        open_with_passphrase("a long passphrase", &sealed).unwrap(),
+        b"export data"
+    );
+    assert!(matches!(
+        open_with_passphrase("another passphrase", &sealed),
+        Err(VaultError::Tampered)
+    ));
+    assert!(matches!(
+        open_with_passphrase("x", &sealed[..20]),
+        Err(VaultError::Malformed)
+    ));
+}
+
+#[test]
+fn absurd_kdf_params_rejected() {
+    let sealed = seal_with_passphrase("a long passphrase", b"d");
+    for (m, t, p) in [
+        (u32::MAX, 3u32, 1u32),
+        (65536, 0, 1),
+        (65536, 3, 0),
+        (65536, 1000, 1),
+    ] {
+        let mut bad = sealed.clone();
+        bad[16..20].copy_from_slice(&m.to_be_bytes());
+        bad[20..24].copy_from_slice(&t.to_be_bytes());
+        bad[24..28].copy_from_slice(&p.to_be_bytes());
+        assert!(matches!(
+            open_with_passphrase("a long passphrase", &bad),
+            Err(VaultError::Malformed)
+        ));
+    }
+}

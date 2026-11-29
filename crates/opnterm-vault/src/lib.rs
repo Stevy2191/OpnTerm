@@ -1,2 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
+
+mod aead;
+mod kdf;
+mod passphrase;
+
+pub use aead::{item_aad, open, seal};
+pub use kdf::{KdfParams, Key32, derive_key};
+pub use passphrase::{open_with_passphrase, seal_with_passphrase};
+
+/// Errors from vault primitives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultError {
+    WrongPassword,
+    /// Wrong key or modified ciphertext (indistinguishable by design).
+    Tampered,
+    Malformed,
+    Kdf(String),
+}
+
+impl std::fmt::Display for VaultError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongPassword => write!(f, "wrong password"),
+            Self::Tampered => write!(f, "data is corrupted or the key is wrong"),
+            Self::Malformed => write!(f, "malformed vault data"),
+            Self::Kdf(e) => write!(f, "key derivation failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for VaultError {}
