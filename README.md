@@ -4,7 +4,30 @@ A fast, native terminal and connection manager for macOS, written in Rust. Keep 
 SSH and Telnet hosts in one organised sidebar, with credentials in an encrypted vault,
 and open them in tabs and split panes next to a local shell.
 
-*Screenshots coming with the first release.*
+![OpnTerm with the host sidebar, a local shell and a split pane](docs/screenshots/main.png)
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/host-editor.png" alt="Host editor showing a credential inherited from its folder"></td>
+    <td><img src="docs/screenshots/credentials.png" alt="Saved credentials and which folders use them"></td>
+  </tr>
+  <tr>
+    <td align="center">Host editor: settings inherited from the folder</td>
+    <td align="center">Saved credentials, shared by folders</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/settings.png" alt="Appearance and font settings"></td>
+    <td><img src="docs/screenshots/light.png" alt="The Default Light skin"></td>
+  </tr>
+  <tr>
+    <td align="center">Settings</td>
+    <td align="center">Default Light skin</td>
+  </tr>
+</table>
+
+<sub>Screenshots use sample hosts and were taken from a development build on Linux. On
+macOS the title bar shows the standard window buttons and shortcuts read ⌘ (for example
+⌘K to search hosts).</sub>
 
 > **Status:** phase 1a (pre-release). Apple Silicon Mac app only. RDP, VNC, serial,
 > SFTP and the sync server are planned, not built yet. See the [roadmap](#roadmap).
