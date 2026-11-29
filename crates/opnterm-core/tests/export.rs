@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::export::*;
+use opnterm_core::ids::*;
+use opnterm_core::model::*;
+use opnterm_core::order::OrderKey;
+use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
+use opnterm_core::secret::Secret;
+use opnterm_core::store::Store;
+use opnterm_vault::{KdfParams, UnlockedVault, create_vault};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+const KDF: KdfParams = KdfParams {
+    m_kib: 64,
+    t: 1,
+    p: 1,
+};
+const PASS: &str = "correct horse battery";
+
+fn n(i: u128) -> Uuid {
+    Uuid::from_u128(i)
+}
+
+fn cred(ws: WorkspaceId, id: u128, secret: &str) -> Credential {
+    Credential {
+        id: CredentialId(n(id)),
+        workspace: ws,
+        name: format!("cred{id}"),
+        username: "admin".into(),
+        domain: None,
+        kind: CredentialKind::VaultPassword {
+            password: Secret::from(secret),
+        },
+    }
+}
+
+fn folder(ws: WorkspaceId, id: u128, parent: Option<u128>, name: &str) -> Folder {
+    Folder {
+        id: FolderId(n(id)),
+        workspace: ws,
+        parent: parent.map(|p| FolderId(n(p))),
+        name: name.into(),
+        sort_mode: SortMode::Custom,
+        order_key: OrderKey::first(),
+        defaults: HostSettings::default(),
+    }
+}
+
+fn host(ws: WorkspaceId, id: u128, folder: Option<u128>, name: &str, addr: &str) -> Host {
+    Host {
+        id: HostId(n(id)),
+        workspace: ws,
+        folder: folder.map(|p| FolderId(n(p))),
+        name: name.into(),
+        protocol: Protocol::Ssh,
+        address: addr.into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    }
+}
+
+/// root: folder 1 { folder 2 { host 12 (saved cred 20) }, host 11 }, host 10 (own cred)
+fn sample(ws: WorkspaceId, secret: &str) -> WorkspaceSnapshot {
+    let mut h12 = host(ws, 12, Some(2), "deep", "10.0.0.12");
+    h12.settings.credential = CredentialChoice::Saved(CredentialId(n(20)));
+    let mut h10 = host(ws, 10, None, "top", "10.0.0.10");
+    h10.settings.credential = CredentialChoice::Own(Box::new(cred(ws, 21, secret)));
+    WorkspaceSnapshot {
+        folders: vec![folder(ws, 1, None, "F1"), folder(ws, 2, Some(1), "F2")],
+        hosts: vec![h10, host(ws, 11, Some(1), "mid", "10.0.0.11"), h12],
+        credentials: vec![cred(ws, 20, secret)],
+        known_hosts: vec![KnownHostEntry {
+            host: "10.0.0.12".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "abc".into(),
+        }],
+    }
+}
+
+fn plain() -> ExportOptions {
+    ExportOptions::default()
+}
+
+fn with_pass(p: &str, secrets: bool) -> ExportOptions {
+    ExportOptions {
+        include_secrets: secrets,
+        passphrase: Some(Secret::from(p)),
+    }
+}
+
+struct Env {
+    store: Store,
+    vault: UnlockedVault,
+    ws: WorkspaceId,
+}
+
+fn env() -> Env {
+    let store = Store::open_in_memory().unwrap();
+    let (vault, header, _) = create_vault(PASS, KDF).unwrap();
+    let ws = Workspace {
+        id: WorkspaceId::new(),
+        name: "W".into(),
+        kind: WorkspaceKind::Local,
+        defaults: HostSettings::default(),
+    };
+    store.create_workspace(&ws, &header).unwrap();
+    Env {
+        store,
+        vault,
+        ws: ws.id,
+    }
+}
+
+impl Env {
+    fn repo(&self) -> WorkspaceRepo<'_> {
+        WorkspaceRepo {
+            store: &self.store,
+            vault: &self.vault,
+            workspace: self.ws,
+        }
+    }
+}
+
+fn ws0() -> WorkspaceId {
+    WorkspaceId(n(999))
+}
+
+#[test]
+fn export_without_secrets_strips_secret_fields() {
+    let snap = sample(ws0(), "hunter2");
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("hunter2"));
+    let b = read_export(&bytes, None).unwrap();
+    match &b.credentials[0].kind {
+        CredentialKind::VaultPassword { password } => assert_eq!(password.expose(), ""),
+        _ => panic!(),
+    }
+    let own = b.hosts.iter().find(|h| h.id == HostId(n(10))).unwrap();
+    let CredentialChoice::Own(c) = &own.settings.credential else {
+        panic!()
+    };
+    assert!(
+        matches!(&c.kind, CredentialKind::VaultPassword { password } if password.expose().is_empty())
+    );
+    assert!(b.needs_secret.contains(&CredentialId(n(20))));
+    assert!(b.needs_secret.contains(&CredentialId(n(21))));
+    assert_eq!(b.needs_secret.len(), 2);
+}
+
+#[test]
+fn export_with_secrets_requires_passphrase() {
+    let snap = sample(ws0(), "hunter2");
+    let o = ExportOptions {
+        include_secrets: true,
+        passphrase: None,
+    };
+    assert_eq!(
+        export(&snap, &Selection::default(), &o),
+        Err(ExportError::PassphraseRequired)
+    );
+    assert_eq!(
+        export(&snap, &Selection::default(), &with_pass("short", true)),
+        Err(ExportError::PassphraseTooShort)
+    );
+    // 12 chars is enough, counted as characters not bytes.
+    assert!(
+        export(
+            &snap,
+            &Selection::default(),
+            &with_pass("ééééééééééée", true)
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn encrypted_export_roundtrip() {
+    let snap = sample(ws0(), "hunter2");
+    let bytes = export(&snap, &Selection::default(), &with_pass(PASS, true)).unwrap();
+    assert_eq!(bytes[10] & 1, 1);
+    assert!(!String::from_utf8_lossy(&bytes).contains("hunter2"));
+    assert_eq!(
+        read_export(&bytes, None),
+        Err(ExportError::PassphraseRequired)
+    );
+    let b = read_export(&bytes, Some(PASS)).unwrap();
+    assert_eq!(b.credentials, snap.credentials);
+    assert_eq!(b.hosts.len(), 3);
+    assert!(b.needs_secret.is_empty());
+}
+
+#[test]
+fn wrong_passphrase() {
+    let snap = sample(ws0(), "x");
+    let bytes = export(&snap, &Selection::default(), &with_pass(PASS, true)).unwrap();
+    assert_eq!(
+        read_export(&bytes, Some("not the passphrase")),
+        Err(ExportError::WrongPassphrase)
+    );
+}
+
+#[test]
+fn newer_format_refused() {
+    let snap = sample(ws0(), "x");
+    let mut bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+    bytes[8..10].copy_from_slice(&2u16.to_be_bytes());
+    assert_eq!(
+        read_export(&bytes, None),
+        Err(ExportError::NewerFormat {
+            found: 2,
+            supported: 1
+        })
+    );
+}
+
+#[test]
+fn garbage_is_not_opnterm() {
+    assert_eq!(read_export(b"", None), Err(ExportError::NotAnOpntermFile));
+    assert_eq!(
+        read_export(b"hello world, definitely not it", None),
+        Err(ExportError::NotAnOpntermFile)
+    );
+    assert_eq!(
+        read_export(b"OPNTERM\0", None),
+        Err(ExportError::NotAnOpntermFile)
+    );
+}
+
+#[test]
+fn selection_includes_descendants() {
+    let snap = sample(ws0(), "x");
+    let sel = Selection {
+        folders: vec![FolderId(n(1))],
+        hosts: vec![],
+    };
+    let b = read_export(&export(&snap, &sel, &plain()).unwrap(), None).unwrap();
+    assert_eq!(b.folders.len(), 2);
+    let mut ids: Vec<_> = b.hosts.iter().map(|h| h.id.0).collect();
+    ids.sort();
+    assert_eq!(ids, vec![n(11), n(12)]);
+    assert_eq!(b.credentials.len(), 1);
+    assert_eq!(b.known_hosts.len(), 1);
+
+    // A lone host is detached from its (unselected) folder.
+    let sel = Selection {
+        folders: vec![],
+        hosts: vec![HostId(n(11))],
+    };
+    let b = read_export(&export(&snap, &sel, &plain()).unwrap(), None).unwrap();
+    assert!(b.folders.is_empty());
+    assert_eq!(b.hosts.len(), 1);
+    assert_eq!(b.hosts[0].folder, None);
+    assert!(b.credentials.is_empty());
+    assert!(b.known_hosts.is_empty());
+}
+
+fn bundle_with_conflict(ws: WorkspaceId) -> ExportBundle {
+    // incoming: "SW01"/addr A (conflicts with existing "sw01"/A), "sw02"/B (same name, other address)
+    let mut a = host(ws, 1, None, "SW01", "10.1.1.1");
+    a.port = Some(2222);
+    ExportBundle {
+        format: 1,
+        app_version: "t".into(),
+        folders: vec![],
+        hosts: vec![a, host(ws, 2, None, "sw02", "10.9.9.9")],
+        credentials: vec![],
+        known_hosts: vec![],
+        needs_secret: vec![],
+    }
+}
+
+#[test]
+fn import_conflicts_skip_replace_keepboth() {
+    for policy in [
+        ConflictPolicy::Skip,
+        ConflictPolicy::Replace,
+        ConflictPolicy::KeepBoth,
+    ] {
+        let e = env();
+        let repo = e.repo();
+        let existing = host(e.ws, 100, None, "sw01", "10.1.1.1");
+        repo.save_host(&existing).unwrap();
+        repo.save_host(&host(e.ws, 101, None, "sw02", "10.2.2.2"))
+            .unwrap();
+        let p = apply_import(bundle_with_conflict(ws0()), &repo, None, policy).unwrap();
+        assert_eq!(p.conflicts.len(), 1);
+        assert_eq!(p.conflicts[0].1, existing.id);
+        let hosts = repo.hosts().unwrap();
+        let mut names: Vec<_> = hosts.iter().map(|h| h.name.clone()).collect();
+        names.sort();
+        match policy {
+            ConflictPolicy::Skip => {
+                assert_eq!(names, vec!["sw01", "sw02", "sw02"]);
+                assert_eq!(
+                    hosts.iter().find(|h| h.id == existing.id).unwrap().port,
+                    None
+                );
+            }
+            ConflictPolicy::Replace => {
+                assert_eq!(names, vec!["SW01", "sw02", "sw02"]);
+                let r = hosts.iter().find(|h| h.id == existing.id).unwrap();
+                assert_eq!(r.name, "SW01");
+                assert_eq!(r.port, Some(2222));
+                assert_eq!(r.order_key, existing.order_key);
+            }
+            ConflictPolicy::KeepBoth => {
+                assert_eq!(names, vec!["SW01 (imported)", "sw01", "sw02", "sw02"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn import_remaps_ids_and_workspace() {
+    let e = env();
+    let repo = e.repo();
+    let target = folder(e.ws, 500, None, "Target");
+    repo.save_folder(&target).unwrap();
+    let mut existing = host(e.ws, 501, Some(500), "old", "1.1.1.1");
+    existing.order_key = OrderKey::between(Some(&OrderKey::first()), None);
+    repo.save_host(&existing).unwrap();
+
+    let src = sample(ws0(), "pw");
+    let bundle = read_export(
+        &export(&src, &Selection::default(), &with_pass(PASS, true)).unwrap(),
+        Some(PASS),
+    )
+    .unwrap();
+    let p = apply_import(bundle, &repo, Some(target.id), ConflictPolicy::Skip).unwrap();
+    assert_eq!((p.folders, p.hosts, p.credentials), (2, 3, 1));
+
+    let snap = repo.snapshot().unwrap();
+    let old_ids: Vec<Uuid> = [1, 2, 10, 11, 12, 20, 21].into_iter().map(n).collect();
+    assert!(snap.folders.iter().all(|f| f.workspace == e.ws));
+    assert!(snap.hosts.iter().all(|h| h.workspace == e.ws));
+    assert!(snap.credentials.iter().all(|c| c.workspace == e.ws));
+    assert!(snap.folders.iter().all(|f| !old_ids.contains(&f.id.0)));
+    assert!(snap.hosts.iter().all(|h| !old_ids.contains(&h.id.0)));
+    assert!(snap.credentials.iter().all(|c| !old_ids.contains(&c.id.0)));
+    assert_eq!(snap.folders.len(), 3);
+    assert_eq!(snap.hosts.len(), 4);
+
+    let f1 = snap.folders.iter().find(|f| f.name == "F1").unwrap();
+    let f2 = snap.folders.iter().find(|f| f.name == "F2").unwrap();
+    assert_eq!(f1.parent, Some(target.id));
+    assert_eq!(f2.parent, Some(f1.id));
+    let deep = snap.hosts.iter().find(|h| h.name == "deep").unwrap();
+    assert_eq!(deep.folder, Some(f2.id));
+    assert_eq!(snap.credentials.len(), 1);
+    assert_eq!(
+        deep.settings.credential,
+        CredentialChoice::Saved(snap.credentials[0].id)
+    );
+    let top = snap.hosts.iter().find(|h| h.name == "top").unwrap();
+    assert_eq!(top.folder, Some(target.id));
+    assert!(top.order_key > existing.order_key);
+    let CredentialChoice::Own(c) = &top.settings.credential else {
+        panic!()
+    };
+    assert_eq!(c.workspace, e.ws);
+    assert_ne!(c.id.0, n(21));
+    assert_eq!(snap.known_hosts_len(), 1);
+}
+
+trait KnownLen {
+    fn known_hosts_len(&self) -> usize;
+}
+impl KnownLen for WorkspaceSnapshot {
+    fn known_hosts_len(&self) -> usize {
+        self.known_hosts.len()
+    }
+}
+
+fn fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/export-v1-plain.opnterm")
+}
+
+#[test]
+fn v1_fixture_still_imports() {
+    let path = fixture_path();
+    if !path.exists() {
+        let snap = sample(WorkspaceId(n(999)), "unused");
+        let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[..8], b"OPNTERM\0");
+    assert_eq!(&bytes[8..10], &[0, 1]);
+    let bundle = read_export(&bytes, None).unwrap();
+    assert_eq!(bundle.format, 1);
+    assert_eq!((bundle.folders.len(), bundle.hosts.len()), (2, 3));
+    let e = env();
+    let p = apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip).unwrap();
+    assert_eq!(p.hosts, 3);
+    assert_eq!(p.needs_secret, 2);
+    assert_eq!(e.repo().hosts().unwrap().len(), 3);
+}

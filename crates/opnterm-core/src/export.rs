@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `.opnterm` import/export. See `docs/export-format.md`.
+use crate::ids::{CredentialId, FolderId, HostId};
+use crate::model::{Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings};
+use crate::order::OrderKey;
+use crate::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
+use crate::secret::Secret;
+use crate::store::StoreError;
+use opnterm_vault::{VaultError, open_with_passphrase, seal_with_passphrase};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+const MAGIC: &[u8; 8] = b"OPNTERM\0";
+const HEADER_LEN: usize = 8 + 2 + 1;
+pub const FORMAT_VERSION: u16 = 1;
+const FLAG_ENCRYPTED: u8 = 1;
+pub const MIN_PASSPHRASE_CHARS: usize = 12;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub folders: Vec<FolderId>,
+    pub hosts: Vec<HostId>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ExportOptions {
+    pub include_secrets: bool,
+    pub passphrase: Option<Secret>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExportBundle {
+    pub format: u16,
+    pub app_version: String,
+    pub folders: Vec<Folder>,
+    pub hosts: Vec<Host>,
+    pub credentials: Vec<Credential>,
+    pub known_hosts: Vec<KnownHostEntry>,
+    pub needs_secret: Vec<CredentialId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportError {
+    NotAnOpntermFile,
+    NewerFormat { found: u16, supported: u16 },
+    PassphraseRequired,
+    WrongPassphrase,
+    PassphraseTooShort,
+    Json(String),
+    Store(String),
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAnOpntermFile => write!(f, "this is not an OpnTerm export file"),
+            Self::NewerFormat { found, supported } => write!(
+                f,
+                "this file was exported by a newer OpnTerm (format {found}, this version supports up to {supported})"
+            ),
+            Self::PassphraseRequired => write!(f, "a passphrase is required"),
+            Self::WrongPassphrase => write!(f, "wrong passphrase, or the file is corrupted"),
+            Self::PassphraseTooShort => write!(
+                f,
+                "the passphrase must be at least {MIN_PASSPHRASE_CHARS} characters"
+            ),
+            Self::Json(e) => write!(f, "invalid export contents: {e}"),
+            Self::Store(e) => write!(f, "could not save imported data: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {}
+
+impl From<StoreError> for ExportError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e.to_string())
+    }
+}
+
+fn strip_credential(c: &mut Credential, needs: &mut Vec<CredentialId>) {
+    let stripped = match &mut c.kind {
+        CredentialKind::VaultPassword { password } => {
+            *password = Secret::from("");
+            true
+        }
+        CredentialKind::VaultKey {
+            private_key,
+            passphrase,
+        } => {
+            *private_key = Secret::from("");
+            if passphrase.is_some() {
+                *passphrase = Some(Secret::from(""));
+            }
+            true
+        }
+        CredentialKind::Agent { .. } | CredentialKind::AskEveryTime => false,
+    };
+    if stripped && !needs.contains(&c.id) {
+        needs.push(c.id);
+    }
+}
+
+fn strip_settings(s: &mut HostSettings, needs: &mut Vec<CredentialId>) {
+    if let CredentialChoice::Own(c) = &mut s.credential {
+        strip_credential(c, needs);
+    }
+}
+
+fn saved_ref(s: &HostSettings) -> Option<CredentialId> {
+    match s.credential {
+        CredentialChoice::Saved(id) => Some(id),
+        _ => None,
+    }
+}
+
+pub fn export(
+    snapshot: &WorkspaceSnapshot,
+    selection: &Selection,
+    opts: &ExportOptions,
+) -> Result<Vec<u8>, ExportError> {
+    let passphrase = match &opts.passphrase {
+        Some(p) => {
+            if p.expose().chars().count() < MIN_PASSPHRASE_CHARS {
+                return Err(ExportError::PassphraseTooShort);
+            }
+            Some(p)
+        }
+        None if opts.include_secrets => return Err(ExportError::PassphraseRequired),
+        None => None,
+    };
+
+    let whole = selection.folders.is_empty() && selection.hosts.is_empty();
+    let (mut folders, mut hosts): (Vec<Folder>, Vec<Host>) = if whole {
+        (snapshot.folders.clone(), snapshot.hosts.clone())
+    } else {
+        let mut included: HashSet<FolderId> = HashSet::new();
+        let mut stack: Vec<FolderId> = selection.folders.clone();
+        while let Some(id) = stack.pop() {
+            if included.insert(id) {
+                stack.extend(
+                    snapshot
+                        .folders
+                        .iter()
+                        .filter(|f| f.parent == Some(id))
+                        .map(|f| f.id),
+                );
+            }
+        }
+        let folders = snapshot
+            .folders
+            .iter()
+            .filter(|f| included.contains(&f.id))
+            .cloned()
+            .collect();
+        let hosts = snapshot
+            .hosts
+            .iter()
+            .filter(|h| {
+                selection.hosts.contains(&h.id) || h.folder.is_some_and(|f| included.contains(&f))
+            })
+            .cloned()
+            .collect();
+        (folders, hosts)
+    };
+
+    // Detach anything whose parent is not part of the export.
+    let folder_ids: HashSet<FolderId> = folders.iter().map(|f| f.id).collect();
+    for f in &mut folders {
+        if f.parent.is_some_and(|p| !folder_ids.contains(&p)) {
+            f.parent = None;
+        }
+    }
+    for h in &mut hosts {
+        if h.folder.is_some_and(|p| !folder_ids.contains(&p)) {
+            h.folder = None;
+        }
+    }
+
+    let mut credentials: Vec<Credential> = if whole {
+        snapshot.credentials.clone()
+    } else {
+        let wanted: HashSet<CredentialId> = folders
+            .iter()
+            .filter_map(|f| saved_ref(&f.defaults))
+            .chain(hosts.iter().filter_map(|h| saved_ref(&h.settings)))
+            .collect();
+        snapshot
+            .credentials
+            .iter()
+            .filter(|c| wanted.contains(&c.id))
+            .cloned()
+            .collect()
+    };
+
+    let known_hosts: Vec<KnownHostEntry> = if whole {
+        snapshot.known_hosts.clone()
+    } else {
+        let addrs: HashSet<String> = hosts.iter().map(|h| h.address.to_lowercase()).collect();
+        snapshot
+            .known_hosts
+            .iter()
+            .filter(|k| addrs.contains(&k.host.to_lowercase()))
+            .cloned()
+            .collect()
+    };
+
+    let mut needs_secret = Vec::new();
+    if !opts.include_secrets {
+        for c in &mut credentials {
+            strip_credential(c, &mut needs_secret);
+        }
+        for f in &mut folders {
+            strip_settings(&mut f.defaults, &mut needs_secret);
+        }
+        for h in &mut hosts {
+            strip_settings(&mut h.settings, &mut needs_secret);
+        }
+    }
+
+    let bundle = ExportBundle {
+        format: FORMAT_VERSION,
+        app_version: crate::VERSION.to_owned(),
+        folders,
+        hosts,
+        credentials,
+        known_hosts,
+        needs_secret,
+    };
+    let json = serde_json::to_vec(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
+
+    let mut out = Vec::with_capacity(HEADER_LEN + json.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+    match passphrase {
+        Some(p) => {
+            out.push(FLAG_ENCRYPTED);
+            out.extend_from_slice(&seal_with_passphrase(p.expose(), &json));
+        }
+        None => {
+            out.push(0);
+            out.extend_from_slice(&json);
+        }
+    }
+    Ok(out)
+}
+
+pub fn read_export(bytes: &[u8], passphrase: Option<&str>) -> Result<ExportBundle, ExportError> {
+    if bytes.len() < HEADER_LEN || &bytes[..8] != MAGIC {
+        return Err(ExportError::NotAnOpntermFile);
+    }
+    let found = u16::from_be_bytes([bytes[8], bytes[9]]);
+    if found == 0 {
+        return Err(ExportError::NotAnOpntermFile);
+    }
+    if found > FORMAT_VERSION {
+        return Err(ExportError::NewerFormat {
+            found,
+            supported: FORMAT_VERSION,
+        });
+    }
+    let flags = bytes[10];
+    let payload = &bytes[HEADER_LEN..];
+    let json = if flags & FLAG_ENCRYPTED != 0 {
+        let p = passphrase.ok_or(ExportError::PassphraseRequired)?;
+        open_with_passphrase(p, payload).map_err(|e| match e {
+            VaultError::Malformed => ExportError::NotAnOpntermFile,
+            _ => ExportError::WrongPassphrase,
+        })?
+    } else {
+        payload.to_vec()
+    };
+    let bundle: ExportBundle =
+        serde_json::from_slice(&json).map_err(|e| ExportError::Json(e.to_string()))?;
+    if bundle.format > FORMAT_VERSION {
+        return Err(ExportError::NewerFormat {
+            found: bundle.format,
+            supported: FORMAT_VERSION,
+        });
+    }
+    Ok(bundle)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictPolicy {
+    Skip,
+    Replace,
+    KeepBoth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportPreview {
+    pub folders: usize,
+    pub hosts: usize,
+    pub credentials: usize,
+    /// (incoming host, existing host)
+    pub conflicts: Vec<(HostId, HostId)>,
+    pub needs_secret: usize,
+}
+
+pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> ImportPreview {
+    let conflicts = bundle
+        .hosts
+        .iter()
+        .filter_map(|h| {
+            existing
+                .hosts
+                .iter()
+                .find(|e| e.name.to_lowercase() == h.name.to_lowercase() && e.address == h.address)
+                .map(|e| (h.id, e.id))
+        })
+        .collect();
+    ImportPreview {
+        folders: bundle.folders.len(),
+        hosts: bundle.hosts.len(),
+        credentials: bundle.credentials.len(),
+        conflicts,
+        needs_secret: bundle.needs_secret.len(),
+    }
+}
+
+pub fn apply_import(
+    bundle: ExportBundle,
+    repo: &WorkspaceRepo,
+    target_folder: Option<FolderId>,
+    policy: ConflictPolicy,
+) -> Result<ImportPreview, ExportError> {
+    let existing = repo.snapshot()?;
+    let preview = preview_import(&bundle, &existing);
+    let ws = repo.workspace;
+
+    let cred_map: HashMap<CredentialId, CredentialId> = bundle
+        .credentials
+        .iter()
+        .map(|c| (c.id, CredentialId::new()))
+        .collect();
+    let folder_map: HashMap<FolderId, FolderId> = bundle
+        .folders
+        .iter()
+        .map(|f| (f.id, FolderId::new()))
+        .collect();
+
+    let fix_settings = |s: &mut HostSettings| match &mut s.credential {
+        CredentialChoice::Saved(id) => {
+            s.credential = match cred_map.get(id) {
+                Some(n) => CredentialChoice::Saved(*n),
+                None => CredentialChoice::Inherit,
+            }
+        }
+        CredentialChoice::Own(c) => {
+            c.id = CredentialId::new();
+            c.workspace = ws;
+        }
+        CredentialChoice::Inherit => {}
+    };
+
+    // Existing children of the target folder: new top-level items go after them.
+    let mut last_folder_key: Option<OrderKey> = existing
+        .folders
+        .iter()
+        .filter(|f| f.parent == target_folder)
+        .map(|f| f.order_key.clone())
+        .max();
+    let mut last_host_key: Option<OrderKey> = existing
+        .hosts
+        .iter()
+        .filter(|h| h.folder == target_folder)
+        .map(|h| h.order_key.clone())
+        .max();
+
+    let mut folders = bundle.folders;
+    folders.sort_by(|a, b| a.order_key.cmp(&b.order_key));
+    for mut f in folders {
+        let old = f.id;
+        f.id = folder_map[&old];
+        f.workspace = ws;
+        f.parent = match f.parent.and_then(|p| folder_map.get(&p)) {
+            Some(n) => Some(*n),
+            None => {
+                let k = OrderKey::between(last_folder_key.as_ref(), None);
+                last_folder_key = Some(k.clone());
+                f.order_key = k;
+                target_folder
+            }
+        };
+        fix_settings(&mut f.defaults);
+        repo.save_folder(&f)?;
+    }
+
+    for c in &bundle.credentials {
+        let mut c = c.clone();
+        c.id = cred_map[&c.id];
+        c.workspace = ws;
+        repo.save_credential(&c)?;
+    }
+
+    let conflict_of: HashMap<HostId, HostId> = preview.conflicts.iter().copied().collect();
+    let mut hosts = bundle.hosts;
+    hosts.sort_by(|a, b| a.order_key.cmp(&b.order_key));
+    for mut h in hosts {
+        let old = h.id;
+        let conflict = conflict_of.get(&old).copied();
+        if conflict.is_some() && policy == ConflictPolicy::Skip {
+            continue;
+        }
+        h.id = HostId::new();
+        h.workspace = ws;
+        fix_settings(&mut h.settings);
+        let top_level = match h.folder.and_then(|p| folder_map.get(&p)) {
+            Some(n) => {
+                h.folder = Some(*n);
+                false
+            }
+            None => {
+                h.folder = target_folder;
+                true
+            }
+        };
+        match (conflict, policy) {
+            (Some(ex), ConflictPolicy::Replace) => {
+                let ex = existing
+                    .hosts
+                    .iter()
+                    .find(|e| e.id == ex)
+                    .expect("conflict refers to an existing host");
+                h.id = ex.id;
+                h.folder = ex.folder;
+                h.order_key = ex.order_key.clone();
+            }
+            (Some(_), _) => {
+                h.name.push_str(" (imported)");
+                if top_level {
+                    let k = OrderKey::between(last_host_key.as_ref(), None);
+                    last_host_key = Some(k.clone());
+                    h.order_key = k;
+                }
+            }
+            (None, _) => {
+                if top_level {
+                    let k = OrderKey::between(last_host_key.as_ref(), None);
+                    last_host_key = Some(k.clone());
+                    h.order_key = k;
+                }
+            }
+        }
+        repo.save_host(&h)?;
+    }
+
+    for k in &bundle.known_hosts {
+        repo.save_known_host(k)?;
+    }
+    Ok(preview)
+}
