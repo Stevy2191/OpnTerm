@@ -10,7 +10,12 @@ publish = false
 [dependencies]
 russh = { version = "0.65", features = ["des", "dsa"] }
 opnterm-core = { path = "../opnterm-core" }
+bytes.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+bytes.workspace = true
+futures = "0.3"
 tempfile = "3"

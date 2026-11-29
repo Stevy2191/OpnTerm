@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! SSH client: connect, host key check, authentication, interactive shell
+//! and keepalive, exposed as a transport-agnostic [`SessionHandle`].
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::future::BoxFuture;
+use opnterm_core::algorithms::AlgorithmPolicy;
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::secret::Secret;
+use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput, TermSize};
+use russh::client::{self, DisconnectReason, KeyboardInteractiveAuthResponse};
+use russh::keys::agent::AgentIdentity;
+use russh::keys::agent::client::AgentClient;
+use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+
+use crate::known_hosts::{HostKeyStatus, check};
+use crate::policy::to_preferred;
+
+const EVENT_CAPACITY: usize = 256;
+const INPUT_CAPACITY: usize = 64;
+const KEEPALIVE_MAX: usize = 2;
+/// How long a local close waits for the server to confirm the channel close.
+const CLOSE_GRACE: Duration = Duration::from_secs(5);
+/// How long `open_shell` waits for the server to answer the shell request.
+const SHELL_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub enum SshAuth {
+    Password(Secret),
+    Key {
+        pem: Secret,
+        passphrase: Option<Secret>,
+    },
+    Agent {
+        socket: PathBuf,
+    },
+    KeyboardInteractive,
+}
+
+impl std::fmt::Debug for SshAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SshAuth::Password(_) => f.write_str("Password(***)"),
+            SshAuth::Key { .. } => f.write_str("Key(***)"),
+            SshAuth::Agent { socket } => f.debug_struct("Agent").field("socket", socket).finish(),
+            SshAuth::KeyboardInteractive => f.write_str("KeyboardInteractive"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SshConnectOptions {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth: SshAuth,
+    pub policy: AlgorithmPolicy,
+    /// 0 disables keepalives.
+    pub keepalive_secs: u32,
+    pub known_hosts: Vec<KnownHostEntry>,
+}
+
+/// Asks the user things during connect. Implemented by the UI.
+pub trait Prompter: Send + Sync {
+    /// Returns one answer per prompt, or `None` if the user cancelled.
+    fn keyboard_interactive(
+        &self,
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool /*echo*/)>,
+    ) -> BoxFuture<'static, Option<Vec<Secret>>>;
+
+    /// Only called for [`HostKeyStatus::Unknown`].
+    fn confirm_host_key(&self, status: HostKeyStatus) -> BoxFuture<'static, bool>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SshError {
+    HostKeyMismatch { expected: String, got: String },
+    HostKeyRejected,
+    AuthFailed,
+    NoCommonAlgorithm(String),
+    Disconnected,
+    Io(String),
+}
+
+impl std::fmt::Display for SshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SshError::HostKeyMismatch { expected, got } => {
+                write!(f, "host key changed: expected {expected}, got {got}")
+            }
+            SshError::HostKeyRejected => f.write_str("host key not trusted"),
+            SshError::AuthFailed => f.write_str("authentication failed"),
+            SshError::NoCommonAlgorithm(e) => write!(f, "no common algorithm: {e}"),
+            SshError::Disconnected => f.write_str("disconnected"),
+            SshError::Io(e) => write!(f, "connection error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for SshError {}
+
+impl From<russh::Error> for SshError {
+    fn from(e: russh::Error) -> Self {
+        match e {
+            russh::Error::NoCommonAlgo { kind, .. } => {
+                SshError::NoCommonAlgorithm(format!("{kind:?}"))
+            }
+            russh::Error::IO(e) => SshError::Io(e.to_string()),
+            russh::Error::Disconnect
+            | russh::Error::SendError
+            | russh::Error::RecvError
+            | russh::Error::HUP => SshError::Disconnected,
+            other => SshError::Io(other.to_string()),
+        }
+    }
+}
+
+/// Decision taken in `check_server_key`, read back by `connect`.
+#[derive(Clone, Debug)]
+enum HostKeyDecision {
+    Trusted,
+    NewlyTrusted(KnownHostEntry),
+    Mismatch { expected: String, got: String },
+    Rejected,
+}
+
+/// How the connection ended, as seen by the russh handler.
+#[derive(Clone, Debug)]
+enum Ended {
+    RemoteDisconnect,
+    KeepaliveTimeout,
+    Error(String),
+}
+
+#[derive(Default)]
+struct Shared {
+    host_key: Mutex<Option<HostKeyDecision>>,
+    ended: Mutex<Option<Ended>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+struct ClientHandler {
+    host: String,
+    port: u16,
+    known_hosts: Vec<KnownHostEntry>,
+    prompter: Arc<dyn Prompter>,
+    shared: Arc<Shared>,
+}
+
+impl client::Handler for ClientHandler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let key = match server_public_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            // Certificates are checked against the key they certify.
+            PublicKeyOrCertificate::Certificate(cert) => {
+                PublicKey::new(cert.public_key().clone(), "")
+            }
+        };
+        let status = check(&self.known_hosts, &self.host, self.port, &key);
+        let decision = match status {
+            HostKeyStatus::Trusted => HostKeyDecision::Trusted,
+            HostKeyStatus::Mismatch { expected, got } => {
+                HostKeyDecision::Mismatch { expected, got }
+            }
+            HostKeyStatus::Unknown {
+                ref host,
+                port,
+                ref algorithm,
+                ref fingerprint,
+            } => {
+                let entry = KnownHostEntry {
+                    host: host.clone(),
+                    port,
+                    algorithm: algorithm.clone(),
+                    fingerprint_sha256: fingerprint.clone(),
+                };
+                if self.prompter.confirm_host_key(status.clone()).await {
+                    HostKeyDecision::NewlyTrusted(entry)
+                } else {
+                    HostKeyDecision::Rejected
+                }
+            }
+        };
+        let accept = matches!(
+            decision,
+            HostKeyDecision::Trusted | HostKeyDecision::NewlyTrusted(_)
+        );
+        *lock(&self.shared.host_key) = Some(decision);
+        Ok(accept)
+    }
+
+    async fn disconnected(
+        &mut self,
+        reason: DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        let ended = match &reason {
+            DisconnectReason::ReceivedDisconnect(_) => Ended::RemoteDisconnect,
+            DisconnectReason::Error(russh::Error::KeepaliveTimeout) => Ended::KeepaliveTimeout,
+            DisconnectReason::Error(e) => Ended::Error(e.to_string()),
+        };
+        lock(&self.shared.ended).get_or_insert(ended);
+        match reason {
+            DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            DisconnectReason::Error(e) => Err(e),
+        }
+    }
+}
+
+pub struct SshClient {
+    handle: client::Handle<ClientHandler>,
+    shared: Arc<Shared>,
+}
+
+impl SshClient {
+    /// Runs the SSH handshake and authentication over `stream`. On success
+    /// also returns the host key entry the user just trusted, if any, for
+    /// the caller to save.
+    pub async fn connect<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        stream: S,
+        opts: SshConnectOptions,
+        prompter: Arc<dyn Prompter>,
+    ) -> Result<(SshClient, Option<KnownHostEntry>), SshError> {
+        let config = client::Config {
+            preferred: to_preferred(&opts.policy),
+            keepalive_interval: (opts.keepalive_secs > 0)
+                .then(|| Duration::from_secs(u64::from(opts.keepalive_secs))),
+            keepalive_max: KEEPALIVE_MAX,
+            inactivity_timeout: None,
+            ..Default::default()
+        };
+        let shared = Arc::new(Shared::default());
+        let handler = ClientHandler {
+            host: opts.host.clone(),
+            port: opts.port,
+            known_hosts: opts.known_hosts,
+            prompter: prompter.clone(),
+            shared: shared.clone(),
+        };
+
+        let connected = client::connect_stream(Arc::new(config), stream, handler).await;
+        let decision = lock(&shared.host_key).clone();
+        let mut handle = match (connected, decision) {
+            (_, Some(HostKeyDecision::Mismatch { expected, got })) => {
+                return Err(SshError::HostKeyMismatch { expected, got });
+            }
+            (_, Some(HostKeyDecision::Rejected)) => return Err(SshError::HostKeyRejected),
+            (Err(e), _) => return Err(e.into()),
+            (Ok(h), _) => h,
+        };
+        let newly_trusted = match lock(&shared.host_key).clone() {
+            Some(HostKeyDecision::NewlyTrusted(e)) => Some(e),
+            _ => None,
+        };
+
+        let authed = authenticate(&mut handle, &opts.username, opts.auth, &*prompter).await;
+        match authed {
+            Ok(true) => Ok((SshClient { handle, shared }, newly_trusted)),
+            Ok(false) => {
+                let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                Err(SshError::AuthFailed)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Opens a TCP connection to `opts.host:opts.port` and calls [`Self::connect`].
+    pub async fn connect_tcp(
+        opts: SshConnectOptions,
+        prompter: Arc<dyn Prompter>,
+    ) -> Result<(SshClient, Option<KnownHostEntry>), SshError> {
+        let stream = tokio::net::TcpStream::connect((opts.host.as_str(), opts.port))
+            .await
+            .map_err(|e| SshError::Io(e.to_string()))?;
+        let _ = stream.set_nodelay(true);
+        Self::connect(stream, opts, prompter).await
+    }
+
+    /// Requests a PTY and a shell. The returned handle reports exactly one
+    /// `Closed` event.
+    pub async fn open_shell(&self, size: TermSize, term: &str) -> Result<SessionHandle, SshError> {
+        let mut channel = self.handle.channel_open_session().await?;
+        channel
+            .request_pty(
+                false,
+                term,
+                u32::from(size.cols),
+                u32::from(size.rows),
+                u32::from(size.px_width),
+                u32::from(size.px_height),
+                &[],
+            )
+            .await?;
+        channel.request_shell(true).await?;
+
+        // Wait for the shell reply; keep any output that arrives first.
+        let mut early: Vec<Bytes> = Vec::new();
+        let replied = tokio::time::timeout(SHELL_REPLY_TIMEOUT, async {
+            loop {
+                match channel.wait().await {
+                    Some(ChannelMsg::Success) => return Ok(()),
+                    Some(ChannelMsg::Failure) => {
+                        return Err(SshError::Io("shell request rejected".into()));
+                    }
+                    Some(ChannelMsg::Data { data })
+                    | Some(ChannelMsg::ExtendedData { data, .. }) => early.push(data),
+                    Some(ChannelMsg::Close) | None => return Err(SshError::Disconnected),
+                    Some(_) => {}
+                }
+            }
+        })
+        .await;
+        match replied {
+            Ok(r) => r?,
+            Err(_) => return Err(SshError::Io("no reply to shell request".into())),
+        }
+
+        let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
+        let (input_tx, input_rx) = mpsc::channel(INPUT_CAPACITY);
+        let shared = self.shared.clone();
+        tokio::spawn(pump(channel, early, event_tx, input_rx, shared));
+        Ok(SessionHandle {
+            events: event_rx,
+            input: input_tx,
+        })
+    }
+
+    /// Disconnects politely. Open shells end with `Closed`.
+    pub async fn close(self) {
+        let _ = self
+            .handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await;
+    }
+}
+
+/// Returns `Ok(false)` for every rejected credential.
+async fn authenticate(
+    handle: &mut client::Handle<ClientHandler>,
+    user: &str,
+    auth: SshAuth,
+    prompter: &dyn Prompter,
+) -> Result<bool, SshError> {
+    match auth {
+        SshAuth::Password(pw) => Ok(handle
+            .authenticate_password(user, pw.expose())
+            .await?
+            .success()),
+        SshAuth::Key { pem, passphrase } => {
+            let key = match russh::keys::decode_secret_key(
+                pem.expose(),
+                passphrase.as_ref().map(|p| p.expose()),
+            ) {
+                Ok(k) => k,
+                // Wrong passphrase or unreadable key.
+                Err(_) => return Ok(false),
+            };
+            let hash = if key.algorithm().is_rsa() {
+                handle.best_supported_rsa_hash().await?.flatten()
+            } else {
+                None
+            };
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            Ok(handle.authenticate_publickey(user, key).await?.success())
+        }
+        SshAuth::Agent { socket } => {
+            let mut agent = AgentClient::connect_uds(&socket)
+                .await
+                .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
+            let identities = agent
+                .request_identities()
+                .await
+                .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
+            for identity in identities {
+                let AgentIdentity::PublicKey { key, .. } = identity else {
+                    continue;
+                };
+                let hash = if key.algorithm().is_rsa() {
+                    handle.best_supported_rsa_hash().await?.flatten()
+                } else {
+                    None
+                };
+                match handle
+                    .authenticate_publickey_with(user, key, hash, &mut agent)
+                    .await
+                {
+                    Ok(r) if r.success() => return Ok(true),
+                    // Rejected, or the agent would not sign: try the next one.
+                    Ok(_) | Err(_) => continue,
+                }
+            }
+            Ok(false)
+        }
+        SshAuth::KeyboardInteractive => {
+            let mut reply = handle
+                .authenticate_keyboard_interactive_start(user, None::<String>)
+                .await?;
+            loop {
+                match reply {
+                    KeyboardInteractiveAuthResponse::Success => return Ok(true),
+                    KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+                    KeyboardInteractiveAuthResponse::InfoRequest {
+                        name,
+                        instructions,
+                        prompts,
+                    } => {
+                        let asked: Vec<(String, bool)> =
+                            prompts.into_iter().map(|p| (p.prompt, p.echo)).collect();
+                        let n = asked.len();
+                        let answers = if n == 0 {
+                            Some(Vec::new())
+                        } else {
+                            prompter
+                                .keyboard_interactive(name, instructions, asked)
+                                .await
+                        };
+                        let Some(answers) = answers.filter(|a| a.len() == n) else {
+                            return Ok(false);
+                        };
+                        let responses = answers.iter().map(|s| s.expose().to_owned()).collect();
+                        reply = handle
+                            .authenticate_keyboard_interactive_respond(responses)
+                            .await?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Moves data between the russh channel and the session handle until the
+/// channel ends, then sends a single `Closed`.
+async fn pump(
+    mut channel: russh::Channel<client::Msg>,
+    early: Vec<Bytes>,
+    events: mpsc::Sender<SessionEvent>,
+    mut input: mpsc::Receiver<SessionInput>,
+    shared: Arc<Shared>,
+) {
+    for data in early {
+        if events.send(SessionEvent::Data(data)).await.is_err() {
+            let _ = channel.close().await;
+            return;
+        }
+    }
+
+    let mut exit_status: Option<u32> = None;
+    let mut exit_signal = false;
+    let mut closing = false;
+    let close_deadline = tokio::time::sleep(Duration::MAX);
+    tokio::pin!(close_deadline);
+
+    loop {
+        tokio::select! {
+            msg = channel.wait() => match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    if events.send(SessionEvent::Data(data)).await.is_err() {
+                        // Nobody is listening any more.
+                        let _ = channel.close().await;
+                        return;
+                    }
+                }
+                Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
+                Some(ChannelMsg::ExitSignal { .. }) => exit_signal = true,
+                Some(ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            },
+            inp = input.recv(), if !closing => match inp {
+                Some(SessionInput::Data(d)) => {
+                    let _ = channel.data_bytes(d).await;
+                }
+                Some(SessionInput::Resize(s)) => {
+                    let _ = channel
+                        .window_change(
+                            u32::from(s.cols),
+                            u32::from(s.rows),
+                            u32::from(s.px_width),
+                            u32::from(s.px_height),
+                        )
+                        .await;
+                }
+                Some(SessionInput::Close) | None => {
+                    closing = true;
+                    let _ = channel.eof().await;
+                    let _ = channel.close().await;
+                    close_deadline
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + CLOSE_GRACE);
+                }
+            },
+            () = &mut close_deadline, if closing => break,
+        }
+    }
+
+    // `disconnected` runs before russh drops the channel, so `ended` is set
+    // by the time the channel stream ends because of a disconnect.
+    let ended = lock(&shared.ended).clone();
+    let reason = match (ended, exit_status) {
+        (Some(Ended::KeepaliveTimeout), _) => CloseReason::Timeout,
+        (_, Some(code)) => CloseReason::Exited(i32::try_from(code).ok()),
+        _ if exit_signal => CloseReason::Exited(None),
+        (Some(Ended::Error(msg)), None) => CloseReason::Error(msg),
+        (Some(Ended::RemoteDisconnect), None) | (None, None) => CloseReason::RemoteClosed,
+    };
+    let _ = events.send(SessionEvent::Closed { reason }).await;
+}

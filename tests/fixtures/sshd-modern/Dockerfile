@@ -6,4 +6,4 @@ COPY keys/id_ed25519.pub /home/opnterm/.ssh/authorized_keys
 RUN chown -R opnterm:opnterm /home/opnterm/.ssh && chmod 700 /home/opnterm/.ssh && chmod 600 /home/opnterm/.ssh/authorized_keys \
  && printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\nPubkeyAuthentication yes\nUsePAM yes\n' >> /etc/ssh/sshd_config
 EXPOSE 2222
-CMD ["/usr/sbin/sshd", "-D", "-e"]
+CMD ["/usr/sbin/sshd.pam", "-D", "-e"]

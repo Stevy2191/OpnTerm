@@ -1225,6 +1225,8 @@ version = "0.1.0"
 name = "opnterm-ssh"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "futures",
  "opnterm-core",
  "russh",
  "tempfile",

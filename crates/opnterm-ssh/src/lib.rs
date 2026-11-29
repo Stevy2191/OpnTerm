@@ -3,5 +3,6 @@
 //! SSH support for OpnTerm.
 
 pub mod agent;
+pub mod client;
 pub mod known_hosts;
 pub mod policy;
