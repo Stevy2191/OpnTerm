@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::ids::{FolderId, WorkspaceId};
+use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve, source_label};
+use opnterm_core::model::{
+    Credential, CredentialKind, Folder, Host, HostSettings, Protocol, Workspace,
+};
+use opnterm_core::order::OrderKey;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldError {
+    NameRequired,
+    AddressRequired,
+    PortInvalid,
+    ProtocolNotAvailable,
+}
+
+#[derive(Clone, Debug)]
+pub struct HostForm {
+    pub name: String,
+    pub address: String,
+    /// Empty means "use the protocol default".
+    pub port: String,
+    pub protocol: Protocol,
+    pub folder: Option<FolderId>,
+    pub settings: HostSettings,
+    pub port_touched: bool,
+}
+
+impl HostForm {
+    pub fn new_in(folder: Option<FolderId>) -> Self {
+        let protocol = Protocol::Ssh;
+        Self {
+            name: String::new(),
+            address: String::new(),
+            port: port_text(protocol),
+            protocol,
+            folder,
+            settings: HostSettings::default(),
+            port_touched: false,
+        }
+    }
+
+    pub fn from_host(h: &Host) -> Self {
+        Self {
+            name: h.name.clone(),
+            address: h.address.clone(),
+            port: h.port.map(|p| p.to_string()).unwrap_or_default(),
+            protocol: h.protocol,
+            folder: h.folder,
+            settings: h.settings.clone(),
+            port_touched: h.port.is_some(),
+        }
+    }
+
+    /// Changes the protocol; the port follows the protocol default until edited.
+    pub fn set_protocol(&mut self, p: Protocol) {
+        self.protocol = p;
+        if !self.port_touched {
+            self.port = port_text(p);
+        }
+    }
+
+    pub fn validate(&self) -> Vec<FieldError> {
+        let mut errs = Vec::new();
+        if self.name.trim().is_empty() {
+            errs.push(FieldError::NameRequired);
+        }
+        if self.protocol != Protocol::Serial && self.address.trim().is_empty() {
+            errs.push(FieldError::AddressRequired);
+        }
+        if self.parse_port().is_err() {
+            errs.push(FieldError::PortInvalid);
+        }
+        if !self.protocol.available_in_this_release() {
+            errs.push(FieldError::ProtocolNotAvailable);
+        }
+        errs
+    }
+
+    fn parse_port(&self) -> Result<Option<u16>, ()> {
+        let t = self.port.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        match t.parse::<u16>() {
+            Ok(p) if p >= 1 => Ok(Some(p)),
+            _ => Err(()),
+        }
+    }
+
+    /// Builds the host. With `base`, id and order key are kept; otherwise a new id
+    /// and a placeholder order key (the caller sets the real one via sidebar planning).
+    pub fn to_host(
+        &self,
+        base: Option<&Host>,
+        workspace: WorkspaceId,
+    ) -> Result<Host, Vec<FieldError>> {
+        let errs = self.validate();
+        if !errs.is_empty() {
+            return Err(errs);
+        }
+        let port = self
+            .parse_port()
+            .map_err(|()| vec![FieldError::PortInvalid])?;
+        let (id, order_key) = match base {
+            Some(b) => (b.id, b.order_key.clone()),
+            None => (Default::default(), OrderKey::first()),
+        };
+        Ok(Host {
+            id,
+            workspace,
+            folder: self.folder,
+            name: self.name.trim().to_string(),
+            protocol: self.protocol,
+            address: self.address.trim().to_string(),
+            port,
+            order_key,
+            settings: self.settings.clone(),
+        })
+    }
+}
+
+fn port_text(p: Protocol) -> String {
+    p.default_port().map(|p| p.to_string()).unwrap_or_default()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialFieldError {
+    NameRequired,
+}
+
+#[derive(Clone, Debug)]
+pub struct CredentialForm {
+    pub name: String,
+    pub username: String,
+    pub domain: String,
+    pub kind: CredentialKind,
+}
+
+impl CredentialForm {
+    pub fn validate(&self) -> Vec<CredentialFieldError> {
+        if self.name.trim().is_empty() {
+            vec![CredentialFieldError::NameRequired]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Splits `DOMAIN\user` into domain + username when no domain is set.
+    /// `user@domain` is left as-is.
+    pub fn normalize(&mut self) {
+        self.name = self.name.trim().to_string();
+        self.username = self.username.trim().to_string();
+        self.domain = self.domain.trim().to_string();
+        if self.domain.is_empty()
+            && self.username.matches('\\').count() == 1
+            && let Some((d, u)) = self.username.split_once('\\')
+            && !d.is_empty()
+            && !u.is_empty()
+        {
+            let (d, u) = (d.to_string(), u.to_string());
+            self.domain = d;
+            self.username = u;
+        }
+    }
+}
+
+/// Text for the editor's inheritance hint, e.g. "From folder “Network”".
+pub fn inherited_hint(
+    host: &Host,
+    field: InheritField,
+    folders: &[Folder],
+    workspace: &Workspace,
+    creds: &[Credential],
+) -> String {
+    let chain = folder_chain(folders, host.folder);
+    let e = resolve(host, &chain, workspace, creds);
+    let source: Source = match field {
+        InheritField::Credential => e.credential.source,
+        InheritField::DeviceProfile => e.device_profile.source,
+        InheritField::Route => e.route.source,
+        InheritField::Algorithms => e.algorithms.source,
+        InheritField::Keepalive => e.keepalive_secs.source,
+        InheritField::Scrollback => e.scrollback.source,
+        InheritField::FontSize => e.font_size.source,
+        InheritField::LogSession => e.log_session.source,
+    };
+    source_label(&source, folders)
+}
