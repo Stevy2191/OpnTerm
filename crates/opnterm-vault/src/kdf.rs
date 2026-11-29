@@ -29,10 +29,10 @@ impl KdfParams {
 
     /// True when the values are sane enough to run on untrusted input.
     pub(crate) fn is_sane(&self) -> bool {
-        self.m_kib >= 8
+        (1..=Self::MAX_P).contains(&self.p)
+            && self.m_kib >= 8 * self.p // Argon2 requires m >= 8 * p
             && self.m_kib <= Self::MAX_M_KIB
             && (1..=Self::MAX_T).contains(&self.t)
-            && (1..=Self::MAX_P).contains(&self.p)
     }
 }
 

@@ -124,3 +124,23 @@ fn header_json_roundtrip() {
     assert_eq!(back, h);
     assert!(back.unlock("pw").is_ok());
 }
+
+#[test]
+fn argon2_incompatible_params_are_malformed_and_do_not_panic() {
+    let (_v, h, r) = create_vault("pw", KDF).unwrap();
+    let mut bad = h.clone();
+    bad.kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 16,
+    };
+    assert_eq!(bad.unlock("pw").unwrap_err(), VaultError::Malformed);
+    assert_eq!(
+        bad.unlock_with_recovery(&r).unwrap_err(),
+        VaultError::Malformed
+    );
+    // Unlock via the good header, then change password against the bad header.
+    let v = h.unlock_with_recovery(&r).unwrap();
+    let h2 = v.change_password(&bad, "new password");
+    assert!(h2.unlock("new password").is_ok());
+}

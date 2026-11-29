@@ -103,8 +103,15 @@ impl UnlockedVault {
             KdfParams::default()
         };
         let salt = <[u8; 16]>::generate();
-        let key =
-            derive_key(new_password.as_bytes(), &salt, &kdf).expect("sane KDF params are valid");
+        let (kdf, key) = match derive_key(new_password.as_bytes(), &salt, &kdf) {
+            Ok(k) => (kdf, k),
+            Err(_) => {
+                let d = KdfParams::default();
+                let k = derive_key(new_password.as_bytes(), &salt, &d)
+                    .expect("default KDF params are valid");
+                (d, k)
+            }
+        };
         VaultHeader {
             format: FORMAT,
             kdf,
