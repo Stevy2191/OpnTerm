@@ -17,6 +17,12 @@ Check with `git config user.email` before committing; fix it if it shows
 Do not add `Co-Authored-By: Claude` or `Claude-Session:` trailers to commit messages, and do
 not add "Generated with Claude Code" lines to pull request descriptions.
 
+## Branches
+
+Commit and push directly to `main`. Do not create or push `claude/...` working branches,
+even when a session is started on one: switch to `main` first
+(`git fetch origin main && git checkout -B main origin/main`).
+
 ## Project checks
 
 Run these before pushing (CI runs the same):
