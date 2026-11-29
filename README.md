@@ -101,7 +101,7 @@ forget the master password.
 | Copy / paste | ⌘C / ⌘V |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Lock the vault | ⌘L |
-| Settings | ⌘, |
+| Settings | ⌘, (or the ⚙ button under the sidebar) |
 | Quit | ⌘Q |
 
 ### Where your data lives

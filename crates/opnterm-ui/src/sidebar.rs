@@ -30,7 +30,7 @@ use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::transfer::{ExportDialog, ImportDialog};
-use crate::widgets::{ButtonKind, button};
+use crate::widgets::{ButtonKind, button, tooltip};
 
 /// What the window must do for the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1185,6 +1185,15 @@ impl Render for SidebarView {
 
         let new_host = theme.strings.get("new_host", false).to_string();
         let creds = theme.strings.get("credentials", false).to_string();
+        let settings_tip = format!(
+            "{} ({})",
+            theme.strings.get("settings", false),
+            if cfg!(target_os = "macos") {
+                "\u{2318},"
+            } else {
+                "Ctrl+Shift+,"
+            }
+        );
         let footer = div()
             .flex()
             .flex_col()
@@ -1232,6 +1241,17 @@ impl Render for SidebarView {
                                 }
                             }),
                         ),
+                    )
+                    .child(
+                        // The menu bar's Settings item is easy to miss, so the
+                        // sidebar offers it too.
+                        button("settings", "\u{2699}", ButtonKind::Ghost, &theme)
+                            .px(px(6.0))
+                            .text_size(px(16.0))
+                            .tooltip(tooltip(settings_tip))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::OpenSettings), cx)
+                            }),
                     ),
             );
 
