@@ -15,7 +15,7 @@ Test: `cargo test -p opnterm-ssh --test policy -- --include-ignored`.
 | aes128-cbc | yes | yes | |
 | aes256-cbc | yes | yes | |
 | 3des-cbc | yes | yes | needs russh feature `des` |
-| hmac-sha1 | yes | yes | |
+| hmac-sha1 | yes | yes | tested with cipher pinned to aes128-ctr so the MAC is actually used |
 
 All legacy algorithms negotiate, so `is_supported` returns true for every
 `SshAlgorithm` variant. Anything that later fails gets `is_supported = false`

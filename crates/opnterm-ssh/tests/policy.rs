@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use opnterm_core::algorithms::{AlgorithmPolicy, SshAlgorithm};
+use opnterm_core::algorithms::{AlgKind, AlgorithmPolicy, SshAlgorithm};
 use opnterm_ssh::policy::{is_supported, to_preferred};
 use russh::client;
 use std::sync::Arc;
@@ -74,8 +74,15 @@ impl client::Handler for Handler {
 async fn negotiate_with(alg: SshAlgorithm) -> Result<(), String> {
     let mut policy = AlgorithmPolicy::modern();
     policy.legacy_enabled = true;
+    // "Negotiated" is inferred from a successful auth with a single offered
+    // algorithm of that kind.
     policy.enabled.retain(|a| a.kind() != alg.kind());
     policy.enabled.insert(alg);
+    if alg.kind() == AlgKind::Mac {
+        // AEAD ciphers ignore the MAC; pin a non-AEAD cipher so the MAC is used.
+        policy.enabled.retain(|a| a.kind() != AlgKind::Cipher);
+        policy.enabled.insert(SshAlgorithm::Aes128Ctr);
+    }
     let config = client::Config {
         preferred: to_preferred(&policy),
         inactivity_timeout: Some(Duration::from_secs(10)),
