@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::{
+    VaultError,
+    aead::{item_aad, open, seal},
+    kdf::{KdfParams, Key32, derive_key},
+    recovery::RecoveryKey,
+};
+use chacha20poly1305::aead::Generate;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const ACCOUNT_KEY_AAD: &[u8] = b"opnterm-account-key-v1";
+const FORMAT: u16 = 1;
+
+/// Persisted vault header. Holds the account key sealed twice: under the
+/// password-derived key and under the recovery key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultHeader {
+    pub format: u16,
+    pub kdf: KdfParams,
+    pub salt: [u8; 16],
+    pub by_password: Vec<u8>,
+    pub by_recovery: Vec<u8>,
+}
+
+/// An unlocked vault. Holds the account key; not `Clone`, redacted `Debug`.
+pub struct UnlockedVault {
+    account_key: Key32,
+}
+
+impl std::fmt::Debug for UnlockedVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UnlockedVault(<redacted>)")
+    }
+}
+
+fn account_key_from(sealed_key: &Key32, sealed: &[u8]) -> Result<UnlockedVault, VaultError> {
+    let plain = Zeroizing::new(match open(sealed_key, ACCOUNT_KEY_AAD, sealed) {
+        Ok(p) => p,
+        Err(VaultError::Tampered) => return Err(VaultError::WrongPassword),
+        Err(e) => return Err(e),
+    });
+    let bytes: [u8; 32] = plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| VaultError::Malformed)?;
+    Ok(UnlockedVault {
+        account_key: Key32::from_bytes(bytes),
+    })
+}
+
+/// Create a new vault: returns the unlocked vault, its header, and the
+/// recovery key (to be shown to the user once).
+pub fn create_vault(
+    password: &str,
+    kdf: KdfParams,
+) -> Result<(UnlockedVault, VaultHeader, RecoveryKey), VaultError> {
+    if !kdf.is_sane() {
+        return Err(VaultError::Malformed);
+    }
+    let account_key = Key32::from_bytes(<[u8; 32]>::generate());
+    let salt = <[u8; 16]>::generate();
+    let pw_key = derive_key(password.as_bytes(), &salt, &kdf)?;
+    let recovery = RecoveryKey::generate();
+    let header = VaultHeader {
+        format: FORMAT,
+        kdf,
+        salt,
+        by_password: seal(&pw_key, ACCOUNT_KEY_AAD, account_key.as_bytes()),
+        by_recovery: seal(recovery.key(), ACCOUNT_KEY_AAD, account_key.as_bytes()),
+    };
+    Ok((UnlockedVault { account_key }, header, recovery))
+}
+
+impl VaultHeader {
+    fn check(&self) -> Result<(), VaultError> {
+        if self.format != FORMAT || !self.kdf.is_sane() {
+            return Err(VaultError::Malformed);
+        }
+        Ok(())
+    }
+
+    pub fn unlock(&self, password: &str) -> Result<UnlockedVault, VaultError> {
+        self.check()?;
+        let key = derive_key(password.as_bytes(), &self.salt, &self.kdf)?;
+        account_key_from(&key, &self.by_password)
+    }
+
+    pub fn unlock_with_recovery(&self, key: &RecoveryKey) -> Result<UnlockedVault, VaultError> {
+        self.check()?;
+        account_key_from(key.key(), &self.by_recovery)
+    }
+}
+
+impl UnlockedVault {
+    /// Re-seal the account key under a new password (fresh salt). Keeps
+    /// `by_recovery`. If `header.kdf` is not sane, default params are used.
+    pub fn change_password(&self, header: &VaultHeader, new_password: &str) -> VaultHeader {
+        let kdf = if header.kdf.is_sane() {
+            header.kdf
+        } else {
+            KdfParams::default()
+        };
+        let salt = <[u8; 16]>::generate();
+        let key =
+            derive_key(new_password.as_bytes(), &salt, &kdf).expect("sane KDF params are valid");
+        VaultHeader {
+            format: FORMAT,
+            kdf,
+            salt,
+            by_password: seal(&key, ACCOUNT_KEY_AAD, self.account_key.as_bytes()),
+            by_recovery: header.by_recovery.clone(),
+        }
+    }
+
+    pub fn encrypt_item(&self, id: Uuid, version: u64, plaintext: &[u8]) -> Vec<u8> {
+        seal(&self.account_key, &item_aad(id, version), plaintext)
+    }
+
+    pub fn decrypt_item(
+        &self,
+        id: Uuid,
+        version: u64,
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, VaultError> {
+        open(&self.account_key, &item_aad(id, version), sealed)
+    }
+}
+
+/// Source of unlock credentials (password now; biometrics later).
+pub trait Unlocker {
+    fn unlock(&self, header: &VaultHeader) -> Result<UnlockedVault, VaultError>;
+}
+
+pub struct PasswordUnlocker(Zeroizing<String>);
+
+impl PasswordUnlocker {
+    pub fn new(password: String) -> Self {
+        Self(Zeroizing::new(password))
+    }
+}
+
+impl std::fmt::Debug for PasswordUnlocker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordUnlocker(<redacted>)")
+    }
+}
+
+impl Unlocker for PasswordUnlocker {
+    fn unlock(&self, header: &VaultHeader) -> Result<UnlockedVault, VaultError> {
+        header.unlock(&self.0)
+    }
+}

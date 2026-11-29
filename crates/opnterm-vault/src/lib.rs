@@ -2,12 +2,18 @@
 #![forbid(unsafe_code)]
 
 mod aead;
+mod autolock;
+mod header;
 mod kdf;
 mod passphrase;
+mod recovery;
 
 pub use aead::{item_aad, open, seal};
+pub use autolock::AutoLock;
+pub use header::{PasswordUnlocker, UnlockedVault, Unlocker, VaultHeader, create_vault};
 pub use kdf::{KdfParams, Key32, derive_key};
 pub use passphrase::{open_with_passphrase, seal_with_passphrase};
+pub use recovery::RecoveryKey;
 
 /// Errors from vault primitives.
 #[derive(Debug, Clone, PartialEq, Eq)]
