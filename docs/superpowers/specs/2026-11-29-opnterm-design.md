@@ -5,7 +5,7 @@ Status: draft for owner approval · 2026-11-29
 ## 1. What this is, and why
 
 OpnTerm is an open-source, self-hostable remote-access workstation written in Rust:
-a native desktop app (macOS first) that puts a local shell, SSH, Telnet, SFTP, RDP
+a native desktop app (macOS first) that puts a local shell, SSH, Telnet, serial console, SFTP, RDP
 and VNC in one tabbed window, plus an optional server you host yourself that syncs
 your connections across devices and acts as a gateway so you can reach machines
 behind your network from anywhere.
@@ -29,7 +29,7 @@ phase 1 (hosts + SSH + RDP + SFTP), and updates never break their setup.
 
 ### Goals
 - A native macOS app with a fast terminal, tabs and split panes.
-- Protocols: local shell (zsh etc.), SSH, Telnet, SFTP, RDP, VNC.
+- Protocols: local shell (zsh etc.), SSH, Telnet, serial console (with plug-in detection), SFTP, RDP, VNC.
 - **Standalone mode:** fully usable with no server at all.
 - **Optional self-hosted server:** accounts, 2FA, encrypted sync, a gateway, and
   team sharing.
@@ -49,7 +49,7 @@ phase 1 (hosts + SSH + RDP + SFTP), and updates never break their setup.
 - Windows and Linux desktop builds. The design must not block them, but they are
   not built or tested until after phase 7.
 - Mobile apps or a web client.
-- SSH port forwarding, jump hosts (ProxyJump), X11 forwarding, serial consoles.
+- SSH port forwarding, jump hosts (ProxyJump), X11 forwarding. Serial through the server gateway (serial is local-only).
   These are likely later additions; keep the SSH layer open to them.
 - Microsoft RD Gateway, RDP audio, drive redirection, multi-monitor RDP. Later
   phases may add them; v1 RDP covers display, input and text clipboard.
@@ -103,6 +103,7 @@ the defaults declared in each file's `data-props`.
 | 11 | Steampunk skin | A full look: brass frame and nameplate, tag tabs, leather sidebar, brass porthole terminal, instrument-panel status bar (gauges, lever), index-card snippets. |
 | 12 | Files (SFTP) | Dual pane Mac ↔ remote. New folder/file, upload/download, copy/paste, rename, duplicate, delete (confirmed), permissions, copy path, open terminal here, "Edit on my Mac" with save-back. Follow-the-terminal's-folder. Hidden files. Transfer queue. |
 | 13 | Cursed skin | A full look: black stone, blood-red drips, blackletter, tombstone tabs, candle status, obsidian terminal, heartbeat latency, "Incantations" with wax-seal buttons, and reworded labels. |
+| 14 | Serial console | A toast when a USB serial adapter is plugged in ("Open console (9600)", Settings, Ignore, "always open this adapter automatically"). A serial tab toolbar (speed/framing, Send Break, change speed, close port). A Serial host editor: device (any adapter / this exact adapter / port path), speed, data bits, parity, stop bits, flow control, what Enter sends, auto-open, local echo, session log. |
 
 The default skin uses Inter (UI) and JetBrains Mono (terminal), dark, with a teal
 accent. A light variant of the default skin is required; it was not mocked up, so
@@ -169,6 +170,7 @@ crates/
   opnterm-term      terminal emulation (alacritty_terminal), local PTY, highlighting engine
   opnterm-ssh       SSH client (russh), agent client, algorithm policy, known hosts, SFTP (russh-sftp)
   opnterm-telnet    Telnet client
+  opnterm-serial    serial ports: enumeration, hot-plug watching, sessions (serialport crate)
   opnterm-rdp       RDP client (IronRDP)
   opnterm-vnc       VNC/RFB client (phase 5)
   opnterm-proto     client↔server API types + gateway framing (shared by app and server)
@@ -196,7 +198,7 @@ approach is the reference).
 - **Folder:** a tree. Fields: `sort_mode: Custom | Alphabetical`, `order_key`, and
   inheritable defaults (below).
 - **Host:**
-  - `protocol: Ssh | Telnet | Rdp | Vnc`
+  - `protocol: Ssh | Telnet | Serial | Rdp | Vnc`
   - name, address, port
   - credential mode: `Inherit | Saved(id) | Own(inline credential)`
   - device profile: `Auto | Named`
@@ -444,6 +446,45 @@ defaults → app defaults.
   Desktop auth so it can reach Macs. It goes through the gateway like everything
   else.
 
+### 6.10a Serial console (owner decision, phase 1d)
+- **Port access:** the `serialport` crate on macOS lists `/dev/cu.*` devices with
+  their USB vendor/product ID, manufacturer and serial number. The app uses `cu.*`,
+  not `tty.*`, so opening a port never blocks waiting for carrier.
+- **Detection:**
+  - A background watcher spots USB serial adapters appearing and disappearing. It
+    can poll every ~1 s, or use IOKit notifications (builder's call).
+  - On plug-in, the app shows the toast from mockup 14. Opening it starts a Serial
+    tab with the matching saved host's settings, or the defaults.
+  - A global setting chooses **Ask** (default), **Open automatically** or **Off**.
+    A per-adapter "always open automatically" option overrides it.
+  - On unplug, the tab shows "Disconnected", and reconnects automatically if the
+    same adapter returns.
+- **Saved serial hosts:**
+  - Protocol `Serial`. The device can be matched as **any USB serial adapter**, or
+    **this exact adapter** (USB VID:PID plus serial number, which survives the
+    port name changing after a re-plug), or **a port path**.
+  - Default settings: **9600 8N1, no flow control, Enter sends CR**, which suits
+    Cisco and most network consoles.
+  - Editable settings: speed (common rates plus custom), data bits, parity, stop
+    bits, flow control (none, RTS/CTS, XON/XOFF), what Enter sends, local echo, and
+    session log.
+  - Folder inheritance applies, so for example a "Consoles" folder can set 9600 for
+    every host in it.
+- **In the session:**
+  - **Send Break** (needed for Cisco ROMMON and password recovery).
+  - Change speed live, close and reopen the port, and hang up (DTR drop).
+  - The highlighting profile auto-detects the same way as for SSH. Snippets and
+    logging work as in any terminal tab.
+- **Local only:** a serial port belongs to the Mac it's plugged into. Serial hosts
+  sync like any other host, so the settings follow you, but they only connect on
+  the machine with the adapter. Serial over the gateway is a non-goal.
+- **Drivers:** most adapters (FTDI, Apple-supported CDC/ACM, CH34x and CP210x on
+  current macOS) work without extra software. The README lists adapters that need a
+  vendor driver (e.g. some Prolific PL2303), and the app shows "No serial adapters
+  found — see driver help" when none are detected.
+- **Tests:** run in CI over a virtual serial pair (`socat` pty pair, Linux runner),
+  and manually with the owner's console cable and a Cisco switch.
+
 ### 6.11 Snippets (phase 2) and scripts (phase 7)
 - **Snippets:**
   - Stored per workspace and synced.
@@ -596,6 +637,7 @@ Each phase ends with a tagged release.
 | **1a** | Workspace + crates skeleton; CI and release pipeline (dmg); GPUI window with tabs and splits; sidebar with folders, drag reorder and A–Z sort; local zsh; SSH (agent incl. Bitwarden, vault key/password, keyboard-interactive, known hosts, algorithm policy + legacy, after the russh spike); Telnet; Local vault (master password + personal recovery key; Touch ID later); saved credentials and folder inheritance; import/export (`.opnterm`, optional encrypted credentials); host editor (General, Terminal, Advanced); skin system core + Default dark/light; font settings. | The owner can save their hosts and use SSH/Telnet daily from the dmg. |
 | **1b** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. | The owner's RDP machines work from OpnTerm. |
 | **1c** | SFTP file tab as in mockup 12. | Owner can manage files on their servers. **Owner switches off Termix.** |
+| **1d** | Serial console: adapter detection, toast, saved serial hosts, Send Break (mockup 14). | Plugging the owner's console cable into a Cisco switch opens a working console. |
 | **2** | Highlighting profiles and editor; snippets panel; Steampunk and Cursed skins; Copper theme; skin import/export. | Mockups 1, 9, 11 and 13 match the app. |
 | **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, admin account recovery, "upload Local to server", encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |
 | **4** | Gateway: WebSocket mux, Noise layer, destination policy, audit log, per-host/folder route toggle. | The owner reaches a home-LAN machine from outside through the tunnel. |

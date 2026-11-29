@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm serial console detection and settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#16181d;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <!-- left: live serial tab with detection toast -->
+  <div style="width:640px;flex-shrink:0;display:flex;flex-direction:column;border-right:1px solid #2c313a;position:relative">
+    <div style="height:44px;display:flex;align-items:stretch;background:#121419;border-bottom:1px solid #2c313a">
+      <div style="display:flex;align-items:center;gap:8px;padding:0 16px">
+        <span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span>
+        <span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span>
+        <span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+      </div>
+      <div style="display:flex;align-items:flex-end;gap:2px;padding:0 8px">
+        <button style="height:34px;padding:0 14px;background:none;border:0;color:#9aa3ae;font:inherit">core-sw01</button>
+        <button style="height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#16181d;border:1px solid #2c313a;border-bottom-color:#16181d;color:#e6e8eb;font:inherit;font-weight:500;border-radius:8px 8px 0 0;margin-bottom:-1px">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5 1.5v3M11 1.5v3M3.5 4.5h9v4a4.5 4.5 0 01-9 0zM8 13v1.5"/></svg>
+          Console · usbserial-A10K
+          <span style="color:#7d8590;font-size:11px">SERIAL</span>
+        </button>
+      </div>
+    </div>
+    <div style="height:38px;display:flex;align-items:center;gap:8px;padding:0 12px;background:#1b1e24;border-bottom:1px solid #2c313a;font-size:12px">
+      <span style="color:#9aa3ae">9600 · 8N1 · no flow control</span>
+      <span style="flex-grow:1"></span>
+      <button style="height:26px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;border-radius:6px;padding:0 10px">Send Break</button>
+      <button style="height:26px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;border-radius:6px;padding:0 10px">Change speed</button>
+      <button style="height:26px;background:#3a2424;border:1px solid #5a3333;color:#f3b4b4;font:inherit;border-radius:6px;padding:0 10px">Close port</button>
+    </div>
+    <div style="flex-grow:1;padding:14px 18px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.65;white-space:pre;color:#d7dae0;overflow:hidden"><span style="color:#9aa3ae">Press RETURN to get started!</span>
+
+<span style="color:#7fd3e3;font-weight:600">Switch&gt;</span>enable
+<span style="color:#7fd3e3;font-weight:600">Switch#</span>show version | include uptime
+Switch uptime is 2 minutes
+<span style="color:#7fd3e3;font-weight:600">Switch#</span><span style="background:#d7dae0;color:#16181d"> </span></div>
+
+    <!-- detection toast -->
+    <div role="status" style="position:absolute;right:16px;bottom:16px;width:380px;background:#22262e;border:1px solid #3a404a;border-radius:12px;box-shadow:0 16px 40px rgba(0,0,0,.55);padding:14px;display:flex;flex-direction:column;gap:10px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="width:32px;height:32px;border-radius:8px;background:{{accentSoft}};display:flex;align-items:center;justify-content:center">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="{{accent}}" stroke-width="1.4" aria-hidden="true"><path d="M5 1.5v3M11 1.5v3M3.5 4.5h9v4a4.5 4.5 0 01-9 0zM8 13v1.5"/></svg>
+        </span>
+        <span style="display:flex;flex-direction:column;gap:2px">
+          <span style="font-weight:600">Serial adapter plugged in</span>
+          <span style="color:#9aa3ae;font-size:12px">FTDI USB-Serial · /dev/cu.usbserial-A10K</span>
+        </span>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button style="flex:1;height:30px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:7px">Open console (9600)</button>
+        <button style="height:30px;padding:0 12px;background:#20242b;border:1px solid #3a404a;color:#e6e8eb;font:inherit;border-radius:7px">Settings…</button>
+        <button style="height:30px;padding:0 12px;background:none;border:0;color:#9aa3ae;font:inherit">Ignore</button>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;color:#c4c9d0;font-size:12px"><input type="checkbox" style="accent-color:{{accent}}">Always open this adapter automatically</label>
+    </div>
+  </div>
+
+  <!-- right: serial host editor -->
+  <div style="flex-grow:1;display:flex;align-items:center;justify-content:center;background:#0d0f13">
+    <form style="width:540px;background:#1b1e24;border:1px solid #333944;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column">
+      <div style="padding:18px 22px 0;display:flex;align-items:center">
+        <span style="font-size:16px;font-weight:600">Console cable</span>
+        <span style="margin-left:10px;color:#9aa3ae;font-size:12px">Serial · Local</span>
+      </div>
+      <div style="padding:16px 22px;display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;background:#121419;border:1px solid #2c313a;border-radius:8px;padding:3px;width:100%;box-sizing:border-box">
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">SSH</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">RDP</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">VNC</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">Telnet</button>
+          <button type="button" style="flex:1;height:28px;background:{{accentSoft}};border:1px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:600;border-radius:6px">Serial</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="sdev" style="color:#9aa3ae;font-size:12px">Device</label>
+          <select id="sdev" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Any USB serial adapter (first one plugged in)</option><option>FTDI USB-Serial (serial A10K) — this exact adapter</option><option>/dev/cu.usbmodem1101</option></select>
+          <span style="color:#9aa3ae;font-size:12px">Matching by adapter keeps working when it gets a different port name after re-plugging.</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px">
+          <div style="display:flex;flex-direction:column;gap:6px"><label for="sbaud" style="color:#9aa3ae;font-size:12px">Speed</label><select id="sbaud" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 6px"><option>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option></select></div>
+          <div style="display:flex;flex-direction:column;gap:6px"><label for="sbits" style="color:#9aa3ae;font-size:12px">Data bits</label><select id="sbits" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 6px"><option>8</option><option>7</option></select></div>
+          <div style="display:flex;flex-direction:column;gap:6px"><label for="spar" style="color:#9aa3ae;font-size:12px">Parity</label><select id="spar" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 6px"><option>None</option><option>Even</option><option>Odd</option></select></div>
+          <div style="display:flex;flex-direction:column;gap:6px"><label for="sstop" style="color:#9aa3ae;font-size:12px">Stop bits</label><select id="sstop" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 6px"><option>1</option><option>2</option></select></div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
+          <div style="display:flex;flex-direction:column;gap:6px"><label for="sflow" style="color:#9aa3ae;font-size:12px">Flow control</label><select id="sflow" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>None</option><option>Hardware (RTS/CTS)</option><option>Software (XON/XOFF)</option></select></div>
+          <div style="display:flex;flex-direction:column;gap:6px"><label for="snl" style="color:#9aa3ae;font-size:12px">Enter key sends</label><select id="snl" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>CR</option><option>CR+LF</option><option>LF</option></select></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="accent-color:{{accent}}">Open automatically when this adapter is plugged in</label>
+          <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="accent-color:{{accent}}">Local echo</label>
+          <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="accent-color:{{accent}}">Log session to ~/OpnTerm Logs</label>
+        </div>
+      </div>
+      <div style="padding:14px 22px;border-top:1px solid #2c313a;display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" style="height:32px;padding:0 14px;background:#20242b;border:1px solid #3a404a;color:#e6e8eb;font:inherit;border-radius:7px">Cancel</button>
+        <button type="submit" style="height:32px;padding:0 16px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:7px">Save host</button>
+      </div>
+    </form>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>
