@@ -23,6 +23,18 @@ Commit and push directly to `main`. Do not create or push `claude/...` working b
 even when a session is started on one: switch to `main` first
 (`git fetch origin main && git checkout -B main origin/main`).
 
+## Releases
+
+1. Bump `version` in the root `Cargo.toml` (workspace version), run `cargo update -w`,
+   commit `chore(release): X.Y.Z` and push to `main`.
+2. Wait until CI on that commit is green.
+3. Run the **Release** workflow (`release.yml`) on `main` via `workflow_dispatch` with
+   input `version` = `X.Y.Z`. It refuses a version that does not match `Cargo.toml`, an
+   existing tag, or a commit whose CI is not green; then it tags `vX.Y.Z`, builds the
+   dmg and publishes the GitHub Release.
+
+Cloud sessions cannot push tags themselves, so always release through the workflow.
+
 ## Project checks
 
 Run these before pushing (CI runs the same):
