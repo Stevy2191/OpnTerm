@@ -24,6 +24,8 @@ const SIZE: TermSize = TermSize {
 
 struct FakePrompter {
     creds: Option<(String, Secret)>,
+    confirm_delay: Duration,
+    confirmed: AtomicUsize,
     asked: AtomicUsize,
 }
 
@@ -31,6 +33,17 @@ impl FakePrompter {
     fn new(creds: Option<(&str, &str)>) -> Arc<Self> {
         Arc::new(Self {
             creds: creds.map(|(u, p)| (u.to_string(), Secret::from(p))),
+            confirm_delay: Duration::ZERO,
+            confirmed: AtomicUsize::new(0),
+            asked: AtomicUsize::new(0),
+        })
+    }
+
+    fn slow(creds: (&str, &str), delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            creds: Some((creds.0.to_string(), Secret::from(creds.1))),
+            confirm_delay: delay,
+            confirmed: AtomicUsize::new(0),
             asked: AtomicUsize::new(0),
         })
     }
@@ -46,7 +59,12 @@ impl Prompter for FakePrompter {
         Box::pin(async { None })
     }
     fn confirm_host_key(&self, _: HostKeyStatus) -> BoxFuture<'static, bool> {
-        Box::pin(async { true })
+        self.confirmed.fetch_add(1, Ordering::SeqCst);
+        let d = self.confirm_delay;
+        Box::pin(async move {
+            tokio::time::sleep(d).await;
+            true
+        })
     }
 }
 
@@ -110,6 +128,7 @@ fn remote(h: Host, c: ResolvedCredential) -> Target {
     Target::Remote {
         host: h,
         settings: settings(c),
+        known_hosts: Vec::new(),
     }
 }
 
@@ -247,4 +266,65 @@ async fn telnet_opens() {
     assert_eq!(p.asked.load(Ordering::SeqCst), 0);
     let _ = o.session.input.send(SessionInput::Close).await;
     test_connection(&t, p).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn changed_host_key_is_mismatch() {
+    let pw = || {
+        ResolvedCredential::Saved(cred(CredentialKind::VaultPassword {
+            password: Secret::from("opnterm"),
+        }))
+    };
+    // First connect to learn the real entry.
+    let o = open(&pw_target(2222, "opnterm"), SIZE, FakePrompter::new(None))
+        .await
+        .unwrap();
+    let mut entry = o.new_known_host.clone().unwrap();
+    let _ = o.session.input.send(SessionInput::Close).await;
+    entry.fingerprint_sha256 = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+
+    let t = Target::Remote {
+        host: host(Protocol::Ssh, "127.0.0.1", 2222),
+        settings: settings(pw()),
+        known_hosts: vec![entry],
+    };
+    let p = FakePrompter::new(None);
+    let e = open(&t, SIZE, p.clone()).await.err().unwrap();
+    assert!(
+        matches!(
+            e,
+            ConnectError::Ssh(opnterm_ssh::client::SshError::HostKeyMismatch { .. })
+        ),
+        "{e:?}"
+    );
+    assert_eq!(p.confirmed.load(Ordering::SeqCst), 0);
+    let e = test_connection(&t, p.clone()).await.err().unwrap();
+    assert!(matches!(e, ConnectError::Ssh(_)));
+    assert_eq!(p.confirmed.load(Ordering::SeqCst), 0);
+}
+
+/// A server that accepts the TCP connection and never speaks.
+#[tokio::test(start_paused = true)]
+async fn silent_server_times_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _held = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let t = pw_target(port, "x");
+    let e = open(&t, SIZE, FakePrompter::new(None)).await.err().unwrap();
+    assert_eq!(e, ConnectError::Io("timed out".into()));
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn slow_host_key_prompt_does_not_time_out() {
+    let p = FakePrompter::slow(("opnterm", "opnterm"), Duration::from_secs(17));
+    let o = open(&pw_target(2222, "opnterm"), SIZE, p.clone())
+        .await
+        .unwrap();
+    assert_eq!(p.confirmed.load(Ordering::SeqCst), 1);
+    let _ = o.session.input.send(SessionInput::Close).await;
 }

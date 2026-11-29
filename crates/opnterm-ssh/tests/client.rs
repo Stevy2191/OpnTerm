@@ -454,3 +454,37 @@ async fn password_falls_back_to_keyboard_interactive() {
     let err = connect(o, TestPrompter::trusting()).await.err().unwrap();
     assert_eq!(err, SshError::AuthFailed);
 }
+
+/// R12: a paste larger than the SSH window must not stop the pump from
+/// draining output (the remote `cat` echoes everything back).
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn large_paste_does_not_deadlock() {
+    const TOTAL: usize = 4 * 1024 * 1024;
+    let (client, _) = connect(opts(password()), TestPrompter::trusting())
+        .await
+        .unwrap();
+    let mut h = client.open_shell(SIZE, "xterm-256color").await.unwrap();
+    // Raw mode without echo so the output is exactly what we send.
+    send(&h, "stty raw -echo; cat\n").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let input = h.input.clone();
+    let writer = tokio::spawn(async move {
+        let chunk = Bytes::from(vec![b'a'; 16 * 1024]);
+        for _ in 0..TOTAL / chunk.len() {
+            if input.send(SessionInput::Data(chunk.clone())).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut got = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while got < TOTAL {
+        match tokio::time::timeout_at(deadline, h.events.recv()).await {
+            Ok(Some(SessionEvent::Data(d))) => got += d.iter().filter(|b| **b == b'a').count(),
+            other => panic!("stalled after {got} bytes: {other:?}"),
+        }
+    }
+    writer.abort();
+    h.input.send(SessionInput::Close).await.unwrap();
+}

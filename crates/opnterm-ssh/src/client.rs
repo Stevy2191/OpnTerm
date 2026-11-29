@@ -487,19 +487,20 @@ async fn password_via_keyboard_interactive(
 
 /// Moves data between the russh channel and the session handle until the
 /// channel ends, then sends a single `Closed`.
+///
+/// Reads and writes run in separate tasks: a write that waits for window
+/// space must never stop the channel from being drained.
 async fn pump(
-    mut channel: russh::Channel<client::Msg>,
+    channel: russh::Channel<client::Msg>,
     early: Vec<Bytes>,
     events: mpsc::Sender<SessionEvent>,
-    mut input: mpsc::Receiver<SessionInput>,
+    input: mpsc::Receiver<SessionInput>,
     shared: Arc<Shared>,
 ) {
-    for data in early {
-        if events.send(SessionEvent::Data(data)).await.is_err() {
-            let _ = channel.close().await;
-            return;
-        }
-    }
+    let (mut read, write) = channel.split();
+    let write = Arc::new(write);
+    let (closing_tx, mut closing_rx) = mpsc::channel::<()>(1);
+    let writer = tokio::spawn(write_loop(write.clone(), input, closing_tx));
 
     let mut exit_status: Option<u32> = None;
     let mut exit_signal = false;
@@ -507,14 +508,21 @@ async fn pump(
     let close_deadline = tokio::time::sleep(Duration::MAX);
     tokio::pin!(close_deadline);
 
-    loop {
+    let mut gone = false;
+    for data in early {
+        if events.send(SessionEvent::Data(data)).await.is_err() {
+            gone = true;
+            break;
+        }
+    }
+
+    while !gone {
         tokio::select! {
-            msg = channel.wait() => match msg {
+            msg = read.wait() => match msg {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
                     if events.send(SessionEvent::Data(data)).await.is_err() {
                         // Nobody is listening any more.
-                        let _ = channel.close().await;
-                        return;
+                        gone = true;
                     }
                 }
                 Some(ChannelMsg::ExitStatus { exit_status: s }) => exit_status = Some(s),
@@ -522,32 +530,22 @@ async fn pump(
                 Some(ChannelMsg::Close) | None => break,
                 Some(_) => {}
             },
-            inp = input.recv(), if !closing => match inp {
-                Some(SessionInput::Data(d)) => {
-                    let _ = channel.data_bytes(d).await;
-                }
-                Some(SessionInput::Resize(s)) => {
-                    let _ = channel
-                        .window_change(
-                            u32::from(s.cols),
-                            u32::from(s.rows),
-                            u32::from(s.px_width),
-                            u32::from(s.px_height),
-                        )
-                        .await;
-                }
-                Some(SessionInput::Close) | None => {
-                    closing = true;
-                    let _ = channel.eof().await;
-                    let _ = channel.close().await;
-                    close_deadline
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + CLOSE_GRACE);
-                }
-            },
+            Some(()) = closing_rx.recv(), if !closing => {
+                closing = true;
+                close_deadline
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + CLOSE_GRACE);
+            }
             () = &mut close_deadline, if closing => break,
         }
     }
+    if gone {
+        let _ = write.close().await;
+        writer.abort();
+        return;
+    }
+    // A writer stuck waiting for window space would never finish.
+    writer.abort();
 
     // `disconnected` runs before russh drops the channel, so `ended` is set
     // by the time the channel stream ends because of a disconnect.
@@ -560,4 +558,35 @@ async fn pump(
         (Some(Ended::RemoteDisconnect), None) | (None, None) => CloseReason::RemoteClosed,
     };
     let _ = events.send(SessionEvent::Closed { reason }).await;
+}
+
+/// Sends input to the channel. Tells the pump when a close starts.
+async fn write_loop(
+    write: Arc<russh::ChannelWriteHalf<client::Msg>>,
+    mut input: mpsc::Receiver<SessionInput>,
+    closing: mpsc::Sender<()>,
+) {
+    loop {
+        match input.recv().await {
+            Some(SessionInput::Data(d)) => {
+                let _ = write.data_bytes(d).await;
+            }
+            Some(SessionInput::Resize(s)) => {
+                let _ = write
+                    .window_change(
+                        u32::from(s.cols),
+                        u32::from(s.rows),
+                        u32::from(s.px_width),
+                        u32::from(s.px_height),
+                    )
+                    .await;
+            }
+            Some(SessionInput::Close) | None => {
+                let _ = closing.send(()).await;
+                let _ = write.eof().await;
+                let _ = write.close().await;
+                return;
+            }
+        }
+    }
 }

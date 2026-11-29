@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 //! Resolves a host plus its effective settings into a live session.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -14,10 +16,12 @@ use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_ssh::agent::detect_agent_sockets;
 use opnterm_ssh::client::{Prompter, SshAuth, SshClient, SshConnectOptions, SshError};
+use opnterm_ssh::known_hosts::HostKeyStatus;
 use tokio::sync::mpsc;
 
 /// Covers the TCP connect, SSH handshake and authentication (R10).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const DEADLINE_TICK: Duration = Duration::from_millis(250);
 const TERM: &str = "xterm-256color";
 
 /// What to open.
@@ -28,6 +32,8 @@ pub enum Target {
     Remote {
         host: Host,
         settings: EffectiveSettings,
+        /// Trusted host keys; a different key for a known host is a mismatch.
+        known_hosts: Vec<KnownHostEntry>,
     },
 }
 
@@ -88,9 +94,14 @@ pub async fn open(
 ) -> Result<Opened, ConnectError> {
     match target {
         Target::Local => open_local(size),
-        Target::Remote { host, settings } => match host.protocol {
+        Target::Remote {
+            host,
+            settings,
+            known_hosts,
+        } => match host.protocol {
             Protocol::Ssh => {
-                let (client, new_known_host) = connect_ssh(host, settings, prompter).await?;
+                let (client, new_known_host) =
+                    connect_ssh(host, settings, known_hosts, prompter).await?;
                 let shell = client.open_shell(size, TERM).await;
                 match shell {
                     Ok(inner) => Ok(Opened {
@@ -124,9 +135,13 @@ pub async fn test_connection(
 ) -> Result<(), ConnectError> {
     match target {
         Target::Local => Ok(()),
-        Target::Remote { host, settings } => match host.protocol {
+        Target::Remote {
+            host,
+            settings,
+            known_hosts,
+        } => match host.protocol {
             Protocol::Ssh => {
-                let (client, _) = connect_ssh(host, settings, prompter).await?;
+                let (client, _) = connect_ssh(host, settings, known_hosts, prompter).await?;
                 client.close().await;
                 Ok(())
             }
@@ -178,6 +193,7 @@ async fn connect_telnet(host: &Host, size: TermSize) -> Result<SessionHandle, Co
 async fn connect_ssh(
     host: &Host,
     settings: &EffectiveSettings,
+    known_hosts: &[KnownHostEntry],
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SshClient, Option<KnownHostEntry>), ConnectError> {
     let port = host
@@ -192,14 +208,87 @@ async fn connect_ssh(
         auth,
         policy: settings.algorithms.value.clone(),
         keepalive_secs: settings.keepalive_secs.value,
-        // The Target carries no known-hosts list, so every host is new here.
-        known_hosts: Vec::new(),
+        known_hosts: known_hosts.to_vec(),
     };
-    let prompter: Arc<dyn Prompter> = prompter;
-    tokio::time::timeout(CONNECT_TIMEOUT, SshClient::connect_tcp(opts, prompter))
+    // Time spent waiting for the user does not count towards the deadline.
+    let in_prompt = Arc::new(AtomicUsize::new(0));
+    let guarded: Arc<dyn Prompter> = Arc::new(GuardedPrompter {
+        inner: prompter,
+        in_prompt: in_prompt.clone(),
+    });
+    with_deadline(SshClient::connect_tcp(opts, guarded), &in_prompt)
         .await
-        .map_err(|_| timed_out())?
+        .map_err(|()| timed_out())?
         .map_err(ConnectError::Ssh)
+}
+
+/// Counts the prompts the user is currently looking at.
+struct PromptGuard(Arc<AtomicUsize>);
+
+impl PromptGuard {
+    fn new(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        PromptGuard(counter.clone())
+    }
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct GuardedPrompter {
+    inner: Arc<dyn CredentialPrompter>,
+    in_prompt: Arc<AtomicUsize>,
+}
+
+impl Prompter for GuardedPrompter {
+    fn keyboard_interactive(
+        &self,
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+    ) -> BoxFuture<'static, Option<Vec<Secret>>> {
+        let guard = PromptGuard::new(&self.in_prompt);
+        let fut = self.inner.keyboard_interactive(name, instructions, prompts);
+        Box::pin(async move {
+            let _guard = guard;
+            fut.await
+        })
+    }
+
+    fn confirm_host_key(&self, status: HostKeyStatus) -> BoxFuture<'static, bool> {
+        let guard = PromptGuard::new(&self.in_prompt);
+        let fut = self.inner.confirm_host_key(status);
+        Box::pin(async move {
+            let _guard = guard;
+            fut.await
+        })
+    }
+}
+
+/// Runs `fut` with a [`CONNECT_TIMEOUT`] that only ticks while no prompt is
+/// open. Returns `Err(())` when the time ran out.
+async fn with_deadline<T>(fut: impl Future<Output = T>, in_prompt: &AtomicUsize) -> Result<T, ()> {
+    tokio::pin!(fut);
+    let mut tick = tokio::time::interval(DEADLINE_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await; // the first tick is immediate
+    let mut elapsed = Duration::ZERO;
+    loop {
+        tokio::select! {
+            r = &mut fut => return Ok(r),
+            _ = tick.tick() => {
+                if in_prompt.load(Ordering::SeqCst) == 0 {
+                    elapsed += DEADLINE_TICK;
+                    if elapsed >= CONNECT_TIMEOUT {
+                        return Err(());
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn resolve_auth(
@@ -255,43 +344,72 @@ fn default_agent_socket() -> Result<PathBuf, ConnectError> {
         .ok_or_else(|| ConnectError::Io("no SSH agent found".into()))
 }
 
-/// The SSH connection must outlive the shell, so a task owns the client and
-/// forwards events and input until the shell ends.
-fn keep_alive(client: SshClient, mut inner: SessionHandle) -> SessionHandle {
+/// The SSH connection must outlive the shell, so a task owns the client.
+/// Events and input are forwarded by separate tasks so that neither direction
+/// can stall the other.
+fn keep_alive(client: SshClient, inner: SessionHandle) -> SessionHandle {
+    let SessionHandle {
+        events: mut inner_events,
+        input: inner_input,
+    } = inner;
     let (event_tx, event_rx) = mpsc::channel(256);
     let (input_tx, mut input_rx) = mpsc::channel::<SessionInput>(64);
+
+    let close_input = inner_input.clone();
     tokio::spawn(async move {
-        let mut input_open = true;
-        loop {
-            tokio::select! {
-                ev = inner.events.recv() => match ev {
-                    Some(ev) => {
-                        let closed = matches!(ev, SessionEvent::Closed { .. });
-                        if event_tx.send(ev).await.is_err() {
-                            let _ = inner.input.send(SessionInput::Close).await;
-                            break;
-                        }
-                        if closed {
-                            break;
-                        }
-                    }
-                    None => break,
-                },
-                inp = input_rx.recv(), if input_open => match inp {
-                    Some(i) => {
-                        let _ = inner.input.send(i).await;
-                    }
-                    None => {
-                        input_open = false;
-                        let _ = inner.input.send(SessionInput::Close).await;
-                    }
-                },
+        while let Some(ev) = inner_events.recv().await {
+            let closed = matches!(ev, SessionEvent::Closed { .. });
+            if event_tx.send(ev).await.is_err() {
+                // The consumer is gone: end the shell.
+                let _ = close_input.send(SessionInput::Close).await;
+                break;
+            }
+            if closed {
+                break;
             }
         }
         client.close().await;
     });
+    tokio::spawn(async move {
+        while let Some(i) = input_rx.recv().await {
+            if inner_input.send(i).await.is_err() {
+                return;
+            }
+        }
+        // The consumer dropped its input side.
+        let _ = inner_input.send(SessionInput::Close).await;
+    });
     SessionHandle {
         events: event_rx,
         input: input_tx,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_fires_without_prompt() {
+        let counter = AtomicUsize::new(0);
+        let r = with_deadline(tokio::time::sleep(Duration::from_secs(16)), &counter).await;
+        assert!(r.is_err());
+        let r = with_deadline(tokio::time::sleep(Duration::from_secs(14)), &counter).await;
+        assert!(r.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_excludes_prompt_time() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = counter.clone();
+        let work = async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let _g = PromptGuard::new(&c);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            drop(_g);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            7
+        };
+        assert_eq!(with_deadline(work, &counter).await, Ok(7));
     }
 }
