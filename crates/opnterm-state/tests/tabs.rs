@@ -91,3 +91,56 @@ fn last_pane_never_removed() {
     assert_eq!(active, None);
     assert_eq!(count_panes(w.layout()), 1);
 }
+
+#[test]
+fn cycle_wraps_in_focused_pane() {
+    let mut w = Workbench::new();
+    w.cycle(true); // empty pane: no-op
+    assert_eq!(w.active_tab(), None);
+    let a = w.open(TabKind::Local, "a".into());
+    let b = w.open(TabKind::Local, "b".into());
+    let c = w.open(TabKind::Local, "c".into());
+    assert_eq!(w.active_tab(), Some(c));
+    w.cycle(true);
+    assert_eq!(w.active_tab(), Some(a));
+    w.cycle(false);
+    assert_eq!(w.active_tab(), Some(c));
+    w.cycle(false);
+    assert_eq!(w.active_tab(), Some(b));
+    let (tabs, active) = w.pane(w.focused()).unwrap();
+    assert_eq!(tabs, &[a, b, c]);
+    assert_eq!(active, Some(b));
+}
+
+#[test]
+fn cycle_stays_within_focused_pane() {
+    let mut w = Workbench::new();
+    let first = w.focused();
+    let a = w.open(TabKind::Local, "a".into());
+    let second = w.split(first, SplitDir::Horizontal);
+    let s = w.active_tab().unwrap();
+    w.cycle(true);
+    assert_eq!(w.active_tab(), Some(s));
+    assert_eq!(w.focused(), second);
+    w.focus(first);
+    w.cycle(true);
+    assert_eq!(w.active_tab(), Some(a));
+}
+
+#[test]
+fn close_active_closes_focused_active() {
+    let mut w = Workbench::new();
+    w.close_active(); // nothing open: no-op
+    let a = w.open(TabKind::Local, "a".into());
+    let b = w.open(TabKind::Local, "b".into());
+    w.close_active();
+    assert!(w.tab(b).is_none());
+    assert_eq!(w.active_tab(), Some(a));
+    let first = w.focused();
+    let second = w.split(first, SplitDir::Vertical);
+    w.close_active();
+    assert_eq!(count_panes(w.layout()), 1);
+    assert_eq!(w.focused(), first);
+    assert!(w.pane(second).is_none());
+    assert_eq!(w.active_tab(), Some(a));
+}

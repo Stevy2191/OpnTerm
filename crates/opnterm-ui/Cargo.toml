@@ -8,3 +8,6 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+gpui.workspace = true
+opnterm-skin = { path = "../opnterm-skin" }
+opnterm-state = { path = "../opnterm-state" }

@@ -8,3 +8,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+gpui.workspace = true
+async-channel.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+opnterm-ui = { path = "../../crates/opnterm-ui" }
+opnterm-skin = { path = "../../crates/opnterm-skin" }
+opnterm-state = { path = "../../crates/opnterm-state" }

@@ -25,6 +25,11 @@ pub struct Tab {
     pub title: String,
     pub status: TabStatus,
 }
+/// Title of a new local terminal tab.
+pub const LOCAL_TAB_TITLE: &str = "zsh \u{2014} This Mac";
+
+/// Direction of a split: `Horizontal` lays panes side by side (a left, b
+/// right: "split right"); `Vertical` stacks them (a top, b bottom: "split down").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitDir {
     Horizontal,
@@ -246,7 +251,7 @@ impl Workbench {
         }
         let new_id = PaneId(self.next_pane);
         self.next_pane += 1;
-        let tab = self.new_tab(TabKind::Local, "zsh \u{2014} This Mac".to_string());
+        let tab = self.new_tab(TabKind::Local, LOCAL_TAB_TITLE.to_string());
         let new = Layout::Pane {
             id: new_id,
             tabs: vec![tab],
@@ -273,6 +278,54 @@ impl Workbench {
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
         self.tabs.get(&id)
+    }
+
+    /// The tabs and active tab of `pane`, if it exists.
+    pub fn pane(&self, pane: PaneId) -> Option<(&[TabId], Option<TabId>)> {
+        fn find(l: &Layout, id: PaneId) -> Option<(&[TabId], Option<TabId>)> {
+            match l {
+                Layout::Pane {
+                    id: i,
+                    tabs,
+                    active,
+                } => (*i == id).then_some((tabs.as_slice(), *active)),
+                Layout::Split { a, b, .. } => find(a, id).or_else(|| find(b, id)),
+            }
+        }
+        find(&self.layout, pane)
+    }
+
+    /// The active tab of the focused pane.
+    pub fn active_tab(&self) -> Option<TabId> {
+        self.pane(self.focused).and_then(|(_, active)| active)
+    }
+
+    /// Activates the next (`forward`) or previous tab of the focused pane,
+    /// wrapping around. No-op on an empty pane.
+    pub fn cycle(&mut self, forward: bool) {
+        let Some((tabs, active)) = pane_mut(&mut self.layout, self.focused) else {
+            return;
+        };
+        if tabs.is_empty() {
+            return;
+        }
+        let n = tabs.len();
+        let cur = active
+            .and_then(|a| tabs.iter().position(|t| *t == a))
+            .unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % n
+        } else {
+            (cur + n - 1) % n
+        };
+        *active = Some(tabs[next]);
+    }
+
+    /// Closes the active tab of the focused pane, if any.
+    pub fn close_active(&mut self) {
+        if let Some(t) = self.active_tab() {
+            self.close(t);
+        }
     }
 
     pub fn set_status(&mut self, id: TabId, status: TabStatus) {

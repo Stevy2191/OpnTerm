@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The tab strip: the focused pane's tabs, drawn in the title bar.
+
+use gpui::{
+    App, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
+use opnterm_skin::TabShape;
+use opnterm_state::{Tab, TabKind, TabStatus, Workbench};
+
+use crate::NewLocalTab;
+use crate::theme::{Theme, metrics as m};
+
+/// Renders the tabs of the focused pane of a [`Workbench`], plus a "new tab"
+/// button.
+#[derive(IntoElement)]
+pub struct TabStrip {
+    workbench: Entity<Workbench>,
+}
+
+impl TabStrip {
+    pub fn new(workbench: Entity<Workbench>) -> Self {
+        TabStrip { workbench }
+    }
+}
+
+/// Color of a host tab's status dot.
+fn status_color(status: &TabStatus, theme: &Theme) -> Hsla {
+    match status {
+        TabStatus::Connecting => theme.warning,
+        TabStatus::Connected => theme.success,
+        TabStatus::Disconnected(_) => theme.danger,
+    }
+}
+
+/// Applies the skin's tab shape. Only `Rect` exists in 1a; the other shapes
+/// fall back to it until their artwork lands.
+fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
+    match shape {
+        TabShape::Rect | TabShape::Arched | TabShape::Tag => d.rounded_t(theme.radius),
+    }
+}
+
+fn tab_element(tab: &Tab, active: bool, workbench: &Entity<Workbench>, theme: &Theme) -> Div {
+    let id = tab.id;
+    let mut el = div()
+        .h(px(m::TAB_HEIGHT))
+        .flex()
+        .flex_row()
+        .min_w(px(m::TAB_MIN_WIDTH))
+        .items_center()
+        .gap(px(m::TAB_INNER_GAP))
+        .px(px(m::TAB_PADDING_X))
+        .border_t_1()
+        .border_l_1()
+        .border_r_1()
+        .whitespace_nowrap();
+    el = shape(el, theme.tab_shape, theme);
+    el = if active {
+        // The active tab merges into the content below: its background covers
+        // the strip's bottom line (see `TabStrip::render`).
+        el.bg(theme.bg)
+            .border_color(theme.border)
+            .text_color(theme.text)
+            .font_weight(FontWeight::MEDIUM)
+    } else {
+        el.border_color(gpui::transparent_black())
+            .text_color(theme.text_muted)
+    };
+
+    el = match tab.kind {
+        TabKind::Local => el.child(
+            div()
+                .flex_shrink_0()
+                .font_family(theme.mono_font.clone())
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(">_"),
+        ),
+        TabKind::Host(_) => el.child(
+            div()
+                .flex_shrink_0()
+                .size(px(m::STATUS_DOT))
+                .rounded_full()
+                .bg(status_color(&tab.status, theme)),
+        ),
+    };
+    el = el.child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(SharedString::from(tab.title.clone())),
+    );
+
+    let close = {
+        let workbench = workbench.clone();
+        div()
+            .id(("tab-close", id.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(14.0))
+            .rounded(px(3.0))
+            .text_size(px(12.0))
+            .text_color(theme.text_muted)
+            .hover(|s| s.text_color(theme.text))
+            .child("\u{00d7}")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                workbench.update(cx, |w, cx| {
+                    w.close(id);
+                    cx.notify();
+                });
+            })
+    };
+    let group: SharedString = format!("tab-{}", id.0).into();
+    el.group(group.clone()).child(if active {
+        close
+    } else {
+        close.invisible().group_hover(group, |s| s.visible())
+    })
+}
+
+impl RenderOnce for TabStrip {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let wb = self.workbench.read(cx);
+        let (ids, active) = wb
+            .pane(wb.focused())
+            .map(|(t, a)| (t.to_vec(), a))
+            .unwrap_or_default();
+        let tabs: Vec<Tab> = ids.iter().filter_map(|t| wb.tab(*t).cloned()).collect();
+
+        // The title bar's bottom line is drawn here as the first child rather
+        // than as a border: GPUI paints borders after children, so a border
+        // could not be covered by the active tab. Tabs shrink (down to a
+        // minimum) rather than scroll.
+        let mut strip = div()
+            .relative()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_end()
+            .gap(px(m::TAB_GAP))
+            .px(px(m::TAB_STRIP_PADDING_X))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.0))
+                    .bg(theme.border),
+            );
+        for tab in &tabs {
+            let id = tab.id;
+            let workbench = self.workbench.clone();
+            strip = strip.child(
+                tab_element(tab, active == Some(id), &self.workbench, &theme)
+                    .id(("tab", id.0))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        workbench.update(cx, |w, cx| {
+                            w.activate(id);
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        strip.child(
+            div()
+                .id("new-tab")
+                .size(px(m::TAB_HEIGHT))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .text_size(px(16.0))
+                .text_color(theme.text_muted)
+                .hover(|s| s.text_color(theme.text))
+                .child("+")
+                .on_click(|_, window, cx| {
+                    cx.stop_propagation();
+                    window.dispatch_action(Box::new(NewLocalTab), cx);
+                }),
+        )
+    }
+}

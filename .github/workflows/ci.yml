@@ -17,8 +17,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install GPUI system libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb1-dev libfontconfig-dev
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --exclude opnterm-ui --exclude opnterm-mac --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test-linux:
     runs-on: ubuntu-latest
@@ -26,7 +28,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --exclude opnterm-ui --exclude opnterm-mac
+      - name: Install GPUI system libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb1-dev libfontconfig-dev
+      - run: cargo test --workspace
 
   test-macos:
     runs-on: macos-14
@@ -45,8 +49,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Install GPUI system libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb1-dev libfontconfig-dev
       - run: docker compose -f tests/fixtures/compose.yml up -d --build --wait
-      - run: cargo test --workspace --exclude opnterm-ui --exclude opnterm-mac -- --include-ignored
+      - run: cargo test --workspace -- --include-ignored
 
   deny:
     runs-on: ubuntu-latest

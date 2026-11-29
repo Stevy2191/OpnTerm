@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Skin tokens converted to GPUI values, installed as a GPUI global.
+
+use std::sync::Arc;
+
+use gpui::{App, Global, Hsla, Pixels, SharedString, px};
+use opnterm_skin::{Rgba, Skin, Strings, TabShape};
+
+/// Fixed layout metrics taken from `docs/mockups/Main.dc.html`.
+pub mod metrics {
+    /// Height of the title bar (which also holds the tab strip).
+    pub const TITLEBAR_HEIGHT: f32 = 44.0;
+    /// Width of the sidebar and of the title bar section above it.
+    pub const SIDEBAR_WIDTH: f32 = 260.0;
+    /// Horizontal inset of the traffic lights inside the title bar.
+    pub const TRAFFIC_LIGHT_INSET_X: f32 = 16.0;
+    /// Width reserved for the three macOS traffic lights (3 x 12 px + 2 x 8 px gaps).
+    pub const TRAFFIC_LIGHTS_WIDTH: f32 = 52.0;
+    /// Height of a tab in the strip.
+    pub const TAB_HEIGHT: f32 = 34.0;
+    /// A tab never shrinks below this width.
+    pub const TAB_MIN_WIDTH: f32 = 72.0;
+    /// Horizontal padding inside a tab.
+    pub const TAB_PADDING_X: f32 = 14.0;
+    /// Gap between tabs, and between a tab's contents.
+    pub const TAB_GAP: f32 = 2.0;
+    pub const TAB_INNER_GAP: f32 = 8.0;
+    /// Padding at either end of the tab strip.
+    pub const TAB_STRIP_PADDING_X: f32 = 8.0;
+    /// Diameter of a tab's status dot.
+    pub const STATUS_DOT: f32 = 7.0;
+    /// Width of a split divider.
+    pub const DIVIDER: f32 = 1.0;
+}
+
+/// The active skin's tokens, as GPUI colors and sizes.
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub name: SharedString,
+    pub bg: Hsla,
+    pub bg_sidebar: Hsla,
+    pub bg_titlebar: Hsla,
+    pub bg_panel: Hsla,
+    pub bg_input: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub accent: Hsla,
+    pub accent_text: Hsla,
+    pub accent_soft: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub danger: Hsla,
+    pub danger_bg: Hsla,
+    pub ui_font: SharedString,
+    pub mono_font: SharedString,
+    pub ui_size: Pixels,
+    pub mono_size: Pixels,
+    pub radius: Pixels,
+    pub tab_shape: TabShape,
+    pub ansi: [Hsla; 16],
+    pub strings: Arc<Strings>,
+}
+
+impl Global for Theme {}
+
+/// Converts a skin color to a GPUI color.
+pub fn hsla(c: Rgba) -> Hsla {
+    gpui::Rgba {
+        r: f32::from(c.r) / 255.0,
+        g: f32::from(c.g) / 255.0,
+        b: f32::from(c.b) / 255.0,
+        a: f32::from(c.a) / 255.0,
+    }
+    .into()
+}
+
+impl Theme {
+    pub fn from_skin(skin: &Skin) -> Theme {
+        let t = &skin.tokens;
+        // Parsing guarantees every required color is present; fall back to
+        // magenta so a programming error is visible rather than a panic.
+        let c = |key: &str| {
+            hsla(
+                t.colors
+                    .get(key)
+                    .copied()
+                    .unwrap_or(Rgba::rgb(0xff, 0x00, 0xff)),
+            )
+        };
+        Theme {
+            name: skin.manifest.name.clone().into(),
+            bg: c("bg"),
+            bg_sidebar: c("bg.sidebar"),
+            bg_titlebar: c("bg.titlebar"),
+            bg_panel: c("bg.panel"),
+            bg_input: c("bg.input"),
+            border: c("border"),
+            text: c("text"),
+            text_muted: c("text.muted"),
+            accent: c("accent"),
+            accent_text: c("accent.text"),
+            accent_soft: c("accent.soft"),
+            success: c("success"),
+            warning: c("warning"),
+            danger: c("danger"),
+            danger_bg: c("danger.bg"),
+            ui_font: t.ui_font.clone().into(),
+            mono_font: t.mono_font.clone().into(),
+            ui_size: px(t.ui_size),
+            mono_size: px(t.mono_size),
+            radius: px(t.radius),
+            tab_shape: skin.variants.tab,
+            ansi: skin.ansi.map(hsla),
+            strings: Arc::new(skin.strings.clone()),
+        }
+    }
+
+    /// The installed theme. Panics if [`Theme::install`] was never called.
+    pub fn get(cx: &App) -> &Theme {
+        cx.global::<Theme>()
+    }
+
+    /// Installs `skin` as the theme and redraws every window.
+    pub fn install(skin: &Skin, cx: &mut App) {
+        cx.set_global(Theme::from_skin(skin));
+        cx.refresh_windows();
+    }
+}

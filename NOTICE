@@ -8,3 +8,11 @@ the LICENSE file for the full text.
 Third-party attributions, including any code adapted from other projects
 (such as Zed) together with its original copyright lines, will be listed
 in this file.
+
+----------------------------------------------------------------------------
+
+third_party/xattr-0.2.3
+  Copyright (c) Steven Allen
+  Licensed under MIT OR Apache-2.0 (see third_party/xattr-0.2.3/LICENSE-MIT
+  and LICENSE-APACHE). Patched for current libc on Linux; see
+  third_party/README.md.
