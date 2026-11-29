@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A minimal text field: typing, cursor keys, paste, masking. Editing
-//! logic is [`LineEdit`] in `opnterm-state`.
+//! A text field: typing, selection with the mouse (click, drag,
+//! double-click a word, triple-click all, shift-click) and the keyboard
+//! (shift/⌥/⌘ with the arrows, ⌘A), copy, cut, paste, and masking.
+//! Editing logic is [`LineEdit`] in `opnterm-state`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HighlightStyle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, StyledText, TextLayout, Window,
+    div, prelude::*, px,
 };
 use opnterm_state::LineEdit;
 
@@ -21,8 +27,20 @@ pub enum TextFieldEvent {
     Cancel,
 }
 
+/// One rendered run of the field's text: the char index it starts at, its
+/// layout (for mapping a click to a position) and the text it shows.
+struct Shown {
+    start: usize,
+    layout: TextLayout,
+    text: SharedString,
+}
+
 pub struct TextField {
     edit: LineEdit,
+    /// The text runs of the last render, in order.
+    shown: Rc<RefCell<Vec<Shown>>>,
+    /// A mouse drag is selecting.
+    dragging: bool,
     focus: FocusHandle,
     placeholder: SharedString,
     masked: bool,
@@ -43,6 +61,8 @@ impl TextField {
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
         TextField {
             edit: LineEdit::new(text),
+            shown: Rc::default(),
+            dragging: false,
             focus: cx.focus_handle().tab_stop(true),
             placeholder: SharedString::default(),
             masked: false,
@@ -123,12 +143,74 @@ impl TextField {
         cx.notify();
     }
 
+    /// The char index under `pos`, from the last render's layout.
+    fn index_at(&self, pos: Point<Pixels>) -> usize {
+        let shown = self.shown.borrow();
+        let Some(last) = shown.last() else {
+            return 0;
+        };
+        // Single-line: the run left of the caret if the click is on it,
+        // else the one right of it. Multiline has one run.
+        let run = shown
+            .iter()
+            .find(|s| pos.x <= s.layout.bounds().right())
+            .unwrap_or(last);
+        let mut p = pos;
+        if !self.multiline {
+            // Clicks above or below the text (the field's padding) land on
+            // its line, not at its start or end.
+            p.y = run.layout.bounds().center().y;
+        }
+        let byte = match run.layout.index_for_position(p) {
+            Ok(i) | Err(i) => i,
+        };
+        run.start + LineEdit::char_index(&run.text, byte)
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        cx.stop_propagation();
+        if !self.enabled {
+            return;
+        }
+        let at = self.index_at(e.position);
+        match e.click_count {
+            2 => self.edit.select_word_at(at),
+            n if n >= 3 => self.edit.select_all(),
+            _ => self.edit.move_to(at, e.modifiers.shift),
+        }
+        self.dragging = e.click_count == 1;
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let at = self.index_at(e.position);
+        if at != self.edit.cursor() {
+            self.edit.move_to(at, true);
+            cx.notify();
+        }
+    }
+
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
+        let sel = self.edit.selected_text();
+        if self.masked || sel.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(sel.to_string()));
+        true
+    }
+
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enabled {
             return;
         }
         let k = &e.keystroke;
         let m = &k.modifiers;
+        let shift = m.shift;
+        // ⌘ on macOS, Ctrl elsewhere.
         if m.secondary() {
             match k.key.as_str() {
                 "v" => {
@@ -136,29 +218,41 @@ impl TextField {
                         self.edit.insert(&t);
                         self.changed(cx);
                     }
-                    cx.stop_propagation();
                 }
-                "c" | "x" if !self.masked => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.edit.text().into()));
-                    if k.key == "x" {
-                        self.edit.set("");
+                "c" => {
+                    self.copy_selection(cx);
+                }
+                "x" => {
+                    if self.copy_selection(cx) {
+                        self.edit.backspace();
                         self.changed(cx);
                     }
-                    cx.stop_propagation();
                 }
-                "a" => {
-                    self.edit.home();
-                    cx.notify();
-                    cx.stop_propagation();
+                "a" => self.edit.select_all(),
+                "left" => self.edit.move_home(shift),
+                "right" => self.edit.move_end(shift),
+                "up" => self.edit.move_to(0, shift),
+                "down" => self.edit.move_to(self.edit.len(), shift),
+                "backspace" => {
+                    self.edit.delete_to_start();
+                    self.changed(cx);
                 }
-                _ => {}
+                _ => return,
             }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if m.control || m.platform {
             return;
         }
+        // ⌥ moves and deletes by word.
+        let word = m.alt;
         match k.key.as_str() {
+            "backspace" if word => {
+                self.edit.delete_word_back();
+                self.changed(cx);
+            }
             "backspace" => {
                 self.edit.backspace();
                 self.changed(cx);
@@ -167,12 +261,12 @@ impl TextField {
                 self.edit.delete();
                 self.changed(cx);
             }
-            "left" => self.edit.left(),
-            "right" => self.edit.right(),
-            "home" | "up" if !self.multiline => self.edit.home(),
-            "end" | "down" if !self.multiline => self.edit.end(),
-            "home" => self.edit.home(),
-            "end" => self.edit.end(),
+            "left" => self.edit.move_left(shift, word),
+            "right" => self.edit.move_right(shift, word),
+            "home" | "up" if !self.multiline => self.edit.move_to(0, shift),
+            "end" | "down" if !self.multiline => self.edit.move_to(self.edit.len(), shift),
+            "home" => self.edit.move_home(shift),
+            "end" => self.edit.move_end(shift),
             "enter" if self.multiline => {
                 self.edit.insert("\n");
                 self.changed(cx);
@@ -203,21 +297,59 @@ impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx);
         let focused = self.focus.is_focused(window);
-        let shown = |s: &str| -> SharedString {
-            if self.masked {
-                "\u{2022}".repeat(s.chars().count()).into()
-            } else {
-                s.to_string().into()
-            }
+        let shown_text: String = if self.masked {
+            "\u{2022}".repeat(self.edit.len())
+        } else {
+            self.edit.text().to_string()
         };
-        let (before, after) = self.edit.split();
-        let empty = self.edit.text().is_empty();
+        // The selection, highlighted only while the field has the keyboard.
+        let selection = self.edit.selection().filter(|_| focused);
+        let highlight = HighlightStyle {
+            background_color: Some(theme.accent.opacity(0.35)),
+            ..HighlightStyle::default()
+        };
+        let mut runs: Vec<Shown> = Vec::new();
+        // A run of `text` starting at char `start`, with the part of the
+        // selection inside it highlighted.
+        let mut run = |text: String, start: usize| -> StyledText {
+            let len = text.chars().count();
+            let mut st = StyledText::new(text.clone());
+            if let Some((a, b)) = selection {
+                let (a, b) = (a.max(start), b.min(start + len));
+                if a < b {
+                    let byte = |c: usize| {
+                        text.char_indices()
+                            .nth(c - start)
+                            .map_or(text.len(), |(i, _)| i)
+                    };
+                    st = st.with_highlights([(byte(a)..byte(b), highlight)]);
+                }
+            }
+            runs.push(Shown {
+                start,
+                layout: st.layout().clone(),
+                text: text.into(),
+            });
+            st
+        };
+        let empty = self.edit.is_empty();
+        // The caret is drawn over a zero-width spot, so text around it
+        // does not shift when it hides (while text is selected).
         let caret = div()
+            .relative()
             .flex_shrink_0()
-            .w(px(1.5))
+            .w(px(0.0))
             .h(px(16.0))
-            .bg(theme.accent)
-            .when(!focused, |d| d.invisible());
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(-0.75))
+                    .w(px(1.5))
+                    .h_full()
+                    .bg(theme.accent)
+                    .when(!focused || selection.is_some(), |d| d.invisible()),
+            );
 
         let content = if empty {
             div()
@@ -238,31 +370,44 @@ impl Render for TextField {
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(div().child(shown(self.edit.text())))
+                .child(div().child(run(shown_text, 0)))
                 .child(caret)
         } else {
-            div()
+            let cursor = self.edit.cursor();
+            let split = shown_text
+                .char_indices()
+                .nth(cursor)
+                .map_or(shown_text.len(), |(i, _)| i);
+            let (before, after) = shown_text.split_at(split);
+            let mut row = div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .min_w_0()
                 .overflow_hidden()
-                .whitespace_nowrap()
-                .child(div().flex_shrink_0().child(shown(before)))
-                .child(caret)
-                .child(div().child(shown(after)))
+                .whitespace_nowrap();
+            if !before.is_empty() {
+                row = row.child(div().flex_shrink_0().child(run(before.to_string(), 0)));
+            }
+            row = row.child(caret);
+            if !after.is_empty() {
+                row = row.child(div().child(run(after.to_string(), cursor)));
+            }
+            row
         };
+        *self.shown.borrow_mut() = runs;
 
-        let focus = self.focus.clone();
         div()
             .id("text-field")
             .track_focus(&self.focus)
             .key_context("TextField")
             .on_key_down(cx.listener(Self::key_down))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                focus.focus(window);
-                cx.stop_propagation();
-            })
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
+            )
             .cursor(if self.enabled {
                 CursorStyle::IBeam
             } else {
