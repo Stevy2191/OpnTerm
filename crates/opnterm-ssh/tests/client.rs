@@ -438,3 +438,19 @@ async fn dropped_connection_times_out() {
     eprintln!("timed out after {:?}", start.elapsed());
     drop(client);
 }
+
+/// R10: a server with `PasswordAuthentication no` still accepts the password
+/// through keyboard-interactive (fixture: `sshd-kbdonly` on port 2224).
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn password_falls_back_to_keyboard_interactive() {
+    let mut o = opts(password());
+    o.port = 2224;
+    let (client, _) = connect(o, TestPrompter::trusting()).await.unwrap();
+    assert_shell_works(&client).await;
+
+    let mut o = opts(SshAuth::Password(Secret::from("wrong")));
+    o.port = 2224;
+    let err = connect(o, TestPrompter::trusting()).await.err().unwrap();
+    assert_eq!(err, SshError::AuthFailed);
+}

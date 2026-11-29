@@ -26,6 +26,8 @@ use crate::policy::to_preferred;
 const EVENT_CAPACITY: usize = 256;
 const INPUT_CAPACITY: usize = 64;
 const KEEPALIVE_MAX: usize = 2;
+/// Keyboard-interactive rounds tried when falling back from password auth.
+const KBD_PASSWORD_ROUNDS: usize = 3;
 /// How long a local close waits for the server to confirm the channel close.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// How long `open_shell` waits for the server to answer the shell request.
@@ -357,10 +359,17 @@ async fn authenticate(
     prompter: &dyn Prompter,
 ) -> Result<bool, SshError> {
     match auth {
-        SshAuth::Password(pw) => Ok(handle
-            .authenticate_password(user, pw.expose())
-            .await?
-            .success()),
+        SshAuth::Password(pw) => {
+            if handle
+                .authenticate_password(user, pw.expose())
+                .await?
+                .success()
+            {
+                return Ok(true);
+            }
+            // Many servers only offer keyboard-interactive for passwords.
+            password_via_keyboard_interactive(handle, user, &pw).await
+        }
         SshAuth::Key { pem, passphrase } => {
             let key = match russh::keys::decode_secret_key(
                 pem.expose(),
@@ -441,6 +450,39 @@ async fn authenticate(
             }
         }
     }
+}
+
+/// Answers every non-echo keyboard-interactive prompt with `pw`, for at most
+/// [`KBD_PASSWORD_ROUNDS`] rounds (rounds without prompts count).
+async fn password_via_keyboard_interactive(
+    handle: &mut client::Handle<ClientHandler>,
+    user: &str,
+    pw: &Secret,
+) -> Result<bool, SshError> {
+    let mut reply = handle
+        .authenticate_keyboard_interactive_start(user, None::<String>)
+        .await?;
+    for _ in 0..KBD_PASSWORD_ROUNDS {
+        match reply {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let responses = prompts
+                    .iter()
+                    .filter(|p| !p.echo)
+                    .map(|_| pw.expose().to_owned())
+                    .collect::<Vec<_>>();
+                if responses.len() != prompts.len() {
+                    // An echoed prompt is not a password prompt.
+                    return Ok(false);
+                }
+                reply = handle
+                    .authenticate_keyboard_interactive_respond(responses)
+                    .await?;
+            }
+        }
+    }
+    Ok(matches!(reply, KeyboardInteractiveAuthResponse::Success))
 }
 
 /// Moves data between the russh channel and the session handle until the

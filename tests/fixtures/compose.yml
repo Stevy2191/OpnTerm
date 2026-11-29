@@ -18,6 +18,16 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+  sshd-kbdonly:
+    container_name: opnterm-sshd-kbdonly
+    build: { context: ., dockerfile: sshd-modern/Dockerfile }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2224", "-o", "PasswordAuthentication=no"]
+    ports: ["2224:2224"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2224"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   telnetd:
     container_name: opnterm-telnetd
     build: { context: ., dockerfile: telnetd/Dockerfile }
