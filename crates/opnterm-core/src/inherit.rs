@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings inheritance: host -> folders (nearest first) -> workspace -> app defaults.
+use crate::algorithms::AlgorithmPolicy;
+use crate::ids::{CredentialId, FolderId};
+use crate::model::{
+    Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
+    Inheritable, Route, Workspace,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Host,
+    Folder(FolderId),
+    Workspace,
+    App,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sourced<T> {
+    pub value: T,
+    pub source: Source,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedCredential {
+    Saved(Credential),
+    Own(Credential),
+    AskEveryTime,
+    MissingSaved(CredentialId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveSettings {
+    pub credential: Sourced<ResolvedCredential>,
+    pub device_profile: Sourced<DeviceProfile>,
+    pub route: Sourced<Route>,
+    pub algorithms: Sourced<AlgorithmPolicy>,
+    pub keepalive_secs: Sourced<u32>,
+    pub scrollback: Sourced<u32>,
+    pub font_size: Sourced<f32>,
+    pub log_session: Sourced<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InheritField {
+    Credential,
+    DeviceProfile,
+    Route,
+    Algorithms,
+    Keepalive,
+    Scrollback,
+    FontSize,
+    LogSession,
+}
+
+/// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
+pub fn folder_chain(folders: &[Folder], start: Option<FolderId>) -> Vec<&Folder> {
+    let mut chain: Vec<&Folder> = Vec::new();
+    let mut next = start;
+    while let Some(id) = next {
+        if chain.iter().any(|f| f.id == id) {
+            break;
+        }
+        let Some(f) = folders.iter().find(|f| f.id == id) else {
+            break;
+        };
+        chain.push(f);
+        next = f.parent;
+    }
+    chain
+}
+
+fn pick<T: Clone>(
+    layers: &[(&HostSettings, Source)],
+    get: impl Fn(&HostSettings) -> &Inheritable<T>,
+) -> Sourced<T> {
+    for (settings, source) in layers {
+        if let Inheritable::Value(v) = get(settings) {
+            return Sourced {
+                value: v.clone(),
+                source: *source,
+            };
+        }
+    }
+    // The last layer is always the app defaults, which set every field.
+    unreachable!("app defaults set every inheritable field")
+}
+
+fn resolve_credential(
+    layers: &[(&HostSettings, Source)],
+    credentials: &[Credential],
+) -> Sourced<ResolvedCredential> {
+    for (settings, source) in layers {
+        let value = match &settings.credential {
+            CredentialChoice::Inherit => continue,
+            CredentialChoice::Saved(id) => match credentials.iter().find(|c| c.id == *id) {
+                None => ResolvedCredential::MissingSaved(*id),
+                Some(c) if c.kind == CredentialKind::AskEveryTime => {
+                    ResolvedCredential::AskEveryTime
+                }
+                Some(c) => ResolvedCredential::Saved(c.clone()),
+            },
+            CredentialChoice::Own(c) if c.kind == CredentialKind::AskEveryTime => {
+                ResolvedCredential::AskEveryTime
+            }
+            CredentialChoice::Own(c) => ResolvedCredential::Own((**c).clone()),
+        };
+        return Sourced {
+            value,
+            source: *source,
+        };
+    }
+    unreachable!("app defaults set a credential")
+}
+
+pub fn resolve(
+    host: &Host,
+    chain: &[&Folder],
+    workspace: &Workspace,
+    credentials: &[Credential],
+) -> EffectiveSettings {
+    let app = HostSettings::app_defaults();
+    let mut layers: Vec<(&HostSettings, Source)> = vec![(&host.settings, Source::Host)];
+    layers.extend(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))));
+    layers.push((&workspace.defaults, Source::Workspace));
+    layers.push((&app, Source::App));
+
+    EffectiveSettings {
+        credential: resolve_credential(&layers, credentials),
+        device_profile: pick(&layers, |s| &s.device_profile),
+        route: pick(&layers, |s| &s.route),
+        algorithms: pick(&layers, |s| &s.algorithms),
+        keepalive_secs: pick(&layers, |s| &s.keepalive_secs),
+        scrollback: pick(&layers, |s| &s.scrollback),
+        font_size: pick(&layers, |s| &s.font_size),
+        log_session: pick(&layers, |s| &s.log_session),
+    }
+}
+
+pub fn source_label(source: &Source, folders: &[Folder]) -> String {
+    match source {
+        Source::Host => "Set on this host".into(),
+        Source::Folder(id) => match folders.iter().find(|f| f.id == *id) {
+            Some(f) => format!("From folder “{}”", f.name),
+            None => "From folder".into(),
+        },
+        Source::Workspace => "From workspace defaults".into(),
+        Source::App => "App default".into(),
+    }
+}
+
+pub fn clear_override(host: &mut Host, field: InheritField) {
+    let s = &mut host.settings;
+    match field {
+        InheritField::Credential => s.credential = CredentialChoice::Inherit,
+        InheritField::DeviceProfile => s.device_profile = Inheritable::Inherit,
+        InheritField::Route => s.route = Inheritable::Inherit,
+        InheritField::Algorithms => s.algorithms = Inheritable::Inherit,
+        InheritField::Keepalive => s.keepalive_secs = Inheritable::Inherit,
+        InheritField::Scrollback => s.scrollback = Inheritable::Inherit,
+        InheritField::FontSize => s.font_size = Inheritable::Inherit,
+        InheritField::LogSession => s.log_session = Inheritable::Inherit,
+    }
+}

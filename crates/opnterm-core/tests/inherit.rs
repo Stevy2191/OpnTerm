@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::algorithms::AlgorithmPolicy;
+use opnterm_core::ids::*;
+use opnterm_core::inherit::*;
+use opnterm_core::model::*;
+use opnterm_core::order::OrderKey;
+
+fn ws() -> Workspace {
+    Workspace {
+        id: WorkspaceId::new(),
+        name: "Home".into(),
+        kind: WorkspaceKind::Local,
+        defaults: HostSettings::default(),
+    }
+}
+
+fn folder(w: &Workspace, name: &str, parent: Option<FolderId>) -> Folder {
+    Folder {
+        id: FolderId::new(),
+        workspace: w.id,
+        parent,
+        name: name.into(),
+        sort_mode: SortMode::Custom,
+        order_key: OrderKey::first(),
+        defaults: HostSettings::default(),
+    }
+}
+
+fn host(w: &Workspace, folder: Option<FolderId>) -> Host {
+    Host {
+        id: HostId::new(),
+        workspace: w.id,
+        folder,
+        name: "h".into(),
+        protocol: Protocol::Ssh,
+        address: "h.example".into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    }
+}
+
+fn cred(w: &Workspace, name: &str, kind: CredentialKind) -> Credential {
+    Credential {
+        id: CredentialId::new(),
+        workspace: w.id,
+        name: name.into(),
+        username: "root".into(),
+        domain: None,
+        kind,
+    }
+}
+
+#[test]
+fn host_value_wins() {
+    let w = ws();
+    let mut f = folder(&w, "Network", None);
+    f.defaults.scrollback = Inheritable::Value(2000);
+    let mut h = host(&w, Some(f.id));
+    h.settings.scrollback = Inheritable::Value(500);
+    let e = resolve(&h, &[&f], &w, &[]);
+    assert_eq!(e.scrollback.value, 500);
+    assert_eq!(e.scrollback.source, Source::Host);
+}
+
+#[test]
+fn nearest_folder_wins() {
+    let w = ws();
+    let mut network = folder(&w, "Network", None);
+    network.defaults.keepalive_secs = Inheritable::Value(60);
+    network.defaults.font_size = Inheritable::Value(15.0);
+    let mut legacy = folder(&w, "Legacy", Some(network.id));
+    legacy.defaults.keepalive_secs = Inheritable::Value(10);
+    let h = host(&w, Some(legacy.id));
+    let folders = vec![network.clone(), legacy.clone()];
+    let chain = folder_chain(&folders, h.folder);
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0].id, legacy.id);
+    let e = resolve(&h, &chain, &w, &[]);
+    assert_eq!(e.keepalive_secs.value, 10);
+    assert_eq!(e.keepalive_secs.source, Source::Folder(legacy.id));
+    assert_eq!(e.font_size.value, 15.0);
+    assert_eq!(e.font_size.source, Source::Folder(network.id));
+}
+
+#[test]
+fn falls_to_workspace_then_app() {
+    let mut w = ws();
+    w.defaults.route = Inheritable::Value(Route::ViaServer);
+    let h = host(&w, None);
+    let e = resolve(&h, &[], &w, &[]);
+    assert_eq!(e.route.value, Route::ViaServer);
+    assert_eq!(e.route.source, Source::Workspace);
+    assert_eq!(e.scrollback.value, 10_000);
+    assert_eq!(e.scrollback.source, Source::App);
+    assert_eq!(e.keepalive_secs.value, 30);
+    assert_eq!(e.device_profile.value, DeviceProfile::Auto);
+    assert!(!e.log_session.value);
+    assert_eq!(e.algorithms.value, AlgorithmPolicy::modern());
+    assert_eq!(e.credential.value, ResolvedCredential::AskEveryTime);
+    assert_eq!(e.credential.source, Source::App);
+}
+
+#[test]
+fn saved_credential_resolves_by_id() {
+    let w = ws();
+    let c = cred(
+        &w,
+        "key",
+        CredentialKind::VaultPassword {
+            password: "pw".into(),
+        },
+    );
+    let mut f = folder(&w, "Network", None);
+    f.defaults.credential = CredentialChoice::Saved(c.id);
+    let h = host(&w, Some(f.id));
+    let e = resolve(&h, &[&f], &w, std::slice::from_ref(&c));
+    assert_eq!(e.credential.value, ResolvedCredential::Saved(c));
+    assert_eq!(e.credential.source, Source::Folder(f.id));
+}
+
+#[test]
+fn own_credential_resolves() {
+    let w = ws();
+    let c = cred(
+        &w,
+        "own",
+        CredentialKind::Agent {
+            socket: None,
+            key_hint: None,
+        },
+    );
+    let mut h = host(&w, None);
+    h.settings.credential = CredentialChoice::Own(Box::new(c.clone()));
+    let e = resolve(&h, &[], &w, &[]);
+    assert_eq!(e.credential.value, ResolvedCredential::Own(c));
+    assert_eq!(e.credential.source, Source::Host);
+}
+
+#[test]
+fn missing_saved_credential_reported() {
+    let w = ws();
+    let id = CredentialId::new();
+    let mut h = host(&w, None);
+    h.settings.credential = CredentialChoice::Saved(id);
+    let e = resolve(&h, &[], &w, &[]);
+    assert_eq!(e.credential.value, ResolvedCredential::MissingSaved(id));
+    assert_eq!(e.credential.source, Source::Host);
+}
+
+#[test]
+fn ask_every_time_kind_resolves_to_ask() {
+    let w = ws();
+    // App default (Own, AskEveryTime kind).
+    let e = resolve(&host(&w, None), &[], &w, &[]);
+    assert_eq!(e.credential.value, ResolvedCredential::AskEveryTime);
+    // Saved credential whose kind is AskEveryTime.
+    let c = cred(&w, "ask", CredentialKind::AskEveryTime);
+    let mut h = host(&w, None);
+    h.settings.credential = CredentialChoice::Saved(c.id);
+    let e = resolve(&h, &[], &w, std::slice::from_ref(&c));
+    assert_eq!(e.credential.value, ResolvedCredential::AskEveryTime);
+    assert_eq!(e.credential.source, Source::Host);
+    // Own credential whose kind is AskEveryTime.
+    h.settings.credential = CredentialChoice::Own(Box::new(c));
+    let e = resolve(&h, &[], &w, &[]);
+    assert_eq!(e.credential.value, ResolvedCredential::AskEveryTime);
+}
+
+#[test]
+fn source_label_texts() {
+    let w = ws();
+    let f = folder(&w, "Network", None);
+    let folders = vec![f.clone()];
+    assert_eq!(source_label(&Source::Host, &folders), "Set on this host");
+    assert_eq!(
+        source_label(&Source::Folder(f.id), &folders),
+        "From folder “Network”"
+    );
+    assert_eq!(
+        source_label(&Source::Workspace, &folders),
+        "From workspace defaults"
+    );
+    assert_eq!(source_label(&Source::App, &folders), "App default");
+}
+
+#[test]
+fn clear_override_makes_host_inherit() {
+    let w = ws();
+    let mut h = host(&w, None);
+    h.settings = HostSettings::app_defaults();
+    for field in [
+        InheritField::Credential,
+        InheritField::DeviceProfile,
+        InheritField::Route,
+        InheritField::Algorithms,
+        InheritField::Keepalive,
+        InheritField::Scrollback,
+        InheritField::FontSize,
+        InheritField::LogSession,
+    ] {
+        clear_override(&mut h, field);
+    }
+    assert_eq!(h.settings, HostSettings::default());
+}
+
+#[test]
+fn folder_cycle_does_not_loop() {
+    let w = ws();
+    let mut a = folder(&w, "A", None);
+    let b = folder(&w, "B", Some(a.id));
+    a.parent = Some(b.id);
+    let folders = vec![a.clone(), b.clone()];
+    let chain = folder_chain(&folders, Some(a.id));
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0].id, a.id);
+    assert_eq!(chain[1].id, b.id);
+    assert!(folder_chain(&folders, None).is_empty());
+}
