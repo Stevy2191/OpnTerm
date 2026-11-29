@@ -438,7 +438,12 @@ impl CredentialDialog {
 
     fn key_row(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let stored = match self.base.as_ref().map(|b| &b.kind) {
-            Some(CredentialKind::VaultKey { private_key, .. }) => Some(private_key),
+            // A key stripped by a plain export is stored blank: it is not "saved".
+            Some(CredentialKind::VaultKey { private_key, .. })
+                if !private_key.expose().trim().is_empty() =>
+            {
+                Some(private_key)
+            }
             _ => None,
         };
         let (label, set) = match (&self.private_key, stored) {
