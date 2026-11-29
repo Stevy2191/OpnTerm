@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
+pub mod grid;
 pub mod input;
+pub mod layout;
 pub mod log;
 pub mod model;
 pub mod paste;
 pub mod pty;
+pub mod pump;
 pub mod search;
+pub mod selection;
 pub mod urls;
 
-pub use input::{Key, KeyInput, encode_key};
+pub use input::{Key, KeyInput, Modifiers, encode_key, encode_keystroke};
 pub use log::SessionLog;
 pub use model::{CellSnapshot, Rgb, RowSnapshot, TermMode, TerminalModel};
-pub use paste::{bracket_paste, paste_needs_warning};
+pub use paste::{bracket_paste, paste_bytes, paste_line_count, paste_needs_warning};
 pub use pty::{PtyError, resolve_shell, spawn_local};
-pub use search::Match;
+pub use search::{Match, SearchState};
+pub use selection::{GridPos, SelRange, Selection, SelectionKind};
 pub use urls::find_urls;

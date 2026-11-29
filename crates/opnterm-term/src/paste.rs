@@ -26,3 +26,19 @@ pub fn bracket_paste(text: &str, mode: TermMode) -> Vec<u8> {
         text.as_bytes().to_vec()
     }
 }
+
+/// Number of lines a paste would enter (a single trailing newline does not
+/// start a new line). Used for the "Paste N lines?" prompt.
+pub fn paste_line_count(text: &str) -> usize {
+    let t = text.strip_suffix('\n').unwrap_or(text);
+    let t = t.strip_suffix('\r').unwrap_or(t);
+    let t = t.replace("\r\n", "\n");
+    t.split(['\n', '\r']).count()
+}
+
+/// Bytes to send for a paste: line breaks become `\r` (what Enter sends,
+/// as other terminals do), then [`bracket_paste`] applies.
+pub fn paste_bytes(text: &str, mode: TermMode) -> Vec<u8> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    bracket_paste(&text, mode)
+}

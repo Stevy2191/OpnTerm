@@ -1,24 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The split-pane area. Each pane shows a placeholder (its active tab's title)
-//! until the terminal element arrives in Task 21.
+//! The split-pane area. Each pane shows its active tab's terminal, or a
+//! placeholder (the tab's title, or why it could not start) until one exists.
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
 };
-use opnterm_state::{Layout, SplitDir, Workbench};
+use opnterm_state::{Layout, SplitDir, TabId, Workbench};
 
+use crate::terminal_view::TerminalView;
 use crate::theme::{Theme, metrics as m};
+
+/// Terminal views by tab, and messages for tabs that have none.
+#[derive(Clone, Default)]
+pub struct PaneContent {
+    pub terminals: HashMap<TabId, Entity<TerminalView>>,
+    pub messages: HashMap<TabId, String>,
+}
 
 /// Renders a [`Workbench`] layout: splits with 1 px dividers, and panes.
 #[derive(IntoElement)]
 pub struct PaneView {
     workbench: Entity<Workbench>,
+    content: Rc<PaneContent>,
 }
 
 impl PaneView {
-    pub fn new(workbench: Entity<Workbench>) -> Self {
-        PaneView { workbench }
+    pub fn new(workbench: Entity<Workbench>, content: Rc<PaneContent>) -> Self {
+        PaneView { workbench, content }
     }
 }
 
@@ -27,6 +39,7 @@ struct Ctx<'a> {
     entity: &'a Entity<Workbench>,
     theme: &'a Theme,
     split: bool,
+    content: &'a PaneContent,
 }
 
 fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
@@ -63,14 +76,20 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
         Layout::Pane { id, active, .. } => {
             let pane = *id;
             let focused = cx.wb.focused() == pane;
+            let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
             let title: SharedString = active
-                .and_then(|t| cx.wb.tab(t))
-                .map(|t| t.title.clone())
+                .and_then(|t| {
+                    cx.content
+                        .messages
+                        .get(&t)
+                        .cloned()
+                        .or_else(|| cx.wb.tab(t).map(|t| t.title.clone()))
+                })
                 .unwrap_or_default()
                 .into();
             let entity = cx.entity.clone();
             let theme = cx.theme;
-            div()
+            let pane_div = div()
                 .id(("pane", pane.0))
                 .flex()
                 .size_full()
@@ -91,7 +110,6 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                         gpui::transparent_black()
                     })
                 })
-                .child(title)
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     entity.update(cx, |w, cx| {
                         if w.focused() != pane {
@@ -99,8 +117,12 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                             cx.notify();
                         }
                     });
-                })
-                .into_any_element()
+                });
+            match terminal {
+                Some(view) => pane_div.min_w_0().min_h_0().child(view),
+                None => pane_div.child(title),
+            }
+            .into_any_element()
         }
     }
 }
@@ -114,6 +136,7 @@ impl RenderOnce for PaneView {
             entity: &self.workbench,
             theme,
             split: matches!(wb.layout(), Layout::Split { .. }),
+            content: &self.content,
         };
         div()
             .flex()

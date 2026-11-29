@@ -1,27 +1,78 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Application menus and key bindings. "secondary" is ⌘ on macOS and Ctrl
-//! elsewhere.
+//! Application menus and key bindings.
+//!
+//! macOS uses ⌘ for every app shortcut, so all Ctrl keys reach the terminal.
+//! Elsewhere (Linux) Ctrl alone belongs to the terminal as well (Ctrl+C,
+//! Ctrl+D, Ctrl+W, …), so app shortcuts use Ctrl+Shift, like GNOME Terminal
+//! and Konsole; tab switching also accepts Ctrl+PageUp/PageDown.
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
-    CloseTab, FocusHostSearch, NewLocalTab, NextTab, OpenSettings, PreviousTab, Quit, SplitDown,
-    SplitRight, ToggleLightSkin,
+    CloseTab, Copy, Find, FocusHostSearch, NewLocalTab, NextTab, OpenSettings, Paste, PreviousTab,
+    Quit, SplitDown, SplitRight, ToggleLightSkin, ZoomIn, ZoomOut, ZoomReset,
 };
 
+/// Key context of the terminal view; its bindings only apply there.
+const TERMINAL: Option<&str> = Some("Terminal");
+
 pub fn key_bindings() -> Vec<KeyBinding> {
+    if cfg!(target_os = "macos") {
+        mac_bindings()
+    } else {
+        other_bindings()
+    }
+}
+
+/// macOS: ⌘ shortcuts.
+fn mac_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("secondary-t", NewLocalTab, None),
-        KeyBinding::new("secondary-w", CloseTab, None),
-        KeyBinding::new("secondary-d", SplitRight, None),
-        KeyBinding::new("secondary-shift-d", SplitDown, None),
+        KeyBinding::new("cmd-t", NewLocalTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-d", SplitRight, None),
+        KeyBinding::new("cmd-shift-d", SplitDown, None),
         // ⇧⌘[ arrives either as shift+"[" or as "{", depending on the layout.
-        KeyBinding::new("secondary-{", PreviousTab, None),
-        KeyBinding::new("secondary-shift-[", PreviousTab, None),
-        KeyBinding::new("secondary-}", NextTab, None),
-        KeyBinding::new("secondary-shift-]", NextTab, None),
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-k", FocusHostSearch, None),
-        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("cmd-{", PreviousTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-}", NextTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-k", FocusHostSearch, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-c", Copy, TERMINAL),
+        KeyBinding::new("cmd-v", Paste, TERMINAL),
+        KeyBinding::new("cmd-f", Find, TERMINAL),
+        KeyBinding::new("cmd-=", ZoomIn, TERMINAL),
+        KeyBinding::new("cmd-+", ZoomIn, TERMINAL),
+        KeyBinding::new("cmd-shift-=", ZoomIn, TERMINAL),
+        KeyBinding::new("cmd--", ZoomOut, TERMINAL),
+        KeyBinding::new("cmd-0", ZoomReset, TERMINAL),
+    ]
+}
+
+/// Linux and others: Ctrl+Shift shortcuts, leaving Ctrl to the terminal.
+fn other_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("ctrl-shift-t", NewLocalTab, None),
+        KeyBinding::new("ctrl-shift-w", CloseTab, None),
+        KeyBinding::new("ctrl-shift-d", SplitRight, None),
+        KeyBinding::new("ctrl-shift-e", SplitDown, None),
+        KeyBinding::new("ctrl-pageup", PreviousTab, None),
+        KeyBinding::new("ctrl-shift-[", PreviousTab, None),
+        KeyBinding::new("ctrl-{", PreviousTab, None),
+        KeyBinding::new("ctrl-pagedown", NextTab, None),
+        KeyBinding::new("ctrl-shift-]", NextTab, None),
+        KeyBinding::new("ctrl-}", NextTab, None),
+        KeyBinding::new("ctrl-shift-,", OpenSettings, None),
+        KeyBinding::new("ctrl-shift-k", FocusHostSearch, None),
+        KeyBinding::new("ctrl-shift-q", Quit, None),
+        KeyBinding::new("ctrl-shift-c", Copy, TERMINAL),
+        KeyBinding::new("ctrl-shift-v", Paste, TERMINAL),
+        KeyBinding::new("ctrl-shift-f", Find, TERMINAL),
+        KeyBinding::new("ctrl-=", ZoomIn, TERMINAL),
+        KeyBinding::new("ctrl-+", ZoomIn, TERMINAL),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, TERMINAL),
+        KeyBinding::new("ctrl--", ZoomOut, TERMINAL),
+        KeyBinding::new("ctrl-0", ZoomReset, TERMINAL),
     ]
 }
 
@@ -46,8 +97,21 @@ pub fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::action("Copy", Copy),
+                MenuItem::action("Paste", Paste),
+                MenuItem::separator(),
+                MenuItem::action("Find\u{2026}", Find),
+            ],
+        },
+        Menu {
             name: "View".into(),
             items: vec![
+                MenuItem::action("Bigger", ZoomIn),
+                MenuItem::action("Smaller", ZoomOut),
+                MenuItem::action("Actual Size", ZoomReset),
+                MenuItem::separator(),
                 MenuItem::action("Search Hosts", FocusHostSearch),
                 MenuItem::separator(),
                 // TEMP(task-23): debug skin switch, replaced by the Settings skin picker.
@@ -70,8 +134,33 @@ mod tests {
 
     #[test]
     fn bindings_parse() {
-        // KeyBinding::new panics on a malformed keystroke.
-        assert_eq!(key_bindings().len(), 11);
-        assert_eq!(app_menus().len(), 4);
+        // KeyBinding::new panics on a malformed keystroke; both tables are
+        // built on every platform so the macOS one is checked here too.
+        assert_eq!(mac_bindings().len(), 19);
+        assert_eq!(other_bindings().len(), 21);
+        assert_eq!(app_menus().len(), 5);
+    }
+
+    #[test]
+    fn plain_ctrl_keys_stay_with_the_terminal() {
+        // No app shortcut may take a bare Ctrl+<key>: those are terminal
+        // input (Ctrl+C, Ctrl+D, Ctrl+W, …). Ctrl+=/-/0 (zoom) and
+        // Ctrl+PageUp/PageDown (tabs) are the deliberate exceptions.
+        for b in other_bindings() {
+            for k in b.keystrokes() {
+                let k = k.inner();
+                let m = &k.modifiers;
+                if m.control && !m.shift && !m.platform && !m.alt {
+                    let key = k.key.as_str();
+                    assert!(
+                        matches!(
+                            key,
+                            "=" | "+" | "-" | "0" | "pageup" | "pagedown" | "{" | "}"
+                        ),
+                        "bare ctrl binding: {key}"
+                    );
+                }
+            }
+        }
     }
 }

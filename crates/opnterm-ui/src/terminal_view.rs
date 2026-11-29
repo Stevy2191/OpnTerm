@@ -1,0 +1,676 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A terminal tab's view: owns the [`TerminalModel`], pumps session output
+//! into it, and turns keys, mouse and clipboard actions into session input.
+//! Painting is done by [`TerminalElement`]; the logic it relies on (layout,
+//! selection, geometry, coalescing, key encoding) lives in `opnterm-term`.
+
+use bytes::Bytes;
+use gpui::{
+    App, AppContext, AsyncApp, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
+    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, px,
+};
+use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
+use opnterm_state::TerminalPrefs;
+use opnterm_term::grid::{
+    CellMetrics, ScrollAccumulator, WheelAction, cell_at, viewport_to_line, wheel_action, zoom,
+};
+use opnterm_term::pump::{BATCH_BUDGET, Batch, FRAME_INTERVAL, channel_ended, close_reason_text};
+use opnterm_term::{
+    Modifiers, SearchState, SelRange, Selection, SelectionKind, SessionLog, TerminalModel,
+    encode_keystroke, paste_bytes, paste_line_count, paste_needs_warning,
+};
+use tokio::sync::mpsc;
+
+use crate::terminal_element::TerminalElement;
+use crate::theme::Theme;
+use crate::{Copy, Find, Paste, ZoomIn, ZoomOut, ZoomReset};
+
+/// Grid size used until the first layout measures the real one.
+pub const INITIAL_SIZE: TermSize = TermSize {
+    cols: 80,
+    rows: 24,
+    px_width: 0,
+    px_height: 0,
+};
+
+/// Notifications for the window that hosts the view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// A session was attached.
+    Connected,
+    /// The session ended; the text says why.
+    Closed(String),
+    /// The user pressed Reconnect. The host spawns a new session and calls
+    /// [`TerminalView::attach`].
+    ReconnectRequested,
+}
+
+/// Where the grid sits in the window, measured by the element each frame.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GridGeometry {
+    pub origin: Point<Pixels>,
+    pub cell: CellMetrics,
+}
+
+pub struct TerminalView {
+    pub(crate) model: TerminalModel,
+    outbox: Option<async_channel::Sender<SessionInput>>,
+    _pump: Task<()>,
+    _forward: Task<()>,
+    log: Option<SessionLog>,
+    /// Size of the model's grid.
+    pub(crate) size: TermSize,
+    /// Size last sent to the session (`None` after attach).
+    sent_size: Option<TermSize>,
+    pub(crate) geometry: Option<GridGeometry>,
+    focus: FocusHandle,
+    zoom_steps: i32,
+    pub(crate) selection: Option<Selection>,
+    selecting: bool,
+    pub(crate) search: Option<SearchState>,
+    pending_paste: Option<String>,
+    closed: Option<String>,
+    prefs: TerminalPrefs,
+    wheel: ScrollAccumulator,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalView {
+    /// A view for `session`, keeping `scrollback` lines and writing output
+    /// to `log` when given.
+    pub fn new(
+        session: SessionHandle,
+        scrollback: u32,
+        log: Option<SessionLog>,
+        cx: &mut App,
+    ) -> Entity<TerminalView> {
+        cx.new(|cx| {
+            let mut view = TerminalView {
+                model: TerminalModel::new(INITIAL_SIZE, scrollback),
+                outbox: None,
+                _pump: Task::ready(()),
+                _forward: Task::ready(()),
+                log,
+                size: INITIAL_SIZE,
+                sent_size: None,
+                geometry: None,
+                focus: cx.focus_handle(),
+                zoom_steps: 0,
+                selection: None,
+                selecting: false,
+                search: None,
+                pending_paste: None,
+                closed: None,
+                prefs: TerminalPrefs::DEFAULT,
+                wheel: ScrollAccumulator::default(),
+            };
+            view.attach(session, cx);
+            view
+        })
+    }
+
+    /// Connects a (new) session, e.g. after Reconnect. Output so far stays.
+    pub fn attach(&mut self, session: SessionHandle, cx: &mut Context<Self>) {
+        let SessionHandle { events, input } = session;
+        let (tx, rx) = async_channel::unbounded::<SessionInput>();
+        // Writes go through an unbounded queue so the UI never waits on a
+        // slow session; one task forwards them in order.
+        self._forward = cx.background_spawn(async move {
+            while let Ok(msg) = rx.recv().await {
+                if input.send(msg).await.is_err() {
+                    break;
+                }
+            }
+        });
+        self._pump = cx.spawn(async move |this, cx| pump(this, events, cx).await);
+        self.outbox = Some(tx);
+        self.sent_size = None;
+        if self.closed.take().is_some() {
+            // Start the new session's output on a fresh line.
+            self.model.feed(b"\r\n");
+        }
+        self.send_size();
+        cx.emit(TerminalEvent::Connected);
+        cx.notify();
+    }
+
+    /// Whether the session has ended (the banner is showing).
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_some()
+    }
+
+    /// The grid size the view currently has.
+    pub fn size(&self) -> TermSize {
+        self.size
+    }
+
+    pub(crate) fn font_size(&self, theme: &Theme) -> f32 {
+        zoom(f32::from(theme.mono_size), self.zoom_steps)
+    }
+
+    pub(crate) fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
+    fn send(&self, msg: SessionInput) {
+        if let Some(tx) = &self.outbox {
+            // Unbounded: fails only once the forwarder is gone (closed).
+            let _ = tx.try_send(msg);
+        }
+    }
+
+    fn send_bytes(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() && self.closed.is_none() {
+            self.send(SessionInput::Data(Bytes::from(bytes)));
+        }
+    }
+
+    fn send_size(&mut self) {
+        if self.geometry.is_some() && self.sent_size != Some(self.size) && self.outbox.is_some() {
+            self.send(SessionInput::Resize(self.size));
+            self.sent_size = Some(self.size);
+        }
+    }
+
+    /// Called by the element during prepaint with the measured grid.
+    pub(crate) fn set_layout(&mut self, geometry: GridGeometry, size: TermSize) {
+        self.geometry = Some(geometry);
+        if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
+            self.model.resize(size);
+            self.selection = None;
+        }
+        self.size = size;
+        self.send_size();
+    }
+
+    /// Feeds one coalesced batch of output (called at most once per frame).
+    fn apply(&mut self, batch: Batch, cx: &mut Context<Self>) {
+        if !batch.data.is_empty() {
+            let before = self.model.history_size();
+            self.model.feed(&batch.data);
+            if let Some(log) = &mut self.log {
+                log.write(&batch.data);
+            }
+            let grew = self.model.history_size().saturating_sub(before) as i32;
+            if grew > 0 {
+                if let Some(s) = &mut self.selection {
+                    s.shift_up(grew);
+                }
+                if let Some(s) = &mut self.search {
+                    s.shift_up(grew);
+                }
+            }
+            // Replies the emulator owes the application (cursor reports etc.).
+            let replies = self.model.take_pty_writes();
+            self.send_bytes(replies);
+            // No audible bell yet; drain the flag so it does not pile up.
+            self.model.take_bell();
+        }
+        if let Some(reason) = batch.closed {
+            let text = close_reason_text(&reason);
+            self.closed = Some(text.clone());
+            self.outbox = None;
+            self.selecting = false;
+            cx.emit(TerminalEvent::Closed(text));
+        }
+        cx.notify();
+    }
+
+    fn cell_under(&self, position: Point<Pixels>) -> Option<(i32, u16)> {
+        let g = self.geometry?;
+        let x = f32::from(position.x - g.origin.x);
+        let y = f32::from(position.y - g.origin.y);
+        let (row, col) = cell_at(x, y, g.cell, self.size);
+        Some((viewport_to_line(row, self.model.display_offset()), col))
+    }
+
+    pub(crate) fn selection_range(&self) -> Option<SelRange> {
+        self.selection
+            .as_ref()
+            .and_then(|s| self.model.selection_range(s))
+    }
+
+    // ----- mouse -----
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        let Some(pos) = self.cell_under(e.position) else {
+            return;
+        };
+        if e.modifiers.secondary() {
+            if let Some(url) = self.model.url_at(pos.0, pos.1) {
+                cx.open_url(&url);
+            }
+            return;
+        }
+        let kind = SelectionKind::from_clicks(e.click_count);
+        if e.modifiers.shift
+            && let Some(sel) = &mut self.selection
+        {
+            sel.extend(pos);
+        } else {
+            self.selection = Some(Selection::new(kind, pos));
+        }
+        self.selecting = true;
+        cx.notify();
+    }
+
+    /// Mouse moved anywhere in the window (registered by the element).
+    pub(crate) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selecting {
+            return;
+        }
+        if let Some(pos) = self.cell_under(position)
+            && let Some(sel) = &mut self.selection
+            && sel.head != pos
+        {
+            sel.extend(pos);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn end_drag(&mut self) {
+        self.selecting = false;
+    }
+
+    fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let cell_h = self.geometry.map_or(16.0, |g| g.cell.cell_height);
+        let delta = match e.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / cell_h,
+        };
+        let lines = self.wheel.lines(delta);
+        match wheel_action(lines, self.model.mode()) {
+            WheelAction::Scrollback(n) => {
+                self.model.scroll(n);
+                cx.notify();
+            }
+            WheelAction::Send(bytes) => self.send_bytes(bytes),
+            WheelAction::Nothing => {}
+        }
+    }
+
+    // ----- keyboard -----
+
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        let m = &k.modifiers;
+        if self.pending_paste.is_some() {
+            match k.key.as_str() {
+                "enter" => self.confirm_paste(cx),
+                "escape" => self.cancel_paste(cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.search.is_some() && !m.platform && !m.control {
+            self.search_key(k.key.as_str(), k.key_char.as_deref(), m.shift, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.closed.is_some() {
+            if k.key == "enter" && !m.modified() {
+                cx.emit(TerminalEvent::ReconnectRequested);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let mods = Modifiers {
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift,
+            cmd: m.platform,
+        };
+        let Some(bytes) = encode_keystroke(
+            &k.key,
+            k.key_char.as_deref(),
+            mods,
+            self.model.mode(),
+            self.prefs.option_as_meta,
+        ) else {
+            return;
+        };
+        cx.stop_propagation();
+        self.selection = None;
+        self.model.scroll_to_bottom();
+        self.send_bytes(bytes);
+        cx.notify();
+    }
+
+    fn search_key(&mut self, key: &str, ch: Option<&str>, shift: bool, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        match key {
+            "escape" => {
+                self.search = None;
+                cx.notify();
+                return;
+            }
+            "enter" if shift => search.newer(),
+            "enter" | "up" => search.older(),
+            "down" => search.newer(),
+            "backspace" => {
+                search.query.pop();
+                self.research();
+            }
+            _ => match ch {
+                Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
+                    search.query.push_str(t);
+                    self.research();
+                }
+                _ => return,
+            },
+        }
+        self.reveal_match();
+        cx.notify();
+    }
+
+    fn research(&mut self) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        // Case-insensitive unless the query has capitals ("smart case").
+        let case = search.query.chars().any(char::is_uppercase);
+        let found = self.model.search(&search.query, case);
+        search.set_matches(found);
+    }
+
+    fn reveal_match(&mut self) {
+        if let Some(line) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.active_match())
+            .map(|m| m.line)
+        {
+            self.model.scroll_to_line(line);
+        }
+    }
+
+    // ----- actions -----
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .selection
+            .as_ref()
+            .and_then(|s| self.model.selected_text(s))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.closed.is_some() {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
+        if paste_needs_warning(&text) {
+            self.pending_paste = Some(text);
+            cx.notify();
+        } else {
+            self.do_paste(&text, cx);
+        }
+    }
+
+    fn do_paste(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.selection = None;
+        self.model.scroll_to_bottom();
+        self.send_bytes(paste_bytes(text, self.model.mode()));
+        cx.notify();
+    }
+
+    fn confirm_paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.pending_paste.take() {
+            self.do_paste(&text, cx);
+        }
+    }
+
+    fn cancel_paste(&mut self, cx: &mut Context<Self>) {
+        self.pending_paste = None;
+        cx.notify();
+    }
+
+    fn find(&mut self, _: &Find, _: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            self.search = Some(SearchState::default());
+        }
+        cx.notify();
+    }
+
+    fn set_zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
+        self.zoom_steps = steps;
+        cx.notify();
+    }
+}
+
+/// Drains session events into the view: everything queued is fed as one
+/// batch, then the pump waits a frame, so the view is notified at most once
+/// per frame however fast output arrives.
+async fn pump(
+    this: WeakEntity<TerminalView>,
+    mut events: mpsc::Receiver<SessionEvent>,
+    cx: &mut AsyncApp,
+) {
+    loop {
+        let batch = match events.recv().await {
+            Some(first) => opnterm_term::pump::drain_batch(first, &mut events, BATCH_BUDGET),
+            None => Batch {
+                data: Vec::new(),
+                closed: Some(channel_ended()),
+            },
+        };
+        let done = batch.closed.is_some();
+        if this.update(cx, |v, cx| v.apply(batch, cx)).is_err() || done {
+            return;
+        }
+        cx.background_executor().timer(FRAME_INTERVAL).await;
+    }
+}
+
+fn button(
+    id: &'static str,
+    label: SharedString,
+    primary: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let b = div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(theme.radius)
+        .cursor(CursorStyle::PointingHand);
+    if primary {
+        b.bg(theme.accent).text_color(theme.accent_text)
+    } else {
+        b.border_1()
+            .border_color(theme.border)
+            .text_color(theme.text)
+    }
+    .child(label)
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let focused = self.is_focused(window);
+        let view = cx.entity();
+        let base = self.zoom_steps;
+
+        let mut root = div()
+            .id("terminal")
+            .track_focus(&self.focus)
+            .key_context("Terminal")
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::find))
+            .on_action(cx.listener(move |this, _: &ZoomIn, _, cx| this.set_zoom(base + 1, cx)))
+            .on_action(cx.listener(move |this, _: &ZoomOut, _, cx| this.set_zoom(base - 1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(0, cx)))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .cursor(CursorStyle::IBeam)
+            .relative()
+            .flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(theme.bg)
+            .child(TerminalElement::new(view, focused));
+
+        let stop = |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
+
+        if let Some(search) = &self.search {
+            let query: SharedString = if search.query.is_empty() {
+                "Find".into()
+            } else {
+                search.query.clone().into()
+            };
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(8.0))
+                    .right(px(12.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .min_w(px(220.0))
+                    .rounded(theme.radius)
+                    .bg(theme.bg_input)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .cursor(CursorStyle::Arrow)
+                    .on_mouse_down(MouseButton::Left, stop)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(if search.query.is_empty() {
+                                theme.text_muted
+                            } else {
+                                theme.text
+                            })
+                            .child(query),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(search.counter())),
+                    ),
+            );
+        }
+
+        if let Some(reason) = &self.closed {
+            let reconnect = theme.strings.get("reconnect", false).to_string();
+            root = root.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .bg(theme.danger_bg)
+                    .border_t_1()
+                    .border_color(theme.danger)
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .text_color(theme.text)
+                    .cursor(CursorStyle::Arrow)
+                    .on_mouse_down(MouseButton::Left, stop)
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(format!("Disconnected \u{2014} {reason}")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        button("reconnect", reconnect.into(), true, &theme).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::ReconnectRequested)),
+                        ),
+                    ),
+            );
+        }
+
+        if let Some(text) = &self.pending_paste {
+            let lines = paste_line_count(text);
+            let cancel = theme.strings.get("cancel", false).to_string();
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(gpui::black().opacity(0.35))
+                    .cursor(CursorStyle::Arrow)
+                    .on_mouse_down(MouseButton::Left, stop)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .p(px(16.0))
+                            .w(px(320.0))
+                            .rounded(theme.radius)
+                            .bg(theme.bg_panel)
+                            .border_1()
+                            .border_color(theme.border)
+                            .font_family(theme.ui_font.clone())
+                            .text_size(theme.ui_size)
+                            .text_color(theme.text)
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(format!("Paste {lines} lines?")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.text_muted)
+                                    .child("Each line may run as a command."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .gap(px(8.0))
+                                    .child(
+                                        button("paste-cancel", cancel.into(), false, &theme)
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.cancel_paste(cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        button("paste-ok", "Paste".into(), true, &theme).on_click(
+                                            cx.listener(|this, _, _, cx| this.confirm_paste(cx)),
+                                        ),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+        root
+    }
+}

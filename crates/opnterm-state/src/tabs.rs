@@ -280,6 +280,11 @@ impl Workbench {
         self.tabs.get(&id)
     }
 
+    /// Every open tab, in no particular order.
+    pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.values()
+    }
+
     /// The tabs and active tab of `pane`, if it exists.
     pub fn pane(&self, pane: PaneId) -> Option<(&[TabId], Option<TabId>)> {
         fn find(l: &Layout, id: PaneId) -> Option<(&[TabId], Option<TabId>)> {

@@ -119,3 +119,97 @@ pub fn encode_key(k: &KeyInput, mode: TermMode, option_as_meta: bool) -> Option<
         }
     })
 }
+
+/// Modifier state of a keystroke as the UI reports it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// ⌘ on macOS (Super elsewhere): never sent to the terminal.
+    pub cmd: bool,
+}
+
+fn named_key(key: &str) -> Option<Key> {
+    Some(match key {
+        "enter" => Key::Enter,
+        "tab" => Key::Tab,
+        "backspace" => Key::Backspace,
+        "escape" => Key::Escape,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "delete" => Key::Delete,
+        "insert" => Key::Insert,
+        _ => {
+            let n: u8 = key.strip_prefix('f')?.parse().ok()?;
+            if !(1..=12).contains(&n) {
+                return None;
+            }
+            Key::F(n)
+        }
+    })
+}
+
+fn single_char(s: &str) -> Option<char> {
+    let mut it = s.chars();
+    let c = it.next()?;
+    it.next().is_none().then_some(c)
+}
+
+/// Encodes a UI keystroke for the pty. `key` is the key name (`"a"`,
+/// `"enter"`, `"space"`, `"f5"`, …) and `key_char` the text it would type
+/// (`"A"` for shift-a, `"ß"` for option-s on macOS).
+///
+/// With Ctrl, or with Alt while `option_as_meta` is on, the key's base
+/// character is used (option-b sends `ESC b`, not `∫`). Without them the
+/// typed text is sent as is. Returns `None` for ⌘ shortcuts, bare modifier
+/// keys and keys without an encoding, so the UI can let them propagate.
+pub fn encode_keystroke(
+    key: &str,
+    key_char: Option<&str>,
+    mods: Modifiers,
+    mode: TermMode,
+    option_as_meta: bool,
+) -> Option<Vec<u8>> {
+    if mods.cmd {
+        return None;
+    }
+    let input = |key: Key, alt: bool| KeyInput {
+        key,
+        ctrl: mods.ctrl,
+        alt,
+        shift: mods.shift,
+        cmd: false,
+    };
+    if let Some(k) = named_key(key) {
+        return encode_key(&input(k, mods.alt), mode, option_as_meta);
+    }
+    let base = if key == "space" {
+        Some(' ')
+    } else {
+        single_char(key)
+    };
+    if mods.ctrl || (mods.alt && option_as_meta) {
+        let c = base.or_else(|| key_char.and_then(single_char))?;
+        let c = if mods.shift && !mods.ctrl {
+            key_char
+                .filter(|_| !mods.alt)
+                .and_then(single_char)
+                .unwrap_or_else(|| c.to_ascii_uppercase())
+        } else {
+            c
+        };
+        return encode_key(&input(Key::Char(c), mods.alt), mode, option_as_meta);
+    }
+    let text = match key_char {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => base?.to_string(),
+    };
+    Some(text.into_bytes())
+}

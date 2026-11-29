@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The GPUI element that paints a [`TerminalView`]'s grid: backgrounds,
+//! selection and search highlights, text and the cursor.
+//!
+//! Written for GPUI 0.2.2. Zed's `terminal_view` element was the reference
+//! for the approach (batched text runs placed on a fixed cell grid, mouse
+//! drag listeners registered on the window), but no Zed code is copied.
+
+use gpui::{
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, FontFeatures,
+    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, Style, TextRun, UnderlineStyle,
+    Window, fill, outline, point, px, relative, size,
+};
+use opnterm_term::grid::{CellMetrics, grid_size, line_to_viewport, viewport_to_line};
+use opnterm_term::layout::{HighlightKind, TermColor, layout_row};
+use opnterm_term::{Rgb, TermMode};
+
+use crate::terminal_view::{GridGeometry, TerminalView};
+use crate::theme::{Theme, metrics as m};
+
+pub struct TerminalElement {
+    view: Entity<TerminalView>,
+    focused: bool,
+}
+
+impl TerminalElement {
+    pub fn new(view: Entity<TerminalView>, focused: bool) -> Self {
+        TerminalElement { view, focused }
+    }
+}
+
+impl IntoElement for TerminalElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+struct Cursor {
+    bounds: Bounds<Pixels>,
+    /// The glyph under a block cursor, re-drawn in the background colour.
+    glyph: Option<(Point<Pixels>, ShapedLine)>,
+    block: bool,
+}
+
+pub struct PrepaintState {
+    background: Hsla,
+    rects: Vec<(Bounds<Pixels>, Hsla)>,
+    lines: Vec<(Point<Pixels>, ShapedLine)>,
+    cursor: Option<Cursor>,
+    line_height: Pixels,
+}
+
+fn rgb(c: Rgb) -> Hsla {
+    gpui::Rgba {
+        r: f32::from(c.r) / 255.0,
+        g: f32::from(c.g) / 255.0,
+        b: f32::from(c.b) / 255.0,
+        a: 1.0,
+    }
+    .into()
+}
+
+fn color(c: TermColor, theme: &Theme) -> Hsla {
+    match c {
+        TermColor::DefaultFg => theme.text,
+        TermColor::DefaultBg => theme.bg,
+        TermColor::Palette(i) => theme.ansi[usize::from(i) % 16],
+        TermColor::Rgb(c) => rgb(c),
+    }
+}
+
+fn highlight(kind: HighlightKind, theme: &Theme) -> Hsla {
+    match kind {
+        HighlightKind::Selection => theme.accent.opacity(0.35),
+        HighlightKind::Match => theme.warning.opacity(0.3),
+        HighlightKind::ActiveMatch => theme.accent.opacity(0.6),
+    }
+}
+
+fn mono_font(theme: &Theme, bold: bool, italic: bool) -> Font {
+    Font {
+        family: theme.mono_font.clone(),
+        // Ligatures would merge glyphs and break the one-glyph-per-cell grid.
+        features: FontFeatures::disable_ligatures(),
+        fallbacks: None,
+        weight: if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        },
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+    }
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        style.flex_grow = 1.0;
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PrepaintState {
+        let theme = Theme::get(cx).clone();
+        let font_size = px(self.view.read(cx).font_size(&theme));
+        let ts = window.text_system().clone();
+        let regular = mono_font(&theme, false, false);
+        let font_id = ts.resolve_font(&regular);
+        let cell_w = ts
+            .advance(font_id, font_size, 'm')
+            .map(|s| s.width)
+            .unwrap_or(font_size * 0.6);
+        let cell_h = (font_size * m::TERMINAL_LINE_HEIGHT).round();
+        let pad = point(px(m::TERMINAL_PADDING_X), px(m::TERMINAL_PADDING_Y));
+        let origin = bounds.origin + pad;
+        let cell = CellMetrics {
+            cell_width: f32::from(cell_w),
+            cell_height: f32::from(cell_h),
+        };
+        let grid = grid_size(
+            f32::from(bounds.size.width - pad.x * 2.0),
+            f32::from(bounds.size.height - pad.y * 2.0),
+            cell,
+        );
+        self.view
+            .update(cx, |v, _| v.set_layout(GridGeometry { origin, cell }, grid));
+
+        let v = self.view.read(cx);
+        let model = &v.model;
+        let rows = model.rows();
+        let offset = model.display_offset();
+        let selection = v.selection_range();
+        let (matches, active) = v
+            .search
+            .as_ref()
+            .map_or((&[][..], None), |s| (s.matches.as_slice(), s.active));
+
+        let cell_bounds = |row: usize, col: u16, cells: u16| {
+            Bounds::new(
+                point(
+                    origin.x + cell_w * f32::from(col),
+                    origin.y + cell_h * row as f32,
+                ),
+                size(cell_w * f32::from(cells), cell_h),
+            )
+        };
+
+        let mut rects = Vec::new();
+        let mut highlights = Vec::new();
+        let mut lines = Vec::new();
+        for (r, row) in rows.iter().enumerate() {
+            let line = viewport_to_line(r as u16, offset);
+            let layout = layout_row(row, line, selection.as_ref(), matches, active);
+            for b in &layout.bg {
+                rects.push((cell_bounds(r, b.col, b.cells), color(b.color, &theme)));
+            }
+            for h in &layout.highlights {
+                highlights.push((cell_bounds(r, h.col, h.cells), highlight(h.kind, &theme)));
+            }
+            for t in layout.text {
+                let c = color(t.fg, &theme);
+                let run = TextRun {
+                    len: t.text.len(),
+                    font: mono_font(&theme, t.bold, t.italic),
+                    color: c,
+                    background_color: None,
+                    underline: t.underline.then_some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(c),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                };
+                let shaped =
+                    ts.shape_line(t.text.into(), font_size, &[run], t.grid.then_some(cell_w));
+                lines.push((cell_bounds(r, t.col, 1).origin, shaped));
+            }
+        }
+        rects.extend(highlights);
+
+        // Cursor: hidden when the app hides it or it is scrolled out of view.
+        let cursor = if model.mode().contains(TermMode::SHOW_CURSOR) {
+            let (crow, ccol) = model.cursor();
+            line_to_viewport(i32::from(crow), offset, grid.rows).and_then(|vr| {
+                let row = rows.get(usize::from(vr))?;
+                let cellsnap = row.cells.get(usize::from(ccol))?;
+                let width = if cellsnap.wide { 2 } else { 1 };
+                let b = cell_bounds(usize::from(vr), ccol, width);
+                let block = self.focused;
+                let glyph = (block && cellsnap.ch != ' ').then(|| {
+                    let mut text = String::from(cellsnap.ch);
+                    text.extend(cellsnap.zerowidth.iter());
+                    let run = TextRun {
+                        len: text.len(),
+                        font: mono_font(&theme, cellsnap.bold, cellsnap.italic),
+                        color: theme.bg,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    (
+                        b.origin,
+                        ts.shape_line(text.into(), font_size, &[run], None),
+                    )
+                });
+                Some(Cursor {
+                    bounds: b,
+                    glyph,
+                    block,
+                })
+            })
+        } else {
+            None
+        };
+
+        PrepaintState {
+            background: theme.bg,
+            rects,
+            lines,
+            cursor,
+            line_height: cell_h,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        state: &mut PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text_color = Theme::get(cx).text;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(fill(bounds, state.background));
+            for (b, c) in &state.rects {
+                window.paint_quad(fill(*b, *c));
+            }
+            if let Some(cur) = &state.cursor
+                && cur.block
+            {
+                window.paint_quad(fill(cur.bounds, text_color));
+            }
+            for (origin, line) in &state.lines {
+                let _ = line.paint(*origin, state.line_height, window, cx);
+            }
+            if let Some(cur) = &state.cursor {
+                if let Some((origin, glyph)) = &cur.glyph {
+                    let _ = glyph.paint(*origin, state.line_height, window, cx);
+                }
+                if !cur.block {
+                    window.paint_quad(outline(cur.bounds, text_color, gpui::BorderStyle::Solid));
+                }
+            }
+        });
+
+        // Drag selection keeps tracking outside the element's bounds.
+        let view = self.view.clone();
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble && e.pressed_button.is_some() {
+                view.update(cx, |v, cx| v.drag_to(e.position, cx));
+            }
+        });
+        let view = self.view.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                view.update(cx, |v, _| v.end_drag());
+            }
+        });
+    }
+}

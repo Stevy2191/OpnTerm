@@ -144,3 +144,22 @@ fn close_active_closes_focused_active() {
     assert!(w.pane(second).is_none());
     assert_eq!(w.active_tab(), Some(a));
 }
+
+#[test]
+fn tabs_lists_all_open_tabs_and_status_updates() {
+    let mut w = Workbench::new();
+    let a = w.open(TabKind::Local, "a".into());
+    let first = w.focused();
+    w.split(first, SplitDir::Horizontal);
+    let mut ids: Vec<_> = w.tabs().map(|t| t.id).collect();
+    ids.sort_by_key(|t| t.0);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], a);
+    w.set_status(a, TabStatus::Disconnected("Process exited".into()));
+    assert_eq!(
+        w.tab(a).unwrap().status,
+        TabStatus::Disconnected("Process exited".into())
+    );
+    w.close(a);
+    assert_eq!(w.tabs().count(), 1);
+}

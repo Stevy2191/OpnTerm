@@ -31,6 +31,11 @@ pub mod metrics {
     pub const STATUS_DOT: f32 = 7.0;
     /// Width of a split divider.
     pub const DIVIDER: f32 = 1.0;
+    /// Padding around the terminal grid (mockup: 14 px 18 px).
+    pub const TERMINAL_PADDING_X: f32 = 18.0;
+    pub const TERMINAL_PADDING_Y: f32 = 14.0;
+    /// Terminal line height as a multiple of the font size (mockup: 1.65).
+    pub const TERMINAL_LINE_HEIGHT: f32 = 1.65;
 }
 
 /// The active skin's tokens, as GPUI colors and sizes.

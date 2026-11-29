@@ -22,28 +22,41 @@ impl TerminalModel {
         if needle.is_empty() {
             return Vec::new();
         }
-        let fold = |c: char| -> Vec<char> {
+        // Case folding without a per-char allocation (this runs over the
+        // whole scrollback on every keystroke in the search bar).
+        let fold = |c: char, out: &mut Vec<char>| {
             if case_sensitive {
-                vec![c]
+                out.push(c);
+            } else if c.is_ascii() {
+                out.push(c.to_ascii_lowercase());
             } else {
-                c.to_lowercase().collect()
+                out.extend(c.to_lowercase());
             }
         };
-        let pat: Vec<char> = needle.chars().flat_map(fold).collect();
+        let mut pat: Vec<char> = Vec::new();
+        for c in needle.chars() {
+            fold(c, &mut pat);
+        }
         let mut out = Vec::new();
+        // (char, column) per non-spacer cell, expanded by case folding.
+        let mut hay: Vec<(char, u16)> = Vec::new();
+        let mut folded: Vec<char> = Vec::new();
         for line in self.first_line()..=self.last_line() {
-            // (char, column) per non-spacer cell, expanded by case folding.
-            let mut hay: Vec<(char, u16)> = Vec::new();
-            for (col, ch) in self.line_cells(line) {
-                for f in fold(ch) {
-                    hay.push((f, col));
-                }
-            }
+            hay.clear();
+            self.for_each_cell(line, |col, ch| {
+                folded.clear();
+                fold(ch, &mut folded);
+                hay.extend(folded.iter().map(|f| (*f, col)));
+            });
             if hay.len() < pat.len() {
                 continue;
             }
             let mut i = 0;
             while i + pat.len() <= hay.len() {
+                if hay[i].0 != pat[0] {
+                    i += 1;
+                    continue;
+                }
                 if hay[i..i + pat.len()]
                     .iter()
                     .map(|h| h.0)
@@ -97,5 +110,60 @@ impl TerminalModel {
             }
         }
         out
+    }
+}
+
+/// State of the search bar: the query, its hits and the current hit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchState {
+    pub query: String,
+    pub matches: Vec<Match>,
+    /// Index into `matches` of the current hit.
+    pub active: Option<usize>,
+}
+
+impl SearchState {
+    /// Replaces the hits; the current hit becomes the newest one (closest to
+    /// the prompt), since searches usually look back from the bottom.
+    pub fn set_matches(&mut self, matches: Vec<Match>) {
+        self.active = matches.len().checked_sub(1);
+        self.matches = matches;
+    }
+
+    /// Moves to the previous (older, further up) hit, wrapping around.
+    pub fn older(&mut self) {
+        let n = self.matches.len();
+        if n == 0 {
+            return;
+        }
+        self.active = Some(self.active.map_or(n - 1, |i| (i + n - 1) % n));
+    }
+
+    /// Moves to the next (newer, further down) hit, wrapping around.
+    pub fn newer(&mut self) {
+        let n = self.matches.len();
+        if n == 0 {
+            return;
+        }
+        self.active = Some(self.active.map_or(0, |i| (i + 1) % n));
+    }
+
+    pub fn active_match(&self) -> Option<&Match> {
+        self.active.and_then(|i| self.matches.get(i))
+    }
+
+    /// The text moved up by `lines` (new output pushed it into history).
+    pub fn shift_up(&mut self, lines: i32) {
+        for m in &mut self.matches {
+            m.line -= lines;
+        }
+    }
+
+    /// "3/12", or "0/0" without hits.
+    pub fn counter(&self) -> String {
+        match self.active {
+            Some(i) => format!("{}/{}", i + 1, self.matches.len()),
+            None => format!("0/{}", self.matches.len()),
+        }
     }
 }

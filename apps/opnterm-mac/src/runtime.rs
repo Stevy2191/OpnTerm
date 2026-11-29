@@ -9,10 +9,21 @@ use gpui::{App, AsyncApp, Global, Task};
 /// GPUI global. Results come back to the GPUI main thread through an
 /// `async_channel` drained by `cx.spawn`.
 pub struct Runtime {
-    rt: tokio::runtime::Runtime,
+    /// Always `Some` until dropped.
+    rt: Option<tokio::runtime::Runtime>,
 }
 
 impl Global for Runtime {}
+
+impl Drop for Runtime {
+    /// Quitting never waits for tasks: a blocking PTY or network task may
+    /// never finish on its own.
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
 
 impl Runtime {
     pub fn new() -> std::io::Result<Self> {
@@ -20,7 +31,7 @@ impl Runtime {
             .enable_all()
             .thread_name("opnterm-tokio")
             .build()?;
-        Ok(Runtime { rt })
+        Ok(Runtime { rt: Some(rt) })
     }
 
     /// Runs `fut` on the tokio runtime.
@@ -29,7 +40,14 @@ impl Runtime {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.rt.spawn(fut)
+        self.handle().spawn(fut)
+    }
+
+    fn handle(&self) -> &tokio::runtime::Handle {
+        self.rt
+            .as_ref()
+            .expect("runtime is only taken on drop")
+            .handle()
     }
 
     /// Runs `fut` on the tokio runtime and returns a channel that yields its
@@ -84,6 +102,26 @@ mod tests {
             Some("opnterm-tokio")
         );
         assert!(rx.recv_blocking().is_err(), "yields exactly once");
+    }
+
+    #[test]
+    fn drop_does_not_wait_for_blocking_tasks() {
+        let rt = Runtime::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        rt.spawn(async move {
+            // Blocks until the test ends, like a pty read that never returns.
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = started_tx.send(());
+                rx.recv()
+            })
+            .await;
+        });
+        started.recv().unwrap();
+        let start = std::time::Instant::now();
+        drop(rt);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        drop(tx);
     }
 
     #[test]

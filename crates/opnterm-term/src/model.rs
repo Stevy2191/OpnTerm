@@ -383,6 +383,19 @@ impl TerminalModel {
         &self.term.grid()[Point::new(Line(line), Column(usize::from(col)))]
     }
 
+    /// Calls `f(column, char)` for each non-spacer cell of a line.
+    pub(crate) fn for_each_cell(&self, line: i32, mut f: impl FnMut(u16, char)) {
+        let row = &self.term.grid()[Line(line)];
+        for (x, c) in row[..].iter().enumerate() {
+            if !c
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                f(x as u16, c.c);
+            }
+        }
+    }
+
     /// `(column, char)` for each non-spacer cell of a line.
     pub(crate) fn line_cells(&self, line: i32) -> Vec<(u16, char)> {
         (0..self.term.grid().columns())
@@ -431,5 +444,61 @@ impl TerminalModel {
             .lock()
             .map(|mut s| std::mem::take(&mut s.pty_write))
             .unwrap_or_default()
+    }
+}
+
+impl TerminalModel {
+    /// How many lines the viewport is scrolled up into history (0 = live).
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// Number of visible rows.
+    pub fn screen_lines(&self) -> usize {
+        self.term.grid().screen_lines()
+    }
+
+    /// Number of columns.
+    pub fn columns(&self) -> usize {
+        self.term.grid().columns()
+    }
+
+    /// Back to the live screen.
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// Scrolls so `line` (alacritty convention) is visible, roughly centred.
+    /// No-op when it already is.
+    pub fn scroll_to_line(&mut self, line: i32) {
+        let rows = self.screen_lines() as i32;
+        let offset = self.display_offset() as i32;
+        let top = -offset;
+        if line >= top && line < top + rows {
+            return;
+        }
+        let max = self.history_size() as i32;
+        let target = (rows / 2 - line).clamp(0, max);
+        self.term.scroll_display(Scroll::Delta(target - offset));
+    }
+
+    /// The URL (see [`crate::find_urls`]) covering cell `(line, col)`, if any.
+    pub fn url_at(&self, line: i32, col: u16) -> Option<String> {
+        if line < self.first_line() || line > self.last_line() {
+            return None;
+        }
+        let mut text = String::new();
+        // Column of each byte's char, so URL byte ranges map back to cells.
+        let mut cols: Vec<u16> = Vec::new();
+        for (c, ch) in self.line_cells(line) {
+            let before = text.len();
+            text.push(ch);
+            cols.extend(std::iter::repeat_n(c, text.len() - before));
+        }
+        crate::find_urls(&text).into_iter().find_map(|r| {
+            let first = cols[r.start];
+            let last = cols[r.end - 1];
+            (col >= first && col <= last).then(|| text[r].to_string())
+        })
     }
 }

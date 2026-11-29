@@ -5,11 +5,14 @@
 
 pub mod panes;
 pub mod tabs;
+pub mod terminal_element;
+pub mod terminal_view;
 pub mod theme;
 pub mod titlebar;
 
-pub use panes::PaneView;
+pub use panes::{PaneContent, PaneView};
 pub use tabs::TabStrip;
+pub use terminal_view::{TerminalEvent, TerminalView};
 pub use theme::Theme;
 pub use titlebar::TitleBar;
 
@@ -36,5 +39,17 @@ gpui::actions!(
         Quit,
         /// TEMP(task-23): switch between Default Dark and Default Light.
         ToggleLightSkin,
+        /// Copy the terminal selection.
+        Copy,
+        /// Paste into the terminal (asks first when it spans several lines).
+        Paste,
+        /// Open the terminal's search bar.
+        Find,
+        /// Make the terminal font bigger.
+        ZoomIn,
+        /// Make the terminal font smaller.
+        ZoomOut,
+        /// Reset the terminal font size.
+        ZoomReset,
     ]
 );

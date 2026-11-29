@@ -4348,8 +4348,10 @@ version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
  "gpui",
+ "opnterm-core",
  "opnterm-skin",
  "opnterm-state",
+ "opnterm-term",
  "opnterm-ui",
  "tokio",
 ]
@@ -4413,9 +4415,14 @@ dependencies = [
 name = "opnterm-ui"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
+ "bytes",
  "gpui",
+ "opnterm-core",
  "opnterm-skin",
  "opnterm-state",
+ "opnterm-term",
+ "tokio",
 ]
 
 [[package]]
