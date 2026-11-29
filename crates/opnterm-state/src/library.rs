@@ -5,13 +5,37 @@
 use std::collections::HashSet;
 
 use opnterm_core::export::Selection;
-use opnterm_core::ids::{FolderId, HostId};
+use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::folder_chain;
 use opnterm_core::model::{DeviceProfile, Folder, Host, SortMode};
 use opnterm_core::order::{NodeRef, OrderKey, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
 
 use crate::sidebar::{DropError, DropPlan, plan_drop};
+
+/// A new folder named `name` in `parent` (top level when `None`), after
+/// the folders already there. Leading and trailing spaces are trimmed; an
+/// empty name is refused.
+pub fn new_folder(
+    snap: &WorkspaceSnapshot,
+    workspace: WorkspaceId,
+    parent: Option<FolderId>,
+    name: &str,
+) -> Result<Folder, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name for the folder.".into());
+    }
+    Ok(Folder {
+        id: FolderId::new(),
+        workspace,
+        parent,
+        name: name.to_string(),
+        sort_mode: SortMode::Custom,
+        order_key: next_order_key(snap, parent, true),
+        defaults: Default::default(),
+    })
+}
 
 /// The key for a new folder (`folder`) or host placed after the last one of
 /// its kind in `parent`.

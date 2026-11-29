@@ -14,12 +14,12 @@ use gpui::{
     px,
 };
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
-use opnterm_core::model::{Folder, Protocol, SortMode};
+use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
 use opnterm_state::{
     AppData, DropError, DropPlace, DropTarget, Record, Row, TabKind, TabStatus, Workbench,
-    build_rows, drop_place, export_file_name, export_selection, next_order_key, plan_move,
-    sort_label, subtree, toggled_sort,
+    build_rows, drop_place, export_file_name, export_selection, new_folder, plan_move, sort_label,
+    subtree, toggled_sort,
 };
 
 use crate::credentials::CredentialsView;
@@ -389,15 +389,7 @@ impl SidebarView {
                         let Some(snap) = d.snapshot(w) else {
                             return Err("The workspace is locked.".to_string());
                         };
-                        let folder = Folder {
-                            id: FolderId::new(),
-                            workspace: w,
-                            parent,
-                            name,
-                            sort_mode: SortMode::Custom,
-                            order_key: next_order_key(snap, parent, true),
-                            defaults: Default::default(),
-                        };
+                        let folder = new_folder(snap, w, parent, &name)?;
                         let r = d.save_folder(&folder).map_err(|e| e.to_string());
                         cx.notify();
                         r
@@ -756,6 +748,30 @@ impl SidebarView {
                             .text_color(theme.text_muted)
                             .child(format!("\u{b7} {s}"))
                     }))
+                    .when(self.data.read(cx).is_unlocked(id), |d| {
+                        // New folder / host / scan / import, without a right-click.
+                        d.child(
+                            div()
+                                .id(("ws-add", index))
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.0))
+                                .rounded(px(5.0))
+                                .text_size(px(15.0))
+                                .font_weight(gpui::FontWeight::NORMAL)
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
+                                .child("+")
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, e, _, cx| {
+                                        this.open_menu(MenuTarget::Workspace(id), e, cx)
+                                    }),
+                                ),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, e, _, cx| {
@@ -1156,6 +1172,16 @@ impl Render for SidebarView {
                         cx.notify();
                     }
                 }),
+            )
+            // Right-click on empty space: the workspace menu (rows with their
+            // own menu stop the event first).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e, _, cx| {
+                    if let Some(w) = this.current_workspace(cx) {
+                        this.open_menu(MenuTarget::Workspace(w), e, cx);
+                    }
+                }),
             );
 
         // This Mac: a local shell.
@@ -1206,6 +1232,24 @@ impl Render for SidebarView {
 
         for (i, (w, row)) in rows.iter().enumerate() {
             list = list.child(self.render_row(i, *w, row, drag_enabled, &theme, cx));
+            let empty = self
+                .data
+                .read(cx)
+                .snapshot(*w)
+                .is_some_and(|s| s.hosts.is_empty() && s.folders.is_empty());
+            if drag_enabled && empty && matches!(row, Row::WorkspaceHeader { .. }) {
+                list = list.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(theme.text_muted)
+                        .child(
+                            "No hosts yet. Click + above (or right-click here) to add a folder \
+                             or host, or to scan your network.",
+                        ),
+                );
+            }
         }
         if rows
             .iter()

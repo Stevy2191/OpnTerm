@@ -19,13 +19,13 @@ use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
 use opnterm_state::{
     AppData, CredentialDraft, CredentialMode, FieldError, HostForm, SignInKind, connect_plan,
     device_choices, device_label, effective, finalize_host, folder_choices, folder_path,
-    inheritable_text, inherited_credential_card, inherited_hint, parse_font_size, parse_scrollback,
-    preview_host,
+    inheritable_text, inherited_credential_card, inherited_hint, new_folder, parse_font_size,
+    parse_scrollback, preview_host,
 };
 
 use crate::connector::ConnectorHandle;
 use crate::credentials::CredentialsView;
-use crate::dialogs::Dismissed;
+use crate::dialogs::{Dismissed, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -316,6 +316,48 @@ impl HostEditor {
         );
     }
 
+    /// Asks for a name and creates a folder inside the folder chosen now
+    /// (or at the top level), then puts this host in it.
+    fn create_folder(&mut self, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        let Some((ws, snap)) = self.workspace(cx).map(|(w, s)| (w.clone(), s.clone())) else {
+            return;
+        };
+        let parent = self.form.folder;
+        let title = match parent {
+            Some(_) => format!(
+                "New folder in \u{201c}{}\u{201d}",
+                folder_path(&snap, &ws.name, parent)
+            ),
+            None => "New folder".to_string(),
+        };
+        let (data, w, editor) = (self.data.clone(), self.workspace, cx.weak_entity());
+        let view = cx.new(|cx| {
+            NameDialog::new(
+                title,
+                "Create",
+                "",
+                move |name, cx| {
+                    let folder = data.update(cx, |d, cx| {
+                        let snap = d.snapshot(w).ok_or("The workspace is locked.")?;
+                        let folder = new_folder(snap, w, parent, &name)?;
+                        d.save_folder(&folder).map_err(|e| e.to_string())?;
+                        cx.notify();
+                        Ok::<_, String>(folder.id)
+                    })?;
+                    let _ = editor.update(cx, |this, cx| {
+                        this.form.folder = Some(folder);
+                        cx.notify();
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+        cx.notify();
+    }
+
     fn set_dropdown(&mut self, id: Option<&'static str>, cx: &mut Context<Self>) {
         self.open_dropdown = id;
         cx.notify();
@@ -411,6 +453,14 @@ impl HostEditor {
                 }),
             ));
         }
+        folder_items.push(DropdownItem::new(
+            match self.form.folder {
+                Some(_) => format!("+ New folder in \u{201c}{folder_value}\u{201d}\u{2026}"),
+                None => "+ New folder\u{2026}".to_string(),
+            },
+            false,
+            cx.listener(|this, _, _, cx| this.create_folder(cx)),
+        ));
         let folder_dd = dropdown(
             "folder",
             folder_value,

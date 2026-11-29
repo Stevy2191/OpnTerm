@@ -234,3 +234,23 @@ fn device_types_and_export_names() {
     let s = export_selection(NodeRef::Host(opnterm_core::ids::HostId::new()));
     assert!(s.folders.is_empty() && s.hosts.len() == 1);
 }
+
+#[test]
+fn new_folders_nest_and_go_last() {
+    let w = ws();
+    let mut snap = opnterm_core::repo::WorkspaceSnapshot::default();
+    let top = new_folder(&snap, w.id, None, "  Network ").unwrap();
+    assert_eq!(top.name, "Network");
+    assert_eq!(top.parent, None);
+    snap.folders.push(top.clone());
+    let second = new_folder(&snap, w.id, None, "Servers").unwrap();
+    assert!(top.order_key < second.order_key);
+    // Nested inside "Network".
+    let child = new_folder(&snap, w.id, Some(top.id), "Legacy gear").unwrap();
+    assert_eq!(child.parent, Some(top.id));
+    assert_eq!(child.workspace, w.id);
+    assert_eq!(
+        new_folder(&snap, w.id, None, "   ").unwrap_err(),
+        "Enter a name for the folder."
+    );
+}

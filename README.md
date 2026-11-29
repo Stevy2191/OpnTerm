@@ -54,7 +54,10 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 - Plain Telnet for switches, routers and other gear that still needs it
 
 **Organising hosts**
-- Sidebar with folders, drag and drop reordering, and A-Z sorting
+- Sidebar with folders and folders inside folders, drag and drop reordering, and A-Z
+  sorting. Create a folder with the **+** next to the workspace name, by right-clicking
+  the sidebar (or a folder, to nest one inside it), or from the Folder list in the host
+  editor
 - Saved credentials, and folder defaults that hosts inherit (credential, terminal
   options, legacy SSH). The host editor shows where each value comes from.
 - Import and export of hosts and folders as `.opnterm` files
