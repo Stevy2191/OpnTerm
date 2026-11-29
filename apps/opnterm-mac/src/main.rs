@@ -7,6 +7,7 @@ mod connect;
 mod menus;
 mod prompter;
 mod runtime;
+mod update;
 
 fn main() {
     app::run();

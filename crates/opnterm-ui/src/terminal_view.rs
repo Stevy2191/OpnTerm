@@ -95,10 +95,11 @@ impl TerminalView {
         session: SessionHandle,
         scrollback: u32,
         log: Option<LogWriter>,
+        prefs: TerminalPrefs,
         cx: &mut App,
     ) -> Entity<TerminalView> {
         cx.new(|cx| {
-            let mut view = TerminalView::empty(scrollback, log, cx);
+            let mut view = TerminalView::empty(scrollback, log, prefs, cx);
             view.attach(session, cx);
             view
         })
@@ -110,16 +111,22 @@ impl TerminalView {
         reason: String,
         scrollback: u32,
         log: Option<LogWriter>,
+        prefs: TerminalPrefs,
         cx: &mut App,
     ) -> Entity<TerminalView> {
         cx.new(|cx| {
-            let mut view = TerminalView::empty(scrollback, log, cx);
+            let mut view = TerminalView::empty(scrollback, log, prefs, cx);
             view.closed = Some(reason);
             view
         })
     }
 
-    fn empty(scrollback: u32, log: Option<LogWriter>, cx: &mut Context<Self>) -> TerminalView {
+    fn empty(
+        scrollback: u32,
+        log: Option<LogWriter>,
+        prefs: TerminalPrefs,
+        cx: &mut Context<Self>,
+    ) -> TerminalView {
         TerminalView {
             model: TerminalModel::new(INITIAL_SIZE, scrollback),
             outbox: None,
@@ -137,7 +144,7 @@ impl TerminalView {
             search: None,
             pending_paste: None,
             closed: None,
-            prefs: TerminalPrefs::DEFAULT,
+            prefs,
             wheel: ScrollAccumulator::default(),
             overlay_click: false,
         }
@@ -168,7 +175,15 @@ impl TerminalView {
         self.model.set_scrollback(lines);
     }
 
-    /// Sets the tab's base font size (`None`: the skin's).
+    /// Applies changed terminal settings (Option as Meta, font).
+    pub fn set_prefs(&mut self, prefs: TerminalPrefs, cx: &mut Context<Self>) {
+        if self.prefs != prefs {
+            self.prefs = prefs;
+            cx.notify();
+        }
+    }
+
+    /// Sets the tab's base font size (`None`: the settings' or skin's).
     pub fn set_base_font(&mut self, size: Option<f32>, cx: &mut Context<Self>) {
         self.base_font = size;
         cx.notify();
@@ -209,11 +224,22 @@ impl TerminalView {
         self.size
     }
 
+    /// Host font size, else the settings', else the skin's; then zoom.
     pub(crate) fn font_size(&self, theme: &Theme) -> f32 {
         zoom(
-            self.base_font.unwrap_or(f32::from(theme.mono_size)),
+            self.base_font
+                .or(self.prefs.font_size)
+                .unwrap_or(f32::from(theme.mono_size)),
             self.zoom_steps,
         )
+    }
+
+    /// The settings' terminal font, else the skin's.
+    pub(crate) fn font_family(&self, theme: &Theme) -> gpui::SharedString {
+        match &self.prefs.font_family {
+            Some(f) => f.clone().into(),
+            None => theme.mono_font.clone(),
+        }
     }
 
     pub(crate) fn is_focused(&self, window: &Window) -> bool {

@@ -9,8 +9,8 @@
 use gpui::{
     App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, FontFeatures,
     FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, Style, TextRun, UnderlineStyle,
-    Window, fill, outline, point, px, relative, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
+    UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 use opnterm_term::grid::{CellMetrics, grid_size, line_to_viewport, viewport_to_line};
 use opnterm_term::layout::{HighlightKind, TermColor, layout_row};
@@ -80,9 +80,9 @@ fn highlight(kind: HighlightKind, theme: &Theme) -> Hsla {
     }
 }
 
-fn mono_font(theme: &Theme, bold: bool, italic: bool) -> Font {
+fn mono_font(family: &SharedString, bold: bool, italic: bool) -> Font {
     Font {
-        family: theme.mono_font.clone(),
+        family: family.clone(),
         // Ligatures would merge glyphs and break the one-glyph-per-cell grid.
         features: FontFeatures::disable_ligatures(),
         fallbacks: None,
@@ -136,8 +136,9 @@ impl Element for TerminalElement {
     ) -> PrepaintState {
         let theme = Theme::get(cx).clone();
         let font_size = px(self.view.read(cx).font_size(&theme));
+        let family = self.view.read(cx).font_family(&theme);
         let ts = window.text_system().clone();
-        let regular = mono_font(&theme, false, false);
+        let regular = mono_font(&family, false, false);
         let font_id = ts.resolve_font(&regular);
         let cell_w = ts
             .advance(font_id, font_size, 'm')
@@ -194,7 +195,7 @@ impl Element for TerminalElement {
                 let c = color(t.fg, &theme);
                 let run = TextRun {
                     len: t.text.len(),
-                    font: mono_font(&theme, t.bold, t.italic),
+                    font: mono_font(&family, t.bold, t.italic),
                     color: c,
                     background_color: None,
                     underline: t.underline.then_some(UnderlineStyle {
@@ -225,7 +226,7 @@ impl Element for TerminalElement {
                     text.extend(cellsnap.zerowidth.iter());
                     let run = TextRun {
                         len: text.len(),
-                        font: mono_font(&theme, cellsnap.bold, cellsnap.italic),
+                        font: mono_font(&family, cellsnap.bold, cellsnap.italic),
                         color: theme.bg,
                         background_color: None,
                         underline: None,

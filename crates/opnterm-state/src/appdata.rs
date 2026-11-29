@@ -6,12 +6,16 @@
 //! workspace, so records never cross workspaces.
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use opnterm_core::export::{
+    ConflictPolicy, ExportBundle, ExportError, ImportPreview, apply_import,
+};
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::model::{Credential, Folder, Host, HostSettings, Workspace, WorkspaceKind};
 use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
 use opnterm_core::store::{Store, StoreError};
-use opnterm_vault::{KdfParams, UnlockedVault, VaultError, create_vault};
+use opnterm_vault::{KdfParams, RecoveryKey, UnlockedVault, VaultError, VaultHeader, create_vault};
 use uuid::Uuid;
 
 use crate::library::subtree;
@@ -21,6 +25,7 @@ use crate::sidebar::WorkspaceView;
 pub enum DataError {
     Store(StoreError),
     Vault(VaultError),
+    Import(ExportError),
     /// The workspace is unknown or its vault is locked.
     Locked,
 }
@@ -30,6 +35,7 @@ impl std::fmt::Display for DataError {
         match self {
             Self::Store(e) => e.fmt(f),
             Self::Vault(e) => e.fmt(f),
+            Self::Import(e) => e.fmt(f),
             Self::Locked => f.write_str("the workspace is locked"),
         }
     }
@@ -49,58 +55,69 @@ impl From<VaultError> for DataError {
     }
 }
 
+/// Locking drops a workspace's [`UnlockedVault`] (the account key) and its
+/// decrypted snapshot; every read or write then fails with
+/// [`DataError::Locked`] until it is unlocked again. Sessions that are
+/// already open keep running: they hold no vault data.
 pub struct AppData {
     store: Store,
     /// In store order, with `defaults` loaded for unlocked workspaces.
     workspaces: Vec<Workspace>,
+    headers: HashMap<WorkspaceId, VaultHeader>,
     vaults: HashMap<WorkspaceId, UnlockedVault>,
     snapshots: HashMap<WorkspaceId, WorkspaceSnapshot>,
     revision: u64,
 }
 
-/// TEMP(task-23): throwaway password of the in-memory development vault.
-/// Never shown or logged; Task 23 replaces the bootstrap with real unlock.
-const DEV_VAULT_PASSWORD: &str = "temp-task-23-dev-only";
-
 impl AppData {
+    /// Opens (or creates) the database at `path`; every workspace starts
+    /// locked.
+    pub fn open(path: &Path) -> Result<Self, DataError> {
+        Self::new(Store::open(path)?)
+    }
+
     /// Opens the data service over `store`; every workspace starts locked.
     pub fn new(store: Store) -> Result<Self, DataError> {
-        let workspaces = store.workspaces()?.into_iter().map(|(w, _)| w).collect();
+        let mut workspaces = Vec::new();
+        let mut headers = HashMap::new();
+        for (w, h) in store.workspaces()? {
+            headers.insert(w.id, h);
+            workspaces.push(w);
+        }
         Ok(Self {
             store,
             workspaces,
+            headers,
             vaults: HashMap::new(),
             snapshots: HashMap::new(),
             revision: 0,
         })
     }
 
-    /// TEMP(task-23): an in-memory store with one unlocked Local workspace
-    /// and a throwaway vault (cheap KDF). Nothing persists across restarts.
-    pub fn dev_bootstrap(workspace_name: &str) -> Result<Self, DataError> {
-        let mut data = Self::new(Store::open_in_memory()?)?;
-        data.create_workspace(
-            workspace_name,
-            WorkspaceKind::Local,
-            DEV_VAULT_PASSWORD,
-            KdfParams {
-                m_kib: 64,
-                t: 1,
-                p: 1,
-            },
-        )?;
-        Ok(data)
-    }
-
-    /// Creates a workspace with a new vault and leaves it unlocked.
+    /// Creates a workspace with a new vault and leaves it unlocked. Runs the
+    /// key derivation on the calling thread; the app derives on its runtime
+    /// with [`create_vault`] and calls [`AppData::add_workspace`].
     pub fn create_workspace(
         &mut self,
         name: &str,
         kind: WorkspaceKind,
         password: &str,
         kdf: KdfParams,
+    ) -> Result<(WorkspaceId, RecoveryKey), DataError> {
+        let (vault, header, recovery) = create_vault(password, kdf)?;
+        let id = self.add_workspace(name, kind, vault, header)?;
+        Ok((id, recovery))
+    }
+
+    /// Stores a new workspace whose vault was created by [`create_vault`],
+    /// and leaves it unlocked.
+    pub fn add_workspace(
+        &mut self,
+        name: &str,
+        kind: WorkspaceKind,
+        vault: UnlockedVault,
+        header: VaultHeader,
     ) -> Result<WorkspaceId, DataError> {
-        let (vault, header, _recovery) = create_vault(password, kdf)?;
         let ws = Workspace {
             id: WorkspaceId::new(),
             name: name.to_string(),
@@ -110,8 +127,59 @@ impl AppData {
         self.store.create_workspace(&ws, &header)?;
         let id = ws.id;
         self.workspaces.push(ws);
+        self.headers.insert(id, header);
         self.unlock_with(id, vault)?;
         Ok(id)
+    }
+
+    /// The vault header of `ws` (to unlock it, or to change its password).
+    pub fn header(&self, ws: WorkspaceId) -> Option<&VaultHeader> {
+        self.headers.get(&ws)
+    }
+
+    /// Saves a new vault header for `ws` (a changed master password).
+    pub fn set_vault_header(
+        &mut self,
+        ws: WorkspaceId,
+        header: VaultHeader,
+    ) -> Result<(), DataError> {
+        if !self.headers.contains_key(&ws) {
+            return Err(DataError::Locked);
+        }
+        self.store.set_vault_header(ws, &header)?;
+        self.headers.insert(ws, header);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Whether no workspace exists yet (first run).
+    pub fn needs_setup(&self) -> bool {
+        self.workspaces.is_empty()
+    }
+
+    /// Locks `ws`: drops its vault key and decrypted data.
+    pub fn lock(&mut self, ws: WorkspaceId) {
+        let had = self.vaults.remove(&ws).is_some();
+        self.snapshots.remove(&ws);
+        if had {
+            self.revision += 1;
+        }
+    }
+
+    /// Locks every workspace. Returns whether anything was unlocked.
+    pub fn lock_all(&mut self) -> bool {
+        let any = !self.vaults.is_empty();
+        self.vaults.clear();
+        self.snapshots.clear();
+        if any {
+            self.revision += 1;
+        }
+        any
+    }
+
+    /// Whether any workspace is unlocked.
+    pub fn any_unlocked(&self) -> bool {
+        !self.vaults.is_empty()
     }
 
     /// Unlocks `ws` with an already-derived vault key and loads its data.
@@ -222,6 +290,20 @@ impl AppData {
         d: &HostSettings,
     ) -> Result<(), DataError> {
         self.write(ws, |r| r.save_workspace_defaults(d))
+    }
+
+    /// Imports `bundle` into `ws` (under `target`, or at the top level).
+    pub fn import(
+        &mut self,
+        ws: WorkspaceId,
+        bundle: ExportBundle,
+        target: Option<FolderId>,
+        policy: ConflictPolicy,
+    ) -> Result<ImportPreview, DataError> {
+        let result = apply_import(bundle, &self.repo(ws)?, target, policy);
+        // Reload even after a failure: part of the bundle may be saved.
+        self.reload(ws)?;
+        result.map_err(DataError::Import)
     }
 
     /// Deletes one record (host, folder or credential) of `ws`.

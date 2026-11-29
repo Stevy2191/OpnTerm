@@ -2,6 +2,7 @@
 //! The tokio runtime that runs all network and PTY work, bridged to GPUI.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Global, Task};
 
@@ -41,6 +42,15 @@ impl Runtime {
         F::Output: Send + 'static,
     {
         self.handle().spawn(fut)
+    }
+
+    /// A spawner for blocking jobs on this runtime's blocking pool (key
+    /// derivation, export encryption), for `opnterm_ui::Offload`.
+    pub fn blocking_spawner(&self) -> opnterm_ui::Spawner {
+        let handle = self.handle().clone();
+        Arc::new(move |job| {
+            handle.spawn_blocking(job);
+        })
     }
 
     fn handle(&self) -> &tokio::runtime::Handle {
@@ -122,6 +132,21 @@ mod tests {
         drop(rt);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         drop(tx);
+    }
+
+    #[test]
+    fn blocking_jobs_run_on_the_runtime() {
+        let rt = Runtime::new().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        (rt.blocking_spawner())(Box::new(move || {
+            let _ = tx.send(std::thread::current().name().map(str::to_owned));
+        }));
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .as_deref(),
+            Some("opnterm-tokio")
+        );
     }
 
     #[test]

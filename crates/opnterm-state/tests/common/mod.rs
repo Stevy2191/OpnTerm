@@ -57,3 +57,10 @@ pub fn cred(ws: &Workspace, name: &str, user: &str, kind: CredentialKind) -> Cre
         kind,
     }
 }
+
+/// Cheap Argon2 parameters for tests.
+pub const SMALL_KDF: opnterm_vault::KdfParams = opnterm_vault::KdfParams {
+    m_kib: 64,
+    t: 1,
+    p: 1,
+};

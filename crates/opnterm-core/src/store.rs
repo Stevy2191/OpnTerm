@@ -141,6 +141,25 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces a workspace's vault header (after a password change).
+    /// Unknown workspaces are an error, so a header is never silently lost.
+    pub fn set_vault_header(
+        &self,
+        ws: WorkspaceId,
+        header: &VaultHeader,
+    ) -> Result<(), StoreError> {
+        let header =
+            serde_json::to_string(header).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let changed = self.conn.execute(
+            "UPDATE workspaces SET vault_header = ?1 WHERE id = ?2",
+            params![header, ws.0.as_bytes().as_slice()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Corrupt(format!("unknown workspace {}", ws.0)));
+        }
+        Ok(())
+    }
+
     /// All workspaces with their vault headers. `Workspace::defaults` is
     /// returned as `HostSettings::default()`; the real defaults are encrypted
     /// and loaded through `WorkspaceRepo::workspace_defaults`.

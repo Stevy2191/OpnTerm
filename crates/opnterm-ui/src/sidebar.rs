@@ -23,12 +23,13 @@ use opnterm_state::{
 };
 
 use crate::credentials::CredentialsView;
-use crate::dialogs::{ConfirmDialog, ExportDialog, NameDialog};
+use crate::dialogs::{ConfirmDialog, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
+use crate::transfer::{ExportDialog, ImportDialog};
 use crate::widgets::{ButtonKind, button};
 
 /// What the window must do for the sidebar.
@@ -532,13 +533,34 @@ impl SidebarView {
         let Some(name) = self.node_name(w, node, cx) else {
             return;
         };
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
-        let path = home.join(export_file_name(&name));
+        let file = export_file_name(&name);
         let data = self.data.clone();
-        let view = cx.new(|cx| ExportDialog::new(data, w, export_selection(node), &name, path, cx));
+        let view = cx.new(|cx| ExportDialog::new(data, w, export_selection(node), &name, file, cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Imports an `.opnterm` file into `w`, inside `folder` when given.
+    pub fn import(&mut self, w: WorkspaceId, folder: Option<FolderId>, cx: &mut Context<Self>) {
+        let data = self.data.read(cx);
+        if !data.is_unlocked(w) {
+            return;
+        }
+        let name = match folder {
+            Some(f) => self.node_name(w, NodeRef::Folder(f), cx),
+            None => data.workspace(w).map(|x| x.name.clone()),
+        };
+        let Some(name) = name else { return };
+        let data = self.data.clone();
+        let view = cx.new(|cx| ImportDialog::new(data, w, folder, name, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Imports into the current workspace (the selection's, else the first
+    /// unlocked one), at its top level.
+    pub fn import_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.current_workspace(cx) {
+            self.import(w, None, cx);
+        }
     }
 
     fn edit_host(
@@ -623,6 +645,10 @@ impl SidebarView {
                 self.folder_settings(w, f, cx)
             }
             (MenuItem::Export, MenuTarget::Node(w, n)) => self.export(w, n, cx),
+            (MenuItem::Import, MenuTarget::Workspace(w)) => self.import(w, None, cx),
+            (MenuItem::Import, MenuTarget::Node(w, NodeRef::Folder(f))) => {
+                self.import(w, Some(f), cx)
+            }
             (MenuItem::Credentials, MenuTarget::Workspace(w)) => self.credentials(w, cx),
             _ => {}
         }
@@ -958,6 +984,10 @@ impl SidebarView {
                     MenuItem::Credentials,
                     format!("{}\u{2026}", s.get("credentials", false)),
                 ),
+                (
+                    MenuItem::Import,
+                    format!("{}\u{2026}", s.get("import", false)),
+                ),
             ],
             MenuTarget::Node(_, NodeRef::Folder(_)) => vec![
                 (MenuItem::NewFolder, s.get("new_folder", false).into()),
@@ -977,6 +1007,10 @@ impl SidebarView {
                 (
                     MenuItem::Export,
                     format!("{}\u{2026}", s.get("export", false)),
+                ),
+                (
+                    MenuItem::Import,
+                    format!("{}\u{2026}", s.get("import", false)),
                 ),
             ],
             MenuTarget::Node(_, NodeRef::Host(_)) => vec![
@@ -1054,6 +1088,7 @@ enum MenuItem {
     Delete,
     FolderSettings,
     Export,
+    Import,
     Credentials,
 }
 

@@ -8,8 +8,8 @@
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
-    CloseTab, Copy, Find, FocusHostSearch, NewLocalTab, NextTab, OpenSettings, Paste, PreviousTab,
-    Quit, SplitDown, SplitRight, ToggleLightSkin, ZoomIn, ZoomOut, ZoomReset,
+    CloseTab, Copy, Find, FocusHostSearch, ImportHosts, LockVault, NewLocalTab, NextTab,
+    OpenSettings, Paste, PreviousTab, Quit, SplitDown, SplitRight, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -37,6 +37,7 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-k", FocusHostSearch, None),
+        KeyBinding::new("cmd-l", LockVault, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-c", Copy, TERMINAL),
         KeyBinding::new("cmd-v", Paste, TERMINAL),
@@ -63,7 +64,10 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-]", NextTab, None),
         KeyBinding::new("ctrl-}", NextTab, None),
         KeyBinding::new("ctrl-shift-,", OpenSettings, None),
+        // Ctrl+Shift+, arrives as Ctrl+< on most layouts.
+        KeyBinding::new("ctrl-<", OpenSettings, None),
         KeyBinding::new("ctrl-shift-k", FocusHostSearch, None),
+        KeyBinding::new("ctrl-shift-l", LockVault, None),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-c", Copy, TERMINAL),
         KeyBinding::new("ctrl-shift-v", Paste, TERMINAL),
@@ -82,6 +86,7 @@ pub fn app_menus() -> Vec<Menu> {
             name: "OpnTerm".into(),
             items: vec![
                 MenuItem::action("Settings\u{2026}", OpenSettings),
+                MenuItem::action("Lock", LockVault),
                 MenuItem::separator(),
                 MenuItem::action("Quit OpnTerm", Quit),
             ],
@@ -94,6 +99,8 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Split Right", SplitRight),
                 MenuItem::action("Split Down", SplitDown),
+                MenuItem::separator(),
+                MenuItem::action("Import Hosts\u{2026}", ImportHosts),
             ],
         },
         Menu {
@@ -113,9 +120,6 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Actual Size", ZoomReset),
                 MenuItem::separator(),
                 MenuItem::action("Search Hosts", FocusHostSearch),
-                MenuItem::separator(),
-                // TEMP(task-23): debug skin switch, replaced by the Settings skin picker.
-                MenuItem::action("Toggle Default Light skin", ToggleLightSkin),
             ],
         },
         Menu {
@@ -136,8 +140,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 19);
-        assert_eq!(other_bindings().len(), 21);
+        assert_eq!(mac_bindings().len(), 20);
+        assert_eq!(other_bindings().len(), 23);
         assert_eq!(app_menus().len(), 5);
     }
 
@@ -155,7 +159,7 @@ mod tests {
                     assert!(
                         matches!(
                             key,
-                            "=" | "+" | "-" | "0" | "pageup" | "pagedown" | "{" | "}"
+                            "=" | "+" | "-" | "0" | "pageup" | "pagedown" | "{" | "}" | "<"
                         ),
                         "bare ctrl binding: {key}"
                     );

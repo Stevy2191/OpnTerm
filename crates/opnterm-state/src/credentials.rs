@@ -26,7 +26,7 @@ pub fn signs_in_with(c: &Credential) -> String {
 }
 
 /// The agent's product name, guessed from its socket path.
-fn agent_name(socket: &std::path::Path) -> Option<&'static str> {
+pub(crate) fn agent_name(socket: &std::path::Path) -> Option<&'static str> {
     let s = socket.to_string_lossy().to_lowercase();
     if s.contains("bitwarden") {
         Some("Bitwarden")

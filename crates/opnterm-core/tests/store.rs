@@ -361,3 +361,27 @@ fn save_with_foreign_workspace_rejected() {
     assert_eq!(repo.save_folder(&f), mismatch());
     assert!(repo.snapshot().unwrap().hosts.is_empty());
 }
+
+#[test]
+fn vault_header_can_be_replaced_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    let (ws, vault, header) = {
+        let store = Store::open(&path).unwrap();
+        setup(&store, "Local")
+    };
+    let new_header = vault.change_password(&header, "a brand new password");
+    {
+        let store = Store::open(&path).unwrap();
+        store.set_vault_header(ws.id, &new_header).unwrap();
+        assert!(matches!(
+            store.set_vault_header(WorkspaceId::new(), &new_header),
+            Err(StoreError::Corrupt(_))
+        ));
+    }
+    let store = Store::open(&path).unwrap();
+    let (_, h) = store.workspaces().unwrap().pop().unwrap();
+    assert_eq!(h, new_header);
+    assert!(h.unlock("a brand new password").is_ok());
+    assert!(h.unlock("correct horse battery").is_err());
+}

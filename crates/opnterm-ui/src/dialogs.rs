@@ -3,7 +3,6 @@
 //! (delete), export, and the connection prompts (credentials,
 //! keyboard-interactive, unknown host key).
 
-use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{
@@ -11,13 +10,8 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
-use opnterm_core::export::{ExportOptions, Selection, export};
-use opnterm_core::ids::WorkspaceId;
 use opnterm_core::secret::Secret;
-use opnterm_state::{
-    AppData, HostKeyAnswer, PasswordIssue, TRUST_DELAY, check_new_password, host_key_keypress,
-    trust_allowed,
-};
+use opnterm_state::{HostKeyAnswer, TRUST_DELAY, host_key_keypress, trust_allowed};
 use tokio::sync::oneshot;
 
 use crate::text_field::{TextField, TextFieldEvent};
@@ -227,176 +221,6 @@ impl Render for ConfirmDialog {
                             button("confirm", self.action.clone(), ButtonKind::Danger, &theme)
                                 .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                         ),
-                ),
-        )
-    }
-}
-
-/// Exports a folder or host to an `.opnterm` file. With an empty
-/// passphrase, secrets are left out.
-pub struct ExportDialog {
-    data: Entity<AppData>,
-    workspace: WorkspaceId,
-    selection: Selection,
-    title: SharedString,
-    passphrase: Entity<TextField>,
-    confirm: Entity<TextField>,
-    path: Entity<TextField>,
-    message: Option<(bool, String)>,
-    _subs: Vec<Subscription>,
-}
-
-impl EventEmitter<Dismissed> for ExportDialog {}
-
-impl Focusable for ExportDialog {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.passphrase.focus_handle(cx)
-    }
-}
-
-impl ExportDialog {
-    pub fn new(
-        data: Entity<AppData>,
-        workspace: WorkspaceId,
-        selection: Selection,
-        name: &str,
-        default_path: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let passphrase = cx.new(|cx| {
-            TextField::new("", cx)
-                .masked()
-                .placeholder("Leave empty to export without secrets")
-        });
-        let confirm = cx.new(|cx| {
-            TextField::new("", cx)
-                .masked()
-                .placeholder("Repeat passphrase")
-        });
-        let path = cx.new(|cx| TextField::new(&default_path.to_string_lossy(), cx).mono());
-        let mut subs = Vec::new();
-        for f in [&passphrase, &confirm, &path] {
-            subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
-                TextFieldEvent::Submit => this.export(cx),
-                TextFieldEvent::Cancel => cx.emit(Dismissed),
-                TextFieldEvent::Changed => {}
-            }));
-        }
-        ExportDialog {
-            data,
-            workspace,
-            selection,
-            title: format!("Export \u{201c}{name}\u{201d}").into(),
-            passphrase,
-            confirm,
-            path,
-            message: None,
-            _subs: subs,
-        }
-    }
-
-    fn export(&mut self, cx: &mut Context<Self>) {
-        let pass = self.passphrase.read(cx).text().to_string();
-        let again = self.confirm.read(cx).text().to_string();
-        let opts = if pass.is_empty() {
-            ExportOptions::default()
-        } else {
-            match check_new_password(&pass, &again) {
-                Ok(()) => ExportOptions {
-                    include_secrets: true,
-                    passphrase: Some(Secret::from(pass)),
-                },
-                Err(PasswordIssue::TooShort { min }) => {
-                    self.message = Some((
-                        false,
-                        format!("The passphrase needs at least {min} characters."),
-                    ));
-                    cx.notify();
-                    return;
-                }
-                Err(PasswordIssue::Mismatch) => {
-                    self.message = Some((false, "The passphrases do not match.".into()));
-                    cx.notify();
-                    return;
-                }
-            }
-        };
-        let path = PathBuf::from(self.path.read(cx).text().trim());
-        let result = match self.data.read(cx).snapshot(self.workspace) {
-            None => Err("The workspace is locked.".to_string()),
-            Some(snap) => export(snap, &self.selection, &opts)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string())),
-        };
-        self.message = Some(match result {
-            Ok(()) => (true, format!("Saved to {}", path.display())),
-            Err(e) => (false, format!("Could not export: {e}")),
-        });
-        cx.notify();
-    }
-}
-
-impl Render for ExportDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx).clone();
-        let s = &theme.strings;
-        let done = matches!(self.message, Some((true, _)));
-        backdrop().child(
-            modal_panel(460.0, &theme)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .p(px(20.0))
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(self.title.clone()),
-                        )
-                        .child(field("Passphrase", self.passphrase.clone(), &theme))
-                        .child(field("Repeat passphrase", self.confirm.clone(), &theme))
-                        .child(field("Save to", self.path.clone(), &theme))
-                        .child(caption(
-                            "With a passphrase, saved passwords and keys are included, encrypted.",
-                            &theme,
-                        ))
-                        .children(self.message.clone().map(|(ok, m)| {
-                            if ok {
-                                div().text_color(theme.success).child(m)
-                            } else {
-                                error_text(m, &theme)
-                            }
-                        })),
-                )
-                .child(
-                    modal_footer(&theme)
-                        .child(div().flex_1())
-                        .child(
-                            button(
-                                "cancel",
-                                if done {
-                                    "Close".to_string()
-                                } else {
-                                    s.get("cancel", false).to_string()
-                                },
-                                ButtonKind::Secondary,
-                                &theme,
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
-                        )
-                        .when(!done, |d| {
-                            d.child(
-                                button(
-                                    "export",
-                                    s.get("export", false).to_string(),
-                                    ButtonKind::Primary,
-                                    &theme,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                            )
-                        }),
                 ),
         )
     }
@@ -765,6 +589,164 @@ impl Render for PromptDialog {
                         )
                         .child(ok)
                 }),
+        )
+    }
+}
+
+// ----- changed host key -----
+
+type Replace = Box<dyn Fn(&mut App) -> Result<(), String>>;
+
+/// The host key differs from the saved one: a red warning with both
+/// fingerprints. "Replace saved key" needs a second confirmation; keys
+/// never confirm anything here (Escape closes).
+pub struct HostKeyChangedDialog {
+    host: String,
+    port: u16,
+    expected: String,
+    got: String,
+    on_replace: Replace,
+    confirming: bool,
+    error: Option<String>,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<Dismissed> for HostKeyChangedDialog {}
+
+impl Focusable for HostKeyChangedDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl HostKeyChangedDialog {
+    pub fn new(
+        host: String,
+        port: u16,
+        expected: String,
+        got: String,
+        on_replace: impl Fn(&mut App) -> Result<(), String> + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        HostKeyChangedDialog {
+            host,
+            port,
+            expected,
+            got,
+            on_replace: Box::new(on_replace),
+            confirming: false,
+            error: None,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn replace(&mut self, cx: &mut Context<Self>) {
+        match (self.on_replace)(cx) {
+            Ok(()) => cx.emit(Dismissed),
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for HostKeyChangedDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let s = &theme.strings;
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .p(px(20.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.danger)
+                    .child("Warning: the host key has changed"),
+            )
+            .child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(theme.danger_bg)
+                    .text_color(theme.danger)
+                    .child(
+                        "The server sent a different key than the one you trusted before. \
+                         Someone may be intercepting the connection, or the device was \
+                         reinstalled. OpnTerm did not connect.",
+                    ),
+            )
+            .child(mono_row(
+                "Host",
+                format!("{}:{}", self.host, self.port),
+                &theme,
+            ))
+            .child(mono_row("Saved key", self.expected.clone(), &theme))
+            .child(mono_row("New key", self.got.clone(), &theme));
+        if self.confirming {
+            body = body.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+                "Replace the saved key only if you know why it changed. OpnTerm will \
+                 trust the new key from now on and connect.",
+            ));
+        }
+        body = body.children(self.error.clone().map(|e| error_text(e, &theme)));
+        let footer = if self.confirming {
+            modal_footer(&theme)
+                .child(div().flex_1())
+                .child(
+                    button("hk-keep", "Keep saved key", ButtonKind::Primary, &theme)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
+                )
+                .child(
+                    button(
+                        "hk-replace-confirm",
+                        "Replace and connect",
+                        ButtonKind::Danger,
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                )
+        } else {
+            modal_footer(&theme)
+                .child(
+                    button(
+                        "hk-replace",
+                        "Replace saved key\u{2026}",
+                        ButtonKind::Ghost,
+                        &theme,
+                    )
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirming = true;
+                        cx.notify();
+                    })),
+                )
+                .child(div().flex_1())
+                .child(
+                    button(
+                        "hk-cancel",
+                        s.get("cancel", false).to_string(),
+                        ButtonKind::Primary,
+                        &theme,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
+                )
+        };
+        backdrop().child(
+            modal_panel(480.0, &theme)
+                .border_color(theme.danger)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape" {
+                        cx.emit(Dismissed);
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(body)
+                .child(footer),
         )
     }
 }

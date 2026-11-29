@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! App settings, kept in a small versioned JSON file next to the database
+//! (`settings.json`). Settings are not secret.
+//!
+//! Loading is lenient: every known field is read on its own, a missing or
+//! invalid field falls back to its default, and unknown fields are kept and
+//! written back unchanged. A file from a newer version is read the same way
+//! (what this version knows is used) and keeps its higher version number
+//! on save, so nothing a newer OpnTerm wrote is lost.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+
+use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
+
+/// Version written by this build.
+pub const SETTINGS_VERSION: u64 = 1;
+/// File name, next to the database.
+pub const SETTINGS_FILE: &str = "settings.json";
+/// Default auto-lock delay.
+pub const DEFAULT_AUTO_LOCK_MINUTES: u32 = 15;
+/// Auto-lock range offered in Settings.
+pub const AUTO_LOCK_MINUTES: std::ops::RangeInclusive<u32> = 1..=720;
+/// Font sizes accepted from the file and offered in Settings.
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+
+/// Which skin is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkinChoice {
+    DefaultDark,
+    DefaultLight,
+    /// Follows the system appearance (light or dark).
+    MatchSystem,
+}
+
+impl SkinChoice {
+    pub const ALL: [SkinChoice; 3] = [
+        SkinChoice::DefaultDark,
+        SkinChoice::DefaultLight,
+        SkinChoice::MatchSystem,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::DefaultDark => "default-dark",
+            Self::DefaultLight => "default-light",
+            Self::MatchSystem => "match-system",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DefaultDark => "Default Dark",
+            Self::DefaultLight => "Default Light",
+            Self::MatchSystem => {
+                if cfg!(target_os = "macos") {
+                    "Match macOS"
+                } else {
+                    "Match system"
+                }
+            }
+        }
+    }
+
+    /// Whether the dark skin is used, given the system appearance.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::DefaultDark => true,
+            Self::DefaultLight => false,
+            Self::MatchSystem => system_dark,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// `None`: the skin's UI font.
+    pub ui_font: Option<String>,
+    /// `None`: the skin's terminal font.
+    pub terminal_font: Option<String>,
+    /// `None`: the skin's sizes.
+    pub ui_size: Option<f32>,
+    pub terminal_size: Option<f32>,
+    pub skin: SkinChoice,
+    /// Use the built-in English wording instead of the skin's.
+    pub plain_wording: bool,
+    pub auto_lock_minutes: u32,
+    pub option_as_meta: bool,
+    pub update_check: bool,
+    /// Unix seconds of the last update check.
+    pub last_update_check: Option<u64>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            ui_font: None,
+            terminal_font: None,
+            ui_size: None,
+            terminal_size: None,
+            skin: SkinChoice::DefaultDark,
+            plain_wording: false,
+            auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
+            option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
+            update_check: true,
+            last_update_check: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn auto_lock(&self) -> Duration {
+        Duration::from_secs(u64::from(self.auto_lock_minutes) * 60)
+    }
+
+    pub fn terminal_prefs(&self) -> TerminalPrefs {
+        TerminalPrefs {
+            option_as_meta: self.option_as_meta,
+            scrollback: DEFAULT_SCROLLBACK,
+            font_family: self.terminal_font.clone(),
+            font_size: self.terminal_size,
+        }
+    }
+
+    pub fn last_update_check_time(&self) -> Option<SystemTime> {
+        self.last_update_check
+            .map(|s| UNIX_EPOCH + Duration::from_secs(s))
+    }
+
+    pub fn set_last_update_check(&mut self, t: SystemTime) {
+        self.last_update_check = t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs());
+    }
+}
+
+/// Settings as read from a file, with what this version does not know.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsFile {
+    pub settings: Settings,
+    /// Version found in the file (this version's when new).
+    pub version: u64,
+    /// Fields this version does not know, written back unchanged.
+    extra: Map<String, Value>,
+}
+
+const KNOWN: &[&str] = &[
+    "version",
+    "ui_font",
+    "terminal_font",
+    "ui_size",
+    "terminal_size",
+    "skin",
+    "plain_wording",
+    "auto_lock_minutes",
+    "option_as_meta",
+    "update_check",
+    "last_update_check",
+];
+
+fn font_name(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 200)
+        .map(str::to_string)
+}
+
+fn font_size(v: Option<&Value>) -> Option<f32> {
+    v.and_then(Value::as_f64)
+        .map(|f| f as f32)
+        .filter(|f| FONT_SIZES.contains(f))
+}
+
+impl SettingsFile {
+    pub fn new(settings: Settings) -> Self {
+        SettingsFile {
+            settings,
+            version: SETTINGS_VERSION,
+            extra: Map::new(),
+        }
+    }
+
+    /// Reads `text` leniently (see the module docs). Text that is not a
+    /// JSON object gives the defaults.
+    pub fn parse(text: &str) -> SettingsFile {
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) else {
+            return SettingsFile::default_file();
+        };
+        let d = Settings::default();
+        let get = |k: &str| obj.get(k);
+        let flag = |k: &str, def: bool| get(k).and_then(Value::as_bool).unwrap_or(def);
+        let settings = Settings {
+            ui_font: font_name(get("ui_font")),
+            terminal_font: font_name(get("terminal_font")),
+            ui_size: font_size(get("ui_size")),
+            terminal_size: font_size(get("terminal_size")),
+            skin: get("skin")
+                .and_then(Value::as_str)
+                .and_then(SkinChoice::from_key)
+                .unwrap_or(d.skin),
+            plain_wording: flag("plain_wording", d.plain_wording),
+            auto_lock_minutes: get("auto_lock_minutes")
+                .and_then(Value::as_u64)
+                .and_then(|m| u32::try_from(m).ok())
+                .filter(|m| AUTO_LOCK_MINUTES.contains(m))
+                .unwrap_or(d.auto_lock_minutes),
+            option_as_meta: flag("option_as_meta", d.option_as_meta),
+            update_check: flag("update_check", d.update_check),
+            last_update_check: get("last_update_check").and_then(Value::as_u64),
+        };
+        let version = get("version")
+            .and_then(Value::as_u64)
+            .unwrap_or(SETTINGS_VERSION);
+        let extra = obj
+            .iter()
+            .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        SettingsFile {
+            settings,
+            version,
+            extra,
+        }
+    }
+
+    fn default_file() -> SettingsFile {
+        SettingsFile::new(Settings::default())
+    }
+
+    /// Whether the file was written by a newer OpnTerm.
+    pub fn is_newer(&self) -> bool {
+        self.version > SETTINGS_VERSION
+    }
+
+    pub fn to_json(&self) -> String {
+        let s = &self.settings;
+        let mut obj = self.extra.clone();
+        let known = json!({
+            "version": self.version.max(SETTINGS_VERSION),
+            "ui_font": s.ui_font,
+            "terminal_font": s.terminal_font,
+            "ui_size": s.ui_size,
+            "terminal_size": s.terminal_size,
+            "skin": s.skin.key(),
+            "plain_wording": s.plain_wording,
+            "auto_lock_minutes": s.auto_lock_minutes,
+            "option_as_meta": s.option_as_meta,
+            "update_check": s.update_check,
+            "last_update_check": s.last_update_check,
+        });
+        if let Value::Object(k) = known {
+            obj.extend(k);
+        }
+        serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default()
+    }
+
+    /// Reads `path`; a missing or unreadable file gives the defaults.
+    pub fn load(path: &Path) -> SettingsFile {
+        match std::fs::read_to_string(path) {
+            Ok(t) => SettingsFile::parse(&t),
+            Err(_) => SettingsFile::default_file(),
+        }
+    }
+
+    /// Writes `path` atomically (temporary file, then rename).
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(self.to_json().as_bytes())?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)
+    }
+}
+
+/// `<data dir>/settings.json`.
+pub fn settings_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(SETTINGS_FILE)
+}

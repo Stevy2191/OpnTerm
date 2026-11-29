@@ -10,9 +10,23 @@ use opnterm_state::*;
 
 // ----- AppData -----
 
+/// A real on-disk store with one unlocked Local workspace (cheap KDF).
+fn temp_data() -> (tempfile::TempDir, AppData) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = AppData::open(&dir.path().join("opnterm.db")).unwrap();
+    data.create_workspace(
+        "Local",
+        WorkspaceKind::Local,
+        "correct horse battery",
+        SMALL_KDF,
+    )
+    .unwrap();
+    (dir, data)
+}
+
 #[test]
 fn appdata_saves_reloads_and_deletes() {
-    let mut data = AppData::dev_bootstrap("Local").unwrap();
+    let (_dir, mut data) = temp_data();
     assert_eq!(data.workspaces().len(), 1);
     let w = data.workspaces()[0].clone();
     assert!(data.is_unlocked(w.id));
@@ -62,7 +76,7 @@ fn appdata_saves_reloads_and_deletes() {
 
 #[test]
 fn appdata_refuses_other_workspace_records() {
-    let mut data = AppData::dev_bootstrap("Local").unwrap();
+    let (_dir, mut data) = temp_data();
     let other = ws();
     let h = host(&other, None, "x", 1);
     assert_eq!(data.save_host(&h), Err(DataError::Locked));

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings file, data paths, status bar, fonts, changed host keys.
+mod common;
+use common::*;
+use opnterm_core::inherit::ResolvedCredential;
+use opnterm_core::model::*;
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::secret::Secret;
+use opnterm_state::*;
+
+#[test]
+fn settings_round_trip_and_defaults() {
+    let d = Settings::default();
+    assert_eq!(d.auto_lock_minutes, 15);
+    assert!(d.update_check && d.option_as_meta && !d.plain_wording);
+    assert_eq!(d.auto_lock(), std::time::Duration::from_secs(900));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    assert_eq!(SettingsFile::load(&path).settings, d, "missing file");
+    let mut s = d.clone();
+    s.ui_font = Some("Helvetica".into());
+    s.terminal_font = Some("Menlo".into());
+    s.terminal_size = Some(14.0);
+    s.skin = SkinChoice::MatchSystem;
+    s.auto_lock_minutes = 1;
+    s.option_as_meta = false;
+    s.set_last_update_check(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000));
+    SettingsFile::new(s.clone()).save(&path).unwrap();
+    let back = SettingsFile::load(&path);
+    assert_eq!(back.settings, s);
+    assert_eq!(back.version, SETTINGS_VERSION);
+    assert_eq!(
+        back.settings.last_update_check_time(),
+        Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))
+    );
+    let p = s.terminal_prefs();
+    assert_eq!(p.font_family.as_deref(), Some("Menlo"));
+    assert_eq!(p.font_size, Some(14.0));
+    assert!(!p.option_as_meta);
+}
+
+#[test]
+fn settings_parse_is_lenient_and_keeps_unknown_fields() {
+    assert_eq!(
+        SettingsFile::parse("not json").settings,
+        Settings::default()
+    );
+    assert_eq!(SettingsFile::parse("[1,2]").settings, Settings::default());
+    let f = SettingsFile::parse(
+        r#"{"version": 7, "skin": "default-light", "auto_lock_minutes": 0,
+            "ui_size": 400, "terminal_size": 15, "plain_wording": "yes",
+            "update_check": false, "future_thing": {"a": 1}}"#,
+    );
+    assert!(f.is_newer());
+    assert_eq!(f.settings.skin, SkinChoice::DefaultLight);
+    assert_eq!(f.settings.auto_lock_minutes, 15, "out of range → default");
+    assert_eq!(f.settings.ui_size, None, "out of range → default");
+    assert_eq!(f.settings.terminal_size, Some(15.0));
+    assert!(!f.settings.plain_wording, "wrong type → default");
+    assert!(!f.settings.update_check);
+    let json: serde_json::Value = serde_json::from_str(&f.to_json()).unwrap();
+    assert_eq!(json["version"], 7, "a newer version number is kept");
+    assert_eq!(json["future_thing"]["a"], 1, "unknown fields are kept");
+    assert_eq!(json["skin"], "default-light");
+    assert!(SkinChoice::MatchSystem.is_dark(true));
+    assert!(!SkinChoice::MatchSystem.is_dark(false));
+    assert!(SkinChoice::DefaultDark.is_dark(false));
+}
+
+#[test]
+fn data_dir_resolution() {
+    use std::path::PathBuf;
+    assert_eq!(
+        resolve_data_dir(Some("/tmp/x".into()), Some("/data".into()), true),
+        Some(PathBuf::from("/tmp/x"))
+    );
+    assert_eq!(
+        resolve_data_dir(Some("".into()), Some("/data".into()), true),
+        Some(PathBuf::from("/data/OpnTerm"))
+    );
+    assert_eq!(
+        resolve_data_dir(None, Some("/data".into()), false),
+        Some(PathBuf::from("/data/opnterm"))
+    );
+    assert_eq!(resolve_data_dir(None, None, false), None);
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().join("a/b");
+    ensure_private_dir(&d).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&d).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+}
+
+#[test]
+fn status_bar_auth_labels() {
+    let w = ws();
+    let agent = |socket: Option<&str>| {
+        ResolvedCredential::Saved(cred(
+            &w,
+            "a",
+            "u",
+            CredentialKind::Agent {
+                socket: socket.map(Into::into),
+                key_hint: None,
+            },
+        ))
+    };
+    assert_eq!(
+        auth_source_label(&agent(Some("/Users/me/.bitwarden-ssh-agent.sock"))),
+        "key from Bitwarden"
+    );
+    assert_eq!(auth_source_label(&agent(None)), "agent");
+    let pw = ResolvedCredential::Own(cred(
+        &w,
+        "p",
+        "u",
+        CredentialKind::VaultPassword {
+            password: Secret::from("x"),
+        },
+    ));
+    assert_eq!(auth_source_label(&pw), "password");
+    assert_eq!(
+        auth_source_label(&ResolvedCredential::AskEveryTime),
+        "password"
+    );
+    let key = ResolvedCredential::Own(cred(
+        &w,
+        "k",
+        "u",
+        CredentialKind::VaultKey {
+            private_key: Secret::from("x"),
+            passphrase: None,
+        },
+    ));
+    assert_eq!(auth_source_label(&key), "key");
+
+    let line = status_line(
+        StatusSource::Remote {
+            protocol: Protocol::Ssh,
+            credential: &agent(Some("/x/bitwarden.sock")),
+        },
+        120,
+        38,
+    );
+    assert_eq!(line.connection, "SSH \u{b7} key from Bitwarden");
+    assert_eq!(line.size, "120\u{d7}38");
+    assert_eq!(line.encoding, "UTF-8");
+    let telnet = status_line(
+        StatusSource::Remote {
+            protocol: Protocol::Telnet,
+            credential: &pw,
+        },
+        80,
+        24,
+    );
+    assert_eq!(telnet.connection, "Telnet");
+    assert_eq!(
+        status_line(StatusSource::Local, 80, 24).connection,
+        "Local shell"
+    );
+}
+
+#[test]
+fn monospace_filter() {
+    assert!(is_monospace(7.8, 7.8));
+    assert!(is_monospace(7.80, 7.85));
+    assert!(!is_monospace(3.1, 11.2));
+    assert!(!is_monospace(0.0, 0.0));
+    assert!(!is_monospace(f32::NAN, 7.0));
+    let fams = mono_families([
+        ("Menlo".to_string(), Some((7.2, 7.2))),
+        ("Helvetica".to_string(), Some((3.0, 11.0))),
+        ("menlo".to_string(), Some((7.2, 7.2))),
+        ("Broken".to_string(), None),
+        (".SF Mono".to_string(), Some((7.0, 7.0))),
+        ("Courier".to_string(), Some((7.0, 7.0))),
+    ]);
+    assert_eq!(fams, vec!["Courier".to_string(), "Menlo".to_string()]);
+    assert_eq!(font_choice_label(None, "Inter"), "Skin default (Inter)");
+    assert_eq!(font_choice_label(Some("Menlo"), "Inter"), "Menlo");
+}
+
+#[test]
+fn changed_host_key_replacement() {
+    let known = vec![
+        KnownHostEntry {
+            host: "Switch.lan".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:old".into(),
+        },
+        KnownHostEntry {
+            host: "other".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:old".into(),
+        },
+    ];
+    let r = mismatch_replacement(&known, "switch.lan", 22, "SHA256:old", "SHA256:new").unwrap();
+    assert_eq!(r.host, "Switch.lan");
+    assert_eq!(r.algorithm, "ssh-ed25519");
+    assert_eq!(r.fingerprint_sha256, "SHA256:new");
+    assert!(mismatch_replacement(&known, "switch.lan", 2222, "SHA256:old", "x").is_none());
+    assert!(mismatch_replacement(&known, "switch.lan", 22, "SHA256:other", "x").is_none());
+}

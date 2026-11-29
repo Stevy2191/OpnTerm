@@ -80,7 +80,33 @@ pub fn hsla(c: Rgba) -> Hsla {
     .into()
 }
 
+/// Settings applied on top of a skin.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThemeOverrides {
+    /// UI font family (`None`: the skin's).
+    pub ui_font: Option<String>,
+    /// UI font size (`None`: the skin's).
+    pub ui_size: Option<f32>,
+    /// Use the built-in English wording instead of the skin's strings.
+    pub plain_wording: bool,
+}
+
 impl Theme {
+    /// `skin` with the user's font and wording settings applied.
+    pub fn from_skin_with(skin: &Skin, o: &ThemeOverrides) -> Theme {
+        let mut t = Theme::from_skin(skin);
+        if let Some(f) = &o.ui_font {
+            t.ui_font = f.clone().into();
+        }
+        if let Some(s) = o.ui_size {
+            t.ui_size = px(s);
+        }
+        if o.plain_wording {
+            t.strings = Arc::new(Strings::default());
+        }
+        t
+    }
+
     pub fn from_skin(skin: &Skin) -> Theme {
         let t = &skin.tokens;
         // Parsing guarantees every required color is present; fall back to
@@ -128,7 +154,12 @@ impl Theme {
 
     /// Installs `skin` as the theme and redraws every window.
     pub fn install(skin: &Skin, cx: &mut App) {
-        cx.set_global(Theme::from_skin(skin));
+        Theme::install_with(skin, &ThemeOverrides::default(), cx);
+    }
+
+    /// Installs `skin` with the user's overrides and redraws every window.
+    pub fn install_with(skin: &Skin, o: &ThemeOverrides, cx: &mut App) {
+        cx.set_global(Theme::from_skin_with(skin, o));
         cx.refresh_windows();
     }
 }

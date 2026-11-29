@@ -72,6 +72,15 @@ impl ModalLayer {
         }
     }
 
+    /// Closes every modal (the vault was locked).
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        if !self.stack.is_empty() {
+            self.stack.clear();
+            cx.emit(ModalsClosed);
+            cx.notify();
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         !self.stack.is_empty()
     }

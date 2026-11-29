@@ -28,6 +28,16 @@ pub fn error_text(e: &ConnectError) -> String {
     }
 }
 
+/// The saved and the new fingerprint, when the host key changed.
+pub fn mismatch_of(e: &ConnectError) -> Option<(String, String)> {
+    match e {
+        ConnectError::Ssh(SshError::HostKeyMismatch { expected, got }) => {
+            Some((expected.clone(), got.clone()))
+        }
+        _ => None,
+    }
+}
+
 /// What to do with a tab's session log when a connection opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogAction {
@@ -121,6 +131,14 @@ mod tests {
             .contains("expected A, got B")
         );
         assert!(log_dir().ends_with("OpnTerm Logs"));
+        assert_eq!(
+            mismatch_of(&ConnectError::Ssh(SshError::HostKeyMismatch {
+                expected: "A".into(),
+                got: "B".into()
+            })),
+            Some(("A".into(), "B".into()))
+        );
+        assert_eq!(mismatch_of(&ConnectError::Cancelled), None);
     }
 
     #[test]

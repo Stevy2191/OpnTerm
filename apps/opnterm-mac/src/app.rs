@@ -5,48 +5,68 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use opnterm_connect::{ConnectError, Opened};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::session::{SessionHandle, TermSize};
-use opnterm_skin::{Builtin, builtin};
 use opnterm_state::{
-    AppData, ConnectPlan, LOCAL_TAB_TITLE, SplitDir, TabId, TabKind, TabStatus, TerminalPrefs,
-    Workbench, connect_plan,
+    AppData, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup, StatusLine,
+    StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, Workbench, connect_plan,
+    data_dir, ensure_private_dir, mismatch_replacement, settings_path, should_check, startup,
+    status_line,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
-    CloseTab, Connector, ConnectorHandle, FocusHostSearch, ModalLayer, ModalsClosed, NewLocalTab,
-    NextTab, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, SidebarEvent,
-    SidebarView, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
-    ToggleLightSkin,
+    AppSettings, CloseTab, Connector, ConnectorHandle, FocusHostSearch, HostKeyChangedDialog,
+    ImportHosts, LockVault, ModalLayer, ModalsClosed, NewLocalTab, NextTab, Offload, OpenSettings,
+    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, SettingsView,
+    SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight, TerminalEvent, TerminalView,
+    TestDone, Theme, TitleBar, UnlockDialog, apply_appearance, status_bar,
 };
+use opnterm_vault::{AutoLock, KdfParams};
 
-use crate::connect::{LogAction, error_text, log_action, log_dir, target};
+use crate::connect::{LogAction, error_text, log_action, log_dir, mismatch_of, target};
 use crate::menus;
 use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
+use crate::update;
 
-// TEMP(task-23): which built-in skin is active; Task 23's settings replace it.
-struct ActiveSkin(Builtin);
-impl Global for ActiveSkin {}
+/// How often the auto-lock timer looks at the last input.
+const LOCK_POLL: Duration = Duration::from_secs(5);
 
-// TEMP(task-23)
-fn toggle_light_skin(_: &ToggleLightSkin, cx: &mut App) {
-    let next = match cx.global::<ActiveSkin>().0 {
-        Builtin::DefaultDark => Builtin::DefaultLight,
-        Builtin::DefaultLight => Builtin::DefaultDark,
+fn fatal(msg: String) -> ! {
+    eprintln!("OpnTerm: {msg}");
+    std::process::exit(1);
+}
+
+/// Opens the data directory, the settings and the database.
+fn open_data(cx: &mut App) -> AppData {
+    let Some(dir) = data_dir() else {
+        fatal("cannot find a data directory (set OPNTERM_DATA_DIR)".into());
     };
-    cx.set_global(ActiveSkin(next));
-    Theme::install(&builtin(next).skin, cx);
+    if let Err(e) = ensure_private_dir(&dir) {
+        fatal(format!("cannot create {}: {e}", dir.display()));
+    }
+    let settings = settings_path(&dir);
+    cx.set_global(AppSettings::new(
+        SettingsFile::load(&settings),
+        Some(settings),
+    ));
+    apply_appearance(cx);
+    let db = dir.join(DB_FILE);
+    match AppData::open(&db) {
+        Ok(d) => d,
+        Err(e) => fatal(format!("cannot open {}: {e}", db.display())),
+    }
 }
 
 pub fn run() {
@@ -58,29 +78,14 @@ pub fn run() {
                 std::process::exit(1);
             }
         };
+        cx.set_global(Offload(runtime.blocking_spawner()));
         cx.set_global(runtime);
         smoke_test_runtime(cx);
 
-        Theme::install(&builtin(Builtin::DefaultDark).skin, cx);
-        cx.set_global(ActiveSkin(Builtin::DefaultDark)); // TEMP(task-23)
-
-        // TEMP(task-23): in-memory store with one unlocked workspace and a
-        // throwaway vault; Task 23 opens the real store and unlocks it.
-        let name = Theme::get(cx)
-            .strings
-            .get("local_workspace", false)
-            .to_string();
-        let data = match AppData::dev_bootstrap(&name) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("OpnTerm: cannot open the data store: {e}");
-                std::process::exit(1);
-            }
-        };
+        let data = open_data(cx);
 
         cx.bind_keys(menus::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_action(toggle_light_skin); // TEMP(task-23)
         cx.set_menus(menus::app_menus());
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -144,14 +149,21 @@ fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
         app_id: Some("opnterm".into()),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
-        let data = cx.new(|_| data);
-        let shell = cx.new(|cx| Shell::new(data, window, cx));
-        shell.read(cx).focus.focus(window);
-        shell
-    })
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    let handle = cx
+        .open_window(options, |window, cx| {
+            let data = cx.new(|_| data);
+            let shell = cx.new(|cx| Shell::new(data, window, cx));
+            shell.read(cx).focus.focus(window);
+            shell
+        })
+        .map_err(|e| e.to_string())?;
+    // Once the window exists: the setup or unlock dialog, and the update check.
+    handle
+        .update(cx, |shell, _, cx| {
+            shell.show_startup(cx);
+            shell.check_for_updates(cx);
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// Opens `~/OpnTerm Logs/<host>-<time>.log`, written on its own thread.
@@ -215,10 +227,13 @@ impl Connector for AppConnector {
 }
 
 /// The host a tab connects to.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct HostTab {
     workspace: WorkspaceId,
     host: HostId,
+    /// Status bar text ("SSH · password"), set when connecting. Kept as
+    /// text so no credential stays around after the vault locks.
+    connection: Option<String>,
 }
 
 /// The main window's root view: title bar, sidebar, panes, modals.
@@ -241,6 +256,10 @@ struct Shell {
     /// The tab whose terminal was last given keyboard focus.
     focused_tab: Option<TabId>,
     prefs: TerminalPrefs,
+    auto_lock: AutoLock,
+    _lock_timer: Task<()>,
+    /// A newer release, shown as a banner.
+    update: Option<UpdateInfo>,
 }
 
 impl Shell {
@@ -283,7 +302,29 @@ impl Shell {
                 this.focused_tab = None;
                 cx.notify();
             }),
+            // Settings changed: terminals and the auto-lock follow.
+            cx.observe_global::<AppSettings>(|this: &mut Shell, cx| this.settings_changed(cx)),
+            // "Match macOS" follows the system appearance.
+            cx.observe_window_appearance(_window, |_, _, cx| apply_appearance(cx)),
+            cx.observe(&data, |_, _, cx| cx.notify()),
         ];
+        let settings = AppSettings::get(cx);
+        // Locks the vaults once the auto-lock delay passes without input.
+        let lock_timer = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOCK_POLL).await;
+                let alive = this.update(cx, |shell: &mut Shell, cx| {
+                    if shell.auto_lock.should_lock(Instant::now())
+                        && shell.data.read(cx).any_unlocked()
+                    {
+                        shell.lock(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         let mut shell = Shell {
             workbench,
             data,
@@ -299,10 +340,117 @@ impl Shell {
             starting: HashSet::new(),
             subscriptions: HashMap::new(),
             focused_tab: None,
-            prefs: TerminalPrefs::default(),
+            prefs: settings.terminal_prefs(),
+            auto_lock: AutoLock::new(settings.auto_lock()),
+            _lock_timer: lock_timer,
+            update: None,
         };
         shell.sync_terminals(cx);
         shell
+    }
+
+    /// First run: set up the vault. Otherwise: ask for the master password.
+    fn show_startup(&mut self, cx: &mut Context<Self>) {
+        match startup(self.data.read(cx).workspaces()) {
+            Startup::FirstRun => {
+                let name = Theme::get(cx)
+                    .strings
+                    .get("local_workspace", false)
+                    .to_string();
+                let data = self.data.clone();
+                let view = cx.new(|cx| SetupDialog::new(data, name, KdfParams::default(), cx));
+                self.modals.update(cx, |m, cx| m.show(view, cx));
+            }
+            Startup::Unlock(ws) => self.show_unlock(ws, cx),
+        }
+    }
+
+    fn show_unlock(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        if self.data.read(cx).is_unlocked(ws) {
+            return;
+        }
+        let data = self.data.clone();
+        let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Locks every vault: drops the keys and decrypted data and closes the
+    /// dialogs that may hold them. Open sessions keep running; the sidebar
+    /// shows "Vault locked" until the user unlocks.
+    fn lock(&mut self, cx: &mut Context<Self>) {
+        self.data.update(cx, |d, cx| {
+            if d.lock_all() {
+                cx.notify();
+            }
+        });
+        self.modals.update(cx, |m, cx| m.close_all(cx));
+        cx.notify();
+    }
+
+    /// Any key or mouse input restarts the auto-lock delay.
+    fn touch(&mut self) {
+        self.auto_lock.touch(Instant::now());
+    }
+
+    fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let s = AppSettings::get(cx);
+        if self.auto_lock.timeout() != s.auto_lock() {
+            self.auto_lock = AutoLock::new(s.auto_lock());
+        }
+        let prefs = s.terminal_prefs();
+        if prefs != self.prefs {
+            self.prefs = prefs.clone();
+            for view in self.content.terminals.values() {
+                view.update(cx, |v, cx| v.set_prefs(prefs.clone(), cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        let view = cx.new(|cx| SettingsView::new(data, modals, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// At most once a day, asks GitHub for the latest release.
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let s = AppSettings::get(cx);
+        if !should_check(s.last_update_check_time(), update::now(), s.update_check) {
+            return;
+        }
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(cx, update::fetch_latest(), move |result, cx| match result {
+                Ok(info) => {
+                    AppSettings::update(cx, |s| s.set_last_update_check(update::now()));
+                    let banner = update::banner_for(env!("CARGO_PKG_VERSION"), info);
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.update = banner;
+                        cx.notify();
+                    });
+                }
+                Err(e) => update::log_failure(&e),
+            })
+            .detach();
+    }
+
+    /// The status bar line for the active tab.
+    fn status(&self, cx: &App) -> Option<StatusLine> {
+        let tab = self.workbench.read(cx).active_tab()?;
+        let size = self
+            .content
+            .terminals
+            .get(&tab)
+            .map_or(INITIAL_SIZE, |v| v.read(cx).size());
+        let mut line = status_line(StatusSource::Local, size.cols, size.rows);
+        if let Some(ht) = self.host_tabs.get(&tab) {
+            match &ht.connection {
+                Some(c) => line.connection = c.clone(),
+                None => line.connection = String::new(),
+            }
+        }
+        Some(line)
     }
 
     /// Starts shells for new Local tabs and drops the views of closed tabs
@@ -370,7 +518,13 @@ impl Shell {
                 if let Some(view) = self.content.terminals.get(&tab).cloned() {
                     view.update(cx, |v, cx| v.attach(session, cx));
                 } else {
-                    let view = TerminalView::new(session, self.prefs.scrollback, None, cx);
+                    let view = TerminalView::new(
+                        session,
+                        self.prefs.scrollback,
+                        None,
+                        self.prefs.clone(),
+                        cx,
+                    );
                     self.add_view(tab, view, cx);
                     self.set_status(tab, TabStatus::Connected, cx);
                 }
@@ -417,14 +571,13 @@ impl Shell {
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
-            // TEMP(task-23): the bootstrap workspace is always unlocked;
-            // Task 23 adds the unlock dialog.
-            SidebarEvent::Unlock(_) => {}
+            SidebarEvent::Unlock(ws) => self.show_unlock(*ws, cx),
         }
     }
 
     fn plan(&self, tab: TabId, cx: &App) -> Result<ConnectPlan, String> {
-        let HostTab { workspace, host } = *self.host_tabs.get(&tab).ok_or("not a host tab")?;
+        let ht = self.host_tabs.get(&tab).ok_or("not a host tab")?;
+        let (workspace, host) = (ht.workspace, ht.host);
         let data = self.data.read(cx);
         let ws = data.workspace(workspace).ok_or("the workspace is gone")?;
         let snap = data.snapshot(workspace).ok_or("the workspace is locked")?;
@@ -449,7 +602,14 @@ impl Shell {
             tab = Some(w.open(TabKind::Host(host), name.clone()))
         });
         let Some(tab) = tab else { return };
-        self.host_tabs.insert(tab, HostTab { workspace, host });
+        self.host_tabs.insert(
+            tab,
+            HostTab {
+                workspace,
+                host,
+                connection: None,
+            },
+        );
         Rc::make_mut(&mut self.content)
             .messages
             .insert(tab, format!("Connecting to {name}\u{2026}"));
@@ -469,6 +629,17 @@ impl Shell {
                 return;
             }
         };
+        if let Some(ht) = self.host_tabs.get_mut(&tab) {
+            let line = status_line(
+                StatusSource::Remote {
+                    protocol: plan.host.protocol,
+                    credential: &plan.settings.credential.value,
+                },
+                0,
+                0,
+            );
+            ht.connection = Some(line.connection);
+        }
         let prompter = Arc::new(GpuiPrompter::new(
             self.prompts.clone(),
             plan.host.name.clone(),
@@ -500,9 +671,15 @@ impl Shell {
         }
         let opened = match result {
             Ok(o) => o,
-            Err(e) => return self.remote_failed(tab, Some(&plan), error_text(&e), cx),
+            Err(e) => {
+                self.remote_failed(tab, Some(&plan), error_text(&e), cx);
+                if let Some((expected, got)) = mismatch_of(&e) {
+                    self.host_key_changed(tab, &plan, expected, got, cx);
+                }
+                return;
+            }
         };
-        if let (Some(k), Some(ht)) = (&opened.new_known_host, self.host_tabs.get(&tab).copied()) {
+        if let (Some(k), Some(ht)) = (&opened.new_known_host, self.host_tabs.get(&tab).cloned()) {
             let saved = self.data.update(cx, |d, cx| {
                 let r = d.save_known_host(ht.workspace, k);
                 cx.notify();
@@ -537,7 +714,8 @@ impl Shell {
             } else {
                 None
             };
-            let view = TerminalView::new(opened.session, plan.scrollback, log, cx);
+            let view =
+                TerminalView::new(opened.session, plan.scrollback, log, self.prefs.clone(), cx);
             view.update(cx, |v, cx| v.set_base_font(plan.font_size, cx));
             self.add_view(tab, view, cx);
         }
@@ -557,7 +735,8 @@ impl Shell {
             view.update(cx, |v, cx| v.show_error(text.clone(), cx));
         } else {
             let scrollback = plan.map_or(self.prefs.scrollback, |p| p.scrollback);
-            let view = TerminalView::disconnected(text.clone(), scrollback, None, cx);
+            let view =
+                TerminalView::disconnected(text.clone(), scrollback, None, self.prefs.clone(), cx);
             if let Some(p) = plan {
                 view.update(cx, |v, cx| v.set_base_font(p.font_size, cx));
             }
@@ -565,6 +744,60 @@ impl Shell {
         }
         self.set_status(tab, TabStatus::Disconnected(text), cx);
         cx.notify();
+    }
+
+    /// The saved host key differs: a red warning; "Replace saved key"
+    /// (after a second confirmation) stores the new key and reconnects.
+    fn host_key_changed(
+        &mut self,
+        tab: TabId,
+        plan: &ConnectPlan,
+        expected: String,
+        got: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ht) = self.host_tabs.get(&tab).cloned() else {
+            return;
+        };
+        let host = plan.host.address.clone();
+        let port = plan.host.effective_port().unwrap_or(22);
+        let (data, this) = (self.data.clone(), cx.weak_entity());
+        let (h, e, g) = (host.clone(), expected.clone(), got.clone());
+        let view = cx.new(|cx| {
+            HostKeyChangedDialog::new(
+                host,
+                port,
+                expected,
+                got,
+                move |cx| {
+                    let known = data
+                        .read(cx)
+                        .snapshot(ht.workspace)
+                        .ok_or("The workspace is locked.")?
+                        .known_hosts
+                        .clone();
+                    let entry = mismatch_replacement(&known, &h, port, &e, &g)
+                        .ok_or("The saved key is no longer there.")?;
+                    data.update(cx, |d, cx| {
+                        let r = d.save_known_host(ht.workspace, &entry);
+                        cx.notify();
+                        r
+                    })
+                    .map_err(|e| format!("Could not save the key: {e}"))?;
+                    let _ = this.update(cx, |shell, cx| {
+                        let size = shell
+                            .content
+                            .terminals
+                            .get(&tab)
+                            .map_or(INITIAL_SIZE, |v| v.read(cx).size());
+                        shell.start_remote(tab, size, cx);
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn add_view(&mut self, tab: TabId, view: Entity<TerminalView>, cx: &mut Context<Self>) {
@@ -616,11 +849,17 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_active_terminal(window, cx);
-        let theme = Theme::get(cx);
-        // ⌘, (Settings) has no handler yet, so its menu item stays
-        // disabled until Task 23 adds the view.
+        let theme = Theme::get(cx).clone();
+        let status = self.status(cx);
         div()
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
+            .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+            .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.import_current(cx));
+            }))
             .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                 this.sidebar.read(cx).focus_search(window, cx);
             }))
@@ -665,8 +904,59 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(self.sidebar.clone())
-                    .child(PaneView::new(self.workbench.clone(), self.content.clone())),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .children(self.update.clone().map(|u| update_banner(u, &theme, cx)))
+                            .child(
+                                div().flex().flex_1().min_h_0().child(PaneView::new(
+                                    self.workbench.clone(),
+                                    self.content.clone(),
+                                )),
+                            )
+                            .child(status_bar(status.as_ref(), &theme)),
+                    ),
             )
             .child(self.modals.clone())
     }
+}
+
+/// "OpnTerm v0.2.0 is available" with a link to the release.
+fn update_banner(u: UpdateInfo, theme: &Theme, cx: &mut Context<Shell>) -> gpui::Div {
+    let url = u.url.clone();
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(12.0))
+        .h(px(32.0))
+        .px(px(14.0))
+        .bg(theme.accent_soft)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(format!("OpnTerm {} is available.", u.version))
+        .child(
+            div()
+                .id("update-link")
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .child("View release")
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("update-close")
+                .text_color(theme.text_muted)
+                .cursor_pointer()
+                .child("\u{2715}")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update = None;
+                    cx.notify();
+                })),
+        )
 }

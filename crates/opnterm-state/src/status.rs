@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The status bar under the terminal (mockup `Main.dc.html`): protocol,
+//! where the sign-in comes from, the grid size and the encoding.
+
+use opnterm_core::inherit::ResolvedCredential;
+use opnterm_core::model::{CredentialKind, Protocol};
+
+use crate::credentials::agent_name;
+
+/// Terminals always speak UTF-8.
+pub const ENCODING: &str = "UTF-8";
+
+pub fn protocol_label(p: Protocol) -> &'static str {
+    match p {
+        Protocol::Ssh => "SSH",
+        Protocol::Telnet => "Telnet",
+        Protocol::Serial => "Serial",
+        Protocol::Rdp => "RDP",
+        Protocol::Vnc => "VNC",
+    }
+}
+
+/// Where the sign-in comes from: "key from Bitwarden", "password",
+/// "agent", …
+pub fn auth_source_label(cred: &ResolvedCredential) -> String {
+    let kind = match cred {
+        ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => &c.kind,
+        ResolvedCredential::AskEveryTime => return "password".into(),
+        ResolvedCredential::MissingSaved(_) => return "missing credential".into(),
+    };
+    match kind {
+        CredentialKind::Agent { socket, .. } => match socket.as_deref().and_then(agent_name) {
+            Some(name) => format!("key from {name}"),
+            None => "agent".into(),
+        },
+        CredentialKind::VaultKey { .. } => "key".into(),
+        CredentialKind::VaultPassword { .. } | CredentialKind::AskEveryTime => "password".into(),
+    }
+}
+
+/// What the status bar shows for the active tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusLine {
+    /// "SSH · key from Bitwarden", "Telnet", "Local shell".
+    pub connection: String,
+    /// "120×38".
+    pub size: String,
+    pub encoding: &'static str,
+}
+
+/// What the active tab is connected through.
+#[derive(Clone, Copy, Debug)]
+pub enum StatusSource<'a> {
+    Local,
+    Remote {
+        protocol: Protocol,
+        credential: &'a ResolvedCredential,
+    },
+}
+
+pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine {
+    let connection = match source {
+        StatusSource::Local => "Local shell".to_string(),
+        // Telnet signs in inside the session; there is no credential.
+        StatusSource::Remote {
+            protocol: Protocol::Telnet,
+            ..
+        } => "Telnet".to_string(),
+        StatusSource::Remote {
+            protocol,
+            credential,
+        } => format!(
+            "{} \u{b7} {}",
+            protocol_label(protocol),
+            auth_source_label(credential)
+        ),
+    };
+    StatusLine {
+        connection,
+        size: format!("{cols}\u{d7}{rows}"),
+        encoding: ENCODING,
+    }
+}

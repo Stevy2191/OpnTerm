@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The status bar under the terminals (mockup `Main.dc.html`): connection
+//! and sign-in source on the left, grid size and encoding on the right.
+//! The text comes from [`opnterm_state::status_line`].
+
+use gpui::{Div, IntoElement, ParentElement, Styled, div, px};
+use opnterm_state::StatusLine;
+
+use crate::theme::Theme;
+
+/// Height of the status bar.
+pub const STATUS_BAR_HEIGHT: f32 = 30.0;
+
+/// The bar for the active tab; empty when no tab is open.
+pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
+    let bar = div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(16.0))
+        .h(px(STATUS_BAR_HEIGHT))
+        .px(px(14.0))
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(theme.bg_titlebar)
+        .text_color(theme.text_muted)
+        .text_size(px(11.5));
+    let Some(l) = line else { return bar };
+    bar.child(div().child(l.connection.clone()))
+        .child(div().flex_1())
+        .child(div().child(l.size.clone()))
+        .child(div().child(l.encoding).into_any_element())
+}
