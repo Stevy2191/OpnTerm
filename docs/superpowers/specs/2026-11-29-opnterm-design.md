@@ -555,6 +555,43 @@ defaults → app defaults.
   `~/.ssh/config`) are **not** in scope. Each one is a later, on-request addition
   that writes into this same format.
 
+### 6.13a Import hosts from a network scan (owner request, phase 2)
+Like Remote Desktop Manager's network scan: find devices on a subnet and add the
+chosen ones as hosts, instead of typing them in one by one.
+- **Pick a subnet:**
+  - The dialog lists this Mac's network interfaces (Wi-Fi, Ethernet, VPN) with
+    each one's IPv4 subnet, for example `en0 · 192.168.1.0/24`. Choosing one fills
+    in the subnet.
+  - The user can also type any subnet (CIDR such as `10.0.9.0/24`, or a range
+    such as `10.0.9.10-10.0.9.50`).
+- **Can this Mac reach it?** Before scanning, show whether the subnet is directly
+  on one of the interfaces, reachable through a route (gateway or VPN), or not
+  reachable. Explain why in plain words instead of returning an empty list.
+- **Scan:**
+  - Ping every address (ICMP echo). macOS allows unprivileged ICMP sockets, so no
+    admin rights are needed.
+  - Many devices block ping, so also try the ports of the protocols OpnTerm
+    supports (22 SSH, 23 Telnet; later 3389 RDP, 5900 VNC) and count a device as
+    found if any of them answers.
+  - Look up names by reverse DNS.
+  - Show progress, can be cancelled, and keep it gentle: limit concurrency and
+    rate, and cap the size (for example /22, 1,024 addresses) unless the user
+    confirms a larger one.
+- **Results and import:**
+  - A list of the devices found: address, name, open ports, and a suggested
+    protocol (SSH if 22 is open, else Telnet if 23 is).
+  - Check boxes to choose which to add, a target workspace and folder, and an
+    editable name for each (the DNS name, else the address).
+  - Hosts that already exist with the same address are marked; the user chooses
+    skip, replace or keep both (same as file import, 6.13).
+  - The new hosts inherit the folder's defaults (credential, legacy SSH and so on).
+- **macOS:** scanning the local network triggers the system "Local Network"
+  permission prompt the first time. The app must say why it is asking
+  (`NSLocalNetworkUsageDescription`) and explain how to allow it in System
+  Settings if it was denied.
+- **Privacy:** scans run only when the user starts one, on the subnet they chose.
+  Nothing is sent anywhere, and nothing is stored except the hosts they import.
+
 ### 6.14 Bitwarden passkey
 No Bitwarden-specific code is involved. Server sign-in uses standard WebAuthn
 (6.5), so a passkey stored in Bitwarden works wherever macOS or the browser offers

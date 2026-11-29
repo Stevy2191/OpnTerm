@@ -212,7 +212,7 @@ make sure the checks above pass. Every source file starts with an
 | **1b** | RDP |
 | **1c** | SFTP file tab |
 | **1d** | Serial console (USB console cables) |
-| **2** | Highlighting profiles, snippets, more skins, skin import/export |
+| **2** | Highlighting profiles, snippets, more skins, skin import/export, import hosts from a network scan |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices |
 | **4** | Gateway: reach private networks through the server |
 | **5** | VNC |
