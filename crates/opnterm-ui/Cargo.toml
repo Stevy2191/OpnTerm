@@ -15,6 +15,7 @@ opnterm-core = { path = "../opnterm-core" }
 opnterm-term = { path = "../opnterm-term" }
 opnterm-ssh = { path = "../opnterm-ssh" }
 opnterm-vault = { path = "../opnterm-vault" }
+opnterm-scan = { path = "../opnterm-scan" }
 async-channel.workspace = true
 tokio.workspace = true
 bytes.workspace = true

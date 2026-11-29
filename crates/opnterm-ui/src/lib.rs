@@ -11,6 +11,7 @@ pub mod host_editor;
 pub mod modal;
 pub mod offload;
 pub mod panes;
+pub mod scan;
 pub mod settings;
 pub mod sidebar;
 pub mod status_bar;
@@ -32,6 +33,7 @@ pub use host_editor::HostEditor;
 pub use modal::{ModalLayer, ModalsClosed};
 pub use offload::{Offload, Spawner, offload};
 pub use panes::{PaneContent, PaneView};
+pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
 pub use settings::{AppSettings, SettingsView, apply_appearance};
 pub use sidebar::{SidebarEvent, SidebarView};
 pub use status_bar::status_bar;
@@ -68,6 +70,8 @@ gpui::actions!(
         LockVault,
         /// Import hosts from an `.opnterm` file.
         ImportHosts,
+        /// Find hosts on a subnet and add them.
+        ScanNetwork,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

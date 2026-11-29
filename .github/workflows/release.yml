@@ -112,7 +112,10 @@ jobs:
           p = "apps/opnterm-mac/Cargo.toml"
           t = open(p).read()
           ident = os.environ["APPLE_SIGNING_IDENTITY"].replace('"', '')
-          t += '\n[package.metadata.packager.macos]\nsigning-identity = "' + ident + '"\n'
+          header = "[package.metadata.packager.macos]\n"
+          line = 'signing-identity = "' + ident + '"\n'
+          # Add to the existing table (it holds info-plist-path).
+          t = t.replace(header, header + line, 1) if header in t else t + "\n" + header + line
           open(p, "w").write(t)
           PY
           grep -c '^signing-identity' apps/opnterm-mac/Cargo.toml

@@ -27,6 +27,7 @@ use crate::dialogs::{ConfirmDialog, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
 use crate::modal::ModalLayer;
+use crate::scan::ScanDialog;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::transfer::{ExportDialog, ImportDialog};
@@ -555,6 +556,36 @@ impl SidebarView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    /// Scans the network for hosts to add to `w`, inside `folder` when given.
+    pub fn scan_network(
+        &mut self,
+        w: WorkspaceId,
+        folder: Option<FolderId>,
+        cx: &mut Context<Self>,
+    ) {
+        let data = self.data.read(cx);
+        if !data.is_unlocked(w) {
+            return;
+        }
+        let name = match folder {
+            Some(f) => self.node_name(w, NodeRef::Folder(f), cx),
+            None => data.workspace(w).map(|x| x.name.clone()),
+        };
+        let Some(name) = name else { return };
+        let data = self.data.clone();
+        let view = cx.new(|cx| ScanDialog::new(data, w, folder, name, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Scans into the current workspace, in the selected folder (or the
+    /// selected host's folder).
+    pub fn scan_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.current_workspace(cx) {
+            let folder = self.current_folder(cx);
+            self.scan_network(w, folder, cx);
+        }
+    }
+
     /// Imports into the current workspace (the selection's, else the first
     /// unlocked one), at its top level.
     pub fn import_current(&mut self, cx: &mut Context<Self>) {
@@ -646,6 +677,10 @@ impl SidebarView {
             }
             (MenuItem::Export, MenuTarget::Node(w, n)) => self.export(w, n, cx),
             (MenuItem::Import, MenuTarget::Workspace(w)) => self.import(w, None, cx),
+            (MenuItem::ScanNetwork, MenuTarget::Workspace(w)) => self.scan_network(w, None, cx),
+            (MenuItem::ScanNetwork, MenuTarget::Node(w, NodeRef::Folder(f))) => {
+                self.scan_network(w, Some(f), cx)
+            }
             (MenuItem::Import, MenuTarget::Node(w, NodeRef::Folder(f))) => {
                 self.import(w, Some(f), cx)
             }
@@ -988,6 +1023,7 @@ impl SidebarView {
                     MenuItem::Import,
                     format!("{}\u{2026}", s.get("import", false)),
                 ),
+                (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
             ],
             MenuTarget::Node(_, NodeRef::Folder(_)) => vec![
                 (MenuItem::NewFolder, s.get("new_folder", false).into()),
@@ -1012,6 +1048,7 @@ impl SidebarView {
                     MenuItem::Import,
                     format!("{}\u{2026}", s.get("import", false)),
                 ),
+                (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
             ],
             MenuTarget::Node(_, NodeRef::Host(_)) => vec![
                 (MenuItem::Connect, s.get("connect", false).into()),
@@ -1089,6 +1126,7 @@ enum MenuItem {
     FolderSettings,
     Export,
     Import,
+    ScanNetwork,
     Credentials,
 }
 

@@ -9,7 +9,8 @@
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     CloseTab, Copy, Find, FocusHostSearch, ImportHosts, LockVault, NewLocalTab, NextTab,
-    OpenSettings, Paste, PreviousTab, Quit, SplitDown, SplitRight, ZoomIn, ZoomOut, ZoomReset,
+    OpenSettings, Paste, PreviousTab, Quit, ScanNetwork, SplitDown, SplitRight, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -101,6 +102,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Split Down", SplitDown),
                 MenuItem::separator(),
                 MenuItem::action("Import Hosts\u{2026}", ImportHosts),
+                MenuItem::action("Scan Network for Hosts\u{2026}", ScanNetwork),
             ],
         },
         Menu {

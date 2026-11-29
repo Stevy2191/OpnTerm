@@ -19,6 +19,7 @@ opnterm-core = { path = "../../crates/opnterm-core" }
 opnterm-term = { path = "../../crates/opnterm-term" }
 opnterm-connect = { path = "../../crates/opnterm-connect" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh" }
+opnterm-scan = { path = "../../crates/opnterm-scan" }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 chrono.workspace = true
 # Update check: rustls only (no OpenSSL), the platform's root certificates.
@@ -40,6 +41,11 @@ icons = ["assets/icon.icns", "assets/icon.png"]
 before-packaging-command = "cargo build --release -p opnterm-mac"
 binaries = [{ path = "opnterm-mac", main = true }]
 deep-link-protocols = [{ schemes = ["opnterm"] }]
+
+# Merged into the app's Info.plist: the text macOS shows when OpnTerm first
+# reaches the local network (connections and "Scan network").
+[package.metadata.packager.macos]
+info-plist-path = "assets/Info.plist"
 
 [package.metadata.packager.dmg]
 background = "assets/dmg-background.png"

@@ -555,42 +555,52 @@ defaults → app defaults.
   `~/.ssh/config`) are **not** in scope. Each one is a later, on-request addition
   that writes into this same format.
 
-### 6.13a Import hosts from a network scan (owner request, phase 2)
+### 6.13a Import hosts from a network scan (owner request; built in 0.1.2)
 Like Remote Desktop Manager's network scan: find devices on a subnet and add the
-chosen ones as hosts, instead of typing them in one by one.
+chosen ones as hosts, instead of typing them in one by one. Code: `opnterm-scan`
+(network), `opnterm-state::scan_import` (rows and hosts), `opnterm-ui::scan`
+(dialog). Opened from a folder's or workspace's context menu, or Shell > Scan
+Network for Hosts (into the selected folder).
 - **Pick a subnet:**
-  - The dialog lists this Mac's network interfaces (Wi-Fi, Ethernet, VPN) with
-    each one's IPv4 subnet, for example `en0 · 192.168.1.0/24`. Choosing one fills
-    in the subnet.
-  - The user can also type any subnet (CIDR such as `10.0.9.0/24`, or a range
-    such as `10.0.9.10-10.0.9.50`).
-- **Can this Mac reach it?** Before scanning, show whether the subnet is directly
-  on one of the interfaces, reachable through a route (gateway or VPN), or not
-  reachable. Explain why in plain words instead of returning an empty list.
+  - The dialog lists this Mac's IPv4 interfaces (no loopback or 169.254) with
+    each one's subnet, for example `en0 · 192.168.1.0/24`. Choosing one fills in
+    the subnet; the first one is filled in to start with.
+  - The user can also type any subnet (`10.0.9.0/24`), range
+    (`10.0.9.10-10.0.9.50` or `10.0.9.10-50`) or single address. Subnets skip
+    their network and broadcast addresses (except /31 and /32).
+  - At most 1,024 addresses (a /22) per scan; larger ones are refused with a
+    message.
+- **Can this Mac reach it?** Before scanning, the dialog says whether the first
+  address is on one of the interfaces, reached through a router or VPN (and from
+  which interface), or not reachable (no route). Scan is disabled when it is not
+  reachable.
 - **Scan:**
-  - Ping every address (ICMP echo). macOS allows unprivileged ICMP sockets, so no
-    admin rights are needed.
-  - Many devices block ping, so also try the ports of the protocols OpnTerm
-    supports (22 SSH, 23 Telnet; later 3389 RDP, 5900 VNC) and count a device as
-    found if any of them answers.
-  - Look up names by reverse DNS.
-  - Show progress, can be cancelled, and keep it gentle: limit concurrency and
-    rate, and cap the size (for example /22, 1,024 addresses) unless the user
-    confirms a larger one.
+  - Ping every address over an unprivileged ICMP socket (no admin rights on
+    macOS). Where that is not allowed, the scan uses ports only and says so.
+  - Try ports 22, 23, 80, 443 and 3389 on every address. A device counts as found
+    if it answers ping, or a port accepts or refuses a connection.
+  - If nearly every address (over 90%, at least 16 scanned) only refused, a
+    firewall is probably answering for them: refusals are ignored and the
+    results say so.
+  - Look up names by reverse DNS (2 s limit each).
+  - Progress shows; Stop cancels. 128 connections at most at once, ping requests
+    2 ms apart.
 - **Results and import:**
-  - A list of the devices found: address, name, open ports, and a suggested
-    protocol (SSH if 22 is open, else Telnet if 23 is).
-  - Check boxes to choose which to add, a target workspace and folder, and an
-    editable name for each (the DNS name, else the address).
-  - Hosts that already exist with the same address are marked; the user chooses
-    skip, replace or keep both (same as file import, 6.13).
-  - The new hosts inherit the folder's defaults (credential, legacy SSH and so on).
-- **macOS:** scanning the local network triggers the system "Local Network"
-  permission prompt the first time. The app must say why it is asking
-  (`NSLocalNetworkUsageDescription`) and explain how to allow it in System
-  Settings if it was denied.
-- **Privacy:** scans run only when the user starts one, on the subnet they chose.
-  Nothing is sent anywhere, and nothing is stored except the hosts they import.
+  - A list of the devices found, by address: name, what answered ("SSH, HTTPS,
+    ping"), and an SSH/Telnet choice (SSH if 22 is open, else Telnet if 23 is,
+    else SSH).
+  - Check boxes (Select all / None). Devices whose address (or DNS name) matches
+    a saved host are tagged "saved as <name>" and start unticked; ticking one
+    adds another host. Replacing saved hosts is not offered, so their settings
+    are never overwritten.
+  - New hosts are named after the DNS name, else the address (rename them
+    afterwards), go after the folder's existing hosts, and inherit the folder's
+    defaults (credential, legacy SSH and so on).
+- **macOS:** the app's Info.plist carries `NSLocalNetworkUsageDescription`, the
+  text macOS shows in its "Local Network" permission prompt.
+- **Privacy:** scans run only when the user starts one, on the addresses they
+  chose. Nothing is sent anywhere else, and nothing is stored except the hosts
+  they add.
 
 ### 6.14 Bitwarden passkey
 No Bitwarden-specific code is involved. Server sign-in uses standard WebAuthn

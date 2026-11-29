@@ -58,6 +58,11 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 - Saved credentials, and folder defaults that hosts inherit (credential, terminal
   options, legacy SSH). The host editor shows where each value comes from.
 - Import and export of hosts and folders as `.opnterm` files
+- **Scan network**: find devices on a subnet (picked from your Mac's networks, or
+  typed as `192.168.1.0/24` or `10.0.9.10-50`) and add the ones you tick as hosts.
+  It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
+  suggests SSH or Telnet, and marks devices you already have. Right-click a folder,
+  or Shell > Scan Network for Hosts.
 
 RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 
@@ -84,6 +89,15 @@ RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 Releases are only ad-hoc signed for now (no Apple Developer ID) and are not notarized.
 Developer ID signing and notarization are wired into the release workflow and will be
 switched on once an Apple Developer account is available.
+
+### Updating
+
+When a new release is out, OpnTerm shows a banner (it checks GitHub at most once a
+day; you can turn this off in Settings). Click **Update now**: it downloads the new
+version, checks it against the release's `SHA256SUMS`, replaces the app and restarts.
+If sessions are open it asks first, because restarting closes them. Your hosts, vault
+and settings are kept. You can also update by hand: download the new dmg and drag
+OpnTerm to Applications, choosing **Replace**.
 
 On first launch you set a master password and get a **recovery key**. Store the key
 somewhere safe (a password manager is a good place): it is the only way back in if you
@@ -208,11 +222,11 @@ make sure the checks above pass. Every source file starts with an
 
 | Phase | Scope |
 |---|---|
-| **1a** (this release) | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export |
+| **1a** (this release) | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates |
 | **1b** | RDP |
 | **1c** | SFTP file tab |
 | **1d** | Serial console (USB console cables) |
-| **2** | Highlighting profiles, snippets, more skins, skin import/export, import hosts from a network scan |
+| **2** | Highlighting profiles, snippets, more skins, skin import/export |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices |
 | **4** | Gateway: reach private networks through the server |
 | **5** | VNC |

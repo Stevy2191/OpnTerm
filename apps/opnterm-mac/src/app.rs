@@ -2,13 +2,14 @@
 //! Application start-up and the main window's root view.
 
 use std::collections::{HashMap, HashSet};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Focusable,
+    App, AppContext, Application, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
     prelude::FluentBuilder, px, size,
@@ -28,10 +29,11 @@ use opnterm_ui::terminal_view::INITIAL_SIZE;
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AppSettings, CloseTab, ConfirmDialog, Connector, ConnectorHandle, FocusHostSearch,
-    HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer, ModalsClosed, NewLocalTab, NextTab,
-    Offload, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
-    SettingsView, SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight, TerminalEvent,
-    TerminalView, TestDone, Theme, TitleBar, UnlockDialog, apply_appearance, status_bar,
+    HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer, ModalsClosed, NetworkScanner,
+    NewLocalTab, NextTab, Offload, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog,
+    PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView,
+    SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight, TerminalEvent, TerminalView,
+    TestDone, Theme, TitleBar, UnlockDialog, apply_appearance, status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams};
 
@@ -289,6 +291,42 @@ impl Connector for AppConnector {
     }
 }
 
+/// Runs "Scan network" scans on the tokio runtime and hands their events
+/// to the dialog on the main thread.
+struct AppScanner;
+
+impl NetworkScanner for AppScanner {
+    fn start(&self, targets: Vec<Ipv4Addr>, cx: &mut App, mut on_event: ScanEvents) -> ScanHandle {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let (fwd, events) = async_channel::unbounded();
+        let rt = cx.global::<Runtime>();
+        let job = rt.spawn(opnterm_scan::scan(
+            targets,
+            opnterm_scan::ScanOptions::default(),
+            tx,
+        ));
+        // tokio channel -> main thread. Both loops end once the scan task
+        // ends (finished or aborted), which closes the channels.
+        rt.spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if fwd.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Ok(ev) = events.recv().await {
+                if cx.update(|cx| on_event(ev, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let abort = job.abort_handle();
+        ScanHandle::new(move || abort.abort())
+    }
+}
+
 /// The host a tab connects to.
 #[derive(Clone)]
 struct HostTab {
@@ -344,6 +382,7 @@ impl Shell {
         let sidebar =
             cx.new(|cx| SidebarView::new(data.clone(), modals.clone(), workbench.clone(), cx));
         let (prompts, prompt_rx) = async_channel::unbounded::<PromptRequest>();
+        cx.set_global(ScannerHandle(Rc::new(AppScanner)));
         cx.set_global(ConnectorHandle(Rc::new(AppConnector {
             prompts: prompts.clone(),
             data: data.clone(),
@@ -1017,6 +1056,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
             .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.import_current(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.scan_current(cx));
             }))
             .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                 this.sidebar.read(cx).focus_search(window, cx);

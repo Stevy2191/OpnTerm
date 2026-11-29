@@ -1,0 +1,20 @@
+[package]
+name = "opnterm-scan"
+description = "OpnTerm network scan: find hosts on a subnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros"] }
+# Unprivileged ICMP (SOCK_DGRAM) echo sockets.
+socket2 = { version = "0.6", features = ["all"] }
+# This machine's network interfaces and their IPv4 subnets.
+if-addrs = "0.15"
+# Reverse DNS (getnameinfo) for the names of found devices.
+dns-lookup = "3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }

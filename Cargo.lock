@@ -1743,6 +1743,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dns-lookup"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e39034cee21a2f5bbb66ba0e3689819c4bb5d00382a282006e802a7ffa6c41d"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "socket2",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3251,6 +3263,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4361,6 +4383,7 @@ dependencies = [
  "gpui",
  "opnterm-connect",
  "opnterm-core",
+ "opnterm-scan",
  "opnterm-skin",
  "opnterm-ssh",
  "opnterm-state",
@@ -4369,6 +4392,16 @@ dependencies = [
  "opnterm-vault",
  "reqwest",
  "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
+name = "opnterm-scan"
+version = "0.1.1"
+dependencies = [
+ "dns-lookup",
+ "if-addrs",
+ "socket2",
  "tokio",
 ]
 
@@ -4439,6 +4472,7 @@ dependencies = [
  "bytes",
  "gpui",
  "opnterm-core",
+ "opnterm-scan",
  "opnterm-skin",
  "opnterm-ssh",
  "opnterm-state",
@@ -7996,6 +8030,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.60.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f500e4d28234f72040990ec9d39e3a6b950f9f22d3dba18416c35882612bcb"
+dependencies = [
+ "windows-targets 0.53.5",
 ]
 
 [[package]]
