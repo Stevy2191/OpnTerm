@@ -256,17 +256,51 @@ defaults → app defaults.
   master key or account key. A passkey or TOTP proves identity to the server only;
   the vault is still unlocked with the master password. (Unlocking with a passkey
   via WebAuthn PRF is a possible later addition.)
-- **Touch ID unlock (my call):** after the first unlock, the account key can be
-  stored in the macOS Keychain behind a biometric access control, so day-to-day
-  unlock is Touch ID. There is an auto-lock timeout, and a manual lock.
-- **The Local workspace** uses the same vault with its own master password, and the
-  same Touch ID option.
+- **Touch ID unlock: deferred (owner decision).** Biometric-protected Keychain
+  items need a signed app with an Apple Developer team, and unsigned builds would
+  re-prompt for Keychain access after every update. So phase 1a ships with
+  **master-password unlock only**, plus an auto-lock timeout and a manual lock. Touch
+  ID is added in the first release after signing is turned on (see 7). Phase 1a
+  should keep the unlock path behind an `Unlocker` trait, so Touch ID drops in
+  without touching the vault.
+- **The Local workspace** uses the same vault with its own master password.
+- **Personal recovery key:** every vault (Local and server) gets a one-time
+  printable recovery key at creation. It is a random 256-bit key, shown as words or
+  a QR code, that also wraps the account key. Losing both the master password and
+  the recovery key, with no admin recovery, means the vault is gone. The UI says
+  this plainly.
+- **Admin account recovery (owner decision, server workspaces only):**
+  - It is a server setting, **off by default**, that admins can turn on. Turning it
+    on generates a server *recovery key pair* (X25519). The private key is sealed
+    to each admin's account key; the server stores only sealed copies.
+  - When it's on, every user is told clearly, at sign-up or at their next unlock,
+    that an admin will be able to restore their access and therefore read their
+    vault. Their client then seals their account key to the recovery public key.
+    Users who joined before it was turned on are enrolled at their next unlock,
+    with the same notice.
+  - **Recovery flow:**
+    1. The user requests recovery from the sign-in screen.
+    2. An admin approves it in Settings → Users, after verifying the person out of
+       band.
+    3. The admin's client unseals the user's account key and re-seals it to a
+       one-time recovery code, which the admin hands to the user.
+    4. The user's client opens it and the user sets a new master password.
+  - The server never holds any key in plaintext. Every recovery is written to the
+    audit log, and the user is notified.
+  - In organizations (phase 6), the same mechanism works per org, with org admins.
+  - The README's security section states that with recovery on, admins can access
+    vaults.
 - **Organizations (phase 6):**
   - Each user has an X25519 key pair; the private key is encrypted with their
     account key.
   - Each org collection has a symmetric collection key, sealed to each member's
     public key.
   - Removing a member rotates the collection key.
+  - **Shared credentials are visible to anyone who can use them.** Because every
+    client decrypts locally, "use without seeing" (as in Remote Desktop Manager)
+    can't be enforced. The UI may hide a shared password behind a reveal button,
+    but it must not claim the password is hidden from members. (The owner was asked
+    and agreed to admin recovery. Confirm this point when phase 6 is planned.)
 - **Tests:** use known-answer test vectors and property tests. Only well-reviewed
   crates (RustCrypto and the `argon2` crate) are used. No custom primitives.
 
@@ -393,6 +427,13 @@ defaults → app defaults.
 
 ### 6.10 RDP (opnterm-rdp, phase 1b) and VNC (phase 5)
 - **RDP** (IronRDP):
+  - **Owner's environment:** Windows **domain accounts** with username + password.
+    That is NLA/CredSSP with NTLM, which IronRDP supports.
+  - Credentials therefore carry an optional **domain** field. `DOMAIN\user` and
+    `user@domain` are also accepted in the username field.
+  - If NLA isn't offered, fall back to TLS-only. The Windows sign-in screen then
+    appears inside the session, and the user types their credentials there.
+  - Kerberos-only, Entra ID, smart card and RD Gateway stay out of scope.
   - TLS and NLA/CredSSP.
   - Display settings and quality presets as in mockup 7.
   - Dynamic resize through the display-control channel.
@@ -448,7 +489,32 @@ defaults → app defaults.
 - **Fonts:** any installed monospace font can be the terminal font, and any
   installed font the UI font.
 
-### 6.13 Bitwarden passkey
+### 6.13 Import / export (owner decision, phase 1a)
+- **Export:** export a whole workspace, or a selection of folders and hosts, to an
+  `.opnterm` file. It includes the folder tree and order, every host setting,
+  folder defaults and inheritance, saved-credential definitions, snippets,
+  highlighting-profile assignments and known host keys.
+- **Credentials are an opt-in checkbox:**
+  - **Without credentials:** credential *references* (name, username, kind) are
+    kept, and secret fields are left empty. The importer marks them "needs secret".
+  - **With credentials:** the whole file is encrypted. It uses Argon2id with an
+    export passphrase the user sets (shown with a strength meter), then
+    XChaCha20-Poly1305. The file is unreadable without that passphrase.
+- **Import:**
+  - The user picks a target workspace and folder.
+  - Conflicts with existing hosts (same name + address) can be skipped, replaced or
+    kept both.
+  - A preview shows counts first.
+  - Agent-based credentials import as-is, since the key stays in Bitwarden or the
+    other agent.
+- **Format:** versioned JSON inside the container, documented in the repo so
+  others can write converters. Newer app versions must import every older export
+  version.
+- **Importers for other tools** (Termix, MobaXterm, Remote Desktop Manager,
+  `~/.ssh/config`) are **not** in scope. Each one is a later, on-request addition
+  that writes into this same format.
+
+### 6.14 Bitwarden passkey
 No Bitwarden-specific code is involved. Server sign-in uses standard WebAuthn
 (6.5), so a passkey stored in Bitwarden works wherever macOS or the browser offers
 Bitwarden as a passkey provider. Phase 3 includes testing this on the owner's Mac,
@@ -472,7 +538,18 @@ both in the sign-in sheet and with the browser fallback.
   5. Create the GitHub Release with the dmg, checksums and notes.
 - **Signing:** unsigned at first (users right-click → Open once). The pipeline has
   ready-but-disabled steps for signing and notarization, so adding an Apple
-  Developer account later is just a config change.
+  Developer account later is just a config change. **Touch ID unlock ships in the
+  first signed release.**
+
+### 7.0 License (owner decision)
+- **The desktop app and all shared crates: GPL-3.0-or-later.** That lets us adapt
+  GPL code from Zed, such as its terminal element, with attribution kept in the
+  source headers and NOTICE.
+- **The server (`apps/opnterm-server`): AGPL-3.0-or-later**, so modified hosted
+  versions must publish their source.
+- **Dependencies** must be GPL-3.0-compatible (MIT, Apache-2.0, BSD, MPL-2.0 and
+  similar). CI runs `cargo deny` with a license allowlist.
+- **Bundled fonts** stay under SIL OFL, each with its license file.
 - **Update check:** the app checks the latest GitHub Release at launch, at most
   daily, can be turned off, and shows a "new version" banner with the notes.
 
@@ -516,11 +593,11 @@ Each phase ends with a tagged release.
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **1a** | Workspace + crates skeleton; CI and release pipeline (dmg); GPUI window with tabs and splits; sidebar with folders, drag reorder and A–Z sort; local zsh; SSH (agent incl. Bitwarden, vault key/password, keyboard-interactive, known hosts, algorithm policy + legacy, after the russh spike); Telnet; Local vault (master password + Touch ID); saved credentials and folder inheritance; host editor (General, Terminal, Advanced); skin system core + Default dark/light; font settings. | The owner can save their hosts and use SSH/Telnet daily from the dmg. |
+| **1a** | Workspace + crates skeleton; CI and release pipeline (dmg); GPUI window with tabs and splits; sidebar with folders, drag reorder and A–Z sort; local zsh; SSH (agent incl. Bitwarden, vault key/password, keyboard-interactive, known hosts, algorithm policy + legacy, after the russh spike); Telnet; Local vault (master password + personal recovery key; Touch ID later); saved credentials and folder inheritance; import/export (`.opnterm`, optional encrypted credentials); host editor (General, Terminal, Advanced); skin system core + Default dark/light; font settings. | The owner can save their hosts and use SSH/Telnet daily from the dmg. |
 | **1b** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. | The owner's RDP machines work from OpnTerm. |
 | **1c** | SFTP file tab as in mockup 12. | Owner can manage files on their servers. **Owner switches off Termix.** |
 | **2** | Highlighting profiles and editor; snippets panel; Steampunk and Cursed skins; Copper theme; skin import/export. | Mockups 1, 9, 11 and 13 match the app. |
-| **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |
+| **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, admin account recovery, "upload Local to server", encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |
 | **4** | Gateway: WebSocket mux, Noise layer, destination policy, audit log, per-host/folder route toggle. | The owner reaches a home-LAN machine from outside through the tunnel. |
 | **5** | VNC. | |
 | **6** | Organizations: members, roles, shared collections (hosts + credentials), org-level gateway policy. | Two users at one company share a folder with credentials. |
@@ -562,6 +639,9 @@ Each phase ends with a tagged release.
   (Telnet, VNC). This is stated plainly in the README.
 - **What Cloudflare can see:** TLS-terminated WebSocket frames, which are protected
   by the inner Noise layer.
+- **Admin recovery:** when an admin turns it on for a server, that server's admins
+  can restore, and therefore read, members' vaults. It is off by default, and users
+  are told when it applies to them.
 - **If a device is lost:** revoke it in the device list. Its locally cached vault
   is still protected by the master password or Touch ID, plus auto-lock.
 - **Legacy algorithms** are off by default, per host or folder, and always visibly
@@ -571,7 +651,10 @@ Each phase ends with a tagged release.
 
 - Telnet included as a fourth protocol (owner later confirmed: keep).
 - Server port default 8740; install dir `/opt/opnterm`.
-- Touch ID vault unlock via Keychain; auto-lock timeout.
+- Auto-lock timeout. (Touch ID is deferred to signed builds by owner decision.)
+- Admin recovery is off by default per server, with explicit notice to users when
+  it's turned on.
+- Export with credentials is always passphrase-encrypted.
 - Always-on Noise inner encryption in the gateway.
 - Default gateway destinations: private ranges only, editable by admin.
 - First registered user becomes admin via a one-time setup link.
