@@ -26,7 +26,7 @@ pub mod widgets;
 
 pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};
-pub use dialogs::{Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
+pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
 pub use folder_panel::FolderPanel;
 pub use host_editor::HostEditor;
 pub use modal::{ModalLayer, ModalsClosed};

@@ -59,6 +59,8 @@ mod tests {
             version: v.into(),
             url: "https://example.invalid/r".into(),
             notes: String::new(),
+            dmg: None,
+            checksums: None,
         }
     }
 

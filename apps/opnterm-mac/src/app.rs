@@ -10,32 +10,33 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, px,
-    size,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
+    prelude::FluentBuilder, px, size,
 };
 use opnterm_connect::{ConnectError, Opened};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
     AppData, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup, StatusLine,
-    StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, Workbench, connect_plan,
-    data_dir, ensure_private_dir, lock_allowed, mismatch_replacement, settings_path, should_check,
-    startup, startup_error_text, status_line,
+    StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench,
+    banner_text, connect_plan, data_dir, ensure_private_dir, lock_allowed, mismatch_replacement,
+    settings_path, should_check, startup, startup_error_text, status_line, update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
-    AppSettings, CloseTab, Connector, ConnectorHandle, FocusHostSearch, HostKeyChangedDialog,
-    ImportHosts, LockVault, ModalLayer, ModalsClosed, NewLocalTab, NextTab, Offload, OpenSettings,
-    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, SettingsView,
-    SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight, TerminalEvent, TerminalView,
-    TestDone, Theme, TitleBar, UnlockDialog, apply_appearance, status_bar,
+    AppSettings, CloseTab, ConfirmDialog, Connector, ConnectorHandle, FocusHostSearch,
+    HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer, ModalsClosed, NewLocalTab, NextTab,
+    Offload, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
+    SettingsView, SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight, TerminalEvent,
+    TerminalView, TestDone, Theme, TitleBar, UnlockDialog, apply_appearance, status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams};
 
 use crate::connect::{LogAction, error_text, log_action, log_dir, mismatch_of, target};
+use crate::install;
 use crate::menus;
 use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
@@ -322,6 +323,8 @@ struct Shell {
     _lock_timer: Task<()>,
     /// A newer release, shown as a banner.
     update: Option<UpdateInfo>,
+    /// How far "Update now" has got.
+    update_phase: UpdatePhase,
     /// The first-run setup dialog while it is open; locking waits for it.
     setup: Option<WeakEntity<SetupDialog>>,
 }
@@ -406,6 +409,7 @@ impl Shell {
             auto_lock: AutoLock::new(settings.auto_lock()),
             _lock_timer: lock_timer,
             update: None,
+            update_phase: UpdatePhase::Available,
             setup: None,
         };
         shell.sync_terminals(cx);
@@ -494,13 +498,99 @@ impl Shell {
                     AppSettings::update(cx, |s| s.set_last_update_check(update::now()));
                     let banner = update::banner_for(env!("CARGO_PKG_VERSION"), info);
                     let _ = this.update(cx, |shell, cx| {
-                        shell.update = banner;
-                        cx.notify();
+                        // A check never interrupts an update in progress.
+                        if shell.update_phase == UpdatePhase::Available {
+                            shell.update = banner;
+                            cx.notify();
+                        }
                     });
                 }
                 Err(e) => update::log_failure(&e),
             })
             .detach();
+    }
+
+    /// "Update now": asks first when sessions are open (restarting closes
+    /// them), then downloads and installs.
+    fn start_update(&mut self, cx: &mut Context<Self>) {
+        match update_confirm_text(self.host_tabs.len()) {
+            None => self.run_update(cx),
+            Some(body) => {
+                let this = cx.weak_entity();
+                let view = cx.new(|cx| {
+                    ConfirmDialog::new(
+                        "Update OpnTerm?",
+                        body,
+                        "Update now",
+                        move |cx| {
+                            this.update(cx, |shell, cx| shell.run_update(cx))
+                                .map_err(|_| "The window is gone.".to_string())
+                        },
+                        cx,
+                    )
+                });
+                self.modals.update(cx, |m, cx| m.show(view, cx));
+            }
+        }
+    }
+
+    /// Downloads and installs the release in the banner, then restarts.
+    /// Progress and errors show in the banner.
+    fn run_update(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.update.clone() else {
+            return;
+        };
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Downloading(_) | UpdatePhase::Installing | UpdatePhase::Restarting
+        ) {
+            return;
+        }
+        let bundle = match install::current_bundle() {
+            Ok(b) => b,
+            Err(e) => {
+                self.update_phase = UpdatePhase::Failed(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.update_phase = UpdatePhase::Downloading(None);
+        cx.notify();
+        let (tx, progress) = async_channel::bounded(8);
+        let done = cx
+            .global::<Runtime>()
+            .spawn_channel(install::download_and_install(info, bundle, tx));
+        cx.spawn(async move |this, cx| {
+            // The progress channel closes when the install task finishes.
+            while let Ok(p) = progress.recv().await {
+                let phase = match p {
+                    install::Progress::Downloading(f) => UpdatePhase::Downloading(f),
+                    install::Progress::Installing => UpdatePhase::Installing,
+                };
+                let _ = this.update(cx, |shell, cx| {
+                    shell.update_phase = phase;
+                    cx.notify();
+                });
+            }
+            let result = done
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the update stopped unexpectedly".into()));
+            let _ = this.update(cx, |shell, cx| {
+                match result.and_then(|app| install::restart_after_exit(&app)) {
+                    Ok(()) => {
+                        shell.update_phase = UpdatePhase::Restarting;
+                        cx.notify();
+                        cx.quit();
+                    }
+                    Err(e) => {
+                        shell.update_phase = UpdatePhase::Failed(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// The status bar line for the active tab.
@@ -978,7 +1068,11 @@ impl Render for Shell {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .children(self.update.clone().map(|u| update_banner(u, &theme, cx)))
+                            .children(
+                                self.update
+                                    .clone()
+                                    .map(|u| update_banner(u, &self.update_phase, &theme, cx)),
+                            )
                             .child(
                                 div().flex().flex_1().min_h_0().child(PaneView::new(
                                     self.workbench.clone(),
@@ -992,9 +1086,29 @@ impl Render for Shell {
     }
 }
 
-/// "OpnTerm v0.2.0 is available" with a link to the release.
-fn update_banner(u: UpdateInfo, theme: &Theme, cx: &mut Context<Shell>) -> gpui::Div {
+/// The update banner: "OpnTerm 0.2.0 is available. Update now · View
+/// release", then the download and install progress, or why it failed.
+fn update_banner(
+    u: UpdateInfo,
+    phase: &UpdatePhase,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> gpui::Div {
     let url = u.url.clone();
+    let busy = matches!(
+        phase,
+        UpdatePhase::Downloading(_) | UpdatePhase::Installing | UpdatePhase::Restarting
+    );
+    let failed = matches!(phase, UpdatePhase::Failed(_));
+    let link = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .text_color(theme.accent)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .child(label)
+    };
     div()
         .flex()
         .flex_row()
@@ -1003,28 +1117,51 @@ fn update_banner(u: UpdateInfo, theme: &Theme, cx: &mut Context<Shell>) -> gpui:
         .gap(px(12.0))
         .h(px(32.0))
         .px(px(14.0))
-        .bg(theme.accent_soft)
+        .bg(if failed {
+            theme.danger_bg
+        } else {
+            theme.accent_soft
+        })
         .border_b_1()
         .border_color(theme.border)
-        .child(format!("OpnTerm {} is available.", u.version))
         .child(
             div()
-                .id("update-link")
-                .text_color(theme.accent)
-                .cursor_pointer()
-                .child("View release")
-                .on_click(move |_, _, cx| cx.open_url(&url)),
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(failed, |d| d.text_color(theme.danger))
+                .child(banner_text(&u.version, phase)),
         )
+        .when(!busy && u.installable(), |d| {
+            d.child(
+                link(
+                    "update-now",
+                    if failed { "Try again" } else { "Update now" },
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.start_update(cx))),
+            )
+        })
+        .when(!busy, |d| {
+            d.child(
+                link("update-link", "View release")
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            )
+        })
         .child(div().flex_1())
-        .child(
-            div()
-                .id("update-close")
-                .text_color(theme.text_muted)
-                .cursor_pointer()
-                .child("\u{2715}")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.update = None;
-                    cx.notify();
-                })),
-        )
+        .when(!busy, |d| {
+            d.child(
+                div()
+                    .id("update-close")
+                    .text_color(theme.text_muted)
+                    .cursor_pointer()
+                    .child("\u{2715}")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update = None;
+                        this.update_phase = UpdatePhase::Available;
+                        cx.notify();
+                    })),
+            )
+        })
 }

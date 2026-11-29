@@ -53,8 +53,8 @@ phase 1 (hosts + SSH + RDP + SFTP), and updates never break their setup.
   These are likely later additions; keep the SSH layer open to them.
 - Microsoft RD Gateway, RDP audio, drive redirection, multi-monitor RDP. Later
   phases may add them; v1 RDP covers display, input and text clipboard.
-- Auto-installing updates. The app *notifies* of new versions; installing stays
-  manual.
+- Silent auto-updates. The app notifies of new versions and installs one only
+  when the user clicks "Update now" (owner decision, see 7.0).
 - A code-plugin system. Skins and highlighting profiles are data only; scripts
   (phase 7) are sandboxed Rhai.
 
@@ -630,6 +630,15 @@ both in the sign-in sheet and with the browser fallback.
 - **Bundled fonts** stay under SIL OFL, each with its license file.
 - **Update check:** the app checks the latest GitHub Release at launch, at most
   daily, can be turned off, and shows a "new version" banner with the notes.
+- **Update now (owner decision):** the banner offers "Update now" when the
+  release has the dmg and `SHA256SUMS`. It asks first if sessions are open
+  (restarting closes them), downloads the dmg, checks it against
+  `SHA256SUMS`, copies the new app into a hidden folder next to the running
+  one, checks its version and signature, swaps the two (moving the old app
+  back if the swap fails) and restarts. Errors show in the banner with "View
+  release" as the manual fallback. While releases are unsigned the checksum
+  proves integrity, not origin; once a Developer ID is in use the updater
+  must also check the new app's Team ID before swapping.
 
 ### 7.1 One-line server install
 ```

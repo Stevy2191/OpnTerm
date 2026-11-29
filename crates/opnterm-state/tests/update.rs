@@ -37,3 +37,81 @@ fn check_once_per_day() {
     assert!(should_check(Some(now + h(1)), now, true));
     assert!(!should_check(Some(now - h(48)), now, false));
 }
+
+#[test]
+fn release_assets() {
+    let j = r#"{"tag_name":"v0.1.2","html_url":"h","body":"n","assets":[
+        {"name":"SHA256SUMS","browser_download_url":"https://x/SHA256SUMS"},
+        {"name":"OpnTerm_0.1.2_aarch64.dmg","browser_download_url":"https://x/OpnTerm_0.1.2_aarch64.dmg"}]}"#;
+    let u = parse_latest_release(j).unwrap();
+    assert!(u.installable());
+    assert_eq!(u.dmg.as_ref().unwrap().name, "OpnTerm_0.1.2_aarch64.dmg");
+    assert_eq!(u.checksums.as_ref().unwrap().url, "https://x/SHA256SUMS");
+    // No assets (or no checksum file): only "View release" is possible.
+    let j = r#"{"tag_name":"v0.1.2","html_url":"h","body":null}"#;
+    assert!(!parse_latest_release(j).unwrap().installable());
+    let j = r#"{"tag_name":"v0.1.2","html_url":"h","body":null,"assets":[
+        {"name":"OpnTerm_0.1.2_aarch64.dmg","browser_download_url":"u"}]}"#;
+    assert!(!parse_latest_release(j).unwrap().installable());
+}
+
+#[test]
+fn checksum_lines() {
+    let h = "a".repeat(64);
+    let sums = format!(
+        "{h}  OpnTerm_0.1.2_aarch64.dmg\n{}  other.dmg\n",
+        "b".repeat(64)
+    );
+    assert_eq!(
+        checksum_for(&sums, "OpnTerm_0.1.2_aarch64.dmg"),
+        Some(h.clone())
+    );
+    assert_eq!(checksum_for(&sums, "other.dmg"), Some("b".repeat(64)));
+    assert_eq!(checksum_for(&sums, "missing.dmg"), None);
+    // Binary-mode marker and upper case.
+    let up = "ABCDEF0123456789".repeat(4);
+    let sums = format!("{up} *x.dmg");
+    assert_eq!(checksum_for(&sums, "x.dmg"), Some(up.to_lowercase()));
+    // Not a SHA-256.
+    assert_eq!(checksum_for("abc  x.dmg", "x.dmg"), None);
+    assert_eq!(
+        checksum_for(&format!("{}  x.dmg", "g".repeat(64)), "x.dmg"),
+        None
+    );
+}
+
+#[test]
+fn bundle_from_exe() {
+    use std::path::{Path, PathBuf};
+    assert_eq!(
+        app_bundle_of(Path::new(
+            "/Applications/OpnTerm.app/Contents/MacOS/opnterm-mac"
+        )),
+        Some(PathBuf::from("/Applications/OpnTerm.app"))
+    );
+    assert_eq!(
+        app_bundle_of(Path::new("/home/u/OpnTerm/target/debug/opnterm-mac")),
+        None
+    );
+    assert_eq!(app_bundle_of(Path::new("/x/Foo/Contents/MacOS/bin")), None);
+    assert_eq!(app_bundle_of(Path::new("opnterm-mac")), None);
+}
+
+#[test]
+fn banner_texts() {
+    assert_eq!(
+        banner_text("v0.1.2", &UpdatePhase::Available),
+        "OpnTerm 0.1.2 is available."
+    );
+    assert_eq!(
+        banner_text("v0.1.2", &UpdatePhase::Downloading(Some(0.456))),
+        "Downloading OpnTerm 0.1.2\u{2026} 46%"
+    );
+    assert_eq!(
+        banner_text("0.1.2", &UpdatePhase::Failed("no space".into())),
+        "Could not update to 0.1.2: no space"
+    );
+    assert_eq!(update_confirm_text(0), None);
+    assert!(update_confirm_text(1).unwrap().contains("1 open session."));
+    assert!(update_confirm_text(3).unwrap().contains("3 open sessions."));
+}

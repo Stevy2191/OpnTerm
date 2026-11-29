@@ -43,6 +43,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # "Update now" against a real release: download, checksum, mount, swap.
+      - name: Updater install test
+        run: cargo test -p opnterm-mac -- --ignored install
 
   integration:
     runs-on: ubuntu-latest

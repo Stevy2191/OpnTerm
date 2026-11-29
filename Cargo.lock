@@ -4368,6 +4368,7 @@ dependencies = [
  "opnterm-ui",
  "opnterm-vault",
  "reqwest",
+ "sha2 0.10.9",
  "tokio",
 ]
 

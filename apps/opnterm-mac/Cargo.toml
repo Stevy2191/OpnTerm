@@ -23,6 +23,8 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 chrono.workspace = true
 # Update check: rustls only (no OpenSSL), the platform's root certificates.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+# "Update now": checks the downloaded dmg against the release's SHA256SUMS.
+sha2 = "0.10"
 
 # Packaging: `cargo packager --release -p opnterm-mac --formats dmg` (macOS only).
 [package.metadata.packager]
