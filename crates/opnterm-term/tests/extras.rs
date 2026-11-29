@@ -151,7 +151,7 @@ fn bracketed_paste_wraps() {
     // An embedded end marker is stripped so the paste can't escape the bracket.
     assert_eq!(
         bracket_paste("a\x1b[201~b", TermMode::BRACKETED_PASTE),
-        b"\x1b[200~ab\x1b[201~".to_vec()
+        b"\x1b[200~a[201~b\x1b[201~".to_vec()
     );
 }
 
@@ -188,5 +188,28 @@ fn log_strips_ansi_and_names_file() {
     drop(l);
     let got = std::fs::read_to_string(dir.join("a_b host-2026-11-29_140509.log")).unwrap();
     assert_eq!(got, "red line\nokboldx!\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bracketed_paste_nested_marker_cannot_escape() {
+    let out = bracket_paste("\x1b[2\x1b[201~01~; rm -rf x", TermMode::BRACKETED_PASTE);
+    let s = String::from_utf8(out).unwrap();
+    assert_eq!(s.matches("\x1b[201~").count(), 1);
+    assert!(s.ends_with("\x1b[201~"));
+    let inner = &s["\x1b[200~".len()..s.len() - "\x1b[201~".len()];
+    assert!(!inner.contains('\x1b'));
+}
+
+#[cfg(unix)]
+#[test]
+fn log_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("opnterm-logperm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let now = chrono::Local.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
+    let l = SessionLog::create(&dir, "h", now).unwrap();
+    let mode = std::fs::metadata(l.path()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
     let _ = std::fs::remove_dir_all(&dir);
 }

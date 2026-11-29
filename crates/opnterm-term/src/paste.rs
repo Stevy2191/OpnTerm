@@ -12,11 +12,11 @@ pub fn paste_needs_warning(text: &str) -> bool {
 }
 
 /// Bytes to send for a paste, wrapped in bracketed-paste markers when the
-/// application enabled that mode. Any embedded end marker is stripped so the
+/// application enabled that mode. Every ESC byte is stripped so the
 /// pasted text cannot break out of the bracket.
 pub fn bracket_paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let clean = text.replace("\x1b[201~", "").replace("\x1b[200~", "");
+        let clean = text.replace('\x1b', "");
         let mut out = Vec::with_capacity(clean.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
         out.extend_from_slice(clean.as_bytes());

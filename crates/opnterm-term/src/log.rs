@@ -46,7 +46,14 @@ impl SessionLog {
             .collect();
         let name = format!("{safe}-{}.log", now.format("%Y-%m-%d_%H%M%S"));
         let path = dir.join(name);
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(&path)?;
         Ok(Self {
             path,
             out: BufWriter::new(file),
