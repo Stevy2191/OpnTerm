@@ -29,10 +29,11 @@ and open them in tabs and split panes next to a local shell.
 macOS the title bar shows the standard window buttons and shortcuts read ⌘ (for example
 ⌘K to search hosts).</sub>
 
-> **Status:** phase 1a (pre-release). Apple Silicon Mac app only. RDP, VNC, serial,
-> SFTP and the sync server are planned, not built yet. See the [roadmap](#roadmap).
+> **Status:** pre-release (0.1.x). Apple Silicon Mac app only. Terminals, SSH, Telnet
+> and SFTP files work today; highlighting, snippets and the sync server are being built
+> next, and RDP, serial and VNC come later. See the [roadmap](#roadmap).
 
-## Features (phase 1a)
+## Features
 
 **Terminal**
 - Local shell tab (your login shell), tabs and split panes
@@ -66,6 +67,11 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
   rename, delete (with a confirmation), hidden files. Upload picks files with the
   Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
   side-by-side view with your Mac's folders (remembered).
+- **Edit on my Mac**: double-click a server file (or right-click it) to open it in its
+  Mac app. Every save uploads it back to the server, and if someone changed the file on
+  the server since you opened it, OpnTerm asks before replacing their change. The Mac
+  copy lives in a private temporary folder and is removed when you stop editing or
+  close the tab.
 - **Open files here**: in an SSH terminal, right-click (or ⇧⌘O) to open the Files
   tab at the folder the shell is in, for example after `cd /opt/stacks/app`. It reads
   the folder from the shell's OSC 7 report, the window title (set by Ubuntu's and
@@ -243,18 +249,18 @@ make sure the checks above pass. Every source file starts with an
 
 ## Roadmap
 
-| Phase | Scope |
-|---|---|
-| **1a** (this release) | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates |
-| **1b** | SFTP file tab, opening at the folder your SSH session is in |
-| **1c** | RDP |
-| **1d** | Serial console (USB console cables) |
-| **2** | Highlighting profiles, snippets, more skins, skin import/export |
-| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices |
-| **4** | Gateway: reach private networks through the server |
-| **5** | VNC |
-| **6** | Organizations: shared folders and credentials |
-| **7** | Automation scripts |
+| Phase | Scope | Status |
+|---|---|---|
+| **1a** | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates | Done |
+| **1b** | SFTP Files tab: folder tree, grid and list views, transfers, Open files here, Edit on my Mac | Done (multi-select and drag and drop with Finder still to come) |
+| **2** | Highlighting profiles, snippets, more skins, skin import/export | In progress |
+| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress |
+| **4** | Gateway: reach private networks through the server | Planned |
+| **1c** | RDP | Later (the Windows app covers it for now) |
+| **1d** | Serial console (USB console cables) | Later |
+| **5** | VNC | Planned |
+| **6** | Organizations: shared folders and credentials | Planned |
+| **7** | Automation scripts | Planned |
 
 ## License
 

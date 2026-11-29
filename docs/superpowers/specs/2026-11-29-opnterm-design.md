@@ -424,8 +424,15 @@ defaults → app defaults.
     sides, delete on the server only (confirmed; files on the Mac are deleted in
     Finder so they go to the Trash), hidden files, transfer list. The server
     columns are size, modified and permissions (SFTP v3 gives owners only as
-    numbers). **Later:** multi-select, drag and drop, Edit on my Mac,
-    permissions dialog, conflict apply-to-all, 3 parallel transfers.
+    numbers). **Edit on my Mac** is built (after 0.1.7): double-click or
+    right-click a server file; it downloads to a private folder under the
+    system temporary directory, opens with the Mac's default app, is checked
+    for saves every second, and each save uploads back after comparing the
+    server file's size and modification time with the version opened (a
+    change on the server asks before replacing it). Stop editing or closing
+    the tab removes the copy. Files over 50 MB are not opened by
+    double-click. **Later:** multi-select, drag and drop, permissions
+    dialog, conflict apply-to-all, 3 parallel transfers.
   - **Opening it (owner request):**
     - Each SSH host row in the sidebar shows two buttons on hover: **>_**
       (terminal, the same as double-click) and a folder icon (**Files**). The
@@ -722,7 +729,7 @@ Each phase ends with a tagged release.
 |---|---|---|
 | **1a** | Workspace + crates skeleton; CI and release pipeline (dmg); GPUI window with tabs and splits; sidebar with folders, drag reorder and A–Z sort; local zsh; SSH (agent incl. Bitwarden, vault key/password, keyboard-interactive, known hosts, algorithm policy + legacy, after the russh spike); Telnet; Local vault (master password + personal recovery key; Touch ID later); saved credentials and folder inheritance; import/export (`.opnterm`, optional encrypted credentials); host editor (General, Terminal, Advanced); skin system core + Default dark/light; font settings. | The owner can save their hosts and use SSH/Telnet daily from the dmg. |
 | **1b** | SFTP file tab as in mockup 12, opened from the host row or from an SSH tab at its current folder (6.9). Moved ahead of RDP (owner decision). | Owner can manage files on their servers. **Owner switches off Termix.** |
-| **1c** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. | The owner's RDP machines work from OpnTerm. |
+| **1c** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. Deferred until after phases 2 and 3 (owner decision: the Windows app covers RDP for now). | The owner's RDP machines work from OpnTerm. |
 | **1d** | Serial console: adapter detection, toast, saved serial hosts, Send Break (mockup 14). | Plugging the owner's console cable into a Cisco switch opens a working console. |
 | **2** | Highlighting profiles and editor; snippets panel; Steampunk and Cursed skins; Copper theme; skin import/export. | Mockups 1, 9, 11 and 13 match the app. |
 | **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, admin account recovery, "upload Local to server", encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |
