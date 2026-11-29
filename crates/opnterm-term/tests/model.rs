@@ -42,6 +42,8 @@ fn wide_and_combining() {
     let mut m = TerminalModel::new(size(20, 5), 100);
     m.feed("日本e\u{301}".as_bytes());
     let c = &m.rows()[0].cells;
+    assert!(c[1].spacer && c[3].spacer && !c[0].spacer && !c[4].spacer);
+    assert_eq!(m.rows()[0].text(), "日本e\u{301}");
     assert!(c[0].wide);
     assert!(c[2].wide);
     assert!(!c[4].wide);

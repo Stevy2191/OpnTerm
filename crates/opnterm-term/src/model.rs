@@ -35,6 +35,8 @@ pub struct CellSnapshot {
     pub ch: char,
     pub zerowidth: Vec<char>,
     pub wide: bool,
+    /// Placeholder cell following a wide char (or leading a wrapped one).
+    pub spacer: bool,
     pub fg: Rgb,
     pub bg: Rgb,
     /// Palette index (0..=255) when the colour came from a named/indexed colour,
@@ -56,7 +58,7 @@ impl RowSnapshot {
     /// Plain text of the row (wide spacers skipped, trailing spaces trimmed).
     pub fn text(&self) -> String {
         let mut s = String::new();
-        for c in &self.cells {
+        for c in self.cells.iter().filter(|c| !c.spacer) {
             s.push(c.ch);
             s.extend(c.zerowidth.iter());
         }
@@ -316,11 +318,13 @@ impl TerminalModel {
                         let (fg, fg_index) = resolve(cell.fg, DEFAULT_FG);
                         let (bg, bg_index) = resolve(cell.bg, DEFAULT_BG);
                         let f = cell.flags;
-                        let spacer = f.contains(Flags::WIDE_CHAR_SPACER);
+                        let spacer =
+                            f.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
                         CellSnapshot {
                             ch: if spacer { ' ' } else { cell.c },
                             zerowidth: cell.zerowidth().map(<[char]>::to_vec).unwrap_or_default(),
                             wide: f.contains(Flags::WIDE_CHAR),
+                            spacer,
                             fg,
                             bg,
                             fg_index,

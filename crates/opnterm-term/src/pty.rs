@@ -3,6 +3,9 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput, TermSize};
@@ -11,6 +14,7 @@ use tokio::sync::mpsc;
 
 const EVENT_CAPACITY: usize = 256;
 const INPUT_CAPACITY: usize = 64;
+const KILL_GRACE: Duration = Duration::from_secs(2);
 const DEFAULT_SHELL: &str = "/bin/zsh";
 
 #[derive(Debug)]
@@ -82,6 +86,9 @@ pub fn spawn_local(
         .take_writer()
         .map_err(|e| PtyError::Io(e.to_string()))?;
     let mut killer = child.clone_killer();
+    let pid = child.process_id();
+    let exited = Arc::new(AtomicBool::new(false));
+    let exited_reader = exited.clone();
     let master = pair.master;
 
     let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
@@ -101,6 +108,7 @@ pub fn spawn_local(
                             // Receiver gone: nobody is listening, stop the child.
                             let _ = child.kill();
                             let _ = child.wait();
+                            exited_reader.store(true, Ordering::SeqCst);
                             return;
                         }
                     }
@@ -109,7 +117,9 @@ pub fn spawn_local(
                     Err(_) => break,
                 }
             }
-            let reason = match child.wait() {
+            let waited = child.wait();
+            exited_reader.store(true, Ordering::SeqCst);
+            let reason = match waited {
                 Ok(status) => CloseReason::Exited(i32::try_from(status.exit_code()).ok()),
                 Err(e) => CloseReason::Error(e.to_string()),
             };
@@ -131,14 +141,11 @@ pub fn spawn_local(
                     SessionInput::Resize(s) => {
                         let _ = master.resize(pty_size(s));
                     }
-                    SessionInput::Close => {
-                        let _ = killer.kill();
-                        break;
-                    }
+                    SessionInput::Close => break,
                 }
             }
             // Input side dropped or closed: make sure the child does not linger.
-            let _ = killer.kill();
+            terminate(&mut *killer, pid, &exited);
         })
         .map_err(|e| PtyError::Io(e.to_string()))?;
 
@@ -146,4 +153,35 @@ pub fn spawn_local(
         events: event_rx,
         input: input_tx,
     })
+}
+
+/// SIGHUP the child, then SIGKILL it if it has not been reaped within the
+/// grace period. Never signals once the reader has reaped the child (the pid
+/// could have been reused).
+fn terminate(killer: &mut dyn portable_pty::ChildKiller, pid: Option<u32>, exited: &AtomicBool) {
+    if exited.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = killer.kill();
+    let deadline = Instant::now() + KILL_GRACE;
+    while Instant::now() < deadline {
+        if exited.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if exited.load(Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
+        use nix::sys::signal::{Signal, kill, killpg};
+        use nix::unistd::Pid;
+        let pid = Pid::from_raw(pid);
+        // The child is a session leader, so its pid is also its process group.
+        let _ = killpg(pid, Signal::SIGKILL);
+        let _ = kill(pid, Signal::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
 }

@@ -79,3 +79,18 @@ async fn pty_close_kills_child() {
     let (_, reason) = collect(&mut h).await;
     assert!(matches!(reason, CloseReason::Exited(_)));
 }
+
+#[tokio::test]
+async fn close_kills_hup_ignoring_child() {
+    let mut h = spawn_local(
+        Path::new("/bin/sh"),
+        &["-c", "trap '' HUP; sleep 30"],
+        None,
+        SIZE,
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.input.send(SessionInput::Close).await.unwrap();
+    let (_, reason) = collect(&mut h).await;
+    assert!(matches!(reason, CloseReason::Exited(_)));
+}
