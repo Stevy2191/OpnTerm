@@ -12,6 +12,9 @@ fractional_index = "2"
 serde.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+opnterm-vault = { path = "../opnterm-vault" }
 
 [dev-dependencies]
-serde_json.workspace = true
+tempfile = "3"

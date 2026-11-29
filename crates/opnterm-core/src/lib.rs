@@ -5,6 +5,8 @@ pub mod ids;
 pub mod inherit;
 pub mod model;
 pub mod order;
+pub mod repo;
 pub mod secret;
+pub mod store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::ids::*;
+use opnterm_core::model::*;
+use opnterm_core::order::OrderKey;
+use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo};
+use opnterm_core::secret::Secret;
+use opnterm_core::store::{Store, StoreError};
+use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, create_vault};
+
+const KDF: KdfParams = KdfParams {
+    m_kib: 64,
+    t: 1,
+    p: 1,
+};
+
+fn workspace(name: &str) -> Workspace {
+    Workspace {
+        id: WorkspaceId::new(),
+        name: name.into(),
+        kind: WorkspaceKind::Local,
+        defaults: HostSettings::default(),
+    }
+}
+
+fn setup(store: &Store, name: &str) -> (Workspace, UnlockedVault, VaultHeader) {
+    let (vault, header, _rk) = create_vault("correct horse battery", KDF).unwrap();
+    let ws = workspace(name);
+    store.create_workspace(&ws, &header).unwrap();
+    (ws, vault, header)
+}
+
+fn host(ws: WorkspaceId, name: &str) -> Host {
+    let settings = HostSettings {
+        credential: CredentialChoice::Own(Box::new(Credential {
+            id: CredentialId::new(),
+            workspace: ws,
+            name: "c".into(),
+            username: "admin".into(),
+            domain: None,
+            kind: CredentialKind::VaultPassword {
+                password: Secret::from("hunter2"),
+            },
+        })),
+        ..Default::default()
+    };
+    Host {
+        id: HostId::new(),
+        workspace: ws,
+        folder: None,
+        name: name.into(),
+        protocol: Protocol::Ssh,
+        address: "10.0.0.1".into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings,
+    }
+}
+
+#[test]
+fn save_and_load_host() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let h = host(ws.id, "sw01");
+    repo.save_host(&h).unwrap();
+    assert_eq!(repo.hosts().unwrap(), vec![h]);
+    let k = KnownHostEntry {
+        host: "a".into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "abc".into(),
+    };
+    repo.save_known_host(&k).unwrap();
+    repo.save_known_host(&k).unwrap();
+    assert_eq!(repo.known_hosts().unwrap(), vec![k]);
+    assert_eq!(repo.snapshot().unwrap().hosts.len(), 1);
+}
+
+#[test]
+fn reopen_file_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    let (ws, vault, h);
+    {
+        let store = Store::open(&path).unwrap();
+        let s = setup(&store, "A");
+        ws = s.0;
+        vault = s.1;
+        h = host(ws.id, "sw01");
+        WorkspaceRepo {
+            store: &store,
+            vault: &vault,
+            workspace: ws.id,
+        }
+        .save_host(&h)
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let list = store.workspaces().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].0.id, ws.id);
+    let vault2 = list[0].1.unlock("correct horse battery").unwrap();
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault2,
+        workspace: ws.id,
+    };
+    assert_eq!(repo.hosts().unwrap(), vec![h]);
+}
+
+#[test]
+fn no_plaintext_at_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    let store = Store::open(&path).unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    }
+    .save_host(&host(ws.id, "secret-core-sw01"))
+    .unwrap();
+    store.checkpoint().unwrap();
+    // Scan before closing (WAL possibly present) and after.
+    let wal = dir.path().join("db.sqlite-wal");
+    let scan = |files: &[std::path::PathBuf]| {
+        for f in files.iter().filter(|f| f.exists()) {
+            let bytes = std::fs::read(f).unwrap();
+            for needle in ["secret-core-sw01", "hunter2"] {
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{needle} found in {f:?}"
+                );
+            }
+        }
+    };
+    scan(&[path.clone(), wal.clone()]);
+    drop(store);
+    scan(&[path, wal]);
+}
+
+#[test]
+fn workspaces_isolated() {
+    let store = Store::open_in_memory().unwrap();
+    let (a, va, _) = setup(&store, "A");
+    let (b, vb, _) = setup(&store, "B");
+    let ra = WorkspaceRepo {
+        store: &store,
+        vault: &va,
+        workspace: a.id,
+    };
+    let rb = WorkspaceRepo {
+        store: &store,
+        vault: &vb,
+        workspace: b.id,
+    };
+    ra.save_host(&host(a.id, "x")).unwrap();
+    assert_eq!(ra.hosts().unwrap().len(), 1);
+    assert!(rb.hosts().unwrap().is_empty());
+    // Saving an id owned by another workspace is refused.
+    let mut stolen = host(b.id, "y");
+    stolen.id = ra.hosts().unwrap()[0].id;
+    assert!(matches!(rb.save_host(&stolen), Err(StoreError::Corrupt(_))));
+    assert_eq!(ra.hosts().unwrap()[0].name, "x");
+}
+
+#[test]
+fn delete_is_soft_and_hidden() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let h = host(ws.id, "x");
+    repo.save_host(&h).unwrap();
+    repo.delete(h.id.0).unwrap();
+    assert!(repo.hosts().unwrap().is_empty());
+    let (deleted, version): (i64, i64) = store
+        .conn_for_tests()
+        .query_row("SELECT deleted, version FROM records", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((deleted, version), (1, 2));
+    // Re-saving revives it with a higher version.
+    repo.save_host(&h).unwrap();
+    assert_eq!(repo.hosts().unwrap().len(), 1);
+}
+
+#[test]
+fn newer_record_format_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    let store = Store::open(&path).unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let h = host(ws.id, "x");
+    repo.save_host(&h).unwrap();
+    store
+        .conn_for_tests()
+        .execute("UPDATE records SET format = 99", [])
+        .unwrap();
+    assert_eq!(
+        repo.hosts(),
+        Err(StoreError::NewerFormat {
+            found: 99,
+            supported: 1
+        })
+    );
+    let (format, version): (i64, i64) = store
+        .conn_for_tests()
+        .query_row("SELECT format, version FROM records", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((format, version), (99, 1));
+}
+
+#[test]
+fn version_increments_per_save() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let mut h = host(ws.id, "x");
+    for i in 1..=3i64 {
+        h.name = format!("x{i}");
+        repo.save_host(&h).unwrap();
+        let v: i64 = store
+            .conn_for_tests()
+            .query_row("SELECT version FROM records", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, i);
+    }
+    assert_eq!(repo.hosts().unwrap()[0].name, "x3");
+}
+
+#[test]
+fn wrong_key_is_crypto_error() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let (other, _, _) = create_vault("another long password", KDF).unwrap();
+    WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    }
+    .save_host(&host(ws.id, "x"))
+    .unwrap();
+    let bad = WorkspaceRepo {
+        store: &store,
+        vault: &other,
+        workspace: ws.id,
+    };
+    assert!(matches!(bad.hosts(), Err(StoreError::Crypto(_))));
+}

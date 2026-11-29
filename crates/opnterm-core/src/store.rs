@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! SQLite-backed storage. Record payloads are encrypted by the caller
+//! (see `repo.rs`); this layer only sees ciphertext and metadata.
+use crate::ids::WorkspaceId;
+use crate::model::{Workspace, WorkspaceKind};
+use opnterm_vault::{VaultError, VaultHeader};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
+use uuid::Uuid;
+
+/// Format number written into every record row.
+pub const RECORD_FORMAT: u16 = 1;
+
+/// Migrations, indexed by `PRAGMA user_version` (entry `n` upgrades n -> n+1).
+const MIGRATIONS: &[&str] = &["
+    CREATE TABLE workspaces(
+        id BLOB PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        vault_header TEXT NOT NULL
+    );
+    CREATE TABLE records(
+        id BLOB PRIMARY KEY,
+        workspace BLOB NOT NULL,
+        kind TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        format INTEGER NOT NULL,
+        ciphertext BLOB NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX records_workspace_kind ON records(workspace, kind);
+"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    NewerFormat { found: u16, supported: u16 },
+    Crypto(VaultError),
+    Sql(String),
+    Corrupt(String),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NewerFormat { found, supported } => write!(
+                f,
+                "data was written by a newer OpnTerm (format {found}, this version supports up to {supported})"
+            ),
+            Self::Crypto(e) => write!(f, "decryption failed: {e}"),
+            Self::Sql(e) => write!(f, "database error: {e}"),
+            Self::Corrupt(e) => write!(f, "corrupt data: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sql(e.to_string())
+    }
+}
+
+impl From<VaultError> for StoreError {
+    fn from(e: VaultError) -> Self {
+        Self::Crypto(e)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordKind {
+    Folder,
+    Host,
+    Credential,
+    KnownHost,
+    WorkspaceDefaults,
+}
+
+impl RecordKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Host => "host",
+            Self::Credential => "credential",
+            Self::KnownHost => "known_host",
+            Self::WorkspaceDefaults => "workspace_defaults",
+        }
+    }
+}
+
+pub struct Store {
+    pub(crate) conn: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Store, StoreError> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Store, StoreError> {
+        let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let supported = MIGRATIONS.len() as u32;
+        if version > supported {
+            return Err(StoreError::NewerFormat {
+                found: version.min(u16::MAX as u32) as u16,
+                supported: supported as u16,
+            });
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i as u32 + 1)?;
+            tx.commit()?;
+        }
+        Ok(Store { conn })
+    }
+
+    /// Fold the WAL into the main database file.
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
+    pub fn create_workspace(&self, ws: &Workspace, header: &VaultHeader) -> Result<(), StoreError> {
+        let kind =
+            serde_json::to_string(&ws.kind).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let header =
+            serde_json::to_string(header).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO workspaces(id, name, kind, vault_header) VALUES (?1, ?2, ?3, ?4)",
+            params![ws.id.0.as_bytes().as_slice(), ws.name, kind, header],
+        )?;
+        Ok(())
+    }
+
+    /// All workspaces with their vault headers. `Workspace::defaults` is
+    /// returned as `HostSettings::default()`; the real defaults are encrypted
+    /// and loaded through `WorkspaceRepo::workspace_defaults`.
+    pub fn workspaces(&self) -> Result<Vec<(Workspace, VaultHeader)>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, kind, vault_header FROM workspaces ORDER BY name, id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name, kind, header) = row?;
+            let id = uuid_from_blob(&id)?;
+            let kind: WorkspaceKind =
+                serde_json::from_str(&kind).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+            let header: VaultHeader =
+                serde_json::from_str(&header).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+            out.push((
+                Workspace {
+                    id: WorkspaceId(id),
+                    name,
+                    kind,
+                    defaults: Default::default(),
+                },
+                header,
+            ));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn tx(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn record_version(
+        &self,
+        workspace: WorkspaceId,
+        id: Uuid,
+    ) -> Result<Option<u64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT version FROM records WHERE id = ?1 AND workspace = ?2",
+                params![id.as_bytes().as_slice(), workspace.0.as_bytes().as_slice()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|v| v as u64))
+    }
+}
+
+pub(crate) fn uuid_from_blob(b: &[u8]) -> Result<Uuid, StoreError> {
+    Uuid::from_slice(b).map_err(|e| StoreError::Corrupt(format!("bad uuid: {e}")))
+}
+
+impl Store {
+    /// Raw connection access for integration tests that tamper with rows.
+    #[doc(hidden)]
+    pub fn conn_for_tests(&self) -> &Connection {
+        &self.conn
+    }
+}
