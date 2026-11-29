@@ -1,0 +1,42 @@
+# OpnTerm default light skin (derived from the dark skin).
+ansi = [
+  "#1c2026", "#b3261e", "#1e7a45", "#8a6100", "#1f5fbf", "#6b46c1", "#16707f", "#5b6470",
+  "#4a515c", "#d1362d", "#2a9157", "#a87500", "#2f78e0", "#8660d6", "#1f8a9c", "#8b94a0",
+]
+
+[manifest]
+name = "Default Light"
+author = "OpnTerm"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "GPL-3.0-or-later"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#f6f7f9"
+"bg.sidebar" = "#eceef2"
+"bg.titlebar" = "#e3e6eb"
+"bg.panel" = "#ffffff"
+"bg.input" = "#ffffff"
+"border" = "#d0d5dc"
+"text" = "#1c2026"
+"text.muted" = "#566070"
+"accent" = "#1f7a90"
+"accent.text" = "#ffffff"
+"accent.soft" = "#1f7a9026"
+"success" = "#1e7a45"
+"warning" = "#a55a10"
+"danger" = "#8a1f1f"
+"danger.bg" = "#fbe3e3"
+
+[variants]
+tab = "rect"
+status_bar = "plain"
+button = "flat"
+section_header = "label"

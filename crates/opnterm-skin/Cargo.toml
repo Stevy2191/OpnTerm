@@ -8,3 +8,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+opnterm-core = { path = "../opnterm-core" }
+serde.workspace = true
+toml = "0.8"
+semver = "1"
+
+[dev-dependencies]
+tempfile = "3"
