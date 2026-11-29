@@ -1,0 +1,10 @@
+[package]
+name = "opnterm-skin"
+description = "OpnTerm skin crate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
