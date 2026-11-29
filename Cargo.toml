@@ -11,7 +11,7 @@ rust-version = "1.97"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-uuid = { version = "1", features = ["v4", "v5", "serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 # zeroize: wipes key-equivalent state on drop. Note: argon2's large memory blocks are not wiped even with this feature.

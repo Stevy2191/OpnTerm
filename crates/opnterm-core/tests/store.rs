@@ -268,3 +268,96 @@ fn wrong_key_is_crypto_error() {
     };
     assert!(matches!(bad.hosts(), Err(StoreError::Crypto(_))));
 }
+
+fn known(host: &str) -> KnownHostEntry {
+    KnownHostEntry {
+        host: host.into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "abc".into(),
+    }
+}
+
+#[test]
+fn same_known_host_in_two_workspaces() {
+    let store = Store::open_in_memory().unwrap();
+    let (a, va, _) = setup(&store, "A");
+    let (b, vb, _) = setup(&store, "B");
+    let ra = WorkspaceRepo {
+        store: &store,
+        vault: &va,
+        workspace: a.id,
+    };
+    let rb = WorkspaceRepo {
+        store: &store,
+        vault: &vb,
+        workspace: b.id,
+    };
+    ra.save_known_host(&known("sw01")).unwrap();
+    rb.save_known_host(&known("sw01")).unwrap();
+    assert_eq!(ra.known_hosts().unwrap().len(), 1);
+    assert_eq!(rb.known_hosts().unwrap().len(), 1);
+}
+
+#[test]
+fn save_known_host_twice_updates_not_duplicates() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    repo.save_known_host(&known("SW01")).unwrap();
+    let mut k = known("sw01");
+    k.fingerprint_sha256 = "new".into();
+    repo.save_known_host(&k).unwrap();
+    let list = repo.known_hosts().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].fingerprint_sha256, "new");
+    let v: i64 = store
+        .conn_for_tests()
+        .query_row("SELECT version FROM records", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 2);
+}
+
+#[test]
+fn save_with_foreign_workspace_rejected() {
+    let store = Store::open_in_memory().unwrap();
+    let (a, va, _) = setup(&store, "A");
+    let other = WorkspaceId::new();
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &va,
+        workspace: a.id,
+    };
+    let mismatch = || Err(StoreError::Corrupt("workspace mismatch".into()));
+    assert_eq!(repo.save_host(&host(other, "x")), mismatch());
+    // Host in this workspace but embedding a foreign Own credential.
+    let mut h = host(a.id, "x");
+    if let CredentialChoice::Own(c) = &mut h.settings.credential {
+        c.workspace = other;
+    }
+    assert_eq!(repo.save_host(&h), mismatch());
+    let c = Credential {
+        id: CredentialId::new(),
+        workspace: other,
+        name: "c".into(),
+        username: "u".into(),
+        domain: None,
+        kind: CredentialKind::AskEveryTime,
+    };
+    assert_eq!(repo.save_credential(&c), mismatch());
+    let f = Folder {
+        id: FolderId::new(),
+        workspace: other,
+        parent: None,
+        name: "f".into(),
+        sort_mode: SortMode::Custom,
+        order_key: OrderKey::first(),
+        defaults: HostSettings::default(),
+    };
+    assert_eq!(repo.save_folder(&f), mismatch());
+    assert!(repo.snapshot().unwrap().hosts.is_empty());
+}

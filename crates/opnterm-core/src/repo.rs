@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Workspace-scoped repository: JSON payloads encrypted per record.
 use crate::ids::WorkspaceId;
-use crate::model::{Credential, Folder, Host, HostSettings};
+use crate::model::{Credential, CredentialChoice, Folder, Host, HostSettings};
 use crate::store::{RECORD_FORMAT, RecordKind, Store, StoreError, uuid_from_blob};
 use opnterm_vault::UnlockedVault;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
-
-/// Namespace for deterministic known-host record ids (UUIDv5).
-const KNOWN_HOST_NAMESPACE: Uuid = Uuid::from_u128(0x6f70_6e74_6572_6d2d_6b6e_6f77_6e68_6f73);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownHostEntry {
@@ -21,10 +18,10 @@ pub struct KnownHostEntry {
 }
 
 impl KnownHostEntry {
-    /// Stable record id derived from `host:port:algorithm` (lowercased).
-    pub fn record_id(&self) -> Uuid {
-        let key = format!("{}:{}:{}", self.host, self.port, self.algorithm).to_lowercase();
-        Uuid::new_v5(&KNOWN_HOST_NAMESPACE, key.as_bytes())
+    fn matches(&self, other: &KnownHostEntry) -> bool {
+        self.host.to_lowercase() == other.host.to_lowercase()
+            && self.port == other.port
+            && self.algorithm == other.algorithm
     }
 }
 
@@ -97,6 +94,17 @@ impl WorkspaceRepo<'_> {
     }
 
     fn load<T: DeserializeOwned>(&self, kind: RecordKind) -> Result<Vec<T>, StoreError> {
+        Ok(self
+            .load_with_ids(kind)?
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect())
+    }
+
+    fn load_with_ids<T: DeserializeOwned>(
+        &self,
+        kind: RecordKind,
+    ) -> Result<Vec<(Uuid, T)>, StoreError> {
         let mut stmt = self.store.conn.prepare(
             "SELECT id, version, format, ciphertext FROM records
              WHERE workspace = ?1 AND kind = ?2 AND deleted = 0 ORDER BY id",
@@ -119,24 +127,52 @@ impl WorkspaceRepo<'_> {
         for (id, version, _, ct) in rows {
             let id = uuid_from_blob(&id)?;
             let plain = self.vault.decrypt_item(id, version as u64, &ct)?;
-            out.push(
+            out.push((
+                id,
                 serde_json::from_slice(&plain).map_err(|e| StoreError::Corrupt(e.to_string()))?,
-            );
+            ));
         }
         Ok(out)
     }
 
+    fn check_ws(&self, ws: WorkspaceId) -> Result<(), StoreError> {
+        if ws == self.workspace {
+            Ok(())
+        } else {
+            Err(StoreError::Corrupt("workspace mismatch".into()))
+        }
+    }
+
+    fn check_settings(&self, s: &HostSettings) -> Result<(), StoreError> {
+        match &s.credential {
+            CredentialChoice::Own(c) => self.check_ws(c.workspace),
+            _ => Ok(()),
+        }
+    }
+
     pub fn save_folder(&self, f: &Folder) -> Result<(), StoreError> {
+        self.check_ws(f.workspace)?;
+        self.check_settings(&f.defaults)?;
         self.save(RecordKind::Folder, f.id.0, f)
     }
     pub fn save_host(&self, h: &Host) -> Result<(), StoreError> {
+        self.check_ws(h.workspace)?;
+        self.check_settings(&h.settings)?;
         self.save(RecordKind::Host, h.id.0, h)
     }
     pub fn save_credential(&self, c: &Credential) -> Result<(), StoreError> {
+        self.check_ws(c.workspace)?;
         self.save(RecordKind::Credential, c.id.0, c)
     }
+    /// Known-host records get random ids (no address-derived ids at rest);
+    /// an existing record for the same host/port/algorithm is updated in place.
     pub fn save_known_host(&self, k: &KnownHostEntry) -> Result<(), StoreError> {
-        self.save(RecordKind::KnownHost, k.record_id(), k)
+        let id = self
+            .load_with_ids::<KnownHostEntry>(RecordKind::KnownHost)?
+            .into_iter()
+            .find(|(_, e)| e.matches(k))
+            .map_or_else(Uuid::new_v4, |(id, _)| id);
+        self.save(RecordKind::KnownHost, id, k)
     }
     /// Workspace-level defaults; the record id is the workspace id.
     pub fn save_workspace_defaults(&self, d: &HostSettings) -> Result<(), StoreError> {
