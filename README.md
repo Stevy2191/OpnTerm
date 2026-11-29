@@ -1,0 +1,193 @@
+# OpnTerm
+
+A fast, native terminal and connection manager for macOS, written in Rust. Keep all your
+SSH and Telnet hosts in one organised sidebar, with credentials in an encrypted vault,
+and open them in tabs and split panes next to a local shell.
+
+*Screenshots coming with the first release.*
+
+> **Status:** phase 1a (pre-release). Apple Silicon Mac app only. RDP, VNC, serial,
+> SFTP and the sync server are planned, not built yet. See the [roadmap](#roadmap).
+
+## Features (phase 1a)
+
+**Terminal**
+- Local shell tab (your login shell), tabs and split panes
+- Scrollback (10,000 lines by default), search, selection, copy and paste with a
+  confirmation for multi-line pastes, zoom, clickable URLs
+- Optional plain-text session logs in `~/OpnTerm Logs/`
+- Two built-in skins, Default Dark and Default Light (or follow macOS), plus font settings
+
+**SSH**
+- Password, private key, keyboard-interactive, and SSH agent sign-in
+  (including the Bitwarden SSH agent)
+- Known hosts with a clear warning if a server's key changes
+- Legacy device support, off by default and switchable per host or per folder (see
+  [legacy SSH support](docs/legacy-ssh-support.md)): `diffie-hellman-group14-sha1`,
+  `diffie-hellman-group1-sha1`, `ssh-rsa` (SHA-1), `ssh-dss`, `aes128-cbc`,
+  `aes256-cbc`, `3des-cbc`, `hmac-sha1`
+
+**Telnet**
+- Plain Telnet for switches, routers and other gear that still needs it
+
+**Organising hosts**
+- Sidebar with folders, drag and drop reordering, and A-Z sorting
+- Saved credentials, and folder defaults that hosts inherit (credential, terminal
+  options, legacy SSH). The host editor shows where each value comes from.
+- Import and export of hosts and folders as `.opnterm` files
+
+RDP, VNC and Serial show up in the host editor as "Coming in a later release".
+
+## Install the Mac app
+
+1. Download `OpnTerm_<version>_aarch64.dmg` from the
+   [Releases](https://github.com/Stevy2191/OpnTerm/releases) page (Apple Silicon Macs).
+   Optionally check it against `SHA256SUMS`: `shasum -a 256 -c SHA256SUMS`.
+2. Open the dmg and drag **OpnTerm** to **Applications**.
+3. **First open (while the app is unsigned):** in Applications, right-click (or
+   Control-click) OpnTerm, choose **Open**, then **Open** again in the dialog. You only
+   need to do this once. If macOS still refuses, go to System Settings, Privacy &
+   Security, and choose **Open Anyway** next to the OpnTerm message.
+
+Releases are not signed or notarized yet. Signing and notarization are wired into the
+release workflow and will be switched on once an Apple Developer account is available.
+
+On first launch you set a master password and get a **recovery key**. Store the key
+somewhere safe (a password manager is a good place): it is the only way back in if you
+forget the master password.
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| New local tab / close tab | ⌘T / ⌘W |
+| Previous / next tab | ⇧⌘[ / ⇧⌘] |
+| Split right / split down | ⌘D / ⇧⌘D |
+| Search hosts | ⌘K |
+| Find in terminal | ⌘F |
+| Copy / paste | ⌘C / ⌘V |
+| Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
+| Lock the vault | ⌘L |
+| Settings | ⌘, |
+| Quit | ⌘Q |
+
+### Where your data lives
+
+| What | Where |
+|---|---|
+| Hosts, folders, vault | `~/Library/Application Support/OpnTerm/opnterm.db` |
+| Settings | `~/Library/Application Support/OpnTerm/settings.json` |
+| Session logs (if enabled) | `~/OpnTerm Logs/<host>-<date>_<time>.log` |
+
+The data directory is private to your user (mode 0700). Back it up by copying that folder.
+
+## Bitwarden SSH agent
+
+OpnTerm can sign in with keys held by the Bitwarden desktop app, so the private key
+never leaves Bitwarden.
+
+1. In Bitwarden desktop, open Settings, turn on **Enable SSH agent**, and add your SSH
+   key to your vault.
+2. In OpnTerm, open **Credentials**, create a credential, and choose the SSH agent
+   sign-in type. Click **Detect Bitwarden agent** to fill in the socket path.
+3. Use that credential on a host, or set it as a folder default so every host below
+   inherits it.
+
+OpnTerm looks for the agent socket in these places: your `SSH_AUTH_SOCK`,
+`~/Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock` (App Store
+build), `~/.bitwarden-ssh-agent.sock`, and the 1Password agent socket. Depending on your Bitwarden settings it may ask
+you to approve sign-ins.
+
+## Import and export
+
+- **Export** a whole workspace, or a single folder or host, from the sidebar's
+  context menu. The result is an `.opnterm` file with the folder tree, host settings,
+  folder defaults and known host keys.
+- By default an export contains **no secrets**: credentials keep their name, username
+  and type, and the importer marks them "needs secret".
+- Tick **Include passwords and keys** to add secrets. The whole file is then encrypted
+  with a passphrase you choose (at least 12 characters), using Argon2id and
+  XChaCha20-Poly1305. Without the passphrase the file is unreadable.
+- **Import** shows a preview of what will be added. If a host with the same name and
+  address already exists, you choose to keep both, skip, or replace.
+- The file format is versioned and documented in [docs/export-format.md](docs/export-format.md),
+  so other tools can read and write it. Newer versions of OpnTerm always import older files.
+
+## Security model
+
+- Secrets (passwords, private keys, passphrases) are stored only inside an encrypted
+  vault. They are never written to disk as plain text, and never to logs.
+- The vault key comes from your master password using **Argon2id**
+  (64 MiB memory, 3 passes), and items are sealed with **XChaCha20-Poly1305**.
+  Each vault also has a **personal recovery key**, shown once at setup.
+- There is no way to reset a forgotten master password without the recovery key. That
+  is deliberate.
+- The vault locks after 15 minutes of inactivity (changeable in Settings) and on
+  request. Locking forgets the keys; open sessions stay connected.
+- SSH host keys are remembered. If a server's key changes, OpnTerm stops and shows both
+  fingerprints before you decide anything.
+- Phase 1a has no server and does not sync. Everything stays on your Mac. The only
+  network request OpnTerm makes by itself is a daily check for a newer GitHub release,
+  which you can turn off in Settings.
+- Touch ID unlock is not in 1a; it arrives with the first signed release.
+
+## Build from source
+
+You need a recent stable Rust toolchain (see `rust-version` in `Cargo.toml`).
+
+```sh
+git clone https://github.com/Stevy2191/OpnTerm
+cd OpnTerm
+cargo run -p opnterm-mac --release
+```
+
+Run the checks CI runs:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Tests that need Docker (real SSH and Telnet servers) are ignored by default. Start the
+fixtures and include them:
+
+```sh
+docker compose -f tests/fixtures/compose.yml up -d --build --wait
+cargo test --workspace -- --include-ignored
+```
+
+To build the dmg yourself, on a Mac: `cargo install cargo-packager --locked` and
+`cargo packager --release -p opnterm-mac --formats dmg`.
+
+The GPUI app builds on macOS. On Linux the library crates build and test, and the app
+needs `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb1-dev
+libfontconfig-dev`.
+
+## Contributing
+
+Issues and pull requests are welcome. Please use conventional commit messages
+(`feat:`, `fix:`, `docs:`, `chore:`), since release notes are generated from them, and
+make sure the checks above pass. Every source file starts with an
+`SPDX-License-Identifier: GPL-3.0-or-later` line.
+
+## Roadmap
+
+| Phase | Scope |
+|---|---|
+| **1a** (this release) | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export |
+| **1b** | RDP |
+| **1c** | SFTP file tab |
+| **1d** | Serial console (USB console cables) |
+| **2** | Highlighting profiles, snippets, more skins, skin import/export |
+| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices |
+| **4** | Gateway: reach private networks through the server |
+| **5** | VNC |
+| **6** | Organizations: shared folders and credentials |
+| **7** | Automation scripts |
+
+## License
+
+The desktop app and all shared crates are licensed under
+**GPL-3.0-or-later** (see [LICENSE](LICENSE)). The server, when it arrives in phase 3,
+will be **AGPL-3.0-or-later**. Third-party notices are in [NOTICE](NOTICE).

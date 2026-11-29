@@ -23,3 +23,25 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 chrono.workspace = true
 # Update check: rustls only (no OpenSSL), the platform's root certificates.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+
+# Packaging: `cargo packager --release -p opnterm-mac --formats dmg` (macOS only).
+[package.metadata.packager]
+product-name = "OpnTerm"
+identifier = "io.github.stevy2191.opnterm"
+version = "0.1.0"
+authors = ["OpnTerm contributors"]
+description = "A fast, native terminal and connection manager"
+homepage = "https://github.com/stevy2191/opnterm"
+license-file = "../../LICENSE"
+category = "DeveloperTool"
+formats = ["dmg"]
+icons = ["assets/icon.icns", "assets/icon.png"]
+before-packaging-command = "cargo build --release -p opnterm-mac"
+binaries = [{ path = "opnterm-mac", main = true }]
+deep-link-protocols = [{ schemes = ["opnterm"] }]
+
+[package.metadata.packager.dmg]
+background = "assets/dmg-background.png"
+window-size = { width = 660, height = 400 }
+app-position = { x = 180, y = 200 }
+application-folder-position = { x = 480, y = 200 }
