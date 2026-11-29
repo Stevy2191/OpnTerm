@@ -1,0 +1,29 @@
+# Test fixtures for OpnTerm. All credentials are test-only (opnterm / opnterm).
+services:
+  sshd-modern:
+    container_name: opnterm-sshd-modern
+    build: { context: ., dockerfile: sshd-modern/Dockerfile }
+    ports: ["2222:2222"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2222"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  sshd-legacy:
+    container_name: opnterm-sshd-legacy
+    build: { context: ., dockerfile: sshd-legacy/Dockerfile }
+    ports: ["2223:2223"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2223"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  telnetd:
+    container_name: opnterm-telnetd
+    build: { context: ., dockerfile: telnetd/Dockerfile }
+    ports: ["2323:2323"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2323"]
+      interval: 2s
+      timeout: 2s
+      retries: 15

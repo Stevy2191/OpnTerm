@@ -8,3 +8,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+russh = { version = "0.65", features = ["des", "dsa"] }
+opnterm-core = { path = "../opnterm-core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
