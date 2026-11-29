@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use chrono::TimeZone;
+use opnterm_core::session::TermSize;
+use opnterm_term::{
+    Key, KeyInput, SessionLog, TermMode, TerminalModel, bracket_paste, encode_key, find_urls,
+    paste_needs_warning,
+};
+
+fn k(key: Key) -> KeyInput {
+    KeyInput {
+        key,
+        ctrl: false,
+        alt: false,
+        shift: false,
+        cmd: false,
+    }
+}
+
+fn enc(key: &KeyInput, mode: TermMode, meta: bool) -> Option<Vec<u8>> {
+    encode_key(key, mode, meta)
+}
+
+#[test]
+fn keys_normal_and_app_cursor() {
+    assert_eq!(
+        enc(&k(Key::Up), TermMode::empty(), false),
+        Some(b"\x1b[A".to_vec())
+    );
+    assert_eq!(
+        enc(&k(Key::Up), TermMode::APP_CURSOR, false),
+        Some(b"\x1bOA".to_vec())
+    );
+    assert_eq!(
+        enc(&k(Key::F(1)), TermMode::empty(), false),
+        Some(b"\x1bOP".to_vec())
+    );
+    assert_eq!(
+        enc(&k(Key::F(5)), TermMode::empty(), false),
+        Some(b"\x1b[15~".to_vec())
+    );
+    let mut st = k(Key::Tab);
+    st.shift = true;
+    assert_eq!(enc(&st, TermMode::empty(), false), Some(b"\x1b[Z".to_vec()));
+}
+
+#[test]
+fn ctrl_c_is_etx() {
+    let mut c = k(Key::Char('c'));
+    c.ctrl = true;
+    assert_eq!(enc(&c, TermMode::empty(), false), Some(vec![0x03]));
+    let mut b = k(Key::Char('['));
+    b.ctrl = true;
+    assert_eq!(enc(&b, TermMode::empty(), false), Some(vec![0x1b]));
+}
+
+#[test]
+fn alt_b_meta() {
+    let mut a = k(Key::Char('b'));
+    a.alt = true;
+    assert_eq!(enc(&a, TermMode::empty(), true), Some(b"\x1bb".to_vec()));
+    let mut o = k(Key::Char('\u{222b}'));
+    o.alt = true;
+    assert_eq!(
+        enc(&o, TermMode::empty(), false),
+        Some("\u{222b}".as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn enter_cr() {
+    assert_eq!(
+        enc(&k(Key::Enter), TermMode::empty(), false),
+        Some(vec![b'\r'])
+    );
+}
+
+#[test]
+fn backspace_del() {
+    assert_eq!(
+        enc(&k(Key::Backspace), TermMode::empty(), false),
+        Some(vec![0x7f])
+    );
+}
+
+#[test]
+fn cmd_returns_none() {
+    let mut c = k(Key::Char('c'));
+    c.cmd = true;
+    assert_eq!(enc(&c, TermMode::empty(), false), None);
+}
+
+#[test]
+fn search_finds_in_scrollback() {
+    let mut m = TerminalModel::new(
+        TermSize {
+            cols: 20,
+            rows: 3,
+            px_width: 0,
+            px_height: 0,
+        },
+        100,
+    );
+    m.feed(b"needle one\r\nfiller\r\nfiller\r\nfiller\r\nNeedle two\r\n");
+    assert!(m.history_size() > 0);
+    let cs = m.search("needle", true);
+    assert_eq!(cs.len(), 1);
+    assert!(cs[0].line < 0);
+    assert_eq!(cs[0].cols, 0..6);
+    let ci = m.search("needle", false);
+    assert_eq!(ci.len(), 2);
+    assert!(ci[0].line < ci[1].line);
+    assert_eq!(ci[1].cols, 0..6);
+    assert!(m.search("", false).is_empty());
+}
+
+#[test]
+fn selection_joins_wrapped() {
+    let mut m = TerminalModel::new(
+        TermSize {
+            cols: 5,
+            rows: 4,
+            px_width: 0,
+            px_height: 0,
+        },
+        10,
+    );
+    m.feed(b"abcdefgh\r\nxy  \r\nz");
+    // "abcdefgh" wraps over rows 0 and 1 and stays joined.
+    assert_eq!(m.selection_text((0, 0), (1, 4)), "abcdefgh");
+    // Hard line break, trailing spaces trimmed.
+    assert_eq!(m.selection_text((0, 0), (3, 4)), "abcdefgh\nxy\nz");
+    // Reversed endpoints and partial columns.
+    assert_eq!(m.selection_text((0, 3), (0, 1)), "bcd");
+}
+
+#[test]
+fn paste_warning_cases() {
+    assert!(!paste_needs_warning("ls\n"));
+    assert!(!paste_needs_warning("ls"));
+    assert!(paste_needs_warning("a\nb"));
+    assert!(paste_needs_warning("a\r\nb\r\n"));
+}
+
+#[test]
+fn bracketed_paste_wraps() {
+    assert_eq!(bracket_paste("hi", TermMode::empty()), b"hi".to_vec());
+    assert_eq!(
+        bracket_paste("hi", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~hi\x1b[201~".to_vec()
+    );
+    // An embedded end marker is stripped so the paste can't escape the bracket.
+    assert_eq!(
+        bracket_paste("a\x1b[201~b", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~ab\x1b[201~".to_vec()
+    );
+}
+
+#[test]
+fn urls_detected() {
+    let s = "see https://example.com/a?b=1. and (http://x.org/p_(q)) ssh://h:22, file:///tmp/a.txt";
+    let r: Vec<&str> = find_urls(s).into_iter().map(|r| &s[r]).collect();
+    assert_eq!(
+        r,
+        vec![
+            "https://example.com/a?b=1",
+            "http://x.org/p_(q)",
+            "ssh://h:22",
+            "file:///tmp/a.txt"
+        ]
+    );
+}
+
+#[test]
+fn log_strips_ansi_and_names_file() {
+    let dir = std::env::temp_dir().join(format!("opnterm-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let now = chrono::Local
+        .with_ymd_and_hms(2026, 11, 29, 14, 5, 9)
+        .unwrap();
+    let mut l = SessionLog::create(&dir, "a/b host", now).unwrap();
+    assert_eq!(
+        l.path().file_name().unwrap().to_str().unwrap(),
+        "a_b host-2026-11-29_140509.log"
+    );
+    l.write(b"\x1b[31mred\x1b[0m line\r\n");
+    l.write(b"\x1b]0;title\x07ok\x1b");
+    l.write(b"[1mbold\r\x1b]0;t\x1b\\x\x1bM!\r\n");
+    drop(l);
+    let got = std::fs::read_to_string(dir.join("a_b host-2026-11-29_140509.log")).unwrap();
+    assert_eq!(got, "red line\nokboldx!\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

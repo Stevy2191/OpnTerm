@@ -13,6 +13,7 @@ bytes.workspace = true
 tokio.workspace = true
 alacritty_terminal.workspace = true
 portable-pty.workspace = true
+chrono.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["signal", "process"] }

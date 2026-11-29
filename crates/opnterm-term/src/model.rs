@@ -369,6 +369,54 @@ impl TerminalModel {
         self.term.grid().history_size()
     }
 
+    /// Oldest line index (negative = scrollback); see `search` for the convention.
+    pub(crate) fn first_line(&self) -> i32 {
+        -(self.term.grid().history_size() as i32)
+    }
+
+    /// Bottom screen line index.
+    pub(crate) fn last_line(&self) -> i32 {
+        self.term.grid().screen_lines() as i32 - 1
+    }
+
+    fn grid_cell(&self, line: i32, col: u16) -> &alacritty_terminal::term::cell::Cell {
+        &self.term.grid()[Point::new(Line(line), Column(usize::from(col)))]
+    }
+
+    /// `(column, char)` for each non-spacer cell of a line.
+    pub(crate) fn line_cells(&self, line: i32) -> Vec<(u16, char)> {
+        (0..self.term.grid().columns())
+            .filter_map(|x| {
+                let c = self.grid_cell(line, x as u16);
+                let spacer = c
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+                (!spacer).then_some((x as u16, c.c))
+            })
+            .collect()
+    }
+
+    pub(crate) fn cell_width(&self, line: i32, col: u16) -> u16 {
+        if self.grid_cell(line, col).flags.contains(Flags::WIDE_CHAR) {
+            2
+        } else {
+            1
+        }
+    }
+
+    pub(crate) fn line_zerowidth(&self, line: i32, col: u16) -> Vec<char> {
+        self.grid_cell(line, col)
+            .zerowidth()
+            .map(<[char]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    /// Whether the line soft-wraps into the next one.
+    pub(crate) fn line_wrapped(&self, line: i32) -> bool {
+        let last = self.term.grid().columns() as u16 - 1;
+        self.grid_cell(line, last).flags.contains(Flags::WRAPLINE)
+    }
+
     /// Returns whether a bell rang since the last call.
     pub fn take_bell(&mut self) -> bool {
         self.shared
