@@ -16,3 +16,17 @@ third_party/xattr-0.2.3
   Licensed under MIT OR Apache-2.0 (see third_party/xattr-0.2.3/LICENSE-MIT
   and LICENSE-APACHE). Patched for current libc on Linux; see
   third_party/README.md.
+
+apps/opnterm-mac/assets/fonts/JetBrainsMono-*.ttf
+  JetBrains Mono 2.304, Copyright 2020 The JetBrains Mono Project Authors
+  (JetBrains s.r.o.). https://www.jetbrains.com/lp/mono/
+  The JetBrains Mono project licenses the fonts under the SIL Open Font
+  License 1.1. The copyright file these font files were distributed with
+  (Debian/Ubuntu package fonts-jetbrains-mono 2.304, kept as
+  JetBrainsMono-LICENSE.txt) lists Apache-2.0. Both allow redistribution.
+
+apps/opnterm-mac/assets/fonts/Inter-*.otf
+  Inter 4.0, Copyright 2016-2023 The Inter Project Authors.
+  https://rsms.me/inter/
+  Licensed under the SIL Open Font License 1.1 (from the Debian/Ubuntu
+  package fonts-inter 4.0; full text in Inter-LICENSE.txt).

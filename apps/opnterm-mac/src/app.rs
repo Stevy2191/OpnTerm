@@ -126,8 +126,36 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     AppData::open(&dir.join(DB_FILE)).map_err(|e| startup_error_text(&e))
 }
 
+/// The fonts the default skins use, built into the app so text looks the
+/// same on every Mac (JetBrains Mono for terminals, Inter for the
+/// interface). Licenses: `assets/fonts/*-LICENSE.txt`.
+const BUNDLED_FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
+    include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+    include_bytes!("../assets/fonts/Inter-Regular.otf"),
+    include_bytes!("../assets/fonts/Inter-Medium.otf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.otf"),
+    include_bytes!("../assets/fonts/Inter-Bold.otf"),
+];
+
+/// Registers [`BUNDLED_FONTS`] with the text system. Without them, a Mac
+/// that lacks JetBrains Mono draws the terminal in a proportional fallback
+/// font on a fixed-width grid, which spaces letters unevenly.
+fn load_bundled_fonts(cx: &mut App) {
+    let fonts = BUNDLED_FONTS
+        .iter()
+        .map(|f| std::borrow::Cow::Borrowed(*f))
+        .collect();
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        eprintln!("OpnTerm: could not load the built-in fonts: {e}");
+    }
+}
+
 pub fn run() {
     Application::new().run(|cx: &mut App| {
+        load_bundled_fonts(cx);
         let runtime = match Runtime::new() {
             Ok(rt) => rt,
             Err(e) => {
