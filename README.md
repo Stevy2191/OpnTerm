@@ -48,9 +48,19 @@ RDP, VNC and Serial show up in the host editor as "Coming in a later release".
    Control-click) OpnTerm, choose **Open**, then **Open** again in the dialog. You only
    need to do this once. If macOS still refuses, go to System Settings, Privacy &
    Security, and choose **Open Anyway** next to the OpnTerm message.
+4. **If macOS says "OpnTerm is damaged and can't be opened":** the app is not damaged;
+   macOS says this about unsigned downloads. In Terminal, run
 
-Releases are not signed or notarized yet. Signing and notarization are wired into the
-release workflow and will be switched on once an Apple Developer account is available.
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/OpnTerm.app
+   ```
+
+   then open OpnTerm normally. This removes the "downloaded from the internet"
+   quarantine flag from this one app only; it changes no system security setting.
+
+Releases are only ad-hoc signed for now (no Apple Developer ID) and are not notarized.
+Developer ID signing and notarization are wired into the release workflow and will be
+switched on once an Apple Developer account is available.
 
 On first launch you set a master password and get a **recovery key**. Store the key
 somewhere safe (a password manager is a good place): it is the only way back in if you

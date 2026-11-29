@@ -60,6 +60,7 @@ jobs:
           grep -c '^signing-identity' apps/opnterm-mac/Cargo.toml
 
       - name: Package the app (.app and .dmg)
+        if: vars.APPLE_SIGNING == 'true'
         env:
           APPLE_CERTIFICATE: ${{ vars.APPLE_SIGNING == 'true' && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ vars.APPLE_SIGNING == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
@@ -67,6 +68,28 @@ jobs:
           APPLE_PASSWORD: ${{ vars.APPLE_SIGNING == 'true' && secrets.APPLE_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ vars.APPLE_SIGNING == 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: cargo packager --release -p opnterm-mac --formats dmg
+
+      # Unsigned path: an app bundle with no signature at all is reported as
+      # "damaged" on Apple Silicon once quarantined, so ad-hoc sign the whole
+      # bundle ("-" = no identity) and build the dmg from the signed app.
+      # cargo-packager's dmg format always rebuilds the .app, so the dmg is
+      # made with hdiutil instead (app + /Applications link, no background).
+      - name: Package, ad-hoc sign and build the dmg (unsigned)
+        if: vars.APPLE_SIGNING != 'true'
+        run: |
+          set -euo pipefail
+          cargo packager --release -p opnterm-mac --formats app
+          APP="$(find target -maxdepth 3 -type d -name 'OpnTerm.app' | head -n 1)"
+          test -n "$APP" || { echo "no .app produced"; exit 1; }
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc'
+          VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="opnterm-mac") | .version')"
+          STAGE="$(mktemp -d)"
+          ditto "$APP" "$STAGE/OpnTerm.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname OpnTerm -srcfolder "$STAGE" -ov -format UDZO \
+            "$(dirname "$APP")/OpnTerm_${VERSION}_aarch64.dmg"
 
       - name: Locate the dmg
         id: paths
