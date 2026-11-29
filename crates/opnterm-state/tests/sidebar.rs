@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_core::model::*;
+use opnterm_core::order::{NodeRef, OrderKey};
+use opnterm_core::repo::WorkspaceSnapshot;
+use opnterm_state::*;
+use std::collections::HashSet;
+
+fn key(n: u32) -> OrderKey {
+    let mut k = OrderKey::first();
+    for _ in 1..n {
+        k = OrderKey::between(Some(&k), None);
+    }
+    k
+}
+
+fn folder(ws: WorkspaceId, parent: Option<FolderId>, name: &str, sort: SortMode, k: u32) -> Folder {
+    Folder {
+        id: FolderId::new(),
+        workspace: ws,
+        parent,
+        name: name.into(),
+        sort_mode: sort,
+        order_key: key(k),
+        defaults: HostSettings::default(),
+    }
+}
+
+fn host(ws: WorkspaceId, folder: Option<FolderId>, name: &str, addr: &str, k: u32) -> Host {
+    Host {
+        id: HostId::new(),
+        workspace: ws,
+        folder,
+        name: name.into(),
+        protocol: Protocol::Ssh,
+        address: addr.into(),
+        port: None,
+        order_key: key(k),
+        settings: HostSettings::default(),
+    }
+}
+
+fn ws(name: &str, kind: WorkspaceKind) -> Workspace {
+    Workspace {
+        id: WorkspaceId::new(),
+        name: name.into(),
+        kind,
+        defaults: HostSettings::default(),
+    }
+}
+
+fn view(w: &Workspace, snap: WorkspaceSnapshot) -> WorkspaceView {
+    WorkspaceView {
+        workspace: w.clone(),
+        locked: false,
+        snapshot: Some(snap),
+    }
+}
+
+fn names(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .map(|r| match r {
+            Row::WorkspaceHeader { name, .. } => format!("W:{name}"),
+            Row::Locked { .. } => "locked".into(),
+            Row::Folder { name, depth, .. } => format!("{depth}F:{name}"),
+            Row::Host { name, depth, .. } => format!("{depth}H:{name}"),
+        })
+        .collect()
+}
+
+#[test]
+fn rows_follow_sort_modes() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let fa = folder(w.id, None, "zeta", SortMode::Custom, 1);
+    let fb = folder(w.id, None, "alpha", SortMode::Custom, 2);
+    let h_in_a = [
+        host(w.id, Some(fa.id), "b10", "x", 1),
+        host(w.id, Some(fa.id), "b9", "x", 2),
+        host(w.id, Some(fa.id), "a1", "x", 3),
+    ];
+    let h_in_b = [
+        host(w.id, Some(fb.id), "b10", "x", 1),
+        host(w.id, Some(fb.id), "b9", "x", 2),
+    ];
+    let root_host = host(w.id, None, "root", "x", 1);
+    let mut fa = fa;
+    fa.sort_mode = SortMode::Alphabetical;
+    let mut hosts = h_in_a.to_vec();
+    hosts.extend(h_in_b);
+    hosts.push(root_host);
+    let snap = WorkspaceSnapshot {
+        folders: vec![fa.clone(), fb.clone()],
+        hosts,
+        ..Default::default()
+    };
+    let expanded: HashSet<_> = [fa.id, fb.id].into();
+    let rows = build_rows(&[view(&w, snap)], "", &expanded);
+    assert_eq!(
+        names(&rows),
+        vec![
+            "W:Local", "0F:zeta", "1H:a1", "1H:b9", "1H:b10", "0F:alpha", "1H:b10", "1H:b9",
+            "0H:root"
+        ]
+    );
+    assert!(matches!(
+        rows[0],
+        Row::WorkspaceHeader { subtitle: None, .. }
+    ));
+}
+
+#[test]
+fn server_header_subtitle_is_host() {
+    let w = ws(
+        "Team",
+        WorkspaceKind::Server {
+            url: "https://term.example.net".into(),
+        },
+    );
+    let rows = build_rows(
+        &[view(&w, WorkspaceSnapshot::default())],
+        "",
+        &HashSet::new(),
+    );
+    match &rows[0] {
+        Row::WorkspaceHeader { subtitle, .. } => {
+            assert_eq!(subtitle.as_deref(), Some("term.example.net"))
+        }
+        _ => panic!(),
+    }
+}
+
+#[test]
+fn collapsed_folder_hides_children() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let f = folder(w.id, None, "f", SortMode::Custom, 1);
+    let h = host(w.id, Some(f.id), "inside", "x", 1);
+    let snap = WorkspaceSnapshot {
+        folders: vec![f.clone()],
+        hosts: vec![h],
+        ..Default::default()
+    };
+    let v = [view(&w, snap)];
+    let rows = build_rows(&v, "", &HashSet::new());
+    assert_eq!(names(&rows), vec!["W:Local", "0F:f"]);
+    assert!(matches!(
+        rows[1],
+        Row::Folder {
+            expanded: false,
+            ..
+        }
+    ));
+    let rows = build_rows(&v, "", &[f.id].into());
+    assert_eq!(names(&rows), vec!["W:Local", "0F:f", "1H:inside"]);
+}
+
+#[test]
+fn filter_shows_ancestors() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let outer = folder(w.id, None, "outer", SortMode::Custom, 1);
+    let inner = folder(w.id, Some(outer.id), "inner", SortMode::Custom, 1);
+    let other = folder(w.id, None, "other", SortMode::Custom, 2);
+    let hits = host(w.id, Some(inner.id), "web", "Needle.example.com", 1);
+    let miss = host(w.id, Some(inner.id), "db", "db.example.com", 2);
+    let snap = WorkspaceSnapshot {
+        folders: vec![outer, inner, other],
+        hosts: vec![hits, miss, host(w.id, None, "nope", "z", 1)],
+        ..Default::default()
+    };
+    let rows = build_rows(&[view(&w, snap)], "  needle ", &HashSet::new());
+    assert_eq!(
+        names(&rows),
+        vec!["W:Local", "0F:outer", "1F:inner", "2H:web"]
+    );
+    assert!(matches!(rows[1], Row::Folder { expanded: true, .. }));
+}
+
+#[test]
+fn locked_workspace_shows_locked_row_only() {
+    let w = ws(
+        "Team",
+        WorkspaceKind::Server {
+            url: "https://a".into(),
+        },
+    );
+    let v = WorkspaceView {
+        workspace: w.clone(),
+        locked: true,
+        snapshot: None,
+    };
+    let rows = build_rows(&[v], "", &HashSet::new());
+    assert_eq!(names(&rows), vec!["W:Team", "locked"]);
+    assert!(matches!(rows[1], Row::Locked { workspace } if workspace == w.id));
+}
+
+#[test]
+fn drop_between_two_hosts_gets_key_between() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let a = host(w.id, None, "a", "x", 1);
+    let b = host(w.id, None, "b", "x", 9);
+    let d = host(w.id, None, "d", "x", 5);
+    let snap = WorkspaceSnapshot {
+        hosts: vec![a.clone(), b.clone(), d.clone()],
+        ..Default::default()
+    };
+    // children excluding dragged: a, b; index 1 => between a and b
+    let plan = plan_drop(&snap, NodeRef::Host(d.id), None, 1).unwrap();
+    assert_eq!(plan.parent, None);
+    assert!(plan.order_key > a.order_key && plan.order_key < b.order_key);
+    let plan = plan_drop(&snap, NodeRef::Host(d.id), None, 99).unwrap();
+    assert!(plan.order_key > b.order_key);
+    let plan = plan_drop(&snap, NodeRef::Host(d.id), None, 0).unwrap();
+    assert!(plan.order_key < a.order_key);
+}
+
+#[test]
+fn drop_folder_into_descendant_rejected() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let outer = folder(w.id, None, "outer", SortMode::Custom, 1);
+    let inner = folder(w.id, Some(outer.id), "inner", SortMode::Custom, 1);
+    let snap = WorkspaceSnapshot {
+        folders: vec![outer.clone(), inner.clone()],
+        ..Default::default()
+    };
+    assert_eq!(
+        plan_drop(&snap, NodeRef::Folder(outer.id), Some(inner.id), 0),
+        Err(DropError::IntoOwnDescendant)
+    );
+    assert_eq!(
+        plan_drop(&snap, NodeRef::Folder(outer.id), Some(outer.id), 0),
+        Err(DropError::IntoOwnDescendant)
+    );
+    assert!(plan_drop(&snap, NodeRef::Folder(inner.id), None, 0).is_ok());
+}
+
+#[test]
+fn reorder_inside_alphabetical_rejected() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let az = folder(w.id, None, "az", SortMode::Alphabetical, 1);
+    let a = host(w.id, Some(az.id), "a", "x", 1);
+    let b = host(w.id, Some(az.id), "b", "x", 2);
+    let outside = host(w.id, None, "o", "x", 1);
+    let snap = WorkspaceSnapshot {
+        folders: vec![az.clone()],
+        hosts: vec![a, b.clone(), outside.clone()],
+        ..Default::default()
+    };
+    assert_eq!(
+        plan_drop(&snap, NodeRef::Host(b.id), Some(az.id), 0),
+        Err(DropError::AlphabeticalFolder)
+    );
+    let plan = plan_drop(&snap, NodeRef::Host(outside.id), Some(az.id), 0).unwrap();
+    assert_eq!(plan.parent, Some(az.id));
+    assert!(plan.order_key > b.order_key);
+}
