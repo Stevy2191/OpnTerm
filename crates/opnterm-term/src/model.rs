@@ -276,7 +276,19 @@ pub struct TerminalModel {
     shared: Arc<Mutex<Shared>>,
     scanner: Osc7Scanner,
     cwd: Option<PathBuf>,
+    /// Configured scrollback, in lines.
+    history_cap: usize,
+    /// Lines scrolled into history since creation, including lines that
+    /// were evicted again because scrollback was full.
+    scrolled_total: u64,
 }
+
+/// `feed` processes input in slices of this size. A slice scrolls at most
+/// about one line per byte, which stays below alacritty's 1,000-row storage
+/// cache, so raising and restoring the history limit per slice reuses rows
+/// instead of reallocating them (measured: a 4 KiB slice made a flood at
+/// full scrollback 20x slower; 512 bytes is as fast as feeding unsliced).
+const FEED_CHUNK: usize = 512;
 
 impl TerminalModel {
     pub fn new(size: TermSize, scrollback: u32) -> Self {
@@ -292,12 +304,53 @@ impl TerminalModel {
             shared,
             scanner: Osc7Scanner::default(),
             cwd: None,
+            history_cap: scrollback as usize,
+            scrolled_total: 0,
         }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
         self.scanner.scan(bytes, &mut self.cwd);
-        self.parser.advance(&mut self.term, bytes);
+        for chunk in bytes.chunks(FEED_CHUNK) {
+            self.feed_chunk(chunk);
+        }
+    }
+
+    /// Feeds one slice and counts the lines it scrolls into history. Once
+    /// scrollback is full, `history_size` no longer grows, so the history
+    /// limit is raised for the duration of the slice (alacritty only
+    /// allocates rows that are actually used), the growth is measured, and
+    /// the limit is restored, which evicts the oldest lines as usual.
+    fn feed_chunk(&mut self, chunk: &[u8]) {
+        let alt_before = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let before = self.term.grid().history_size();
+        if !alt_before {
+            // At most `screen_lines` scroll per byte (CSI n S is clamped to
+            // the scroll region), so this headroom is never exceeded.
+            let headroom = chunk
+                .len()
+                .saturating_mul(self.term.grid().screen_lines().max(1));
+            let limit = self.history_cap.saturating_add(headroom);
+            self.term.grid_mut().update_history(limit);
+        }
+        self.parser.advance(&mut self.term, chunk);
+        // The alternate screen has no history. A slice that switches screens
+        // is not counted (rare; selections may then be off by its lines).
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            if !alt_before {
+                let after = self.term.grid().history_size();
+                self.scrolled_total += after.saturating_sub(before) as u64;
+            }
+            let cap = self.history_cap;
+            self.term.grid_mut().update_history(cap);
+        }
+    }
+
+    /// Lines scrolled into history since creation, counting lines that
+    /// scrollback evicted again. Selections and search hits shift up by
+    /// the difference between two readings.
+    pub fn scrolled_total(&self) -> u64 {
+        self.scrolled_total
     }
 
     pub fn resize(&mut self, size: TermSize) {

@@ -424,3 +424,72 @@ fn paste_bytes_use_cr() {
         b"\x1b[200~a\rb\x1b[201~"
     );
 }
+
+#[test]
+fn scrolled_total_counts_lines_below_and_at_the_cap() {
+    let mut m = TerminalModel::new(size(20, 3), 10);
+    m.feed(b"a\r\nb\r\nc\r\nd\r\n"); // 4 newlines on a 3-row screen: 2 scroll out
+    assert_eq!(m.scrolled_total(), 2);
+    for i in 0..50 {
+        m.feed(format!("x{i}\r\n").as_bytes());
+    }
+    assert_eq!(m.scrolled_total(), 52);
+    // The cap still holds after counting.
+    assert_eq!(m.history_size(), 10);
+}
+
+#[test]
+fn selection_follows_text_when_scrollback_is_full() {
+    let mut m = TerminalModel::new(size(20, 3), 10);
+    for i in 0..30 {
+        m.feed(format!("line {i}\r\n").as_bytes());
+    }
+    assert_eq!(m.history_size(), 10, "scrollback is at its cap");
+    let hit = m.search("line 25", true);
+    assert_eq!(hit.len(), 1);
+    let line = hit[0].line;
+    let mut sel = Selection::new(SelectionKind::Simple, (line, 0));
+    sel.extend((line, 6));
+    assert_eq!(m.selected_text(&sel).unwrap(), "line 25");
+
+    let before = m.scrolled_total();
+    // One feed with several lines, split across feed chunks too.
+    let more: String = (30..33).map(|i| format!("line {i}\r\n")).collect();
+    m.feed(more.as_bytes());
+    m.feed(&vec![b'\n'; 5000]);
+    let moved = (m.scrolled_total() - before) as i32;
+    sel.shift_up(moved);
+    assert_eq!(m.selected_text(&sel).unwrap_or_default(), "");
+    // Lines that left scrollback select nothing; a line still in it keeps
+    // its text.
+    let mut m = TerminalModel::new(size(20, 3), 10);
+    for i in 0..30 {
+        m.feed(format!("line {i}\r\n").as_bytes());
+    }
+    let line = m.search("line 25", true)[0].line;
+    let mut sel = Selection::new(SelectionKind::Simple, (line, 0));
+    sel.extend((line, 6));
+    let mut search = SearchState::default();
+    search.set_matches(m.search("line 25", true));
+    let before = m.scrolled_total();
+    m.feed(b"line 30\r\nline 31\r\nline 32\r\n");
+    let moved = (m.scrolled_total() - before) as i32;
+    assert_eq!(moved, 3);
+    sel.shift_up(moved);
+    search.shift_up(moved);
+    assert_eq!(m.selected_text(&sel).unwrap(), "line 25");
+    assert_eq!(
+        search.active_match().unwrap().line,
+        m.search("line 25", true)[0].line
+    );
+}
+
+#[test]
+fn alt_screen_output_is_not_counted() {
+    let mut m = TerminalModel::new(size(20, 3), 10);
+    m.feed(b"\x1b[?1049h");
+    m.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n");
+    assert_eq!(m.scrolled_total(), 0);
+    m.feed(b"\x1b[?1049l");
+    assert_eq!(m.history_size(), 0);
+}

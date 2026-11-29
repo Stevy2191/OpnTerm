@@ -74,6 +74,8 @@ pub struct TerminalView {
     closed: Option<String>,
     prefs: TerminalPrefs,
     wheel: ScrollAccumulator,
+    /// Set by a mouse-down on the search bar, banner or paste dialog.
+    overlay_click: bool,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -112,6 +114,7 @@ impl TerminalView {
                 closed: None,
                 prefs: TerminalPrefs::DEFAULT,
                 wheel: ScrollAccumulator::default(),
+                overlay_click: false,
             };
             view.attach(session, cx);
             view
@@ -187,6 +190,8 @@ impl TerminalView {
         if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
             self.model.resize(size);
             self.selection = None;
+            // Reflow moves text between lines: recompute the hits.
+            self.research();
         }
         self.size = size;
         self.send_size();
@@ -195,12 +200,14 @@ impl TerminalView {
     /// Feeds one coalesced batch of output (called at most once per frame).
     fn apply(&mut self, batch: Batch, cx: &mut Context<Self>) {
         if !batch.data.is_empty() {
-            let before = self.model.history_size();
+            let before = self.model.scrolled_total();
             self.model.feed(&batch.data);
             if let Some(log) = &mut self.log {
                 log.write(&batch.data);
             }
-            let grew = self.model.history_size().saturating_sub(before) as i32;
+            // Lines pushed into history, including ones evicted at the
+            // scrollback cap, so selection and hits stay on their text.
+            let grew = i32::try_from(self.model.scrolled_total() - before).unwrap_or(i32::MAX);
             if grew > 0 {
                 if let Some(s) = &mut self.selection {
                     s.shift_up(grew);
@@ -243,6 +250,9 @@ impl TerminalView {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
+        if std::mem::take(&mut self.overlay_click) {
+            return;
+        }
         let Some(pos) = self.cell_under(e.position) else {
             return;
         };
@@ -506,7 +516,6 @@ impl Render for TerminalView {
         let theme = Theme::get(cx).clone();
         let focused = self.is_focused(window);
         let view = cx.entity();
-        let base = self.zoom_steps;
 
         let mut root = div()
             .id("terminal")
@@ -515,8 +524,12 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::find))
-            .on_action(cx.listener(move |this, _: &ZoomIn, _, cx| this.set_zoom(base + 1, cx)))
-            .on_action(cx.listener(move |this, _: &ZoomOut, _, cx| this.set_zoom(base - 1, cx)))
+            .on_action(
+                cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom_steps + 1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ZoomOut, _, cx| this.set_zoom(this.zoom_steps - 1, cx)),
+            )
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(0, cx)))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -531,7 +544,15 @@ impl Render for TerminalView {
             .bg(theme.bg)
             .child(TerminalElement::new(view, focused));
 
-        let stop = |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
+        // Overlay clicks must not start a selection, but still bubble up so
+        // the pane gets focus. Child listeners run before the root's.
+        let weak = cx.entity().downgrade();
+        let stop = move || {
+            let weak = weak.clone();
+            move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |v, _| v.overlay_click = true);
+            }
+        };
 
         if let Some(search) = &self.search {
             let query: SharedString = if search.query.is_empty() {
@@ -558,7 +579,7 @@ impl Render for TerminalView {
                     .font_family(theme.ui_font.clone())
                     .text_size(theme.ui_size)
                     .cursor(CursorStyle::Arrow)
-                    .on_mouse_down(MouseButton::Left, stop)
+                    .on_mouse_down(MouseButton::Left, stop())
                     .child(
                         div()
                             .flex_1()
@@ -598,7 +619,7 @@ impl Render for TerminalView {
                     .text_size(theme.ui_size)
                     .text_color(theme.text)
                     .cursor(CursorStyle::Arrow)
-                    .on_mouse_down(MouseButton::Left, stop)
+                    .on_mouse_down(MouseButton::Left, stop())
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -625,7 +646,7 @@ impl Render for TerminalView {
                     .justify_center()
                     .bg(gpui::black().opacity(0.35))
                     .cursor(CursorStyle::Arrow)
-                    .on_mouse_down(MouseButton::Left, stop)
+                    .on_mouse_down(MouseButton::Left, stop())
                     .child(
                         div()
                             .flex()
