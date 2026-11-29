@@ -94,10 +94,32 @@ pub struct Store {
 }
 
 impl Store {
+    /// Opens (or creates) the database. A database from a newer OpnTerm is
+    /// refused before anything is written to it (not even the WAL switch).
     pub fn open(path: &Path) -> Result<Store, StoreError> {
+        if path.exists() {
+            let ro = Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            let version: u32 = ro.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            Self::check_version(version)?;
+        }
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::init(conn)
+    }
+
+    fn check_version(version: u32) -> Result<(), StoreError> {
+        let supported = MIGRATIONS.len() as u32;
+        if version > supported {
+            return Err(StoreError::NewerFormat {
+                found: version.min(u16::MAX as u32) as u16,
+                supported: supported as u16,
+            });
+        }
+        Ok(())
     }
 
     pub fn open_in_memory() -> Result<Store, StoreError> {
@@ -106,13 +128,7 @@ impl Store {
 
     fn init(mut conn: Connection) -> Result<Store, StoreError> {
         let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let supported = MIGRATIONS.len() as u32;
-        if version > supported {
-            return Err(StoreError::NewerFormat {
-                found: version.min(u16::MAX as u32) as u16,
-                supported: supported as u16,
-            });
-        }
+        Self::check_version(version)?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
             let tx = conn.transaction()?;
             tx.execute_batch(sql)?;

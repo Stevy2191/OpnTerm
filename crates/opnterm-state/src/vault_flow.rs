@@ -26,6 +26,24 @@ pub fn startup(workspaces: &[Workspace]) -> Startup {
         .map_or(Startup::FirstRun, |w| Startup::Unlock(w.id))
 }
 
+/// Locking (⌘L or the auto-lock) does nothing while first-run setup is
+/// open: the setup dialog holds the only copy of the recovery key and must
+/// not be closed, and nothing is unlocked yet anyway.
+pub fn lock_allowed(setup_open: bool, any_unlocked: bool) -> bool {
+    !setup_open && any_unlocked
+}
+
+/// What a start-up failure window says.
+pub fn startup_error_text(e: &crate::appdata::DataError) -> String {
+    use opnterm_core::store::StoreError;
+    match e {
+        crate::appdata::DataError::Store(StoreError::NewerFormat { .. }) => {
+            "This data was made by a newer version of OpnTerm. Update OpnTerm to open it.".into()
+        }
+        e => format!("OpnTerm could not open its data: {e}"),
+    }
+}
+
 /// The text for a rejected new password.
 pub fn password_issue_text(issue: PasswordIssue) -> String {
     match issue {

@@ -385,3 +385,29 @@ fn vault_header_can_be_replaced_and_persists() {
     assert!(h.unlock("a brand new password").is_ok());
     assert!(h.unlock("correct horse battery").is_err());
 }
+
+#[test]
+fn newer_database_is_refused_without_being_modified() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db.sqlite");
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch("CREATE TABLE future(x); PRAGMA user_version = 99;")
+            .unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(matches!(
+        Store::open(&path),
+        Err(StoreError::NewerFormat { found: 99, .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    assert!(!dir.path().join("db.sqlite-wal").exists());
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let mode: String = c
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete", "journal mode untouched");
+}

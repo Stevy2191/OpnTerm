@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, px,
+    size,
 };
 use opnterm_connect::{ConnectError, Opened};
 use opnterm_core::ids::{HostId, WorkspaceId};
@@ -18,8 +19,8 @@ use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
     AppData, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup, StatusLine,
     StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, Workbench, connect_plan,
-    data_dir, ensure_private_dir, mismatch_replacement, settings_path, should_check, startup,
-    status_line,
+    data_dir, ensure_private_dir, lock_allowed, mismatch_replacement, settings_path, should_check,
+    startup, startup_error_text, status_line,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
@@ -43,30 +44,81 @@ use crate::update;
 /// How often the auto-lock timer looks at the last input.
 const LOCK_POLL: Duration = Duration::from_secs(5);
 
-fn fatal(msg: String) -> ! {
-    eprintln!("OpnTerm: {msg}");
-    std::process::exit(1);
+/// A start-up failure, shown in a small window; closing it quits.
+struct StartupError {
+    message: String,
 }
 
-/// Opens the data directory, the settings and the database.
-fn open_data(cx: &mut App) -> AppData {
-    let Some(dir) = data_dir() else {
-        fatal("cannot find a data directory (set OPNTERM_DATA_DIR)".into());
-    };
-    if let Err(e) = ensure_private_dir(&dir) {
-        fatal(format!("cannot create {}: {e}", dir.display()));
+impl Render for StartupError {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .p(px(24.0))
+            .bg(theme.bg_sidebar)
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("OpnTerm cannot start"),
+            )
+            .child(div().child(self.message.clone()))
+            .child(div().flex_1())
+            .child(
+                div().flex().flex_row().child(div().flex_1()).child(
+                    opnterm_ui::widgets::button(
+                        "quit",
+                        "Quit",
+                        opnterm_ui::widgets::ButtonKind::Primary,
+                        &theme,
+                    )
+                    .on_click(|_, _, cx| cx.quit()),
+                ),
+            )
     }
+}
+
+/// Shows `message` in a window instead of vanishing (a Finder-launched app
+/// has no visible stderr); closing the window quits.
+fn show_startup_error(message: String, cx: &mut App) {
+    eprintln!("OpnTerm: {message}");
+    let bounds = Bounds::centered(None, size(px(480.0), px(200.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("OpnTerm".into()),
+            ..Default::default()
+        }),
+        app_id: Some("opnterm".into()),
+        ..Default::default()
+    };
+    if cx
+        .open_window(options, |_, cx| cx.new(|_| StartupError { message }))
+        .is_err()
+    {
+        cx.quit();
+    }
+}
+
+/// Opens the data directory, the settings and the database. An error is
+/// the text to show the user.
+fn open_data(cx: &mut App) -> Result<AppData, String> {
+    let dir = data_dir().ok_or("OpnTerm could not find a folder for its data.")?;
+    ensure_private_dir(&dir)
+        .map_err(|e| format!("OpnTerm could not create {}: {e}", dir.display()))?;
     let settings = settings_path(&dir);
     cx.set_global(AppSettings::new(
         SettingsFile::load(&settings),
         Some(settings),
     ));
     apply_appearance(cx);
-    let db = dir.join(DB_FILE);
-    match AppData::open(&db) {
-        Ok(d) => d,
-        Err(e) => fatal(format!("cannot open {}: {e}", db.display())),
-    }
+    AppData::open(&dir.join(DB_FILE)).map_err(|e| startup_error_text(&e))
 }
 
 pub fn run() {
@@ -82,17 +134,27 @@ pub fn run() {
         cx.set_global(runtime);
         smoke_test_runtime(cx);
 
-        let data = open_data(cx);
-
-        cx.bind_keys(menus::key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(menus::app_menus());
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
+        let data = match open_data(cx) {
+            Ok(d) => d,
+            Err(message) => {
+                if !cx.has_global::<Theme>() {
+                    apply_appearance(cx);
+                }
+                show_startup_error(message, cx);
+                cx.activate(true);
+                return;
+            }
+        };
+
+        cx.bind_keys(menus::key_bindings());
+        cx.set_menus(menus::app_menus());
 
         if let Err(e) = open_main_window(data, cx) {
             eprintln!("OpnTerm: cannot open the main window: {e}");
@@ -260,6 +322,8 @@ struct Shell {
     _lock_timer: Task<()>,
     /// A newer release, shown as a banner.
     update: Option<UpdateInfo>,
+    /// The first-run setup dialog while it is open; locking waits for it.
+    setup: Option<WeakEntity<SetupDialog>>,
 }
 
 impl Shell {
@@ -314,9 +378,7 @@ impl Shell {
             loop {
                 cx.background_executor().timer(LOCK_POLL).await;
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
-                    if shell.auto_lock.should_lock(Instant::now())
-                        && shell.data.read(cx).any_unlocked()
-                    {
+                    if shell.auto_lock.should_lock(Instant::now()) {
                         shell.lock(cx);
                     }
                 });
@@ -344,6 +406,7 @@ impl Shell {
             auto_lock: AutoLock::new(settings.auto_lock()),
             _lock_timer: lock_timer,
             update: None,
+            setup: None,
         };
         shell.sync_terminals(cx);
         shell
@@ -359,6 +422,7 @@ impl Shell {
                     .to_string();
                 let data = self.data.clone();
                 let view = cx.new(|cx| SetupDialog::new(data, name, KdfParams::default(), cx));
+                self.setup = Some(view.downgrade());
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
             Startup::Unlock(ws) => self.show_unlock(ws, cx),
@@ -378,6 +442,10 @@ impl Shell {
     /// dialogs that may hold them. Open sessions keep running; the sidebar
     /// shows "Vault locked" until the user unlocks.
     fn lock(&mut self, cx: &mut Context<Self>) {
+        let setup_open = self.setup.as_ref().is_some_and(|s| s.upgrade().is_some());
+        if !lock_allowed(setup_open, self.data.read(cx).any_unlocked()) {
+            return;
+        }
         self.data.update(cx, |d, cx| {
             if d.lock_all() {
                 cx.notify();

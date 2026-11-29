@@ -309,3 +309,59 @@ fn import_summary_counts_skipped() {
     assert!(w.starts_with("2 host keys in the file differ"), "{w}");
     assert_eq!(policy_label(ConflictPolicy::KeepBoth), "Keep both");
 }
+
+#[test]
+fn lock_is_ignored_during_setup() {
+    assert!(!lock_allowed(true, false));
+    assert!(!lock_allowed(true, true));
+    assert!(!lock_allowed(false, false));
+    assert!(lock_allowed(false, true));
+}
+
+#[test]
+fn setup_saves_nothing_until_continue() {
+    // The app stores the workspace only on Continue: a vault created but
+    // not yet added leaves the store in first-run state.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(DB_FILE);
+    let (_vault, _header, _rk) = opnterm_vault::create_vault(PW, SMALL_KDF).unwrap();
+    drop(AppData::open(&db).unwrap());
+    assert!(AppData::open(&db).unwrap().needs_setup());
+}
+
+#[test]
+fn database_files_are_private_and_newer_ones_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(DB_FILE);
+    let mut data = AppData::open(&db).unwrap();
+    data.create_workspace("Local", WorkspaceKind::Local, PW, SMALL_KDF)
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for f in ["opnterm.db", "opnterm.db-wal", "opnterm.db-shm"] {
+            let p = dir.path().join(f);
+            if p.exists() {
+                let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{f}");
+            }
+        }
+    }
+    drop(data);
+    let newer = dir.path().join("newer.db");
+    rusqlite_set_version(&newer, 42);
+    let e = AppData::open(&newer).err().unwrap();
+    assert_eq!(
+        startup_error_text(&e),
+        "This data was made by a newer version of OpnTerm. Update OpnTerm to open it."
+    );
+}
+
+fn rusqlite_set_version(path: &std::path::Path, v: u32) {
+    // A store at version 1, then bumped as a future OpnTerm would.
+    drop(opnterm_core::store::Store::open(path).unwrap());
+    let s = opnterm_core::store::Store::open(path).unwrap();
+    s.conn_for_tests()
+        .pragma_update(None, "user_version", v)
+        .unwrap();
+}

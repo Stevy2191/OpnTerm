@@ -78,6 +78,9 @@ pub struct SetupDialog {
     password: Entity<TextField>,
     confirm: Entity<TextField>,
     recovery: Option<Secret>,
+    /// The new vault, saved only on Continue (after "I've stored it"), so
+    /// quitting before that starts the setup again with a new key.
+    pending: Option<(UnlockedVault, opnterm_vault::VaultHeader)>,
     note: Option<String>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -113,6 +116,7 @@ impl SetupDialog {
             password,
             confirm,
             recovery: None,
+            pending: None,
             note: None,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -140,17 +144,9 @@ impl SetupDialog {
             let _ = this.update(cx, |this, cx| {
                 let r = match result.and_then(|r| r) {
                     Ok((vault, header, recovery)) => {
-                        let name = this.workspace_name.clone();
-                        this.data
-                            .update(cx, |d, cx| {
-                                let r = d.add_workspace(&name, WorkspaceKind::Local, vault, header);
-                                cx.notify();
-                                r
-                            })
-                            .map(|_| {
-                                this.recovery = Some(Secret::from(recovery.to_display()));
-                            })
-                            .map_err(|e| e.to_string())
+                        this.pending = Some((vault, header));
+                        this.recovery = Some(Secret::from(recovery.to_display()));
+                        Ok(())
                     }
                     Err(e) => Err(e.to_string()),
                 };
@@ -194,10 +190,32 @@ impl SetupDialog {
         .detach();
     }
 
+    /// Saves the workspace and its vault, now that the key is stored.
     fn finish(&mut self, cx: &mut Context<Self>) {
-        if self.flow.can_continue() {
-            self.recovery = None;
-            cx.emit(Dismissed);
+        if !self.flow.can_continue() {
+            return;
+        }
+        let Some((vault, header)) = self.pending.take() else {
+            return;
+        };
+        let name = self.workspace_name.clone();
+        let saved = self.data.update(cx, |d, cx| {
+            let r = d.add_workspace(&name, WorkspaceKind::Local, vault, header.clone());
+            cx.notify();
+            r
+        });
+        match saved {
+            Ok(_) => {
+                self.recovery = None;
+                cx.emit(Dismissed);
+            }
+            Err(e) => {
+                // The vault is gone with the failed save: start over.
+                self.recovery = None;
+                self.flow
+                    .created(Err(format!("could not save the vault: {e}")));
+                cx.notify();
+            }
         }
     }
 }
@@ -380,6 +398,7 @@ impl UnlockDialog {
         let recovery = cx.new(|cx| {
             TextField::new("", cx)
                 .mono()
+                .masked()
                 .placeholder("XXXX-XXXX-XXXX-\u{2026}")
         });
         let new_password = masked("At least 12 characters", cx);
@@ -440,6 +459,9 @@ impl UnlockDialog {
     fn unlock_recovery(&mut self, cx: &mut Context<Self>) {
         let text = self.recovery.read(cx).text().to_string();
         let Some(key) = self.flow.submit_recovery(&text) else {
+            if self.flow.error.is_some() {
+                self.recovery.update(cx, |f, cx| f.set_text("", cx));
+            }
             return;
         };
         let Some(header) = self.header(cx) else {
@@ -487,7 +509,9 @@ impl UnlockDialog {
                     }
                     Err(e) => Err(e),
                 };
+                // Never leave a tried password or recovery key in a field.
                 this.password.update(cx, |f, cx| f.set_text("", cx));
+                this.recovery.update(cx, |f, cx| f.set_text("", cx));
                 if this.flow.unlock_result(r) {
                     cx.emit(Dismissed);
                 }
@@ -582,7 +606,36 @@ impl Render for UnlockDialog {
                         "Type the recovery key you stored when you set up OpnTerm. You will \
                          then choose a new master password.",
                     ))
-                    .child(field("Recovery key", self.recovery.clone(), &theme));
+                    .child(field(
+                        "Recovery key",
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().flex_1().min_w_0().child(self.recovery.clone()))
+                            .child(
+                                button(
+                                    "rk-show",
+                                    if self.recovery.read(cx).is_masked() {
+                                        "Show"
+                                    } else {
+                                        "Hide"
+                                    },
+                                    ButtonKind::Ghost,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.recovery.update(cx, |f, cx| {
+                                            let m = f.is_masked();
+                                            f.set_masked(!m, cx)
+                                        });
+                                    },
+                                )),
+                            ),
+                        &theme,
+                    ));
                 footer = footer.child(
                     button(
                         "use-password",

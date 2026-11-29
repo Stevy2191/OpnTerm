@@ -72,8 +72,15 @@ pub struct AppData {
 impl AppData {
     /// Opens (or creates) the database at `path`; every workspace starts
     /// locked.
+    ///
+    /// The file and its `-wal` / `-shm` files are private to the user
+    /// (0600). A database from a newer OpnTerm is refused untouched.
     pub fn open(path: &Path) -> Result<Self, DataError> {
-        Self::new(Store::open(path)?)
+        let io = |e: std::io::Error| DataError::Store(StoreError::Sql(e.to_string()));
+        crate::paths::create_private_file(path).map_err(io)?;
+        let store = Store::open(path)?;
+        crate::paths::restrict_db_files(path).map_err(io)?;
+        Self::new(store)
     }
 
     /// Opens the data service over `store`; every workspace starts locked.
@@ -301,9 +308,11 @@ impl AppData {
         policy: ConflictPolicy,
     ) -> Result<ImportPreview, DataError> {
         let result = apply_import(bundle, &self.repo(ws)?, target, policy);
-        // Reload even after a failure: part of the bundle may be saved.
-        self.reload(ws)?;
-        result.map_err(DataError::Import)
+        // Reload even after a failure: part of the bundle may be saved. The
+        // import's own error is the one to report.
+        let reloaded = self.reload(ws);
+        let preview = result.map_err(DataError::Import)?;
+        reloaded.map(|()| preview)
     }
 
     /// Deletes one record (host, folder or credential) of `ws`.
