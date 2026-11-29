@@ -1240,6 +1240,11 @@ version = "0.1.0"
 [[package]]
 name = "opnterm-telnet"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "opnterm-core",
+ "tokio",
+]
 
 [[package]]
 name = "opnterm-term"
