@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use crate::algorithms::AlgorithmPolicy;
+use crate::ids::{CredentialId, FolderId, HostId, WorkspaceId};
+use crate::order::OrderKey;
+use crate::secret::Secret;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Protocol {
+    Ssh,
+    Telnet,
+    Serial,
+    Rdp,
+    Vnc,
+}
+
+impl Protocol {
+    pub fn default_port(self) -> Option<u16> {
+        match self {
+            Self::Ssh => Some(22),
+            Self::Telnet => Some(23),
+            Self::Serial => None,
+            Self::Rdp => Some(3389),
+            Self::Vnc => Some(5900),
+        }
+    }
+
+    pub fn available_in_this_release(self) -> bool {
+        matches!(self, Self::Ssh | Self::Telnet)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Inheritable<T> {
+    Inherit,
+    Value(T),
+}
+
+impl<T> Inheritable<T> {
+    pub fn value(&self) -> Option<&T> {
+        match self {
+            Self::Inherit => None,
+            Self::Value(v) => Some(v),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credential {
+    pub id: CredentialId,
+    pub workspace: WorkspaceId,
+    pub name: String,
+    pub username: String,
+    pub domain: Option<String>,
+    pub kind: CredentialKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CredentialKind {
+    Agent {
+        socket: Option<PathBuf>,
+        key_hint: Option<String>,
+    },
+    VaultKey {
+        private_key: Secret,
+        passphrase: Option<Secret>,
+    },
+    VaultPassword {
+        password: Secret,
+    },
+    AskEveryTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CredentialChoice {
+    Inherit,
+    Saved(CredentialId),
+    Own(Box<Credential>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeviceProfile {
+    Auto,
+    Named(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Route {
+    Direct,
+    ViaServer,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostSettings {
+    pub credential: CredentialChoice,
+    pub device_profile: Inheritable<DeviceProfile>,
+    pub route: Inheritable<Route>,
+    pub algorithms: Inheritable<AlgorithmPolicy>,
+    pub keepalive_secs: Inheritable<u32>,
+    pub scrollback: Inheritable<u32>,
+    pub font_size: Inheritable<f32>,
+    pub log_session: Inheritable<bool>,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        Self {
+            credential: CredentialChoice::Inherit,
+            device_profile: Inheritable::Inherit,
+            route: Inheritable::Inherit,
+            algorithms: Inheritable::Inherit,
+            keepalive_secs: Inheritable::Inherit,
+            scrollback: Inheritable::Inherit,
+            font_size: Inheritable::Inherit,
+            log_session: Inheritable::Inherit,
+        }
+    }
+}
+
+impl HostSettings {
+    /// Concrete application-level defaults (the bottom of the inheritance chain).
+    pub fn app_defaults() -> Self {
+        Self {
+            // No stored credential: prompt at connect time. The workspace is a
+            // nil placeholder because app defaults belong to no workspace.
+            credential: CredentialChoice::Own(Box::new(Credential {
+                id: CredentialId(uuid::Uuid::nil()),
+                workspace: WorkspaceId(uuid::Uuid::nil()),
+                name: "Ask every time".into(),
+                username: String::new(),
+                domain: None,
+                kind: CredentialKind::AskEveryTime,
+            })),
+            device_profile: Inheritable::Value(DeviceProfile::Auto),
+            route: Inheritable::Value(Route::Direct),
+            algorithms: Inheritable::Value(AlgorithmPolicy::modern()),
+            keepalive_secs: Inheritable::Value(30),
+            scrollback: Inheritable::Value(10_000),
+            font_size: Inheritable::Value(13.0),
+            log_session: Inheritable::Value(false),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortMode {
+    Custom,
+    Alphabetical,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: FolderId,
+    pub workspace: WorkspaceId,
+    pub parent: Option<FolderId>,
+    pub name: String,
+    pub sort_mode: SortMode,
+    pub order_key: OrderKey,
+    pub defaults: HostSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Host {
+    pub id: HostId,
+    pub workspace: WorkspaceId,
+    pub folder: Option<FolderId>,
+    pub name: String,
+    pub protocol: Protocol,
+    pub address: String,
+    pub port: Option<u16>,
+    pub order_key: OrderKey,
+    pub settings: HostSettings,
+}
+
+impl Host {
+    pub fn effective_port(&self) -> Option<u16> {
+        self.port.or_else(|| self.protocol.default_port())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkspaceKind {
+    Local,
+    Server { url: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub kind: WorkspaceKind,
+    pub defaults: HostSettings,
+}

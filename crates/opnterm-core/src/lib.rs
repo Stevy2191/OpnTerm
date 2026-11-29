@@ -1,3 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
+pub mod algorithms;
+pub mod ids;
+pub mod model;
+pub mod order;
+pub mod secret;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
