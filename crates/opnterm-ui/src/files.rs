@@ -19,10 +19,11 @@ use gpui::{
 };
 use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_state::{
-    Direction, History, SortBy, TransferRow, TransferState, ancestors, breadcrumbs,
-    delete_question, items_text, local_display, local_resolve, mode_text, modified_text,
-    read_local_dir, remote_join, remote_parent, remote_resolve, shown_entries, size_text,
-    tile_subtitle, transfers_summary, visible_entries,
+    Direction, EDIT_MAX_BYTES, FileStamp, History, SortBy, TransferRow, TransferState, ancestors,
+    breadcrumbs, delete_question, edit_copy_path, items_text, local_display, local_resolve,
+    mode_text, modified_text, read_local_dir, remote_changed, remote_join, remote_parent,
+    remote_resolve, shown_entries, size_text, stamp_of, tile_subtitle, transfers_summary,
+    visible_entries,
 };
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
@@ -53,6 +54,8 @@ pub struct TransferJob {
 pub trait RemoteFs {
     /// The folder SFTP starts in (normally home).
     fn home(&self, cx: &mut App, done: FsDone<String>);
+    /// The entry at `path` (for "Edit on my Mac": did it change?).
+    fn stat(&self, path: String, cx: &mut App, done: FsDone<FileEntry>);
     /// The absolute path of `path` and its entries.
     fn list(&self, path: String, cx: &mut App, done: FsDone<(String, Vec<FileEntry>)>);
     fn mkdir(&self, path: String, cx: &mut App, done: FsDone<()>);
@@ -70,6 +73,22 @@ pub trait RemoteFs {
     ) -> Arc<AtomicBool>;
     /// Ends the session (the tab closed).
     fn close(&self, cx: &mut App);
+}
+
+/// A server file open in a Mac app ("Edit on my Mac"): saves upload back.
+struct EditSession {
+    id: u64,
+    name: String,
+    remote: String,
+    local: PathBuf,
+    /// The local copy's modification time when last downloaded or uploaded.
+    local_mtime: Option<SystemTime>,
+    /// The server file's version when last downloaded or uploaded.
+    remote_stamp: FileStamp,
+    /// An upload (or the question before one) is under way.
+    busy: bool,
+    /// The last save back, for the strip ("Saved 14:02").
+    last_saved: Option<String>,
 }
 
 /// What the Files tab asks of the window.
@@ -143,6 +162,13 @@ pub struct FilesView {
     expanded: HashSet<String>,
     /// The right-click menu of a server item.
     item_menu: Option<(Point<Pixels>, FileEntry)>,
+    /// Server files open in Mac apps.
+    edits: Vec<EditSession>,
+    next_edit: u64,
+    /// Checks the open copies for saves while there are any.
+    edit_poll: Option<gpui::Task<()>>,
+    /// Edit sessions whose copy is being uploaded right now.
+    uploading: HashSet<u64>,
     local_field: Entity<TextField>,
     server_field: Entity<TextField>,
     transfers: Vec<TransferRow>,
@@ -251,6 +277,10 @@ impl FilesView {
             tree: HashMap::new(),
             expanded: HashSet::new(),
             item_menu: None,
+            edits: Vec::new(),
+            next_edit: 1,
+            edit_poll: None,
+            uploading: HashSet::new(),
             local_field,
             server_field,
             transfers: Vec::new(),
@@ -314,6 +344,13 @@ impl FilesView {
         for c in self.cancels.values() {
             c.store(true, Ordering::Relaxed);
         }
+        // The Mac copies of edited files go with the tab.
+        for e in self.edits.drain(..) {
+            if let Some(dir) = e.local.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        self.edit_poll = None;
         if let Some(r) = self.remote.take() {
             r.close(cx);
         }
@@ -513,6 +550,285 @@ impl FilesView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    /// "Edit on my Mac": downloads the server file to a private folder,
+    /// opens it in its Mac app, and uploads it again on every save.
+    fn edit_on_mac(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+        if entry.is_folder() {
+            return;
+        }
+        let remote = remote_join(&self.server.path, &entry.name);
+        // Already open: just bring the Mac app back.
+        if let Some(s) = self.edits.iter().find(|s| s.remote == remote) {
+            cx.open_with_system(&s.local);
+            return;
+        }
+        let Some(fs) = self.remote.clone() else {
+            return;
+        };
+        let id = self.next_edit;
+        self.next_edit += 1;
+        let base = std::env::temp_dir().join("OpnTerm Edit");
+        let local = edit_copy_path(&base, id, &remote);
+        if let Some(dir) = local.parent()
+            && let Err(e) = opnterm_state::ensure_private_dir(dir)
+        {
+            self.server.note = Some(format!("Could not prepare a copy on this Mac: {e}"));
+            cx.notify();
+            return;
+        }
+        let job = TransferJob {
+            direction: Direction::Download,
+            local: local.clone(),
+            remote: remote.clone(),
+            folder: false,
+        };
+        let this = cx.weak_entity();
+        let stamp = stamp_of(&entry);
+        let name = entry.name.clone();
+        fs.transfer(
+            job,
+            cx,
+            Box::new(|_, _, _| {}),
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    match r {
+                        Ok(_) => {
+                            v.edits.push(EditSession {
+                                id,
+                                name: name.clone(),
+                                remote: remote.clone(),
+                                local_mtime: mtime(&local),
+                                local: local.clone(),
+                                remote_stamp: stamp,
+                                busy: false,
+                                last_saved: None,
+                            });
+                            cx.open_with_system(&local);
+                            v.start_edit_poll(cx);
+                        }
+                        Err(e) => {
+                            v.server.note = Some(format!("Could not open {name}: {e}"));
+                            if let Some(dir) = local.parent() {
+                                let _ = std::fs::remove_dir_all(dir);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }),
+        );
+    }
+
+    fn start_edit_poll(&mut self, cx: &mut Context<Self>) {
+        if self.edit_poll.is_some() {
+            return;
+        }
+        self.edit_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let go = this.update(cx, |v, cx| v.check_edits(cx));
+                if !go.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// One look at the open copies; returns whether to keep looking.
+    fn check_edits(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.edits.is_empty() {
+            self.edit_poll = None;
+            return false;
+        }
+        let saved: Vec<u64> = self
+            .edits
+            .iter()
+            .filter(|s| !s.busy)
+            .filter(|s| {
+                let now = mtime(&s.local);
+                now.is_some() && now != s.local_mtime
+            })
+            .map(|s| s.id)
+            .collect();
+        for id in saved {
+            self.save_back(id, false, cx);
+        }
+        true
+    }
+
+    /// Uploads an edited copy, after checking the server file did not
+    /// change since it was opened (unless `force`).
+    fn save_back(&mut self, id: u64, force: bool, cx: &mut Context<Self>) {
+        let (Some(fs), Some(s)) = (
+            self.remote.clone(),
+            self.edits.iter_mut().find(|s| s.id == id),
+        ) else {
+            return;
+        };
+        s.busy = true;
+        let (remote, opened) = (s.remote.clone(), s.remote_stamp);
+        let this = cx.weak_entity();
+        fs.stat(
+            remote,
+            cx,
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    let changed = match &r {
+                        Ok(e) => remote_changed(opened, stamp_of(e)),
+                        // Deleted on the server: saving puts it back.
+                        Err(_) => false,
+                    };
+                    if changed && !force {
+                        v.ask_overwrite(id, cx);
+                    } else {
+                        v.upload_edit(id, cx);
+                    }
+                });
+            }),
+        );
+    }
+
+    fn ask_overwrite(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(s) = self.edits.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let name = s.name.clone();
+        let yes = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("\u{201c}{name}\u{201d} changed on {}", self.host_name),
+                "Someone changed this file on the server since you opened it. Uploading your \
+                 version replaces their change.",
+                "Upload mine",
+                move |cx| {
+                    yes.update(cx, |v, cx| v.upload_edit(id, cx))
+                        .map_err(|_| "The tab is closed.".to_string())
+                },
+                cx,
+            )
+        });
+        // Closed (Cancel, or after "Upload mine" started the upload): stop
+        // waiting for an answer; the next save checks again. The handler
+        // gets this view directly, so it must not update it through a
+        // handle (that would update it twice at once).
+        let sub = cx.subscribe(
+            &view,
+            move |v: &mut Self, _, _: &crate::dialogs::Dismissed, cx| {
+                if let Some(s) = v.edits.iter_mut().find(|s| s.id == id)
+                    && s.busy
+                    && !v.uploading.contains(&id)
+                {
+                    s.busy = false;
+                    s.local_mtime = mtime(&s.local);
+                    cx.notify();
+                }
+            },
+        );
+        sub.detach();
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn upload_edit(&mut self, id: u64, cx: &mut Context<Self>) {
+        let (Some(fs), Some(s)) = (
+            self.remote.clone(),
+            self.edits.iter_mut().find(|s| s.id == id),
+        ) else {
+            return;
+        };
+        s.busy = true;
+        self.uploading.insert(id);
+        let Some(s) = self.edits.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let job = TransferJob {
+            direction: Direction::Upload,
+            local: s.local.clone(),
+            remote: s.remote.clone(),
+            folder: false,
+        };
+        let (name, remote) = (s.name.clone(), s.remote.clone());
+        let row = self.next_transfer;
+        self.next_transfer += 1;
+        self.transfers.push(TransferRow {
+            id: row,
+            name: format!("{name} (saved on this Mac)"),
+            direction: Direction::Upload,
+            done: 0,
+            total: None,
+            state: TransferState::Running,
+        });
+        let this = cx.weak_entity();
+        fs.transfer(
+            job,
+            cx,
+            Box::new(|_, _, _| {}),
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    v.uploading.remove(&id);
+                    if let Some(t) = v.transfers.iter_mut().find(|t| t.id == row) {
+                        t.state = match &r {
+                            Ok(n) => {
+                                t.done = *n;
+                                t.total = Some(*n);
+                                TransferState::Done
+                            }
+                            Err(e) => TransferState::Failed(e.clone()),
+                        };
+                    }
+                    if let Some(s) = v.edits.iter_mut().find(|s| s.id == id) {
+                        s.local_mtime = mtime(&s.local);
+                        if r.is_ok() {
+                            s.last_saved = Some(chrono_now());
+                        }
+                    }
+                    // The new version on the server is the one to compare
+                    // with from now on.
+                    v.refresh_stamp(id, remote.clone(), cx);
+                    if v.server.path == opnterm_state::remote_parent(&remote) {
+                        let p = v.server.path.clone();
+                        v.open_remote(p, cx);
+                    }
+                    cx.notify();
+                });
+            }),
+        );
+        cx.notify();
+    }
+
+    fn refresh_stamp(&mut self, id: u64, remote: String, cx: &mut Context<Self>) {
+        let Some(fs) = self.remote.clone() else {
+            return;
+        };
+        let this = cx.weak_entity();
+        fs.stat(
+            remote,
+            cx,
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, _| {
+                    if let Some(s) = v.edits.iter_mut().find(|s| s.id == id) {
+                        if let Ok(e) = r {
+                            s.remote_stamp = stamp_of(&e);
+                        }
+                        s.busy = false;
+                    }
+                });
+            }),
+        );
+    }
+
+    /// Stops watching an edited file and removes the Mac copy.
+    fn stop_editing(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(i) = self.edits.iter().position(|s| s.id == id) {
+            let s = self.edits.remove(i);
+            if let Some(dir) = s.local.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+        cx.notify();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let local = self.local.path.clone();
         self.open_local(local, cx);
@@ -533,6 +849,18 @@ impl FilesView {
 
     fn activate(&mut self, side: Side, entry: &FileEntry, cx: &mut Context<Self>) {
         if !entry.is_folder() {
+            // A server file opens in its Mac app (unless it is very large).
+            if side == Side::Remote {
+                if entry.size.unwrap_or(0) <= EDIT_MAX_BYTES {
+                    self.edit_on_mac(entry.clone(), cx);
+                } else {
+                    self.server.note = Some(format!(
+                        "{} is too large to open for editing; use Download.",
+                        entry.name
+                    ));
+                    cx.notify();
+                }
+            }
             return;
         }
         match side {
@@ -1583,6 +1911,17 @@ impl FilesView {
                 },
             )));
         }
+        if !entry.is_folder() {
+            let file = entry.clone();
+            list = list.child(
+                item("im-edit", "Edit on my Mac", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.item_menu = None;
+                        this.edit_on_mac(file.clone(), cx);
+                    },
+                )),
+            );
+        }
         list = list
             .child(item("im-download", "Download", false).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -1735,6 +2074,75 @@ impl FilesView {
             )
         })
         .into_any_element()
+    }
+
+    /// Files open in Mac apps: each saves back to the server.
+    fn render_edits(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let link = |id: (&'static str, usize), label: &'static str| {
+            div()
+                .id(id)
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.text))
+                .child(label)
+        };
+        let mut list = div().flex().flex_col().gap(px(4.0));
+        for s in &self.edits {
+            let (id, local) = (s.id, s.local.clone());
+            let status = if s.busy {
+                "Saving to the server\u{2026}".to_string()
+            } else if let Some(t) = &s.last_saved {
+                format!("Saved to the server at {t}")
+            } else {
+                "Open on this Mac; saving uploads it".to_string()
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .w(px(220.0))
+                            .flex_shrink_0()
+                            .truncate()
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text_muted)
+                            .child(status),
+                    )
+                    .child(
+                        link(("edit-open", id as usize), "Open")
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_with_system(&local))),
+                    )
+                    .child(
+                        link(("edit-stop", id as usize), "Stop editing")
+                            .on_click(cx.listener(move |this, _, _, cx| this.stop_editing(id, cx))),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Editing on this Mac"),
+            )
+            .child(list)
     }
 
     fn render_transfers(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -2023,6 +2431,9 @@ impl Render for FilesView {
                     })
                     .child(self.render_pane(Side::Remote, &theme, cx)),
             )
+            .when(!self.edits.is_empty(), |d| {
+                d.child(self.render_edits(&theme, cx))
+            })
             .when(!self.transfers.is_empty(), |d| {
                 d.child(self.render_transfers(&theme, cx))
             })
@@ -2152,4 +2563,14 @@ fn sidebar_glyph(color: Hsla) -> gpui::Div {
         .border_color(color)
         .rounded(px(2.0))
         .child(div().w(px(4.0)).h_full().border_r_1().border_color(color))
+}
+
+/// A file's modification time, if it can be read.
+fn mtime(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// The time now as "14:02", for "Saved 14:02".
+fn chrono_now() -> String {
+    opnterm_state::clock_text(SystemTime::now())
 }

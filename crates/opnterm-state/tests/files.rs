@@ -309,3 +309,31 @@ fn sorting_searching_and_tiles() {
     assert_eq!(items_text(3, 24, true), "3 of 24 items");
     assert_eq!(SortBy::ALL.map(SortBy::label), ["Name", "Size", "Modified"]);
 }
+
+#[test]
+fn edit_on_mac_paths_and_stamps() {
+    let base = Path::new("/tmp/OpnTerm Edit");
+    assert_eq!(
+        edit_copy_path(base, 7, "/etc/nginx/nginx.conf"),
+        PathBuf::from("/tmp/OpnTerm Edit/7/nginx.conf")
+    );
+    assert_eq!(
+        edit_copy_path(base, 1, "/"),
+        PathBuf::from("/tmp/OpnTerm Edit/1/file")
+    );
+    let mut f = e("app.yml", FileKind::File, Some(120));
+    f.modified = Some(1000);
+    assert_eq!(stamp_of(&f), (Some(1000), Some(120)));
+    assert!(!remote_changed(
+        (Some(1000), Some(120)),
+        (Some(1000), Some(120))
+    ));
+    assert!(remote_changed(
+        (Some(1000), Some(120)),
+        (Some(1001), Some(120))
+    ));
+    assert!(remote_changed(
+        (Some(1000), Some(120)),
+        (Some(1000), Some(121))
+    ));
+}

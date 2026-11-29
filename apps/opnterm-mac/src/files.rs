@@ -37,6 +37,14 @@ impl RemoteFs for AppRemoteFs {
         self.run(cx, |s| async move { s.home().await.map_err(|e| e.0) }, done);
     }
 
+    fn stat(&self, path: String, cx: &mut App, done: FsDone<FileEntry>) {
+        self.run(
+            cx,
+            |s| async move { s.stat(&path).await.map_err(|e| e.0) },
+            done,
+        );
+    }
+
     fn list(&self, path: String, cx: &mut App, done: FsDone<(String, Vec<FileEntry>)>) {
         self.run(
             cx,

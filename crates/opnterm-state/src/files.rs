@@ -539,3 +539,39 @@ pub fn items_text(shown: usize, total: usize, searching: bool) -> String {
         format!("{shown} {}", noun(shown))
     }
 }
+
+/// Files larger than this are not opened with "Edit on my Mac" by a
+/// double-click (they would be downloaded first); Download is offered.
+pub const EDIT_MAX_BYTES: u64 = 50 * 1000 * 1000;
+
+/// Where "Edit on my Mac" keeps its copy of the server file `remote`: its
+/// own folder (`id`) under `base`, named like the server file.
+pub fn edit_copy_path(base: &Path, id: u64, remote: &str) -> PathBuf {
+    let name = remote
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("file");
+    base.join(id.to_string()).join(name)
+}
+
+/// What identifies a version of a server file: its modification time and
+/// size.
+pub type FileStamp = (Option<u64>, Option<u64>);
+
+pub fn stamp_of(e: &FileEntry) -> FileStamp {
+    (e.modified, e.size)
+}
+
+/// Whether the server file changed since it was opened (or last saved
+/// back), so saving would overwrite someone else's change.
+pub fn remote_changed(opened: FileStamp, now: FileStamp) -> bool {
+    opened != now
+}
+
+/// A time of day in local time, "14:02".
+pub fn clock_text(t: SystemTime) -> String {
+    let t: DateTime<Local> = t.into();
+    t.format("%H:%M").to_string()
+}
