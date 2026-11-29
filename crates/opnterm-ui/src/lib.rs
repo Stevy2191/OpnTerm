@@ -6,6 +6,7 @@
 pub mod connector;
 pub mod credentials;
 pub mod dialogs;
+pub mod files;
 pub mod folder_panel;
 pub mod host_editor;
 pub mod modal;
@@ -28,6 +29,7 @@ pub mod widgets;
 pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
+pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
 pub use folder_panel::FolderPanel;
 pub use host_editor::HostEditor;
 pub use modal::{ModalLayer, ModalsClosed};
@@ -74,6 +76,8 @@ gpui::actions!(
         ImportHosts,
         /// Find hosts on a subnet and add them.
         ScanNetwork,
+        /// Open the Files tab at the folder the active SSH tab's shell is in.
+        OpenFilesHere,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

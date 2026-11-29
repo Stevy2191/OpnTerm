@@ -9,8 +9,8 @@
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     CloseTab, Copy, Find, FocusHostSearch, ImportHosts, LockVault, NewLocalTab, NextTab,
-    OpenSettings, Paste, PreviousTab, Quit, ScanNetwork, SplitDown, SplitRight, ZoomIn, ZoomOut,
-    ZoomReset,
+    OpenFilesHere, OpenSettings, Paste, PreviousTab, Quit, ScanNetwork, SplitDown, SplitRight,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -38,6 +38,7 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-k", FocusHostSearch, None),
+        KeyBinding::new("cmd-shift-o", OpenFilesHere, None),
         KeyBinding::new("cmd-l", LockVault, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-c", Copy, TERMINAL),
@@ -68,6 +69,7 @@ fn other_bindings() -> Vec<KeyBinding> {
         // Ctrl+Shift+, arrives as Ctrl+< on most layouts.
         KeyBinding::new("ctrl-<", OpenSettings, None),
         KeyBinding::new("ctrl-shift-k", FocusHostSearch, None),
+        KeyBinding::new("ctrl-shift-o", OpenFilesHere, None),
         KeyBinding::new("ctrl-shift-l", LockVault, None),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-c", Copy, TERMINAL),
@@ -100,6 +102,8 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Split Right", SplitRight),
                 MenuItem::action("Split Down", SplitDown),
+                MenuItem::separator(),
+                MenuItem::action("Open Files Here", OpenFilesHere),
                 MenuItem::separator(),
                 MenuItem::action("Import Hosts\u{2026}", ImportHosts),
                 MenuItem::action("Scan Network for Hosts\u{2026}", ScanNetwork),
@@ -142,8 +146,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 20);
-        assert_eq!(other_bindings().len(), 23);
+        assert_eq!(mac_bindings().len(), 21);
+        assert_eq!(other_bindings().len(), 24);
         assert_eq!(app_menus().len(), 5);
     }
 

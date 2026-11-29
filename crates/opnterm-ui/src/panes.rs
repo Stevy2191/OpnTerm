@@ -11,13 +11,15 @@ use gpui::{
 };
 use opnterm_state::{Layout, SplitDir, TabId, Workbench};
 
+use crate::files::FilesView;
 use crate::terminal_view::TerminalView;
 use crate::theme::{Theme, metrics as m};
 
-/// Terminal views by tab, and messages for tabs that have none.
+/// Terminal and Files views by tab, and messages for tabs that have none.
 #[derive(Clone, Default)]
 pub struct PaneContent {
     pub terminals: HashMap<TabId, Entity<TerminalView>>,
+    pub files: HashMap<TabId, Entity<FilesView>>,
     pub messages: HashMap<TabId, String>,
 }
 
@@ -77,6 +79,7 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
             let pane = *id;
             let focused = cx.wb.focused() == pane;
             let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
+            let files = active.and_then(|t| cx.content.files.get(&t)).cloned();
             let title: SharedString = active
                 .and_then(|t| {
                     cx.content
@@ -118,9 +121,15 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                         }
                     });
                 });
-            match terminal {
-                Some(view) => pane_div.min_w_0().min_h_0().child(view),
-                None => pane_div.child(title),
+            match (terminal, files) {
+                (Some(view), _) => pane_div.min_w_0().min_h_0().child(view),
+                (None, Some(view)) => pane_div
+                    .min_w_0()
+                    .min_h_0()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .child(view),
+                (None, None) => pane_div.child(title),
             }
             .into_any_element()
         }

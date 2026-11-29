@@ -38,6 +38,8 @@ use crate::widgets::{ButtonKind, button, tooltip};
 pub enum SidebarEvent {
     /// Open a tab connected to the host.
     OpenHost(WorkspaceId, HostId),
+    /// Open the host's Files tab (SFTP).
+    OpenFiles(WorkspaceId, HostId),
     /// Open a local terminal tab.
     OpenLocal,
     /// The user clicked a locked workspace.
@@ -659,6 +661,9 @@ impl SidebarView {
             (MenuItem::Connect, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenHost(w, h))
             }
+            (MenuItem::OpenFiles, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::OpenFiles(w, h))
+            }
             (MenuItem::Edit, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 self.edit_host(w, Some(h), None, cx)
             }
@@ -939,6 +944,7 @@ impl SidebarView {
                     .child(
                         div()
                             .ml_auto()
+                            .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
                             .child(protocol_label(*protocol)),
@@ -946,6 +952,34 @@ impl SidebarView {
                     .children(
                         status.map(|c| div().flex_shrink_0().size(px(7.0)).rounded_full().bg(c)),
                     )
+                    // Open a terminal, or (SSH) the Files tab, in one click.
+                    .child(
+                        row_button(("host-term", index), theme)
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.5))
+                                    .child(">_"),
+                            )
+                            .tooltip(tooltip("Open a terminal"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selected = Some((w, node));
+                                cx.emit(SidebarEvent::OpenHost(w, hid));
+                                cx.notify();
+                            })),
+                    )
+                    .when(*protocol == Protocol::Ssh, |d| {
+                        d.child(
+                            row_button(("host-files", index), theme)
+                                .child(folder_glyph(theme.text_muted))
+                                .tooltip(tooltip("Open files (SFTP)"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.selected = Some((w, node));
+                                    cx.emit(SidebarEvent::OpenFiles(w, hid));
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         this.selected = Some((w, node));
                         this.menu = None;
@@ -1066,23 +1100,20 @@ impl SidebarView {
                 ),
                 (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
             ],
-            MenuTarget::Node(_, NodeRef::Host(_)) => vec![
-                (MenuItem::Connect, s.get("connect", false).into()),
-                (MenuItem::Edit, "Edit host\u{2026}".into()),
-                (MenuItem::NewHost, s.get("new_host", false).into()),
-                (
-                    MenuItem::Rename,
-                    format!("{}\u{2026}", s.get("rename", false)),
-                ),
-                (
-                    MenuItem::Delete,
-                    format!("{}\u{2026}", s.get("delete", false)),
-                ),
-                (
-                    MenuItem::Export,
-                    format!("{}\u{2026}", s.get("export", false)),
-                ),
-            ],
+            MenuTarget::Node(w, NodeRef::Host(h)) => {
+                let ssh = self
+                    .data
+                    .read(cx)
+                    .snapshot(w)
+                    .and_then(|s| s.hosts.iter().find(|x| x.id == h))
+                    .is_some_and(|x| x.protocol == Protocol::Ssh);
+                let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
+                if ssh {
+                    items.push((MenuItem::OpenFiles, "Open files".to_string()));
+                }
+                items.extend(host_menu_rest(s));
+                items
+            }
         };
         let target = menu.target;
         let mut list = div()
@@ -1136,6 +1167,7 @@ enum MenuItem {
     NewFolder,
     NewHost,
     Connect,
+    OpenFiles,
     Edit,
     Rename,
     Delete,
@@ -1360,4 +1392,72 @@ impl Render for SidebarView {
         }
         root
     }
+}
+
+/// A small square button on a host row; it does not select or drag the row.
+fn row_button(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .rounded(px(5.0))
+        .text_color(theme.text_muted)
+        .cursor(CursorStyle::PointingHand)
+        .hover(|s| s.bg(theme.border).text_color(theme.text))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// A line-drawn folder (13 x 10), for the "Open files" button.
+fn folder_glyph(color: Hsla) -> gpui::Div {
+    div()
+        .relative()
+        .w(px(13.0))
+        .h(px(10.0))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(6.0))
+                .h(px(3.0))
+                .border_1()
+                .border_b_0()
+                .border_color(color)
+                .rounded_tl(px(1.5))
+                .rounded_tr(px(1.5)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(2.0))
+                .left_0()
+                .w(px(13.0))
+                .h(px(8.0))
+                .border_1()
+                .border_color(color)
+                .rounded(px(1.5)),
+        )
+}
+
+/// The host menu after "Open terminal" / "Open files".
+fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
+    vec![
+        (MenuItem::Edit, "Edit host\u{2026}".into()),
+        (MenuItem::NewHost, s.get("new_host", false).into()),
+        (
+            MenuItem::Rename,
+            format!("{}\u{2026}", s.get("rename", false)),
+        ),
+        (
+            MenuItem::Delete,
+            format!("{}\u{2026}", s.get("delete", false)),
+        ),
+        (
+            MenuItem::Export,
+            format!("{}\u{2026}", s.get("export", false)),
+        ),
+    ]
 }

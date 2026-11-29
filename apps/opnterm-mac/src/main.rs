@@ -4,6 +4,7 @@
 
 mod app;
 mod connect;
+mod files;
 mod install;
 mod menus;
 mod prompter;

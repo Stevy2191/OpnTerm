@@ -300,7 +300,7 @@ impl Element for TerminalElement {
         let view = self.view.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble {
-                view.update(cx, |v, _| v.end_drag());
+                view.update(cx, |v, cx| v.end_drag(cx));
             }
         });
     }

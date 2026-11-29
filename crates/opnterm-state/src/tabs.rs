@@ -11,6 +11,8 @@ pub struct PaneId(pub u64);
 pub enum TabKind {
     Local,
     Host(HostId),
+    /// The Files tab (SFTP) of an SSH host.
+    Files(HostId),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {

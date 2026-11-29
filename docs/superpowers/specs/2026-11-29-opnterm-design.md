@@ -413,9 +413,19 @@ defaults → app defaults.
     with "not supported yet". Never silently ignored.
 - **Telnet:** a minimal option negotiation (NAWS, TTYPE, ECHO, SGA) over the same
   stream abstraction, so it works through the gateway too.
-- **SFTP** (`russh-sftp`, phase 1b):
-  - Opens as its own tab on an SSH session, using a separate channel on the same
-    connection.
+- **SFTP** (`russh-sftp`, phase 1b; first version built in 0.1.5):
+  - Opens as its own tab. The Files tab signs in on its own SSH connection (same
+    credential, agent, prompts and host key check as a terminal), so the folder
+    button works without a terminal open; "Files here" opens a second connection
+    to the same host.
+  - **Built in the first version:** dual pane (this Mac / server), path fields,
+    open folders, upload and download of files and folders (recursive, with
+    progress and cancel, asking before replacing), new folder and rename on both
+    sides, delete on the server only (confirmed; files on the Mac are deleted in
+    Finder so they go to the Trash), hidden files, transfer list. The server
+    columns are size, modified and permissions (SFTP v3 gives owners only as
+    numbers). **Later:** multi-select, drag and drop, Edit on my Mac,
+    permissions dialog, conflict apply-to-all, 3 parallel transfers.
   - **Opening it (owner request):**
     - Each SSH host row in the sidebar shows two buttons on hover: **>_**
       (terminal, the same as double-click) and a folder icon (**Files**). The

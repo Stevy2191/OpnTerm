@@ -16,6 +16,7 @@ use gpui::{
 };
 use opnterm_connect::{ConnectError, Opened};
 use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::model::Protocol;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup,
@@ -29,12 +30,12 @@ use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
-    AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector, ConnectorHandle,
-    FocusHostSearch, HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer, ModalsClosed,
-    NetworkScanner, NewLocalTab, NextTab, Offload, OpenSettings, PaneContent, PaneView,
-    PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork,
-    ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView, SplitDown, SplitRight,
-    TerminalEvent, TerminalView, TestDone, Theme, TitleBar, UnlockDialog, UpdateCheck,
+    AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector, ConnectorHandle, FilesEvent,
+    FilesView, FocusHostSearch, HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer,
+    ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenFilesHere, OpenSettings,
+    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
+    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView, SplitDown,
+    SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar, UnlockDialog, UpdateCheck,
     apply_appearance, status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams};
@@ -357,6 +358,13 @@ impl NetworkScanner for AppScanner {
     }
 }
 
+/// The host a Files tab is signed in to.
+#[derive(Clone, Copy)]
+struct FilesTab {
+    workspace: WorkspaceId,
+    host: HostId,
+}
+
 /// The host a tab connects to.
 #[derive(Clone)]
 struct HostTab {
@@ -375,6 +383,7 @@ struct Shell {
     modals: Entity<ModalLayer>,
     prompts: async_channel::Sender<PromptRequest>,
     host_tabs: HashMap<TabId, HostTab>,
+    files_tabs: HashMap<TabId, FilesTab>,
     _prompt_loop: gpui::Task<()>,
     _subs: Vec<Subscription>,
     focus: FocusHandle,
@@ -466,6 +475,7 @@ impl Shell {
             modals,
             prompts,
             host_tabs: HashMap::new(),
+            files_tabs: HashMap::new(),
             _prompt_loop: prompt_loop,
             _subs: subs,
             focus: cx.focus_handle(),
@@ -704,6 +714,10 @@ impl Shell {
             .get(&tab)
             .map_or(INITIAL_SIZE, |v| v.read(cx).size());
         let mut line = status_line(StatusSource::Local, size.cols, size.rows);
+        if self.files_tabs.contains_key(&tab) {
+            line.connection = "SFTP".into();
+            line.size = String::new();
+        }
         if let Some(ht) = self.host_tabs.get(&tab) {
             match &ht.connection {
                 Some(c) => line.connection = c.clone(),
@@ -728,13 +742,27 @@ impl Shell {
                     && !self.starting.contains(id)
             })
             .collect();
+        let closed_files: Vec<Entity<FilesView>> = self
+            .content
+            .files
+            .iter()
+            .filter(|(t, _)| !open.contains(t))
+            .map(|(_, v)| v.clone())
+            .collect();
         if self.content.terminals.keys().any(|t| !open.contains(t))
             || self.content.messages.keys().any(|t| !open.contains(t))
+            || !closed_files.is_empty()
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
             content.messages.retain(|t, _| open.contains(t));
+            content.files.retain(|t, _| open.contains(t));
         }
+        // A closed Files tab signs out.
+        for v in closed_files {
+            v.update(cx, |v, cx| v.close(cx));
+        }
+        self.files_tabs.retain(|t, _| open.contains(t));
         self.subscriptions.retain(|t, _| open.contains(t));
         self.starting.retain(|t| open.contains(t));
         self.host_tabs.retain(|t, _| open.contains(t));
@@ -809,6 +837,7 @@ impl Shell {
     ) {
         match ev {
             TerminalEvent::Connected => self.set_status(tab, TabStatus::Connected, cx),
+            TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
             TerminalEvent::Closed(reason) => {
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
@@ -828,6 +857,9 @@ impl Shell {
     fn sidebar_event(&mut self, ev: &SidebarEvent, cx: &mut Context<Self>) {
         match ev {
             SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
+            SidebarEvent::OpenFiles(workspace, host) => {
+                self.open_files(*workspace, *host, None, cx)
+            }
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
@@ -837,7 +869,15 @@ impl Shell {
 
     fn plan(&self, tab: TabId, cx: &App) -> Result<ConnectPlan, String> {
         let ht = self.host_tabs.get(&tab).ok_or("not a host tab")?;
-        let (workspace, host) = (ht.workspace, ht.host);
+        self.plan_for(ht.workspace, ht.host, cx)
+    }
+
+    fn plan_for(
+        &self,
+        workspace: WorkspaceId,
+        host: HostId,
+        cx: &App,
+    ) -> Result<ConnectPlan, String> {
         let data = self.data.read(cx);
         let ws = data.workspace(workspace).ok_or("the workspace is gone")?;
         let snap = data.snapshot(workspace).ok_or("the workspace is locked")?;
@@ -874,6 +914,127 @@ impl Shell {
             .messages
             .insert(tab, format!("Connecting to {name}\u{2026}"));
         self.start_remote(tab, INITIAL_SIZE, cx);
+    }
+
+    /// Opens the Files tab for an SSH tab's host, at the folder its shell
+    /// is in (or home when that cannot be told).
+    fn open_files_here(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let Some(ht) = self.host_tabs.get(&tab).cloned() else {
+            return;
+        };
+        let folder = self
+            .content
+            .terminals
+            .get(&tab)
+            .and_then(|v| v.read(cx).shell_folder());
+        self.open_files(ht.workspace, ht.host, folder, cx);
+    }
+
+    /// Opens the host's Files tab, at `start_at` on the server when given
+    /// (from "Files here"), else in the home folder.
+    fn open_files(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        start_at: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self
+            .data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map(|h| (h.name.clone(), h.protocol));
+        let Some((name, protocol)) = found else {
+            return;
+        };
+        if protocol != Protocol::Ssh {
+            return;
+        }
+        let mut tab = None;
+        self.update(cx, |w| {
+            tab = Some(w.open(TabKind::Files(host), name.clone()))
+        });
+        let Some(tab) = tab else { return };
+        self.files_tabs.insert(tab, FilesTab { workspace, host });
+        let modals = self.modals.clone();
+        let view = cx.new(|cx| FilesView::new(name, start_at, modals, cx));
+        let sub = cx.subscribe(
+            &view,
+            move |this: &mut Shell, _, ev: &FilesEvent, cx| match ev {
+                FilesEvent::Reconnect => this.start_files(tab, cx),
+            },
+        );
+        self.subscriptions.insert(tab, sub);
+        Rc::make_mut(&mut self.content).files.insert(tab, view);
+        self.start_files(tab, cx);
+    }
+
+    /// Signs the Files tab in (again).
+    fn start_files(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let (Some(ft), Some(view)) = (
+            self.files_tabs.get(&tab).copied(),
+            self.content.files.get(&tab).cloned(),
+        ) else {
+            return;
+        };
+        self.set_status(tab, TabStatus::Connecting, cx);
+        let plan = match self.plan_for(ft.workspace, ft.host, cx) {
+            Ok(p) => p,
+            Err(e) => {
+                view.update(cx, |v, cx| v.failed(e.clone(), cx));
+                self.set_status(tab, TabStatus::Disconnected(e), cx);
+                return;
+            }
+        };
+        let prompter = Arc::new(GpuiPrompter::new(
+            self.prompts.clone(),
+            plan.host.name.clone(),
+            plan.username_hint.clone(),
+        ));
+        let target = target(&plan);
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move { opnterm_connect::open_sftp(&target, prompter).await },
+                move |result, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.workbench.read(cx).tab(tab).is_none() {
+                            if let Ok((sftp, _)) = result {
+                                cx.global::<Runtime>()
+                                    .spawn(async move { sftp.close().await });
+                            }
+                            return;
+                        }
+                        match result {
+                            Ok((sftp, key)) => {
+                                if let Some(k) = key {
+                                    let saved = shell.data.update(cx, |d, cx| {
+                                        let r = d.save_known_host(ft.workspace, &k);
+                                        cx.notify();
+                                        r
+                                    });
+                                    if let Err(e) = saved {
+                                        eprintln!("OpnTerm: could not save the host key: {e}");
+                                    }
+                                }
+                                let fs = Rc::new(crate::files::AppRemoteFs {
+                                    sftp: Arc::new(sftp),
+                                });
+                                view.update(cx, |v, cx| v.connected(fs, cx));
+                                shell.set_status(tab, TabStatus::Connected, cx);
+                            }
+                            Err(e) => {
+                                let text = error_text(&e);
+                                view.update(cx, |v, cx| v.failed(text.clone(), cx));
+                                shell.set_status(tab, TabStatus::Disconnected(text), cx);
+                            }
+                        }
+                    });
+                },
+            )
+            .detach();
     }
 
     fn start_remote(&mut self, tab: TabId, size: TermSize, cx: &mut Context<Self>) {
@@ -966,6 +1127,7 @@ impl Shell {
                 }
                 v.set_scrollback(plan.scrollback);
                 v.set_base_font(plan.font_size, cx);
+                v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -976,7 +1138,10 @@ impl Shell {
             };
             let view =
                 TerminalView::new(opened.session, plan.scrollback, log, self.prefs.clone(), cx);
-            view.update(cx, |v, cx| v.set_base_font(plan.font_size, cx));
+            view.update(cx, |v, cx| {
+                v.set_base_font(plan.font_size, cx);
+                v.set_files_here(plan.host.protocol == Protocol::Ssh);
+            });
             self.add_view(tab, view, cx);
         }
         self.set_status(tab, TabStatus::Connected, cx);
@@ -1122,6 +1287,11 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.import_current(cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenFilesHere, _, cx| {
+                if let Some(tab) = this.workbench.read(cx).active_tab() {
+                    this.open_files_here(tab, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.scan_current(cx));

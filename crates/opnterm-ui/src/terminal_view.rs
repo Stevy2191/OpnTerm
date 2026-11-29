@@ -9,10 +9,11 @@ use gpui::{
     App, AppContext, AsyncApp, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
+    div, px,
 };
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
-use opnterm_state::TerminalPrefs;
+use opnterm_state::{TerminalPrefs, shell_folder};
 use opnterm_term::grid::{
     CellMetrics, ScrollAccumulator, WheelAction, cell_at, viewport_to_line, wheel_action, zoom,
 };
@@ -45,6 +46,8 @@ pub enum TerminalEvent {
     /// The user pressed Reconnect. The host spawns a new session and calls
     /// [`TerminalView::attach`].
     ReconnectRequested,
+    /// "Open files here" from the terminal's menu (SSH tabs).
+    OpenFilesHere,
 }
 
 /// Where the grid sits in the window, measured by the element each frame.
@@ -78,6 +81,10 @@ pub struct TerminalView {
     wheel: ScrollAccumulator,
     /// Set by a mouse-down on the search bar, banner or paste dialog.
     overlay_click: bool,
+    /// The tab can open a Files tab here (an SSH host).
+    files_here: bool,
+    /// Where the right-click menu is open.
+    menu: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -147,7 +154,29 @@ impl TerminalView {
             prefs,
             wheel: ScrollAccumulator::default(),
             overlay_click: false,
+            files_here: false,
+            menu: None,
         }
+    }
+
+    /// Offers "Open files here" in the menu (the tab is an SSH host).
+    pub fn set_files_here(&mut self, on: bool) {
+        self.files_here = on;
+    }
+
+    /// The folder the shell is in, for "Open files here": from the working
+    /// directory it reported, the window title, or the prompt on the
+    /// cursor's line. May start with `~`.
+    pub fn shell_folder(&self) -> Option<String> {
+        let reported = self.model.cwd().map(|p| p.to_string_lossy().into_owned());
+        let title = self.model.title();
+        let line = (self.model.display_offset() == 0)
+            .then(|| {
+                let (row, _) = self.model.cursor();
+                self.model.rows().get(row as usize).map(|r| r.text())
+            })
+            .flatten();
+        shell_folder(reported.as_deref(), title.as_deref(), line.as_deref())
     }
 
     /// Shows the disconnected banner with `reason` (a failed reconnect).
@@ -371,8 +400,36 @@ impl TerminalView {
         }
     }
 
-    pub(crate) fn end_drag(&mut self) {
-        self.selecting = false;
+    /// The mouse button went up. With "Copy on select", a finished
+    /// selection goes to the clipboard.
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let was = std::mem::replace(&mut self.selecting, false);
+        if was && self.prefs.copy_on_select {
+            self.copy_selection(cx);
+        }
+    }
+
+    fn copy_selection(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .selection
+            .as_ref()
+            .and_then(|s| self.model.selected_text(s))
+            .filter(|t| !t.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Right-click: pastes ("Right-click pastes") or opens the menu.
+    fn right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        if self.prefs.right_click_paste {
+            self.paste_clipboard(cx);
+        } else {
+            self.menu = Some(e.position);
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -493,16 +550,14 @@ impl TerminalView {
     // ----- actions -----
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self
-            .selection
-            .as_ref()
-            .and_then(|s| self.model.selected_text(s))
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
+        self.copy_selection(cx);
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_clipboard(cx);
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if self.closed.is_some() {
             return;
         }
@@ -616,6 +671,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(0, cx)))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_scroll_wheel(cx.listener(Self::scroll_wheel))
             .cursor(CursorStyle::IBeam)
             .relative()
@@ -775,6 +831,90 @@ impl Render for TerminalView {
                     ),
             );
         }
+        if let Some(at) = self.menu {
+            root = root.child(self.render_menu(at, &theme, cx));
+        }
         root
+    }
+}
+
+impl TerminalView {
+    /// The right-click menu: Copy, Paste, and (SSH tabs) Open files here.
+    fn render_menu(
+        &self,
+        at: Point<Pixels>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let has_selection = self.selection_range().is_some();
+        let item = |id: &'static str, label: &'static str, enabled: bool| {
+            let d = div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(5.0))
+                .child(label);
+            if enabled {
+                d.cursor_pointer().hover(|s| s.bg(theme.accent_soft))
+            } else {
+                d.text_color(theme.text_muted)
+            }
+        };
+        let mut list = div()
+            .id("terminal-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(180.0))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child({
+                let copy = item("menu-copy", "Copy", has_selection);
+                if has_selection {
+                    copy.on_click(cx.listener(|this, _, _, cx| {
+                        this.copy_selection(cx);
+                        this.menu = None;
+                        cx.notify();
+                    }))
+                } else {
+                    copy
+                }
+            })
+            .child(
+                item("menu-paste", "Paste", self.closed.is_none()).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.menu = None;
+                        this.paste_clipboard(cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        if self.files_here {
+            list = list
+                .child(div().my(px(4.0)).h(px(1.0)).bg(theme.border))
+                .child(
+                    item("menu-files", "Open files here", true).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.menu = None;
+                            cx.emit(TerminalEvent::OpenFilesHere);
+                            cx.notify();
+                        },
+                    )),
+                );
+        }
+        deferred(anchored().position(at).snap_to_window().child(list))
+            .with_priority(1)
+            .into_any_element()
     }
 }

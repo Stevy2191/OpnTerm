@@ -9,6 +9,10 @@ pub const DEFAULT_SCROLLBACK: u32 = 10_000;
 pub struct TerminalPrefs {
     /// Option (Alt) sends ESC-prefixed keys instead of composed characters.
     pub option_as_meta: bool,
+    /// Selecting text copies it.
+    pub copy_on_select: bool,
+    /// Right-click pastes (instead of opening the terminal menu).
+    pub right_click_paste: bool,
     /// Lines of scrollback per terminal.
     pub scrollback: u32,
     /// Terminal font family; `None` uses the skin's.
@@ -21,6 +25,8 @@ pub struct TerminalPrefs {
 impl TerminalPrefs {
     pub const DEFAULT: TerminalPrefs = TerminalPrefs {
         option_as_meta: true,
+        copy_on_select: false,
+        right_click_paste: false,
         scrollback: DEFAULT_SCROLLBACK,
         font_family: None,
         font_size: None,

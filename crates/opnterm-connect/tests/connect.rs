@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use opnterm_connect::{ConnectError, CredentialPrompter, Target, open, test_connection};
+use opnterm_connect::{ConnectError, CredentialPrompter, Target, open, open_sftp, test_connection};
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::*;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential, Source, Sourced};
@@ -346,4 +346,92 @@ async fn slow_host_key_prompt_does_not_time_out() {
         .unwrap();
     assert_eq!(p.confirmed.load(Ordering::SeqCst), 1);
     let _ = o.session.input.send(SessionInput::Close).await;
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn sftp_lists_transfers_renames_and_deletes() {
+    use opnterm_core::files::FileKind;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    let (sftp, _) = open_sftp(&pw_target(2222, "opnterm"), FakePrompter::new(None))
+        .await
+        .unwrap();
+    let home = sftp.home().await.unwrap();
+    assert!(home.starts_with('/'), "{home}");
+    let dir = format!("{home}/opnterm-sftp-test-{}", std::process::id());
+    sftp.mkdir(&dir).await.unwrap();
+    sftp.mkdir(&format!("{dir}/sub")).await.unwrap();
+
+    // Upload 1 MiB with progress.
+    let tmp = std::env::temp_dir().join(format!("opnterm-sftp-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let data: Vec<u8> = (0..(1 << 20)).map(|i| (i % 251) as u8).collect();
+    let local = tmp.join("up.bin");
+    std::fs::write(&local, &data).unwrap();
+    let seen = AtomicU64::new(0);
+    let progress = |n: u64| seen.store(n, Ordering::Relaxed);
+    let no = AtomicBool::new(false);
+    let sent = sftp
+        .upload(&local, &format!("{dir}/sub/up.bin"), &progress, &no)
+        .await
+        .unwrap();
+    assert_eq!(sent, data.len() as u64);
+    assert_eq!(seen.load(Ordering::Relaxed), data.len() as u64);
+
+    // Listing and stat.
+    let list = sftp.list(&dir).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].name.as_str(), list[0].kind),
+        ("sub", FileKind::Folder)
+    );
+    let f = sftp.stat(&format!("{dir}/sub/up.bin")).await.unwrap();
+    assert_eq!((f.kind, f.size), (FileKind::File, Some(data.len() as u64)));
+
+    // Download it back, byte for byte.
+    let back = tmp.join("down.bin");
+    let got = sftp
+        .download(&format!("{dir}/sub/up.bin"), &back, &|_| {}, &no)
+        .await
+        .unwrap();
+    assert_eq!(got, data.len() as u64);
+    assert_eq!(std::fs::read(&back).unwrap(), data);
+
+    // Walk lists folders and files relative to the root.
+    let mut walked = sftp.walk(&dir).await.unwrap();
+    walked.sort();
+    assert_eq!(
+        walked,
+        vec![
+            ("sub".to_string(), None),
+            ("sub/up.bin".to_string(), Some(1 << 20))
+        ]
+    );
+
+    // Rename, then a cancelled download leaves no partial file.
+    sftp.rename(
+        &format!("{dir}/sub/up.bin"),
+        &format!("{dir}/sub/moved.bin"),
+    )
+    .await
+    .unwrap();
+    let stop = AtomicBool::new(true);
+    let partial = tmp.join("cancelled.bin");
+    let e = sftp
+        .download(&format!("{dir}/sub/moved.bin"), &partial, &|_| {}, &stop)
+        .await
+        .unwrap_err();
+    assert_eq!(e.0, "Cancelled");
+    assert!(!partial.exists());
+
+    // A missing path reads as a sentence.
+    let e = sftp.list(&format!("{dir}/nope")).await.unwrap_err();
+    assert!(e.0.ends_with("it does not exist"), "{}", e.0);
+
+    // Delete the whole tree.
+    sftp.remove(&dir, true).await.unwrap();
+    assert!(sftp.stat(&dir).await.is_err());
+    sftp.close().await;
+    std::fs::remove_dir_all(&tmp).unwrap();
 }

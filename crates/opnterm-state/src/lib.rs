@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod appdata;
 pub mod credentials;
+pub mod files;
 pub mod folder_settings;
 pub mod fonts;
 pub mod forms;
@@ -22,6 +23,7 @@ pub mod update;
 pub mod vault_flow;
 pub use appdata::*;
 pub use credentials::*;
+pub use files::*;
 pub use folder_settings::*;
 pub use fonts::*;
 pub use forms::*;

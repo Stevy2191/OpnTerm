@@ -77,7 +77,7 @@ fn tab_element(tab: &Tab, active: bool, workbench: &Entity<Workbench>, theme: &T
                 .text_color(theme.text_muted)
                 .child(">_"),
         ),
-        TabKind::Host(_) => el.child(
+        TabKind::Host(_) | TabKind::Files(_) => el.child(
             div()
                 .flex_shrink_0()
                 .size(px(m::STATUS_DOT))
@@ -92,6 +92,16 @@ fn tab_element(tab: &Tab, active: bool, workbench: &Entity<Workbench>, theme: &T
             .text_ellipsis()
             .child(SharedString::from(tab.title.clone())),
     );
+    if matches!(tab.kind, TabKind::Files(_)) {
+        el = el.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child("FILES"),
+        );
+    }
 
     let close = {
         let workbench = workbench.clone();

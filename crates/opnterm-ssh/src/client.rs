@@ -342,6 +342,15 @@ impl SshClient {
         })
     }
 
+    /// Opens the `sftp` subsystem on a new channel of this connection.
+    pub async fn open_sftp(&self) -> Result<russh_sftp::client::SftpSession, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        russh_sftp::client::SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|e| SshError::Io(format!("SFTP is not available: {e}")))
+    }
+
     /// Disconnects politely. Open shells end with `Closed`.
     pub async fn close(self) {
         let _ = self

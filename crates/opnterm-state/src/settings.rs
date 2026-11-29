@@ -93,6 +93,10 @@ pub struct Settings {
     pub plain_wording: bool,
     pub auto_lock_minutes: u32,
     pub option_as_meta: bool,
+    /// Selecting text in a terminal copies it (PuTTY style).
+    pub copy_on_select: bool,
+    /// A right-click in a terminal pastes instead of opening the menu.
+    pub right_click_paste: bool,
     pub update_check: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
@@ -109,6 +113,8 @@ impl Default for Settings {
             plain_wording: false,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
+            copy_on_select: false,
+            right_click_paste: false,
             update_check: true,
             last_update_check: None,
         }
@@ -123,6 +129,8 @@ impl Settings {
     pub fn terminal_prefs(&self) -> TerminalPrefs {
         TerminalPrefs {
             option_as_meta: self.option_as_meta,
+            copy_on_select: self.copy_on_select,
+            right_click_paste: self.right_click_paste,
             scrollback: DEFAULT_SCROLLBACK,
             font_family: self.terminal_font.clone(),
             font_size: self.terminal_size,
@@ -159,6 +167,8 @@ const KNOWN: &[&str] = &[
     "plain_wording",
     "auto_lock_minutes",
     "option_as_meta",
+    "copy_on_select",
+    "right_click_paste",
     "update_check",
     "last_update_check",
 ];
@@ -210,6 +220,8 @@ impl SettingsFile {
                 .filter(|m| AUTO_LOCK_MINUTES.contains(m))
                 .unwrap_or(d.auto_lock_minutes),
             option_as_meta: flag("option_as_meta", d.option_as_meta),
+            copy_on_select: flag("copy_on_select", d.copy_on_select),
+            right_click_paste: flag("right_click_paste", d.right_click_paste),
             update_check: flag("update_check", d.update_check),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
         };
@@ -250,6 +262,8 @@ impl SettingsFile {
             "plain_wording": s.plain_wording,
             "auto_lock_minutes": s.auto_lock_minutes,
             "option_as_meta": s.option_as_meta,
+            "copy_on_select": s.copy_on_select,
+            "right_click_paste": s.right_click_paste,
             "update_check": s.update_check,
             "last_update_check": s.last_update_check,
         });

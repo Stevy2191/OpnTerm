@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod algorithms;
 pub mod export;
+pub mod files;
 pub mod ids;
 pub mod inherit;
 pub mod model;

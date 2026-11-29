@@ -9,10 +9,11 @@ publish = false
 
 [dependencies]
 russh = { version = "0.65", features = ["des", "dsa"] }
+russh-sftp = "=3.0.1"
 opnterm-core = { path = "../opnterm-core" }
 bytes.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time", "fs", "io-util"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }

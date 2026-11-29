@@ -38,6 +38,8 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 - Local shell tab (your login shell), tabs and split panes
 - Scrollback (10,000 lines by default), search, selection, copy and paste with a
   confirmation for multi-line pastes, zoom, clickable URLs
+- Optional copy on select and right-click paste (Settings > Terminal); otherwise a
+  right-click opens a menu with Copy, Paste and Open files here
 - Optional plain-text session logs in `~/OpnTerm Logs/`
 - Two built-in skins, Default Dark and Default Light (or follow macOS), plus font settings
 
@@ -52,6 +54,16 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
+
+**Files (SFTP)**
+- Every SSH host in the sidebar has a **>_** button (terminal) and a folder button
+  (files). The Files tab shows this Mac on the left and the server on the right: open
+  folders, type a path, upload and download files or whole folders with progress,
+  new folder, rename, delete on the server (with a confirmation), hidden files.
+- **Open files here**: in an SSH terminal, right-click (or ⇧⌘O) to open the Files
+  tab at the folder the shell is in, for example after `cd /opt/stacks/app`. It reads
+  the folder from the shell's OSC 7 report, the window title (set by Ubuntu's and
+  Debian's default prompt), or the prompt itself.
 
 **Organising hosts**
 - Sidebar with folders and folders inside folders, drag and drop reordering, and A-Z
@@ -116,6 +128,7 @@ forget the master password.
 | Split right / split down | ⌘D / ⇧⌘D |
 | Search hosts | ⌘K |
 | Find in terminal | ⌘F |
+| Open files here (SSH tab) | ⇧⌘O |
 | Copy / paste | ⌘C / ⌘V |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Lock the vault | ⌘L |

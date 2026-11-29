@@ -479,16 +479,35 @@ impl SettingsView {
         } else {
             "Use Alt as Meta"
         };
-        div().flex().flex_col().child(Self::row(
-            label,
-            Some("Sends Esc-prefixed keys (Emacs, readline) instead of special characters."),
-            switch("option-meta", s.option_as_meta, true, theme).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.set(cx, |s| s.option_as_meta = !s.option_as_meta)
-                }),
-            ),
-            theme,
-        ))
+        div()
+            .flex()
+            .flex_col()
+            .child(Self::row(
+                label,
+                Some("Sends Esc-prefixed keys (Emacs, readline) instead of special characters."),
+                switch("option-meta", s.option_as_meta, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.option_as_meta = !s.option_as_meta),
+                )),
+                theme,
+            ))
+            .child(Self::row(
+                "Copy on select",
+                Some("Selecting text copies it, as in PuTTY and SecureCRT."),
+                switch("copy-on-select", s.copy_on_select, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.copy_on_select = !s.copy_on_select),
+                )),
+                theme,
+            ))
+            .child(Self::row(
+                "Right-click pastes",
+                Some("Off: right-click opens a menu with Copy, Paste and Open files here."),
+                switch("right-click-paste", s.right_click_paste, true, theme).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set(cx, |s| s.right_click_paste = !s.right_click_paste)
+                    }),
+                ),
+                theme,
+            ))
     }
 
     fn security(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {

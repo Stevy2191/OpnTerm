@@ -17,6 +17,7 @@ use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize}
 use opnterm_ssh::agent::detect_agent_sockets;
 use opnterm_ssh::client::{Prompter, SshAuth, SshClient, SshConnectOptions, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
+pub use opnterm_ssh::sftp::{Sftp, SftpError};
 use tokio::sync::mpsc;
 
 /// Covers the TCP connect, SSH handshake and authentication (R10).
@@ -126,6 +127,33 @@ pub async fn open(
             }
         },
     }
+}
+
+/// Signs in to an SSH host like [`open`] does (saved credential, agent or
+/// prompt, host key check) and starts SFTP on that connection, for the
+/// Files tab. Also returns a host key the user just trusted.
+pub async fn open_sftp(
+    target: &Target,
+    prompter: Arc<dyn CredentialPrompter>,
+) -> Result<(Sftp, Option<KnownHostEntry>), ConnectError> {
+    let Target::Remote {
+        host,
+        settings,
+        known_hosts,
+    } = target
+    else {
+        return Err(ConnectError::Io("files need an SSH host".into()));
+    };
+    if host.protocol != Protocol::Ssh {
+        return Err(ConnectError::Io(
+            "files are available for SSH hosts only".into(),
+        ));
+    }
+    let (client, new_known_host) = connect_ssh(host, settings, known_hosts, prompter).await?;
+    let sftp = Sftp::open(client)
+        .await
+        .map_err(|e| ConnectError::Io(e.to_string()))?;
+    Ok((sftp, new_known_host))
 }
 
 /// Connects and authenticates, then closes. Opens no shell.

@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! File access on a server over SFTP, for the Files tab.
+//!
+//! [`Sftp`] owns its SSH connection (the Files tab signs in on its own, so it
+//! works without a terminal open) and offers what the tab needs: listings,
+//! folder and file operations, and transfers with progress and cancel.
+//! Remote paths are POSIX strings.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use opnterm_core::files::{FileEntry, FileKind};
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::client::SshClient;
+
+/// Bytes per read or write during a transfer.
+const CHUNK: usize = 256 * 1024;
+
+/// What went wrong, as a sentence for the Files tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SftpError(pub String);
+
+impl std::fmt::Display for SftpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SftpError {}
+
+fn err(what: &str, path: &str, e: impl std::fmt::Display) -> SftpError {
+    SftpError(format!("{what} {path}: {}", plain(&e.to_string())))
+}
+
+/// Shortens russh-sftp's status texts ("Failure: No such file") to the part a
+/// person needs.
+fn plain(e: &str) -> String {
+    let e = e.trim();
+    let lower = e.to_ascii_lowercase();
+    if lower.contains("no such file") {
+        "it does not exist".into()
+    } else if lower.contains("permission denied") {
+        "permission denied".into()
+    } else {
+        e.to_string()
+    }
+}
+
+/// Reports bytes moved so far in a transfer.
+pub type Progress<'a> = &'a (dyn Fn(u64) + Send + Sync);
+
+/// A signed-in SFTP session and the connection it runs on.
+pub struct Sftp {
+    session: SftpSession,
+    /// Kept so the connection stays up; closed by [`Sftp::close`].
+    client: tokio::sync::Mutex<Option<SshClient>>,
+}
+
+impl Sftp {
+    /// Starts SFTP on `client` (signed in).
+    pub async fn open(client: SshClient) -> Result<Sftp, SftpError> {
+        match client.open_sftp().await {
+            Ok(session) => Ok(Sftp {
+                session,
+                client: tokio::sync::Mutex::new(Some(client)),
+            }),
+            Err(e) => {
+                client.close().await;
+                Err(SftpError(e.to_string()))
+            }
+        }
+    }
+
+    /// The folder SFTP starts in (normally the user's home folder).
+    pub async fn home(&self) -> Result<String, SftpError> {
+        self.canonicalize(".").await
+    }
+
+    /// The absolute form of `path` (resolves `.`, `..` and links).
+    pub async fn canonicalize(&self, path: &str) -> Result<String, SftpError> {
+        self.session
+            .canonicalize(path)
+            .await
+            .map_err(|e| err("Could not open", path, e))
+    }
+
+    /// The entry at `path` (following links).
+    pub async fn stat(&self, path: &str) -> Result<FileEntry, SftpError> {
+        let attrs = self
+            .session
+            .metadata(path)
+            .await
+            .map_err(|e| err("Could not read", path, e))?;
+        Ok(entry(file_name(path), &attrs))
+    }
+
+    /// The entries of the folder `path`, without `.` and `..`.
+    pub async fn list(&self, path: &str) -> Result<Vec<FileEntry>, SftpError> {
+        let dir = self
+            .session
+            .read_dir(path)
+            .await
+            .map_err(|e| err("Could not open", path, e))?;
+        let mut out = Vec::new();
+        for d in dir {
+            let name = d.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let attrs = d.metadata();
+            let mut e = entry(name, &attrs);
+            // A link to a folder opens like a folder.
+            if e.kind == FileKind::Link
+                && let Ok(target) = self.session.metadata(join(path, &e.name)).await
+                && target.is_dir()
+            {
+                e.kind = FileKind::Folder;
+            }
+            out.push(e);
+        }
+        Ok(out)
+    }
+
+    pub async fn mkdir(&self, path: &str) -> Result<(), SftpError> {
+        self.session
+            .create_dir(path)
+            .await
+            .map_err(|e| err("Could not create", path, e))
+    }
+
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), SftpError> {
+        self.session
+            .rename(from, to)
+            .await
+            .map_err(|e| err("Could not rename", from, e))
+    }
+
+    /// Deletes a file, or a folder with everything in it.
+    pub async fn remove(&self, path: &str, folder: bool) -> Result<(), SftpError> {
+        if !folder {
+            return self
+                .session
+                .remove_file(path)
+                .await
+                .map_err(|e| err("Could not delete", path, e));
+        }
+        // Depth first, without recursion (async recursion needs boxing).
+        let mut stack = vec![(path.to_string(), false)];
+        while let Some((dir, emptied)) = stack.pop() {
+            if emptied {
+                self.session
+                    .remove_dir(&dir)
+                    .await
+                    .map_err(|e| err("Could not delete", &dir, e))?;
+                continue;
+            }
+            stack.push((dir.clone(), true));
+            for e in self.list_raw(&dir).await? {
+                let p = join(&dir, &e.name);
+                if e.kind == FileKind::Folder {
+                    stack.push((p, false));
+                } else {
+                    self.session
+                        .remove_file(&p)
+                        .await
+                        .map_err(|er| err("Could not delete", &p, er))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Like [`list`](Self::list) but links stay links (deleting a link to a
+    /// folder must not delete the folder's contents).
+    async fn list_raw(&self, path: &str) -> Result<Vec<FileEntry>, SftpError> {
+        let dir = self
+            .session
+            .read_dir(path)
+            .await
+            .map_err(|e| err("Could not open", path, e))?;
+        Ok(dir
+            .filter(|d| d.file_name() != "." && d.file_name() != "..")
+            .map(|d| entry(d.file_name(), &d.metadata()))
+            .collect())
+    }
+
+    /// Every file under the folder `root`, as paths relative to it, with
+    /// their sizes; folders are listed too (with `None`) so empty ones can
+    /// be created.
+    pub async fn walk(&self, root: &str) -> Result<Vec<(String, Option<u64>)>, SftpError> {
+        let mut out = Vec::new();
+        let mut stack = vec![String::new()];
+        while let Some(rel) = stack.pop() {
+            let dir = if rel.is_empty() {
+                root.to_string()
+            } else {
+                join(root, &rel)
+            };
+            for e in self.list_raw(&dir).await? {
+                let child = if rel.is_empty() {
+                    e.name.clone()
+                } else {
+                    format!("{rel}/{}", e.name)
+                };
+                match e.kind {
+                    FileKind::Folder => {
+                        out.push((child.clone(), None));
+                        stack.push(child);
+                    }
+                    FileKind::File => out.push((child, Some(e.size.unwrap_or(0)))),
+                    // Links and special files are skipped in folder copies.
+                    FileKind::Link | FileKind::Other => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Copies the remote file `remote` to `local`, calling `progress` with
+    /// the bytes written so far. Stops (and removes the partial file) when
+    /// `cancel` is set.
+    pub async fn download(
+        &self,
+        remote: &str,
+        local: &Path,
+        progress: Progress<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<u64, SftpError> {
+        let mut src = self
+            .session
+            .open(remote)
+            .await
+            .map_err(|e| err("Could not open", remote, e))?;
+        let shown = local.display().to_string();
+        let mut dst = tokio::fs::File::create(local)
+            .await
+            .map_err(|e| err("Could not create", &shown, e))?;
+        let mut buf = vec![0u8; CHUNK];
+        let mut done = 0u64;
+        let result = async {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(SftpError("Cancelled".into()));
+                }
+                let n = src
+                    .read(&mut buf)
+                    .await
+                    .map_err(|e| err("Could not read", remote, e))?;
+                if n == 0 {
+                    break;
+                }
+                dst.write_all(&buf[..n])
+                    .await
+                    .map_err(|e| err("Could not write", &shown, e))?;
+                done += n as u64;
+                progress(done);
+            }
+            dst.flush()
+                .await
+                .map_err(|e| err("Could not write", &shown, e))?;
+            Ok(done)
+        }
+        .await;
+        let _ = src.shutdown().await;
+        if result.is_err() {
+            drop(dst);
+            let _ = tokio::fs::remove_file(local).await;
+        }
+        result
+    }
+
+    /// Copies the local file `local` to `remote` (replacing it), calling
+    /// `progress` with the bytes sent so far. Stops (and removes the partial
+    /// file) when `cancel` is set.
+    pub async fn upload(
+        &self,
+        local: &Path,
+        remote: &str,
+        progress: Progress<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<u64, SftpError> {
+        let shown = local.display().to_string();
+        let mut src = tokio::fs::File::open(local)
+            .await
+            .map_err(|e| err("Could not open", &shown, e))?;
+        let mut dst = self
+            .session
+            .open_with_flags(
+                remote,
+                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+            )
+            .await
+            .map_err(|e| err("Could not create", remote, e))?;
+        let mut buf = vec![0u8; CHUNK];
+        let mut done = 0u64;
+        let result = async {
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(SftpError("Cancelled".into()));
+                }
+                let n = src
+                    .read(&mut buf)
+                    .await
+                    .map_err(|e| err("Could not read", &shown, e))?;
+                if n == 0 {
+                    break;
+                }
+                dst.write_all(&buf[..n])
+                    .await
+                    .map_err(|e| err("Could not write", remote, e))?;
+                done += n as u64;
+                progress(done);
+            }
+            dst.flush()
+                .await
+                .map_err(|e| err("Could not write", remote, e))?;
+            Ok(done)
+        }
+        .await;
+        let _ = dst.shutdown().await;
+        if result.is_err() {
+            let _ = self.session.remove_file(remote).await;
+        }
+        result
+    }
+
+    /// Ends SFTP and the connection.
+    pub async fn close(&self) {
+        let _ = self.session.close().await;
+        if let Some(c) = self.client.lock().await.take() {
+            c.close().await;
+        }
+    }
+}
+
+fn entry(name: String, a: &FileAttributes) -> FileEntry {
+    let kind = if a.is_symlink() {
+        FileKind::Link
+    } else if a.is_dir() {
+        FileKind::Folder
+    } else if a.is_regular() {
+        FileKind::File
+    } else {
+        FileKind::Other
+    };
+    FileEntry {
+        name,
+        kind,
+        size: a.size,
+        modified: a.mtime.map(u64::from),
+        mode: a.permissions.map(|p| p & 0o7777),
+        owner: a.user.clone().or_else(|| a.uid.map(|u| u.to_string())),
+    }
+}
+
+/// `dir` + `/` + `name`, without doubling the slash.
+pub fn join(dir: &str, name: &str) -> String {
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// The last part of a POSIX path.
+pub fn file_name(path: &str) -> String {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        assert_eq!(join("/opt", "stacks"), "/opt/stacks");
+        assert_eq!(join("/", "etc"), "/etc");
+        assert_eq!(file_name("/opt/stacks/OpnTerm"), "OpnTerm");
+        assert_eq!(file_name("/opt/stacks/"), "stacks");
+        assert_eq!(file_name("notes.md"), "notes.md");
+    }
+
+    #[test]
+    fn friendly_errors() {
+        assert_eq!(plain("Failure: No such file"), "it does not exist");
+        assert_eq!(plain("Permission denied"), "permission denied");
+        assert_eq!(plain("Something else"), "Something else");
+    }
+
+    #[test]
+    fn entries_from_attributes() {
+        let mut a = FileAttributes::empty();
+        a.size = Some(42);
+        a.permissions = Some(0o100644);
+        a.mtime = Some(1_700_000_000);
+        a.uid = Some(1000);
+        let e = entry("notes.md".into(), &a);
+        assert_eq!(e.kind, FileKind::File);
+        assert_eq!(e.mode, Some(0o644));
+        assert_eq!(e.owner.as_deref(), Some("1000"));
+        a.permissions = Some(0o040755);
+        assert_eq!(entry("d".into(), &a).kind, FileKind::Folder);
+        a.permissions = Some(0o120777);
+        assert_eq!(entry("l".into(), &a).kind, FileKind::Link);
+    }
+}
