@@ -8,6 +8,7 @@ pub mod model;
 pub mod order;
 pub mod repo;
 pub mod secret;
+pub mod session;
 pub mod store;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

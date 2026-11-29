@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Terminal emulation model wrapping `alacritty_terminal`.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::{Config, cell::Flags};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
+use opnterm_core::session::TermSize;
+
+pub use alacritty_terminal::term::TermMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+pub const DEFAULT_FG: Rgb = Rgb::new(0xe6, 0xe8, 0xeb);
+pub const DEFAULT_BG: Rgb = Rgb::new(0x16, 0x18, 0x1d);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellSnapshot {
+    pub ch: char,
+    pub zerowidth: Vec<char>,
+    pub wide: bool,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    /// Palette index (0..=255) when the colour came from a named/indexed colour,
+    /// so a skin palette can override it. `None` for true colour and defaults.
+    pub fg_index: Option<u8>,
+    pub bg_index: Option<u8>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub inverse: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowSnapshot {
+    pub cells: Vec<CellSnapshot>,
+}
+
+impl RowSnapshot {
+    /// Plain text of the row (wide spacers skipped, trailing spaces trimmed).
+    pub fn text(&self) -> String {
+        let mut s = String::new();
+        for c in &self.cells {
+            s.push(c.ch);
+            s.extend(c.zerowidth.iter());
+        }
+        s.trim_end().to_string()
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    title: Option<String>,
+    bell: bool,
+    pty_write: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct Listener(Arc<Mutex<Shared>>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let Ok(mut s) = self.0.lock() else { return };
+        match event {
+            Event::Title(t) => s.title = Some(t),
+            Event::ResetTitle => s.title = None,
+            Event::Bell => s.bell = true,
+            Event::PtyWrite(t) => s.pty_write.extend_from_slice(t.as_bytes()),
+            _ => {}
+        }
+    }
+}
+
+struct Dims {
+    cols: usize,
+    rows: usize,
+}
+
+impl Dimensions for Dims {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+fn dims(size: TermSize) -> Dims {
+    Dims {
+        cols: usize::from(size.cols.max(1)),
+        rows: usize::from(size.rows.max(1)),
+    }
+}
+
+/// Incremental scanner for `ESC ] 7 ; <uri> (BEL | ESC \)`, tolerant of
+/// sequences split across `feed` calls. alacritty does not surface OSC 7.
+#[derive(Default)]
+enum OscState {
+    #[default]
+    Idle,
+    Esc,
+    Body(Vec<u8>),
+    BodyEsc(Vec<u8>),
+}
+
+const OSC_MAX: usize = 4096;
+
+#[derive(Default)]
+struct Osc7Scanner {
+    state: OscState,
+}
+
+impl Osc7Scanner {
+    fn scan(&mut self, bytes: &[u8], cwd: &mut Option<PathBuf>) {
+        for &b in bytes {
+            let state = std::mem::take(&mut self.state);
+            self.state = match state {
+                OscState::Idle => {
+                    if b == 0x1b {
+                        OscState::Esc
+                    } else {
+                        OscState::Idle
+                    }
+                }
+                OscState::Esc => match b {
+                    b']' => OscState::Body(Vec::new()),
+                    0x1b => OscState::Esc,
+                    _ => OscState::Idle,
+                },
+                OscState::Body(mut v) => match b {
+                    0x07 => {
+                        finish(&v, cwd);
+                        OscState::Idle
+                    }
+                    0x1b => OscState::BodyEsc(v),
+                    _ if v.len() >= OSC_MAX => OscState::Idle,
+                    _ => {
+                        v.push(b);
+                        OscState::Body(v)
+                    }
+                },
+                OscState::BodyEsc(v) => match b {
+                    b'\\' => {
+                        finish(&v, cwd);
+                        OscState::Idle
+                    }
+                    b']' => OscState::Body(Vec::new()),
+                    0x1b => OscState::Esc,
+                    _ => OscState::Idle,
+                },
+            };
+        }
+    }
+}
+
+fn finish(body: &[u8], cwd: &mut Option<PathBuf>) {
+    let Some(uri) = body.strip_prefix(b"7;") else {
+        return;
+    };
+    let Some(rest) = uri.strip_prefix(b"file://") else {
+        return;
+    };
+    let Some(slash) = rest.iter().position(|&c| c == b'/') else {
+        return;
+    };
+    let decoded = percent_decode(&rest[slash..]);
+    if let Ok(s) = String::from_utf8(decoded) {
+        *cwd = Some(PathBuf::from(s));
+    }
+}
+
+fn percent_decode(input: &[u8]) -> Vec<u8> {
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'%'
+            && i + 2 < input.len()
+            && let (Some(h), Some(l)) = (hex(input[i + 1]), hex(input[i + 2]))
+        {
+            out.push(h * 16 + l);
+            i += 3;
+            continue;
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    out
+}
+
+const ANSI16: [(u8, u8, u8); 16] = [
+    (0x00, 0x00, 0x00),
+    (0xcd, 0x00, 0x00),
+    (0x00, 0xcd, 0x00),
+    (0xcd, 0xcd, 0x00),
+    (0x00, 0x00, 0xee),
+    (0xcd, 0x00, 0xcd),
+    (0x00, 0xcd, 0xcd),
+    (0xe5, 0xe5, 0xe5),
+    (0x7f, 0x7f, 0x7f),
+    (0xff, 0x00, 0x00),
+    (0x00, 0xff, 0x00),
+    (0xff, 0xff, 0x00),
+    (0x5c, 0x5c, 0xff),
+    (0xff, 0x00, 0xff),
+    (0x00, 0xff, 0xff),
+    (0xff, 0xff, 0xff),
+];
+
+/// Default xterm 256-colour palette.
+fn palette(i: u8) -> Rgb {
+    match i {
+        0..=15 => {
+            let (r, g, b) = ANSI16[usize::from(i)];
+            Rgb::new(r, g, b)
+        }
+        16..=231 => {
+            let n = i - 16;
+            let level = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+            Rgb::new(level(n / 36), level((n / 6) % 6), level(n % 6))
+        }
+        232..=255 => {
+            let v = 8 + 10 * (i - 232);
+            Rgb::new(v, v, v)
+        }
+    }
+}
+
+fn resolve(color: Color, default: Rgb) -> (Rgb, Option<u8>) {
+    match color {
+        Color::Spec(c) => (Rgb::new(c.r, c.g, c.b), None),
+        Color::Indexed(i) => (palette(i), Some(i)),
+        Color::Named(n) => {
+            let idx = n as usize;
+            match idx {
+                0..=15 => (palette(idx as u8), Some(idx as u8)),
+                // Dim* variants follow Cursor at 259..: map to the base 0..=7 colour.
+                259..=266 => {
+                    let base = (idx - 259) as u8;
+                    (palette(base), Some(base))
+                }
+                _ => match n {
+                    NamedColor::DimForeground => (DEFAULT_FG, None),
+                    NamedColor::BrightForeground => (DEFAULT_FG, None),
+                    _ => (default, None),
+                },
+            }
+        }
+    }
+}
+
+pub struct TerminalModel {
+    term: Term<Listener>,
+    parser: Processor,
+    shared: Arc<Mutex<Shared>>,
+    scanner: Osc7Scanner,
+    cwd: Option<PathBuf>,
+}
+
+impl TerminalModel {
+    pub fn new(size: TermSize, scrollback: u32) -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let config = Config {
+            scrolling_history: scrollback as usize,
+            ..Config::default()
+        };
+        let term = Term::new(config, &dims(size), Listener(shared.clone()));
+        Self {
+            term,
+            parser: Processor::new(),
+            shared,
+            scanner: Osc7Scanner::default(),
+            cwd: None,
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.scanner.scan(bytes, &mut self.cwd);
+        self.parser.advance(&mut self.term, bytes);
+    }
+
+    pub fn resize(&mut self, size: TermSize) {
+        self.term.resize(dims(size));
+    }
+
+    /// Snapshot of the visible viewport (respecting scroll position).
+    pub fn rows(&self) -> Vec<RowSnapshot> {
+        let grid = self.term.grid();
+        let offset = grid.display_offset() as i32;
+        let cols = grid.columns();
+        (0..grid.screen_lines() as i32)
+            .map(|y| {
+                let line = Line(y - offset);
+                let cells = (0..cols)
+                    .map(|x| {
+                        let cell = &grid[Point::new(line, Column(x))];
+                        let (fg, fg_index) = resolve(cell.fg, DEFAULT_FG);
+                        let (bg, bg_index) = resolve(cell.bg, DEFAULT_BG);
+                        let f = cell.flags;
+                        let spacer = f.contains(Flags::WIDE_CHAR_SPACER);
+                        CellSnapshot {
+                            ch: if spacer { ' ' } else { cell.c },
+                            zerowidth: cell.zerowidth().map(<[char]>::to_vec).unwrap_or_default(),
+                            wide: f.contains(Flags::WIDE_CHAR),
+                            fg,
+                            bg,
+                            fg_index,
+                            bg_index,
+                            bold: f.intersects(Flags::BOLD),
+                            italic: f.contains(Flags::ITALIC),
+                            underline: f.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE),
+                            inverse: f.contains(Flags::INVERSE),
+                        }
+                    })
+                    .collect();
+                RowSnapshot { cells }
+            })
+            .collect()
+    }
+
+    /// Cursor position as `(row, col)`, zero-based, within the live screen.
+    pub fn cursor(&self) -> (u16, u16) {
+        let p = self.term.grid().cursor.point;
+        (p.line.0.max(0) as u16, p.column.0 as u16)
+    }
+
+    pub fn title(&self) -> Option<String> {
+        self.shared.lock().ok().and_then(|s| s.title.clone())
+    }
+
+    pub fn cwd(&self) -> Option<PathBuf> {
+        self.cwd.clone()
+    }
+
+    /// Positive scrolls up into history, negative back toward the live screen.
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    /// Number of lines currently held in scrollback history.
+    pub fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// Returns whether a bell rang since the last call.
+    pub fn take_bell(&mut self) -> bool {
+        self.shared
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.bell))
+            .unwrap_or(false)
+    }
+
+    /// Bytes the emulator wants written back to the pty (e.g. device reports).
+    pub fn take_pty_writes(&mut self) -> Vec<u8> {
+        self.shared
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.pty_write))
+            .unwrap_or_default()
+    }
+}

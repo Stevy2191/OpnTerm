@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Local PTY sessions backed by `portable-pty`.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use bytes::Bytes;
+use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput, TermSize};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use tokio::sync::mpsc;
+
+const EVENT_CAPACITY: usize = 256;
+const INPUT_CAPACITY: usize = 64;
+const DEFAULT_SHELL: &str = "/bin/zsh";
+
+#[derive(Debug)]
+pub enum PtyError {
+    Open(String),
+    Spawn(String),
+    Io(String),
+}
+
+impl std::fmt::Display for PtyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PtyError::Open(e) => write!(f, "failed to open pty: {e}"),
+            PtyError::Spawn(e) => write!(f, "failed to spawn shell: {e}"),
+            PtyError::Io(e) => write!(f, "pty io error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for PtyError {}
+
+/// Returns `env_shell` if it is non-empty and exists, otherwise `/bin/zsh`.
+pub fn resolve_shell(env_shell: Option<&str>) -> PathBuf {
+    match env_shell {
+        Some(s) if !s.is_empty() && Path::new(s).exists() => PathBuf::from(s),
+        _ => PathBuf::from(DEFAULT_SHELL),
+    }
+}
+
+fn pty_size(size: TermSize) -> PtySize {
+    PtySize {
+        rows: size.rows,
+        cols: size.cols,
+        pixel_width: size.px_width,
+        pixel_height: size.px_height,
+    }
+}
+
+pub fn spawn_local(
+    shell: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    size: TermSize,
+) -> Result<SessionHandle, PtyError> {
+    let pair = native_pty_system()
+        .openpty(pty_size(size))
+        .map_err(|e| PtyError::Open(e.to_string()))?;
+
+    let mut cmd = CommandBuilder::new(shell);
+    cmd.args(args);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    if let Some(cwd) = cwd {
+        cmd.cwd(cwd);
+    }
+
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| PtyError::Spawn(e.to_string()))?;
+    drop(pair.slave);
+
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| PtyError::Io(e.to_string()))?;
+    let mut writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| PtyError::Io(e.to_string()))?;
+    let mut killer = child.clone_killer();
+    let master = pair.master;
+
+    let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
+    let (input_tx, mut input_rx) = mpsc::channel::<SessionInput>(INPUT_CAPACITY);
+
+    // Reader: drain to EOF, then report the exit once.
+    std::thread::Builder::new()
+        .name("opnterm-pty-reader".into())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let data = Bytes::copy_from_slice(&buf[..n]);
+                        if event_tx.blocking_send(SessionEvent::Data(data)).is_err() {
+                            // Receiver gone: nobody is listening, stop the child.
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    // EIO is how Linux reports the slave side closing.
+                    Err(_) => break,
+                }
+            }
+            let reason = match child.wait() {
+                Ok(status) => CloseReason::Exited(i32::try_from(status.exit_code()).ok()),
+                Err(e) => CloseReason::Error(e.to_string()),
+            };
+            let _ = event_tx.blocking_send(SessionEvent::Closed { reason });
+        })
+        .map_err(|e| PtyError::Io(e.to_string()))?;
+
+    // Writer: owns the master so it can resize.
+    std::thread::Builder::new()
+        .name("opnterm-pty-writer".into())
+        .spawn(move || {
+            while let Some(msg) = input_rx.blocking_recv() {
+                match msg {
+                    SessionInput::Data(d) => {
+                        if writer.write_all(&d).and_then(|_| writer.flush()).is_err() {
+                            break;
+                        }
+                    }
+                    SessionInput::Resize(s) => {
+                        let _ = master.resize(pty_size(s));
+                    }
+                    SessionInput::Close => {
+                        let _ = killer.kill();
+                        break;
+                    }
+                }
+            }
+            // Input side dropped or closed: make sure the child does not linger.
+            let _ = killer.kill();
+        })
+        .map_err(|e| PtyError::Io(e.to_string()))?;
+
+    Ok(SessionHandle {
+        events: event_rx,
+        input: input_tx,
+    })
+}
