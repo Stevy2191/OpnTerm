@@ -213,3 +213,21 @@ fn log_file_is_private() {
     assert_eq!(mode & 0o777, 0o600);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn log_writer_writes_on_its_thread_in_order() {
+    let dir = std::env::temp_dir().join(format!("opnterm-logw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let now = chrono::Local.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).unwrap();
+    let w = opnterm_term::LogWriter::spawn(SessionLog::create(&dir, "h", now).unwrap()).unwrap();
+    let path = w.path().to_path_buf();
+    for i in 0..200 {
+        w.write(format!("\x1b[1mline {i}\x1b[0m\r\n").as_bytes());
+    }
+    w.write(b"");
+    w.close();
+    let got = std::fs::read_to_string(&path).unwrap();
+    let expected: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    assert_eq!(got, expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -122,3 +122,87 @@ impl SessionLog {
         let _ = self.out.flush();
     }
 }
+
+/// Chunks of output queued for the log writer thread.
+pub const LOG_QUEUE_CHUNKS: usize = 1024;
+
+/// A [`SessionLog`] written on its own thread, so the UI thread never does
+/// file I/O. The queue is bounded; when it is full, output is left out of
+/// the log and a `[… N bytes not logged …]` line marks the gap.
+pub struct LogWriter {
+    path: PathBuf,
+    tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LogWriter {
+    pub fn spawn(log: SessionLog) -> io::Result<Self> {
+        Self::with_capacity(log, LOG_QUEUE_CHUNKS)
+    }
+
+    pub fn with_capacity(mut log: SessionLog, capacity: usize) -> io::Result<Self> {
+        use std::sync::atomic::Ordering;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(capacity.max(1));
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lost = dropped.clone();
+        let path = log.path().to_path_buf();
+        let thread = std::thread::Builder::new()
+            .name("opnterm-log".into())
+            .spawn(move || {
+                while let Ok(chunk) = rx.recv() {
+                    let n = lost.swap(0, Ordering::Relaxed);
+                    if n > 0 {
+                        log.write(
+                            format!("\n[\u{2026} {n} bytes not logged \u{2026}]\n").as_bytes(),
+                        );
+                    }
+                    log.write(&chunk);
+                }
+                let n = lost.swap(0, Ordering::Relaxed);
+                if n > 0 {
+                    log.write(format!("\n[\u{2026} {n} bytes not logged \u{2026}]\n").as_bytes());
+                }
+            })?;
+        Ok(Self {
+            path,
+            tx: Some(tx),
+            dropped,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Queues `bytes`; never blocks.
+    pub fn write(&self, bytes: &[u8]) {
+        use std::sync::mpsc::TrySendError;
+        if bytes.is_empty() {
+            return;
+        }
+        if let Some(tx) = &self.tx
+            && let Err(TrySendError::Full(b) | TrySendError::Disconnected(b)) =
+                tx.try_send(bytes.to_vec())
+        {
+            self.dropped
+                .fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Stops accepting output and waits until everything queued is written.
+    pub fn close(mut self) {
+        self.tx = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for LogWriter {
+    /// Dropping does not wait: the thread drains the queue and exits.
+    fn drop(&mut self) {
+        self.tx = None;
+    }
+}

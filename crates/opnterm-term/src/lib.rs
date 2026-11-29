@@ -13,7 +13,7 @@ pub mod selection;
 pub mod urls;
 
 pub use input::{Key, KeyInput, Modifiers, encode_key, encode_keystroke};
-pub use log::SessionLog;
+pub use log::{LogWriter, SessionLog};
 pub use model::{CellSnapshot, Rgb, RowSnapshot, TermMode, TerminalModel};
 pub use paste::{bracket_paste, paste_bytes, paste_line_count, paste_needs_warning};
 pub use pty::{PtyError, resolve_shell, spawn_local};

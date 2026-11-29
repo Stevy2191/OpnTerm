@@ -12,9 +12,12 @@ use gpui::{
 };
 use opnterm_core::ids::{CredentialId, WorkspaceId};
 use opnterm_core::model::Credential;
+use opnterm_core::model::CredentialKind;
+use opnterm_core::secret::Secret;
 use opnterm_ssh::agent::detect_agent_sockets;
 use opnterm_state::{
-    AppData, CredentialDraft, SignInKind, credential_usage, signs_in_with, used_by_label,
+    AppData, CredentialDraft, SignInKind, credential_usage, private_key_kind, private_key_label,
+    signs_in_with, used_by_label,
 };
 
 use crate::dialogs::{ConfirmDialog, Dismissed};
@@ -270,7 +273,9 @@ pub struct CredentialDialog {
     username: Entity<TextField>,
     domain: Entity<TextField>,
     password: Entity<TextField>,
-    private_key: Entity<TextField>,
+    /// A newly pasted private key. Never rendered; only its type is shown.
+    private_key: Option<Secret>,
+    key_error: Option<String>,
     key_passphrase: Entity<TextField>,
     socket: Entity<TextField>,
     key_hint: Entity<TextField>,
@@ -330,12 +335,6 @@ impl CredentialDialog {
                 .masked()
                 .placeholder(keep(has_pw, "Password"))
         });
-        let private_key = cx.new(|cx| {
-            TextField::new("", cx)
-                .mono()
-                .multiline()
-                .placeholder(keep(has_key, "Paste an OpenSSH private key"))
-        });
         let key_passphrase = cx.new(|cx| {
             TextField::new("", cx)
                 .masked()
@@ -374,7 +373,8 @@ impl CredentialDialog {
             username,
             domain,
             password,
-            private_key,
+            private_key: None,
+            key_error: None,
             key_passphrase,
             socket,
             key_hint,
@@ -392,7 +392,11 @@ impl CredentialDialog {
             domain: t(&self.domain),
             sign_in: self.sign_in,
             password: t(&self.password),
-            private_key: t(&self.private_key),
+            private_key: self
+                .private_key
+                .as_ref()
+                .map(|k| k.expose().to_string())
+                .unwrap_or_default(),
             key_passphrase: t(&self.key_passphrase),
             socket: t(&self.socket),
             key_hint: t(&self.key_hint),
@@ -418,6 +422,77 @@ impl CredentialDialog {
             Err(errs) => self.errors = errs.iter().map(|e| e.message().to_string()).collect(),
         }
         cx.notify();
+    }
+
+    /// Takes a private key from the clipboard. The key text is never put in
+    /// a text field or drawn; the dialog only shows its type.
+    fn paste_key(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        match text {
+            Some(t) if private_key_kind(&t).is_some() => {
+                self.private_key = Some(Secret::from(t.trim().to_string()));
+                self.key_error = None;
+            }
+            _ => self.key_error = Some("The clipboard does not hold a private key.".into()),
+        }
+        cx.notify();
+    }
+
+    fn key_row(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let stored = match self.base.as_ref().map(|b| &b.kind) {
+            Some(CredentialKind::VaultKey { private_key, .. }) => Some(private_key),
+            _ => None,
+        };
+        let (label, set) = match (&self.private_key, stored) {
+            (Some(k), _) => (private_key_label(k.expose()), true),
+            (None, Some(k)) => (
+                format!("{} \u{b7} saved", private_key_label(k.expose())),
+                true,
+            ),
+            (None, None) => ("No private key yet".to_string(), false),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(theme.bg_input)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(if set { theme.text } else { theme.text_muted })
+                            .child(label),
+                    )
+                    .child(
+                        button(
+                            "paste-key",
+                            if set {
+                                "Replace\u{2026}"
+                            } else {
+                                "Paste from clipboard"
+                            },
+                            ButtonKind::Ghost,
+                            theme,
+                        )
+                        .h(px(28.0))
+                        .on_click(cx.listener(|this, _, _, cx| this.paste_key(cx))),
+                    ),
+            )
+            .child(caption(
+                "Copy the key, then paste it here. The key is never shown.",
+                theme,
+            ))
+            .children(self.key_error.clone().map(|e| error_text(e, theme)))
     }
 
     fn detect(&mut self, cx: &mut Context<Self>) {
@@ -510,7 +585,7 @@ impl Render for CredentialDialog {
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(field("Private key", self.private_key.clone(), &theme))
+                .child(field("Private key", self.key_row(&theme, cx), &theme))
                 .child(field("Key passphrase", self.key_passphrase.clone(), &theme)),
             SignInKind::Agent => div()
                 .flex()

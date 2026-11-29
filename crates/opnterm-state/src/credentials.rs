@@ -351,3 +351,77 @@ impl CredentialDraft {
         })
     }
 }
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let clean: Vec<u8> = s
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        let mut acc = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= val(c)? << (18 - 6 * i);
+        }
+        let bytes = acc.to_be_bytes();
+        out.extend_from_slice(&bytes[1..chunk.len()]);
+    }
+    Some(out)
+}
+
+/// The key type of a pasted private key, for "Private key set (ed25519)".
+/// `None` when the text is not a PEM/OpenSSH private key. Only the
+/// unencrypted public part of an OpenSSH key is looked at.
+pub fn private_key_kind(pem: &str) -> Option<&'static str> {
+    let t = pem.trim();
+    let begin = t.lines().next()?.trim();
+    if !begin.starts_with("-----BEGIN ") || !begin.ends_with("PRIVATE KEY-----") {
+        return None;
+    }
+    if !t.lines().last()?.trim().starts_with("-----END ") {
+        return None;
+    }
+    Some(match begin {
+        "-----BEGIN RSA PRIVATE KEY-----" => "RSA",
+        "-----BEGIN EC PRIVATE KEY-----" => "ECDSA",
+        "-----BEGIN DSA PRIVATE KEY-----" => "DSA",
+        "-----BEGIN OPENSSH PRIVATE KEY-----" => {
+            let body: String = t
+                .lines()
+                .filter(|l| !l.trim().starts_with("-----"))
+                .collect();
+            let bytes = base64_decode(&body)?;
+            let has = |n: &str| bytes.windows(n.len()).any(|w| w == n.as_bytes());
+            if has("ssh-ed25519") {
+                "ed25519"
+            } else if has("ecdsa-sha2-") {
+                "ECDSA"
+            } else if has("ssh-rsa") {
+                "RSA"
+            } else if has("ssh-dss") {
+                "DSA"
+            } else {
+                "OpenSSH"
+            }
+        }
+        _ => "PEM",
+    })
+}
+
+/// "Private key set (ed25519)".
+pub fn private_key_label(pem: &str) -> String {
+    match private_key_kind(pem) {
+        Some(k) => format!("Private key set ({k})"),
+        None => "Private key set".into(),
+    }
+}

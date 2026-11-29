@@ -19,7 +19,7 @@ use opnterm_state::{
     AppData, ConnectPlan, LOCAL_TAB_TITLE, SplitDir, TabId, TabKind, TabStatus, TerminalPrefs,
     Workbench, connect_plan,
 };
-use opnterm_term::{SessionLog, resolve_shell, spawn_local};
+use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
@@ -30,7 +30,7 @@ use opnterm_ui::{
     ToggleLightSkin,
 };
 
-use crate::connect::{error_text, log_dir, target};
+use crate::connect::{LogAction, error_text, log_action, log_dir, target};
 use crate::menus;
 use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
@@ -154,6 +154,14 @@ fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+/// Opens `~/OpnTerm Logs/<host>-<time>.log`, written on its own thread.
+fn start_log(plan: &ConnectPlan) -> Option<LogWriter> {
+    SessionLog::create(&log_dir(), &plan.host.name, chrono::Local::now())
+        .and_then(LogWriter::spawn)
+        .map_err(|e| eprintln!("OpnTerm: cannot start the session log: {e}"))
+        .ok()
+}
+
 /// Spawns the user's login shell (`$SHELL -l`, falling back to zsh) in
 /// their home directory, off the main thread.
 fn spawn_login_shell(size: TermSize) -> Result<SessionHandle, String> {
@@ -165,6 +173,7 @@ fn spawn_login_shell(size: TermSize) -> Result<SessionHandle, String> {
 /// Runs connection tests for the host editor on the tokio runtime.
 struct AppConnector {
     prompts: async_channel::Sender<PromptRequest>,
+    data: Entity<AppData>,
 }
 
 impl Connector for AppConnector {
@@ -175,15 +184,31 @@ impl Connector for AppConnector {
             plan.username_hint.clone(),
         ));
         let target = target(&plan);
+        let data = self.data.clone();
+        let workspace = plan.host.workspace;
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
                 async move {
-                    opnterm_connect::test_connection(&target, prompter)
-                        .await
-                        .map_err(|e| error_text(&e))
+                    let r = opnterm_connect::test_connection(&target, prompter.clone()).await;
+                    // A key trusted during a successful test is kept, so the
+                    // first real connect does not ask again.
+                    let key = r.as_ref().ok().and_then(|()| prompter.trusted_key());
+                    (r.map_err(|e| error_text(&e)), key)
                 },
-                done,
+                move |(result, key), cx| {
+                    if let Some(k) = key {
+                        let saved = data.update(cx, |d, cx| {
+                            let r = d.save_known_host(workspace, &k);
+                            cx.notify();
+                            r
+                        });
+                        if let Err(e) = saved {
+                            eprintln!("OpnTerm: could not save the host key: {e}");
+                        }
+                    }
+                    done(result, cx)
+                },
             )
             .detach();
     }
@@ -235,6 +260,7 @@ impl Shell {
         let (prompts, prompt_rx) = async_channel::unbounded::<PromptRequest>();
         cx.set_global(ConnectorHandle(Rc::new(AppConnector {
             prompts: prompts.clone(),
+            data: data.clone(),
         })));
         // Connection prompts arrive from tokio and are shown as dialogs.
         let prompt_loop = cx.spawn(async move |this, cx| {
@@ -486,19 +512,31 @@ impl Shell {
                 eprintln!("OpnTerm: could not save the host key: {e}");
             }
         }
-        let log = plan.log_session.then(|| {
-            SessionLog::create(&log_dir(), &plan.host.name, chrono::Local::now())
-                .map_err(|e| eprintln!("OpnTerm: cannot start the session log: {e}"))
-                .ok()
-        });
-        let log = log.flatten();
         Rc::make_mut(&mut self.content).messages.remove(&tab);
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
+            // Reconnect (or first success after a failed attempt): apply
+            // the host's current settings, including starting a log.
+            let action = log_action(plan.log_session, view.read(cx).has_log());
+            let log = match action {
+                LogAction::Start => start_log(&plan),
+                _ => None,
+            };
             view.update(cx, |v, cx| {
+                match action {
+                    LogAction::Start => v.set_log(log),
+                    LogAction::Stop => v.set_log(None),
+                    LogAction::Keep => {}
+                }
+                v.set_scrollback(plan.scrollback);
                 v.set_base_font(plan.font_size, cx);
                 v.attach(opened.session, cx);
             });
         } else {
+            let log = if plan.log_session {
+                start_log(&plan)
+            } else {
+                None
+            };
             let view = TerminalView::new(opened.session, plan.scrollback, log, cx);
             view.update(cx, |v, cx| v.set_base_font(plan.font_size, cx));
             self.add_view(tab, view, cx);

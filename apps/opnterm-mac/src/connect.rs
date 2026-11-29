@@ -28,6 +28,23 @@ pub fn error_text(e: &ConnectError) -> String {
     }
 }
 
+/// What to do with a tab's session log when a connection opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogAction {
+    Start,
+    Stop,
+    Keep,
+}
+
+/// `want`: the host logs sessions; `has`: the tab already writes a log.
+pub fn log_action(want: bool, has: bool) -> LogAction {
+    match (want, has) {
+        (true, false) => LogAction::Start,
+        (false, true) => LogAction::Stop,
+        _ => LogAction::Keep,
+    }
+}
+
 /// `~/OpnTerm Logs`.
 pub fn log_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -104,5 +121,13 @@ mod tests {
             .contains("expected A, got B")
         );
         assert!(log_dir().ends_with("OpnTerm Logs"));
+    }
+
+    #[test]
+    fn log_actions() {
+        assert_eq!(log_action(true, false), LogAction::Start);
+        assert_eq!(log_action(true, true), LogAction::Keep);
+        assert_eq!(log_action(false, true), LogAction::Stop);
+        assert_eq!(log_action(false, false), LogAction::Keep);
     }
 }

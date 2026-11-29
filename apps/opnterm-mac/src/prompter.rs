@@ -4,9 +4,12 @@
 //! answer comes back on a oneshot channel. A dialog closed without an
 //! answer (or a window that is gone) counts as "cancel".
 
+use std::sync::{Arc, Mutex};
+
 use futures::future::BoxFuture;
 use opnterm_connect::CredentialPrompter;
 use opnterm_core::model::Host;
+use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_ssh::client::Prompter;
 use opnterm_ssh::known_hosts::HostKeyStatus;
@@ -19,6 +22,8 @@ pub struct GpuiPrompter {
     host_label: String,
     /// Prefill for the username when the connection does not give one.
     username_hint: Option<String>,
+    /// The unknown host key the user trusted, if any.
+    trusted: Arc<Mutex<Option<KnownHostEntry>>>,
 }
 
 impl GpuiPrompter {
@@ -31,7 +36,13 @@ impl GpuiPrompter {
             requests,
             host_label,
             username_hint,
+            trusted: Arc::default(),
         }
+    }
+
+    /// The host key the user trusted during this connection, for saving.
+    pub fn trusted_key(&self) -> Option<KnownHostEntry> {
+        self.trusted.lock().ok().and_then(|t| t.clone())
     }
 
     fn ask<T: Send + 'static>(
@@ -78,6 +89,12 @@ impl Prompter for GpuiPrompter {
         else {
             return Box::pin(async { false });
         };
+        let entry = KnownHostEntry {
+            host: host.clone(),
+            port,
+            algorithm: algorithm.clone(),
+            fingerprint_sha256: fingerprint.clone(),
+        };
         let fut = self.ask(|reply| PromptRequest::HostKey {
             host,
             port,
@@ -85,7 +102,14 @@ impl Prompter for GpuiPrompter {
             fingerprint,
             reply,
         });
-        Box::pin(async move { fut.await.unwrap_or(false) })
+        let trusted = self.trusted.clone();
+        Box::pin(async move {
+            let ok = fut.await.unwrap_or(false);
+            if ok && let Ok(mut t) = trusted.lock() {
+                *t = Some(entry);
+            }
+            ok
+        })
     }
 }
 
@@ -192,6 +216,7 @@ mod tests {
         };
         assert!(!block(p.confirm_host_key(mismatch)));
         assert!(rx.is_empty());
+        assert!(p.trusted_key().is_none());
         let unknown = HostKeyStatus::Unknown {
             host: "h".into(),
             port: 22,
@@ -213,6 +238,7 @@ mod tests {
             a
         });
         assert!(ok);
+        assert_eq!(p.trusted_key().unwrap().fingerprint_sha256, "SHA256:x");
         // Window gone: cancel.
         let (tx, rx2) = async_channel::unbounded();
         drop(rx2);

@@ -4,22 +4,26 @@
 //! keyboard-interactive, unknown host key).
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, prelude::*, px,
+    Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use opnterm_core::export::{ExportOptions, Selection, export};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::secret::Secret;
-use opnterm_state::{AppData, PasswordIssue, check_new_password};
+use opnterm_state::{
+    AppData, HostKeyAnswer, PasswordIssue, TRUST_DELAY, check_new_password, host_key_keypress,
+    trust_allowed,
+};
 use tokio::sync::oneshot;
 
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
-    ButtonKind, backdrop, button, caption, error_text, field, modal_footer, modal_panel,
+    ButtonKind, backdrop, button, caption, disabled, error_text, field, modal_footer, modal_panel,
 };
 
 /// Emitted by a modal when it should be closed.
@@ -450,7 +454,10 @@ pub struct PromptDialog {
     kind: PromptKind,
     fields: Vec<Entity<TextField>>,
     focus: FocusHandle,
+    /// When the dialog appeared; Trust is ignored for [`TRUST_DELAY`].
+    shown_at: Instant,
     _subs: Vec<Subscription>,
+    _arm: Task<()>,
 }
 
 impl EventEmitter<Dismissed> for PromptDialog {}
@@ -527,12 +534,23 @@ impl PromptDialog {
                 })
             })
             .collect();
+        // Redraw once Trust becomes active.
+        let arm = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TRUST_DELAY).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
         PromptDialog {
             kind,
             fields,
             focus: cx.focus_handle(),
+            shown_at: Instant::now(),
             _subs: subs,
+            _arm: arm,
         }
+    }
+
+    fn is_host_key(&self) -> bool {
+        matches!(self.kind, PromptKind::HostKey { .. })
     }
 
     fn text(&self, i: usize, cx: &App) -> String {
@@ -543,6 +561,11 @@ impl PromptDialog {
     }
 
     fn accept(&mut self, cx: &mut Context<Self>) {
+        // The dialog may pop up while the user is typing elsewhere: a
+        // click or key right after it appears must not trust a key.
+        if self.is_host_key() && !trust_allowed(self.shown_at.elapsed()) {
+            return;
+        }
         let answers: Vec<String> = (0..self.fields.len()).map(|i| self.text(i, cx)).collect();
         match &mut self.kind {
             PromptKind::Credentials { reply, .. } => {
@@ -681,8 +704,21 @@ impl Render for PromptDialog {
             modal_panel(440.0, &theme)
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                    if this.fields.is_empty() {
-                        match e.keystroke.key.as_str() {
+                    let k = &e.keystroke;
+                    if this.is_host_key() {
+                        // Enter and Space never trust; ⌘↩ does, after the delay.
+                        match host_key_keypress(
+                            &k.key,
+                            k.modifiers.secondary(),
+                            this.shown_at.elapsed(),
+                        ) {
+                            Some(HostKeyAnswer::Trust) => this.accept(cx),
+                            Some(HostKeyAnswer::Cancel) => this.cancel(cx),
+                            None => {}
+                        }
+                        cx.stop_propagation();
+                    } else if this.fields.is_empty() {
+                        match k.key.as_str() {
                             "escape" => this.cancel(cx),
                             "enter" => this.accept(cx),
                             _ => {}
@@ -690,23 +726,45 @@ impl Render for PromptDialog {
                     }
                 }))
                 .child(body)
-                .child(
+                .child({
+                    // For a host key, Cancel is the primary (safe) action and
+                    // Trust needs a deliberate click once it is armed.
+                    let host_key = self.is_host_key();
+                    let armed = !host_key || trust_allowed(self.shown_at.elapsed());
+                    let (cancel_kind, ok_kind) = if host_key {
+                        (ButtonKind::Primary, ButtonKind::Secondary)
+                    } else {
+                        (ButtonKind::Secondary, ButtonKind::Primary)
+                    };
+                    let ok = button("prompt-ok", accept_label, ok_kind, &theme);
+                    let ok = if armed {
+                        ok.on_click(cx.listener(|this, _, _, cx| this.accept(cx)))
+                    } else {
+                        disabled(ok)
+                    };
                     modal_footer(&theme)
+                        .when(host_key, |d| {
+                            d.child(caption(
+                                if cfg!(target_os = "macos") {
+                                    "\u{2318}\u{21a9} to trust"
+                                } else {
+                                    "Ctrl+Enter to trust"
+                                },
+                                &theme,
+                            ))
+                        })
                         .child(div().flex_1())
                         .child(
                             button(
                                 "prompt-cancel",
                                 s.get("cancel", false).to_string(),
-                                ButtonKind::Secondary,
+                                cancel_kind,
                                 &theme,
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                         )
-                        .child(
-                            button("prompt-ok", accept_label, ButtonKind::Primary, &theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.accept(cx))),
-                        ),
-                ),
+                        .child(ok)
+                }),
         )
     }
 }

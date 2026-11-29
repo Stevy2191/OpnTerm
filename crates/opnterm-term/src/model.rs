@@ -357,6 +357,16 @@ impl TerminalModel {
         self.term.resize(dims(size));
     }
 
+    /// Changes the scrollback limit; extra history is dropped now (or on
+    /// the next output while the alternate screen is shown).
+    pub fn set_scrollback(&mut self, lines: u32) {
+        self.history_cap = lines as usize;
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            let cap = self.history_cap;
+            self.term.grid_mut().update_history(cap);
+        }
+    }
+
     /// Snapshot of the visible viewport (respecting scroll position).
     pub fn rows(&self) -> Vec<RowSnapshot> {
         let grid = self.term.grid();

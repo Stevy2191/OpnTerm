@@ -18,7 +18,7 @@ use opnterm_term::grid::{
 };
 use opnterm_term::pump::{BATCH_BUDGET, Batch, FRAME_INTERVAL, channel_ended, close_reason_text};
 use opnterm_term::{
-    Modifiers, SearchState, SelRange, Selection, SelectionKind, SessionLog, TerminalModel,
+    LogWriter, Modifiers, SearchState, SelRange, Selection, SelectionKind, TerminalModel,
     encode_keystroke, paste_bytes, paste_line_count, paste_needs_warning,
 };
 use tokio::sync::mpsc;
@@ -59,7 +59,7 @@ pub struct TerminalView {
     outbox: Option<async_channel::Sender<SessionInput>>,
     _pump: Task<()>,
     _forward: Task<()>,
-    log: Option<SessionLog>,
+    log: Option<LogWriter>,
     /// Size of the model's grid.
     pub(crate) size: TermSize,
     /// Size last sent to the session (`None` after attach).
@@ -94,7 +94,7 @@ impl TerminalView {
     pub fn new(
         session: SessionHandle,
         scrollback: u32,
-        log: Option<SessionLog>,
+        log: Option<LogWriter>,
         cx: &mut App,
     ) -> Entity<TerminalView> {
         cx.new(|cx| {
@@ -109,7 +109,7 @@ impl TerminalView {
     pub fn disconnected(
         reason: String,
         scrollback: u32,
-        log: Option<SessionLog>,
+        log: Option<LogWriter>,
         cx: &mut App,
     ) -> Entity<TerminalView> {
         cx.new(|cx| {
@@ -119,7 +119,7 @@ impl TerminalView {
         })
     }
 
-    fn empty(scrollback: u32, log: Option<SessionLog>, cx: &mut Context<Self>) -> TerminalView {
+    fn empty(scrollback: u32, log: Option<LogWriter>, cx: &mut Context<Self>) -> TerminalView {
         TerminalView {
             model: TerminalModel::new(INITIAL_SIZE, scrollback),
             outbox: None,
@@ -151,6 +151,21 @@ impl TerminalView {
         self.closed = Some(reason.clone());
         cx.emit(TerminalEvent::Closed(reason));
         cx.notify();
+    }
+
+    /// Whether output is being logged.
+    pub fn has_log(&self) -> bool {
+        self.log.is_some()
+    }
+
+    /// Starts (or stops, with `None`) logging output from now on.
+    pub fn set_log(&mut self, log: Option<LogWriter>) {
+        self.log = log;
+    }
+
+    /// Changes the scrollback limit (a host setting changed on reconnect).
+    pub fn set_scrollback(&mut self, lines: u32) {
+        self.model.set_scrollback(lines);
     }
 
     /// Sets the tab's base font size (`None`: the skin's).
@@ -243,7 +258,8 @@ impl TerminalView {
         if !batch.data.is_empty() {
             let before = self.model.scrolled_total();
             self.model.feed(&batch.data);
-            if let Some(log) = &mut self.log {
+            // Written on the log's own thread; never blocks the UI.
+            if let Some(log) = &self.log {
                 log.write(&batch.data);
             }
             // Lines pushed into history, including ones evicted at the

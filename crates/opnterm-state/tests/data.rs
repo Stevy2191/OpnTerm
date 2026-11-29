@@ -393,3 +393,65 @@ fn line_edit_basics() {
     m.insert("\nc");
     assert_eq!(m.text(), "a\nb\nc");
 }
+
+// ----- host key dialog -----
+
+#[test]
+fn host_key_dialog_never_trusts_on_stray_keys() {
+    use std::time::Duration;
+    let late = Duration::from_secs(5);
+    let early = Duration::from_millis(300);
+    assert!(!trust_allowed(early));
+    assert!(trust_allowed(TRUST_DELAY));
+    for key in ["enter", "space", "y", "tab"] {
+        assert_eq!(host_key_keypress(key, false, late), None, "{key}");
+    }
+    assert_eq!(
+        host_key_keypress("escape", false, early),
+        Some(HostKeyAnswer::Cancel)
+    );
+    assert_eq!(host_key_keypress("enter", true, early), None);
+    assert_eq!(
+        host_key_keypress("enter", true, late),
+        Some(HostKeyAnswer::Trust)
+    );
+}
+
+#[test]
+fn private_key_summary_never_needs_the_secret() {
+    fn b64(data: &[u8]) -> String {
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                if i <= c.len() {
+                    s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+    let blob = b64(b"openssh-key-v1\0\0\0\0\x04none\0\0\0\x0bssh-ed25519\0\0\0 secretstuff");
+    let pem = format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+        &blob[..40],
+        &blob[40..]
+    );
+    assert_eq!(private_key_kind(&pem), Some("ed25519"));
+    assert_eq!(private_key_label(&pem), "Private key set (ed25519)");
+    assert_eq!(
+        private_key_kind("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----"),
+        Some("RSA")
+    );
+    assert_eq!(private_key_kind("hello"), None);
+    assert_eq!(
+        private_key_kind("-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----"),
+        None
+    );
+    assert_eq!(private_key_label("not a key"), "Private key set");
+}
