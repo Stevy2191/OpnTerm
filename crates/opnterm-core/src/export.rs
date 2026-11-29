@@ -296,6 +296,13 @@ pub struct ImportPreview {
     /// (incoming host, existing host)
     pub conflicts: Vec<(HostId, HostId)>,
     pub needs_secret: usize,
+    /// Known-host entries in the bundle whose fingerprint differs from an
+    /// already pinned one. These are never imported (a pin is not overwritten).
+    pub known_host_mismatches_skipped: usize,
+}
+
+fn same_pin_key(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
+    a.host.to_lowercase() == b.host.to_lowercase() && a.port == b.port && a.algorithm == b.algorithm
 }
 
 pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> ImportPreview {
@@ -316,6 +323,16 @@ pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> Im
         credentials: bundle.credentials.len(),
         conflicts,
         needs_secret: bundle.needs_secret.len(),
+        known_host_mismatches_skipped: bundle
+            .known_hosts
+            .iter()
+            .filter(|k| {
+                existing
+                    .known_hosts
+                    .iter()
+                    .any(|e| same_pin_key(e, k) && e.fingerprint_sha256 != k.fingerprint_sha256)
+            })
+            .count(),
     }
 }
 
@@ -395,6 +412,7 @@ pub fn apply_import(
     }
 
     let conflict_of: HashMap<HostId, HostId> = preview.conflicts.iter().copied().collect();
+    let stripped: HashSet<CredentialId> = bundle.needs_secret.iter().copied().collect();
     let mut hosts = bundle.hosts;
     hosts.sort_by(|a, b| a.order_key.cmp(&b.order_key));
     for mut h in hosts {
@@ -403,6 +421,12 @@ pub fn apply_import(
         if conflict.is_some() && policy == ConflictPolicy::Skip {
             continue;
         }
+        // Credential data stripped by a plain export must not wipe a working one.
+        let stripped_cred = match &h.settings.credential {
+            CredentialChoice::Own(c) => stripped.contains(&c.id),
+            CredentialChoice::Saved(id) => stripped.contains(id),
+            CredentialChoice::Inherit => false,
+        };
         h.id = HostId::new();
         h.workspace = ws;
         fix_settings(&mut h.settings);
@@ -426,6 +450,9 @@ pub fn apply_import(
                 h.id = ex.id;
                 h.folder = ex.folder;
                 h.order_key = ex.order_key.clone();
+                if stripped_cred {
+                    h.settings.credential = ex.settings.credential.clone();
+                }
             }
             (Some(_), _) => {
                 h.name.push_str(" (imported)");
@@ -446,8 +473,11 @@ pub fn apply_import(
         repo.save_host(&h)?;
     }
 
+    // Never overwrite an existing pin: only entries with no match are added.
     for k in &bundle.known_hosts {
-        repo.save_known_host(k)?;
+        if !existing.known_hosts.iter().any(|e| same_pin_key(e, k)) {
+            repo.save_known_host(k)?;
+        }
     }
     Ok(preview)
 }

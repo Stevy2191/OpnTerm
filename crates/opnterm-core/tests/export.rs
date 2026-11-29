@@ -398,3 +398,63 @@ fn v1_fixture_still_imports() {
     assert_eq!(p.needs_secret, 2);
     assert_eq!(e.repo().hosts().unwrap().len(), 3);
 }
+
+#[test]
+fn import_never_overwrites_pinned_host_key() {
+    let e = env();
+    let repo = e.repo();
+    let pin = KnownHostEntry {
+        host: "10.0.0.12".into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "GOOD".into(),
+    };
+    repo.save_known_host(&pin).unwrap();
+    let mut bundle = bundle_with_conflict(ws0());
+    bundle.known_hosts = vec![
+        KnownHostEntry {
+            fingerprint_sha256: "EVIL".into(),
+            host: "10.0.0.12".to_uppercase(),
+            ..pin.clone()
+        },
+        KnownHostEntry {
+            host: "10.0.0.99".into(),
+            ..pin.clone()
+        },
+    ];
+    assert_eq!(
+        preview_import(&bundle, &repo.snapshot().unwrap()).known_host_mismatches_skipped,
+        1
+    );
+    let p = apply_import(bundle, &repo, None, ConflictPolicy::Skip).unwrap();
+    assert_eq!(p.known_host_mismatches_skipped, 1);
+    let known = repo.known_hosts().unwrap();
+    assert_eq!(known.len(), 2);
+    assert!(known.contains(&pin));
+    assert!(known.iter().any(|k| k.host == "10.0.0.99"));
+}
+
+#[test]
+fn replace_from_plain_export_keeps_existing_secret() {
+    let e = env();
+    let repo = e.repo();
+    let mut existing = host(e.ws, 100, None, "top", "10.0.0.10");
+    existing.settings.credential = CredentialChoice::Own(Box::new(cred(e.ws, 300, "real-pw")));
+    repo.save_host(&existing).unwrap();
+
+    let src = sample(ws0(), "x");
+    let mut bundle = read_export(
+        &export(&src, &Selection::default(), &plain()).unwrap(),
+        None,
+    )
+    .unwrap();
+    bundle.hosts.retain(|h| h.id == HostId(n(10)));
+    bundle.hosts[0].port = Some(2200);
+    apply_import(bundle, &repo, None, ConflictPolicy::Replace).unwrap();
+
+    let hosts = repo.hosts().unwrap();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].id, existing.id);
+    assert_eq!(hosts[0].port, Some(2200));
+    assert_eq!(hosts[0].settings.credential, existing.settings.credential);
+}
