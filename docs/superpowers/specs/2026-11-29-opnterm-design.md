@@ -413,9 +413,29 @@ defaults → app defaults.
     with "not supported yet". Never silently ignored.
 - **Telnet:** a minimal option negotiation (NAWS, TTYPE, ECHO, SGA) over the same
   stream abstraction, so it works through the gateway too.
-- **SFTP** (`russh-sftp`, phase 1c):
+- **SFTP** (`russh-sftp`, phase 1b):
   - Opens as its own tab on an SSH session, using a separate channel on the same
     connection.
+  - **Opening it (owner request):**
+    - Each SSH host row in the sidebar shows two buttons on hover: **>_**
+      (terminal, the same as double-click) and a folder icon (**Files**). The
+      host's context menu has "Open terminal" and "Open files", and the host
+      editor footer has "Open files".
+    - An open SSH tab has a **Files here** button in its tab bar (and ⇧⌘O, and
+      the terminal's right-click menu). It opens the Files tab on the same
+      connection, at the folder the shell is in now.
+  - **"The folder the shell is in now"** (owner request, as in Termix), best
+    source first:
+    1. OSC 7 (`file://host/path`) when the remote shell sends it: exact.
+    2. The window title the shell sets. Ubuntu's and Debian's default bash
+       prompt sets it to `user@host: <dir>` (`\w`).
+    3. The prompt on the cursor's line, when it looks like `user@host:<dir>$`
+       or `[user@host dir]$`.
+    `~` is resolved against the SFTP home folder (`realpath .`) and a folder
+    that does not exist falls back to home with a note. Sources 2 and 3 can be
+    shortened or ambiguous, so the path is checked over SFTP before use, and
+    the Files tab offers a one-line snippet that turns on OSC 7 for exact
+    tracking.
   - Operations are as in mockup 12. Delete always confirms and shows the count.
   - Name conflicts prompt for overwrite, skip, rename or apply-to-all.
   - The transfer queue runs 3 transfers at once by default, with pause and cancel.
@@ -427,7 +447,7 @@ defaults → app defaults.
     remote shell doesn't emit it, the app offers a one-line shell snippet to enable
     it. Network devices simply don't follow.
 
-### 6.10 RDP (opnterm-rdp, phase 1b) and VNC (phase 5)
+### 6.10 RDP (opnterm-rdp, phase 1c) and VNC (phase 5)
 - **RDP** (IronRDP):
   - **Owner's environment:** Windows **domain accounts** with username + password.
     That is NLA/CredSSP with NTLM, which IronRDP supports.
@@ -691,8 +711,8 @@ Each phase ends with a tagged release.
 | Phase | Scope | Done when |
 |---|---|---|
 | **1a** | Workspace + crates skeleton; CI and release pipeline (dmg); GPUI window with tabs and splits; sidebar with folders, drag reorder and A–Z sort; local zsh; SSH (agent incl. Bitwarden, vault key/password, keyboard-interactive, known hosts, algorithm policy + legacy, after the russh spike); Telnet; Local vault (master password + personal recovery key; Touch ID later); saved credentials and folder inheritance; import/export (`.opnterm`, optional encrypted credentials); host editor (General, Terminal, Advanced); skin system core + Default dark/light; font settings. | The owner can save their hosts and use SSH/Telnet daily from the dmg. |
-| **1b** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. | The owner's RDP machines work from OpnTerm. |
-| **1c** | SFTP file tab as in mockup 12. | Owner can manage files on their servers. **Owner switches off Termix.** |
+| **1b** | SFTP file tab as in mockup 12, opened from the host row or from an SSH tab at its current folder (6.9). Moved ahead of RDP (owner decision). | Owner can manage files on their servers. **Owner switches off Termix.** |
+| **1c** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. | The owner's RDP machines work from OpnTerm. |
 | **1d** | Serial console: adapter detection, toast, saved serial hosts, Send Break (mockup 14). | Plugging the owner's console cable into a Cisco switch opens a working console. |
 | **2** | Highlighting profiles and editor; snippets panel; Steampunk and Cursed skins; Copper theme; skin import/export. | Mockups 1, 9, 11 and 13 match the app. |
 | **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, admin account recovery, "upload Local to server", encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |

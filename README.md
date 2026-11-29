@@ -227,8 +227,8 @@ make sure the checks above pass. Every source file starts with an
 | Phase | Scope |
 |---|---|
 | **1a** (this release) | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates |
-| **1b** | RDP |
-| **1c** | SFTP file tab |
+| **1b** | SFTP file tab, opening at the folder your SSH session is in |
+| **1c** | RDP |
 | **1d** | Serial console (USB console cables) |
 | **2** | Highlighting profiles, snippets, more skins, skin import/export |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices |
