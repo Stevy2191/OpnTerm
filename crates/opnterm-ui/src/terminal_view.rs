@@ -15,7 +15,8 @@ use gpui::{
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_state::{TerminalPrefs, shell_folder};
 use opnterm_term::grid::{
-    CellMetrics, ScrollAccumulator, WheelAction, cell_at, viewport_to_line, wheel_action, zoom,
+    CellMetrics, ScrollAccumulator, WheelAction, autoscroll_lines, cell_at, viewport_to_line,
+    wheel_action, zoom,
 };
 use opnterm_term::pump::{BATCH_BUDGET, Batch, FRAME_INTERVAL, channel_ended, close_reason_text};
 use opnterm_term::{
@@ -35,6 +36,9 @@ pub const INITIAL_SIZE: TermSize = TermSize {
     px_width: 0,
     px_height: 0,
 };
+
+/// How often a selection dragged past the edge scrolls.
+const AUTOSCROLL_STEP: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Notifications for the window that hosts the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +89,10 @@ pub struct TerminalView {
     files_here: bool,
     /// Where the right-click menu is open.
     menu: Option<Point<Pixels>>,
+    /// The pointer during a drag selection, for scrolling at the edges.
+    drag_pos: Option<Point<Pixels>>,
+    /// Scrolls while a selection is dragged above or below the terminal.
+    autoscroll: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -156,6 +164,8 @@ impl TerminalView {
             overlay_click: false,
             files_here: false,
             menu: None,
+            drag_pos: None,
+            autoscroll: None,
         }
     }
 
@@ -391,6 +401,26 @@ impl TerminalView {
         if !self.selecting {
             return;
         }
+        self.drag_pos = Some(position);
+        self.extend_to(position, cx);
+        // Past the top or bottom edge: keep scrolling (and extending) while
+        // the button is held, even if the mouse stops moving.
+        if self.autoscroll.is_none() && self.edge_scroll(position) != 0 {
+            self.autoscroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(AUTOSCROLL_STEP).await;
+                    let go = this.update(cx, |v, cx| v.autoscroll_step(cx));
+                    if !go.unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Extends the selection to the cell under `position` (clamped to the
+    /// visible grid).
+    fn extend_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(pos) = self.cell_under(position)
             && let Some(sel) = &mut self.selection
             && sel.head != pos
@@ -400,10 +430,42 @@ impl TerminalView {
         }
     }
 
+    /// Lines to scroll for a drag at `position` (0 inside the grid).
+    fn edge_scroll(&self, position: Point<Pixels>) -> i32 {
+        let Some(g) = self.geometry else {
+            return 0;
+        };
+        let top = f32::from(g.origin.y);
+        let bottom = top + g.cell.cell_height * f32::from(self.size.rows);
+        autoscroll_lines(f32::from(position.y), top, bottom, g.cell.cell_height)
+    }
+
+    /// One step of edge scrolling; returns whether to keep going.
+    fn autoscroll_step(&mut self, cx: &mut Context<Self>) -> bool {
+        let pos = match (self.selecting, self.drag_pos) {
+            (true, Some(p)) => p,
+            _ => {
+                self.autoscroll = None;
+                return false;
+            }
+        };
+        let lines = self.edge_scroll(pos);
+        if lines == 0 {
+            self.autoscroll = None;
+            return false;
+        }
+        self.model.scroll(lines);
+        self.extend_to(pos, cx);
+        cx.notify();
+        true
+    }
+
     /// The mouse button went up. With "Copy on select", a finished
     /// selection goes to the clipboard.
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.selecting, false);
+        self.drag_pos = None;
+        self.autoscroll = None;
         if was && self.prefs.copy_on_select {
             self.copy_selection(cx);
         }

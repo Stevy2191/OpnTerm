@@ -60,6 +60,26 @@ pub fn cell_at(x: f32, y: f32, m: CellMetrics, size: TermSize) -> (u16, u16) {
     )
 }
 
+/// How many lines to scroll while a selection is dragged at `y`, for a
+/// grid spanning `top..bottom`: positive (up into the scrollback) above the
+/// top, negative (down) below the bottom, 0 inside. Further from the edge
+/// scrolls faster, up to 10 lines per step.
+pub fn autoscroll_lines(y: f32, top: f32, bottom: f32, cell_height: f32) -> i32 {
+    let cell = if positive(cell_height) {
+        cell_height
+    } else {
+        16.0
+    };
+    let speed = |dist: f32| (1 + (dist / cell) as i32).min(10);
+    if y < top {
+        speed(top - y)
+    } else if y > bottom {
+        -speed(y - bottom)
+    } else {
+        0
+    }
+}
+
 /// Converts a viewport row to an absolute line (alacritty convention:
 /// 0 = top of the live screen, negative = scrollback).
 pub fn viewport_to_line(row: u16, display_offset: usize) -> i32 {

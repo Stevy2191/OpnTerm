@@ -493,3 +493,17 @@ fn alt_screen_output_is_not_counted() {
     m.feed(b"\x1b[?1049l");
     assert_eq!(m.history_size(), 0);
 }
+
+#[test]
+fn drag_autoscroll_speed() {
+    use opnterm_term::grid::autoscroll_lines;
+    // Grid from y=10 to y=330, 16 px lines.
+    assert_eq!(autoscroll_lines(100.0, 10.0, 330.0, 16.0), 0);
+    assert_eq!(autoscroll_lines(9.0, 10.0, 330.0, 16.0), 1);
+    assert_eq!(autoscroll_lines(-30.0, 10.0, 330.0, 16.0), 3);
+    assert_eq!(autoscroll_lines(331.0, 10.0, 330.0, 16.0), -1);
+    assert_eq!(autoscroll_lines(400.0, 10.0, 330.0, 16.0), -5);
+    // Capped, and safe with a bad cell height.
+    assert_eq!(autoscroll_lines(-5000.0, 10.0, 330.0, 16.0), 10);
+    assert_eq!(autoscroll_lines(-5.0, 10.0, 330.0, 0.0), 1);
+}

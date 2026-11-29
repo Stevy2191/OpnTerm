@@ -40,6 +40,8 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
   confirmation for multi-line pastes, zoom, clickable URLs
 - Optional copy on select and right-click paste (Settings > Terminal); otherwise a
   right-click opens a menu with Copy, Paste and Open files here
+- Dragging a selection past the top or bottom edge scrolls the terminal (faster the
+  further you go), so long output can be selected without the scroll wheel
 - Optional plain-text session logs in `~/OpnTerm Logs/`
 - Two built-in skins, Default Dark and Default Light (or follow macOS), plus font settings
 
@@ -57,9 +59,11 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 
 **Files (SFTP)**
 - Every SSH host in the sidebar has a **>_** button (terminal) and a folder button
-  (files). The Files tab shows this Mac on the left and the server on the right: open
-  folders, type a path, upload and download files or whole folders with progress,
-  new folder, rename, delete on the server (with a confirmation), hidden files.
+  (files). The Files tab is a file manager for the server: open folders, type a
+  path, upload and download files or whole folders with progress, new folder,
+  rename, delete (with a confirmation), hidden files. Upload picks files with the
+  Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
+  side-by-side view with your Mac's folders (remembered).
 - **Open files here**: in an SSH terminal, right-click (or ⇧⌘O) to open the Files
   tab at the folder the shell is in, for example after `cd /opt/stacks/app`. It reads
   the folder from the shell's OSC 7 report, the window title (set by Ubuntu's and

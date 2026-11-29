@@ -934,16 +934,14 @@ impl SidebarView {
                     .cursor(CursorStyle::PointingHand)
                     .when(selected, |d| d.bg(theme.accent_soft))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    // A fixed column, so the buttons line up whatever the
+                    // protocol's name.
                     .child(
                         div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
+                            .flex()
+                            .justify_end()
+                            .w(px(40.0))
                             .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
@@ -968,6 +966,11 @@ impl SidebarView {
                                 cx.notify();
                             })),
                     )
+                    // Telnet hosts have no Files tab; keep the >_ buttons
+                    // lined up.
+                    .when(*protocol != Protocol::Ssh, |d| {
+                        d.child(div().w(px(22.0)).flex_shrink_0())
+                    })
                     .when(*protocol == Protocol::Ssh, |d| {
                         d.child(
                             row_button(("host-files", index), theme)

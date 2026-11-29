@@ -26,6 +26,7 @@ use opnterm_state::{
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
 use crate::modal::ModalLayer;
+use crate::settings::AppSettings;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{ButtonKind, button, checkbox, disabled, tooltip};
@@ -117,6 +118,10 @@ pub struct FilesView {
     start_at: Option<String>,
     active: Side,
     show_hidden: bool,
+    /// This Mac is shown next to the server (otherwise the server fills the
+    /// tab, Upload picks files with the open panel and Download saves to
+    /// the Mac folder, normally Downloads).
+    show_mac: bool,
     local_field: Entity<TextField>,
     server_field: Entity<TextField>,
     transfers: Vec<TransferRow>,
@@ -200,6 +205,7 @@ impl FilesView {
             start_at,
             active: Side::Remote,
             show_hidden: false,
+            show_mac: AppSettings::get(cx).files_show_mac,
             local_field,
             server_field,
             transfers: Vec::new(),
@@ -373,9 +379,25 @@ impl FilesView {
         }
     }
 
+    fn toggle_show_mac(&mut self, cx: &mut Context<Self>) {
+        self.show_mac = !self.show_mac;
+        // Notes about where downloads go no longer apply.
+        self.server.note = None;
+        if !self.show_mac {
+            self.active = Side::Remote;
+        }
+        let on = self.show_mac;
+        AppSettings::update(cx, |s| s.files_show_mac = on);
+        cx.notify();
+    }
+
     // ----- operations -----
 
     fn upload(&mut self, cx: &mut Context<Self>) {
+        if !self.show_mac {
+            self.pick_and_upload(cx);
+            return;
+        }
         let Some(e) = self.local.selected_entry().cloned() else {
             return;
         };
@@ -387,6 +409,48 @@ impl FilesView {
         };
         let exists = self.server.entries.iter().any(|x| x.name == e.name);
         self.start_or_confirm(job, e.name, exists, cx);
+    }
+
+    /// Upload without the Mac side shown: choose files or folders in the
+    /// open panel and copy them into the server folder.
+    fn pick_and_upload(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Upload".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                match chosen {
+                    Ok(Ok(Some(paths))) => {
+                        for p in paths {
+                            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned())
+                            else {
+                                continue;
+                            };
+                            let job = TransferJob {
+                                direction: Direction::Upload,
+                                remote: remote_join(&v.server.path, &name),
+                                folder: p.is_dir(),
+                                local: p,
+                            };
+                            let exists = v.server.entries.iter().any(|x| x.name == name);
+                            v.start_or_confirm(job, name, exists, cx);
+                        }
+                    }
+                    Ok(Ok(None)) | Err(_) => {}
+                    Ok(Err(e)) => {
+                        v.server.note = Some(format!(
+                            "No file picker is available ({e}). Turn on \u{201c}Show this Mac\u{201d} to upload."
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn download(&mut self, cx: &mut Context<Self>) {
@@ -494,6 +558,12 @@ impl FilesView {
                         Direction::Download => {
                             let p = v.local.path.clone();
                             v.open_local(p, cx);
+                            if !v.show_mac {
+                                v.server.note = Some(format!(
+                                    "Downloads go to {} (turn on \u{201c}Show this Mac\u{201d} to choose).",
+                                    local_display(&v.local.path, v.home.as_deref())
+                                ));
+                            }
                         }
                     }
                     cx.notify();
@@ -780,7 +850,8 @@ impl FilesView {
         if side == Side::Remote && !ready {
             let msg: SharedString = match &self.conn {
                 Conn::Connecting => format!("Connecting to {}\u{2026}", self.host_name).into(),
-                Conn::Failed(e) => format!("Could not connect: {e}").into(),
+                // The app's error text already says "could not connect: …".
+                Conn::Failed(e) => upper_first(e).into(),
                 Conn::Ready => "Opening\u{2026}".into(),
             };
             let failed = matches!(self.conn, Conn::Failed(_));
@@ -1140,14 +1211,20 @@ impl Render for FilesView {
             {
                 let (b, e) = tool(
                     "files-upload",
-                    "Upload \u{2192}",
-                    ready && local_sel,
+                    if self.show_mac {
+                        "Upload \u{2192}"
+                    } else {
+                        "Upload\u{2026}"
+                    },
+                    ready && (local_sel || !self.show_mac),
                     ButtonKind::Secondary,
                 );
                 (
-                    b.tooltip(tooltip(
-                        "Copy the selected item on this Mac to the server folder",
-                    )),
+                    b.tooltip(tooltip(if self.show_mac {
+                        "Copy the selected item on this Mac to the server folder"
+                    } else {
+                        "Choose files or folders on this Mac to copy to the server folder"
+                    })),
                     e,
                     FilesView::upload,
                 )
@@ -1155,14 +1232,20 @@ impl Render for FilesView {
             {
                 let (b, e) = tool(
                     "files-download",
-                    "\u{2190} Download",
+                    if self.show_mac {
+                        "\u{2190} Download"
+                    } else {
+                        "Download"
+                    },
                     ready && server_sel,
                     ButtonKind::Secondary,
                 );
                 (
-                    b.tooltip(tooltip(
-                        "Copy the selected server item to the folder on this Mac",
-                    )),
+                    b.tooltip(tooltip(if self.show_mac {
+                        "Copy the selected server item to the folder on this Mac"
+                    } else {
+                        "Copy the selected server item to Downloads on this Mac"
+                    })),
                     e,
                     FilesView::download,
                 )
@@ -1213,19 +1296,31 @@ impl Render for FilesView {
                 disabled(b).into_any_element()
             });
         }
-        bar = bar.child(div().flex_1()).child(
-            checkbox(
-                "files-hidden",
-                self.show_hidden,
-                true,
-                "Show hidden files",
-                &theme,
+        bar = bar
+            .child(div().flex_1())
+            .child(
+                checkbox(
+                    "files-show-mac",
+                    self.show_mac,
+                    true,
+                    "Show this Mac",
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_show_mac(cx))),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.show_hidden = !this.show_hidden;
-                cx.notify();
-            })),
-        );
+            .child(
+                checkbox(
+                    "files-hidden",
+                    self.show_hidden,
+                    true,
+                    "Show hidden files",
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_hidden = !this.show_hidden;
+                    cx.notify();
+                })),
+            );
 
         div()
             .id("files-view")
@@ -1244,12 +1339,23 @@ impl Render for FilesView {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    .child(self.render_pane(Side::Local, &theme, cx))
-                    .child(div().w(px(1.0)).h_full().bg(theme.border))
+                    .when(self.show_mac, |d| {
+                        d.child(self.render_pane(Side::Local, &theme, cx))
+                            .child(div().w(px(1.0)).h_full().bg(theme.border))
+                    })
                     .child(self.render_pane(Side::Remote, &theme, cx)),
             )
             .when(!self.transfers.is_empty(), |d| {
                 d.child(self.render_transfers(&theme, cx))
             })
+    }
+}
+
+/// `text` with its first letter in upper case.
+fn upper_first(text: &str) -> String {
+    let mut c = text.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
