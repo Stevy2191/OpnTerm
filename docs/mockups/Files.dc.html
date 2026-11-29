@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm SFTP file browser</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#16181d;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px;position:relative">
+
+  <!-- title bar + tabs -->
+  <div style="height:44px;flex-shrink:0;display:flex;align-items:stretch;background:#121419;border-bottom:1px solid #2c313a">
+    <div style="width:120px;display:flex;align-items:center;gap:8px;padding:0 16px;box-sizing:border-box">
+      <span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+    </div>
+    <div style="display:flex;align-items:flex-end;gap:2px;padding:0 8px;flex-grow:1">
+      <button style="height:34px;padding:0 14px;background:none;border:0;color:#9aa3ae;font:inherit">core-sw01 <span style="color:#7d8590;font-size:11px">SSH</span></button>
+      <button style="height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:none;border:0;color:#9aa3ae;font:inherit">
+        <span style="width:7px;height:7px;border-radius:50%;background:#5fd08a"></span>nas <span style="color:#7d8590;font-size:11px">SSH</span>
+      </button>
+      <button style="height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#16181d;border:1px solid #2c313a;border-bottom-color:#16181d;color:#e6e8eb;font:inherit;font-weight:500;border-radius:8px 8px 0 0;margin-bottom:-1px">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M1.5 4.5a1 1 0 011-1h3.5l1.5 1.5h6a1 1 0 011 1v6.5a1 1 0 01-1 1h-11a1 1 0 01-1-1z"/></svg>
+        nas <span style="color:#7d8590;font-size:11px">FILES</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- toolbar -->
+  <div style="height:44px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 14px;background:#1b1e24;border-bottom:1px solid #2c313a">
+    <button style="height:28px;display:flex;align-items:center;gap:6px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M1.5 4.5a1 1 0 011-1h3.5l1.5 1.5h6a1 1 0 011 1v6.5a1 1 0 01-1 1h-11a1 1 0 01-1-1zM8 7.5v4M6 9.5h4"/></svg>New folder</button>
+    <button style="height:28px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">New file</button>
+    <button style="height:28px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Upload…</button>
+    <button style="height:28px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Download</button>
+    <span style="width:1px;height:20px;background:#2c313a;margin:0 4px"></span>
+    <button style="height:28px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Copy ⌘C</button>
+    <button style="height:28px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Paste ⌘V</button>
+    <button style="height:28px;background:#3a2424;border:1px solid #5a3333;color:#f3b4b4;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Delete</button>
+    <span style="flex-grow:1"></span>
+    <label style="display:flex;align-items:center;gap:8px;color:#c4c9d0;font-size:12px">
+      <input type="checkbox" checked style="accent-color:{{accent}}">Follow the terminal's folder
+    </label>
+    <label style="display:flex;align-items:center;gap:8px;color:#c4c9d0;font-size:12px;margin-left:12px">
+      <input type="checkbox" style="accent-color:{{accent}}">Show hidden files
+    </label>
+  </div>
+
+  <!-- dual pane -->
+  <div style="flex-grow:1;min-height:0;display:flex">
+    <!-- local pane -->
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;border-right:1px solid #2c313a">
+      <div style="height:36px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#1b1e24;border-bottom:1px solid #2c313a">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#9aa3ae" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="3" width="13" height="8.5" rx="1.5"/><path d="M5 14h6"/></svg>
+        <span style="font-weight:600">This Mac</span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#9aa3ae">~/Downloads</span>
+      </div>
+      <table style="width:100%;border-collapse:collapse">
+        <thead><tr style="color:#9aa3ae;font-size:12px;text-align:left"><th style="padding:8px 14px;font-weight:500">Name</th><th style="padding:8px 14px;font-weight:500">Size</th><th style="padding:8px 14px;font-weight:500">Modified</th></tr></thead>
+        <tbody>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">..</td><td></td><td></td></tr>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">cat9k_iosxe.17.12.bin</td><td style="padding:7px 14px;color:#9aa3ae">1.1 GB</td><td style="padding:7px 14px;color:#9aa3ae">Today 09:12</td></tr>
+          <tr style="border-top:1px solid #23272e;background:{{accentSoft}}"><td style="padding:7px 14px">docker-compose.yml</td><td style="padding:7px 14px;color:#9aa3ae">2 KB</td><td style="padding:7px 14px;color:#9aa3ae">Yesterday</td></tr>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">backup-2026-11-27.tar.gz</td><td style="padding:7px 14px;color:#9aa3ae">340 MB</td><td style="padding:7px 14px;color:#9aa3ae">Nov 27</td></tr>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">notes.md</td><td style="padding:7px 14px;color:#9aa3ae">6 KB</td><td style="padding:7px 14px;color:#9aa3ae">Nov 22</td></tr>
+        </tbody>
+      </table>
+      <div style="margin:16px 14px;border:1px dashed #3a404a;border-radius:9px;padding:16px;color:#9aa3ae;font-size:12px;text-align:center">Drag files between the two sides, or in from Finder, to copy them</div>
+    </div>
+
+    <!-- remote pane -->
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;position:relative">
+      <div style="height:36px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#1b1e24;border-bottom:1px solid #2c313a">
+        <span style="width:7px;height:7px;border-radius:50%;background:#5fd08a"></span>
+        <span style="font-weight:600">nas</span>
+        <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#9aa3ae">/srv/docker/opnterm</span>
+        <span style="flex-grow:1"></span>
+        <span style="color:#9aa3ae;font-size:11px">via Home server</span>
+      </div>
+      <table style="width:100%;border-collapse:collapse">
+        <thead><tr style="color:#9aa3ae;font-size:12px;text-align:left"><th style="padding:8px 14px;font-weight:500">Name</th><th style="padding:8px 14px;font-weight:500">Size</th><th style="padding:8px 14px;font-weight:500">Permissions</th><th style="padding:8px 14px;font-weight:500">Owner</th></tr></thead>
+        <tbody>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">..</td><td></td><td></td><td></td></tr>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px;font-weight:500">data/</td><td style="padding:7px 14px;color:#9aa3ae">—</td><td style="padding:7px 14px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#9aa3ae">drwxr-x---</td><td style="padding:7px 14px;color:#9aa3ae">opnterm</td></tr>
+          <tr style="border-top:1px solid #23272e;background:#262a32;box-shadow:inset 2px 0 0 {{accent}}"><td style="padding:7px 14px">docker-compose.yml</td><td style="padding:7px 14px;color:#9aa3ae">1 KB</td><td style="padding:7px 14px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#9aa3ae">-rw-r--r--</td><td style="padding:7px 14px;color:#9aa3ae">root</td></tr>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">.env</td><td style="padding:7px 14px;color:#9aa3ae">312 B</td><td style="padding:7px 14px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#9aa3ae">-rw-------</td><td style="padding:7px 14px;color:#9aa3ae">root</td></tr>
+          <tr style="border-top:1px solid #23272e"><td style="padding:7px 14px">install.sh</td><td style="padding:7px 14px;color:#9aa3ae">8 KB</td><td style="padding:7px 14px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#9aa3ae">-rwxr-xr-x</td><td style="padding:7px 14px;color:#9aa3ae">root</td></tr>
+        </tbody>
+      </table>
+
+      <!-- context menu -->
+      <div role="menu" aria-label="File actions" style="position:absolute;left:210px;top:118px;width:230px;background:#22262e;border:1px solid #3a404a;border-radius:9px;box-shadow:0 12px 30px rgba(0,0,0,.55);padding:5px;display:flex;flex-direction:column">
+        <button role="menuitem" style="text-align:left;background:{{accentSoft}};border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Edit on my Mac<span style="margin-left:auto;color:#9aa3ae;font-size:11px">saves back</span></button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Download<span style="margin-left:auto;color:#9aa3ae;font-size:11px">⌘D</span></button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Copy<span style="margin-left:auto;color:#9aa3ae;font-size:11px">⌘C</span></button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Duplicate</button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Rename<span style="margin-left:auto;color:#9aa3ae;font-size:11px">↩</span></button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Permissions…</button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Copy path</button>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#e6e8eb;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Open terminal here</button>
+        <div style="height:1px;background:#3a404a;margin:4px 6px"></div>
+        <button role="menuitem" style="text-align:left;background:none;border:0;color:#f3b4b4;font:inherit;padding:7px 10px;border-radius:5px;display:flex">Delete…<span style="margin-left:auto;color:#9aa3ae;font-size:11px">⌘⌫</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- transfer queue -->
+  <div style="height:96px;flex-shrink:0;border-top:1px solid #2c313a;background:#121419;padding:10px 14px;display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;align-items:center;gap:10px">
+      <span style="font-weight:600">Transfers</span>
+      <span style="color:#9aa3ae;font-size:12px">2 active · 1 done</span>
+      <span style="flex-grow:1"></span>
+      <button style="background:none;border:0;color:#9aa3ae;font:inherit;font-size:12px">Clear finished</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;font-size:12px">
+      <span style="width:220px">↑ cat9k_iosxe.17.12.bin</span>
+      <div style="flex-grow:1;height:6px;background:#2a2f37;border-radius:3px;overflow:hidden"><div style="width:62%;height:100%;background:{{accent}}"></div></div>
+      <span style="width:180px;color:#9aa3ae;text-align:right">682 MB of 1.1 GB · 48 MB/s</span>
+      <button style="background:none;border:0;color:#9aa3ae;font:inherit;font-size:12px">Pause</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px;font-size:12px">
+      <span style="width:220px">↓ backup-2026-11-28.tar.gz</span>
+      <div style="flex-grow:1;height:6px;background:#2a2f37;border-radius:3px;overflow:hidden"><div style="width:18%;height:100%;background:{{accent}}"></div></div>
+      <span style="width:180px;color:#9aa3ae;text-align:right">61 MB of 340 MB · 22 MB/s</span>
+      <button style="background:none;border:0;color:#9aa3ae;font:inherit;font-size:12px">Pause</button>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

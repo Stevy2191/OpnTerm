@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm RDP tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#16181d;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <!-- title bar + tabs -->
+  <div style="height:44px;display:flex;align-items:stretch;background:#121419;border-bottom:1px solid #2c313a">
+    <div style="width:120px;display:flex;align-items:center;gap:8px;padding:0 16px;box-sizing:border-box">
+      <span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+    </div>
+    <div style="display:flex;align-items:flex-end;gap:2px;padding:0 8px;flex-grow:1">
+      <button style="height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:8px 8px 0 0">zsh — This Mac</button>
+      <button style="height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:8px 8px 0 0">
+        <span style="width:7px;height:7px;border-radius:50%;background:#5fd08a"></span>core-sw01 <span style="color:#7d8590;font-size:11px">SSH</span>
+      </button>
+      <button style="height:34px;display:flex;align-items:center;gap:8px;padding:0 14px;background:#16181d;border:1px solid #2c313a;border-bottom-color:#16181d;color:#e6e8eb;font:inherit;font-weight:500;border-radius:8px 8px 0 0;margin-bottom:-1px">
+        <span style="width:7px;height:7px;border-radius:50%;background:#5fd08a"></span>file-server <span style="color:#7d8590;font-size:11px">RDP</span>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#7d8590" stroke-width="1.4" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+      </button>
+      <button aria-label="New tab" style="height:34px;width:34px;background:none;border:0;color:#9aa3ae;display:flex;align-items:center;justify-content:center">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 2v10M2 7h10"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div style="display:flex;flex-grow:1;min-height:0">
+    <!-- collapsed sidebar rail -->
+    <div style="width:52px;flex-shrink:0;background:#1b1e24;border-right:1px solid #2c313a;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0">
+      <button aria-label="Expand sidebar" style="width:36px;height:36px;background:none;border:0;color:#9aa3ae;border-radius:8px;display:flex;align-items:center;justify-content:center">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+      </button>
+      <button aria-label="Search hosts" style="width:36px;height:36px;background:none;border:0;color:#9aa3ae;border-radius:8px;display:flex;align-items:center;justify-content:center">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+      </button>
+      <div style="width:24px;height:1px;background:#2c313a;margin:4px 0"></div>
+      <button aria-label="Local workspace" style="width:36px;height:36px;background:none;border:0;color:#c4c9d0;border-radius:8px;font:inherit;font-weight:600;font-size:12px">L</button>
+      <button aria-label="Home workspace" style="width:36px;height:36px;background:{{accentSoft}};border:1px solid {{accent}};color:#e6e8eb;border-radius:8px;font:inherit;font-weight:600;font-size:12px">H</button>
+      <button aria-label="Work workspace" style="width:36px;height:36px;background:none;border:0;color:#c4c9d0;border-radius:8px;font:inherit;font-weight:600;font-size:12px">W</button>
+      <span style="flex-grow:1"></span>
+      <button aria-label="Settings" style="width:36px;height:36px;background:none;border:0;color:#9aa3ae;border-radius:8px;display:flex;align-items:center;justify-content:center">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
+      </button>
+    </div>
+
+    <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column">
+      <!-- RDP toolbar -->
+      <div style="height:40px;display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid #2c313a;background:#1b1e24">
+        <span style="font-weight:600;margin-right:6px">file-server</span>
+        <span style="color:#9aa3ae;font-size:12px">10.0.20.15:3389 · via Home server · 24 ms</span>
+        <span style="flex-grow:1"></span>
+        <button style="height:28px;display:flex;align-items:center;gap:6px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">
+          Fit to window
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>
+        </button>
+        <button style="height:28px;display:flex;align-items:center;gap:6px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="4" y="2" width="8" height="12" rx="1.5"/><path d="M6.5 2.5h3"/></svg>
+          Clipboard on
+        </button>
+        <button style="height:28px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Send Ctrl+Alt+Del</button>
+        <button aria-label="Full screen" style="height:28px;width:30px;background:#20242b;border:1px solid #2c313a;color:#e6e8eb;border-radius:6px;display:flex;align-items:center;justify-content:center">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg>
+        </button>
+        <button style="height:28px;background:#3a2424;border:1px solid #5a3333;color:#f3b4b4;font:inherit;font-size:12px;border-radius:6px;padding:0 10px">Disconnect</button>
+      </div>
+
+      <!-- remote desktop surface -->
+      <div style="flex-grow:1;background:#0e1116;display:flex;align-items:center;justify-content:center;padding:20px">
+        <div style="width:100%;height:100%;border-radius:4px;background:#1f3550;position:relative;overflow:hidden;box-shadow:0 0 0 1px #2c313a">
+          <div style="position:absolute;left:60px;top:50px;width:520px;height:330px;background:#eef1f5;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,.35);display:flex;flex-direction:column;color:#1b1e24">
+            <div style="height:30px;background:#dfe4ea;border-radius:6px 6px 0 0;display:flex;align-items:center;padding:0 12px;font-size:12px;font-weight:500">Remote app window</div>
+            <div style="padding:16px;display:flex;flex-direction:column;gap:10px">
+              <div style="height:10px;width:60%;background:#c9d1db;border-radius:3px"></div>
+              <div style="height:10px;width:80%;background:#c9d1db;border-radius:3px"></div>
+              <div style="height:10px;width:45%;background:#c9d1db;border-radius:3px"></div>
+            </div>
+          </div>
+          <div style="position:absolute;left:420px;top:240px;width:440px;height:260px;background:#f7f8fa;border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,.35);color:#1b1e24">
+            <div style="height:30px;background:#e6e9ee;border-radius:6px 6px 0 0;display:flex;align-items:center;padding:0 12px;font-size:12px;font-weight:500">Another window</div>
+          </div>
+          <div style="position:absolute;left:0;right:0;bottom:0;height:40px;background:rgba(10,14,20,.8)"></div>
+          <div style="position:absolute;right:16px;top:14px;color:#d5deea;font-size:12px;background:rgba(10,14,20,.55);padding:4px 10px;border-radius:5px">Remote desktop · 2560×1600 (Retina)</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

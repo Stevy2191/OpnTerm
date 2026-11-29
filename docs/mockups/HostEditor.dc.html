@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm new host — general</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#0d0f13;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <form style="width:640px;background:#1b1e24;border:1px solid #333944;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column">
+    <div style="padding:18px 22px 0;display:flex;align-items:center">
+      <span style="font-size:16px;font-weight:600">New host</span>
+      <span style="margin-left:10px;color:#9aa3ae;font-size:12px">in Home › Network</span>
+    </div>
+    <div style="display:flex;gap:4px;padding:12px 22px 0;border-bottom:1px solid #2c313a">
+      <button type="button" style="background:none;border:0;border-bottom:2px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:600;padding:8px 10px">General</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">Terminal</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">Advanced</button>
+    </div>
+
+    <div style="padding:18px 22px;display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <span style="color:#9aa3ae;font-size:12px">Protocol</span>
+        <div style="display:flex;background:#121419;border:1px solid #2c313a;border-radius:8px;padding:3px;width:300px">
+          <button type="button" style="flex:1;height:28px;background:{{accentSoft}};border:1px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:600;border-radius:6px">SSH</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">RDP</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">VNC</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">Telnet</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="hname" style="color:#9aa3ae;font-size:12px">Name</label>
+          <input id="hname" value="ap-floor2" style="height:34px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 10px">
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="hfolder" style="color:#9aa3ae;font-size:12px">Folder</label>
+          <select id="hfolder" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Home › Network</option></select>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:3fr 1fr;gap:12px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="haddr" style="color:#9aa3ae;font-size:12px">Address</label>
+          <input id="haddr" value="10.0.10.42" style="height:34px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:12.5px;padding:0 10px">
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="hport" style="color:#9aa3ae;font-size:12px">Port</label>
+          <input id="hport" value="22" style="height:34px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:12.5px;padding:0 10px">
+        </div>
+      </div>
+
+      <!-- credentials -->
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <span style="color:#9aa3ae;font-size:12px">Credential</span>
+        <div style="display:flex;background:#121419;border:1px solid #2c313a;border-radius:8px;padding:3px;width:420px">
+          <button type="button" style="flex:1;height:28px;background:{{accentSoft}};border:1px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:600;border-radius:6px">Inherit from folder</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">Saved credential</button>
+          <button type="button" style="flex:1;height:28px;background:none;border:0;color:#9aa3ae;font:inherit;border-radius:6px">Just this host</button>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;background:#20242b;border:1px solid #2c313a;border-radius:9px;padding:10px 12px">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="{{accent}}" stroke-width="1.3" aria-hidden="true"><circle cx="6" cy="6" r="3"/><path d="M8.2 8.2L14 14M11.5 11.5l1.5-1.5M12.8 12.8l1.2-1.2"/></svg>
+          <span style="display:flex;flex-direction:column;gap:2px;flex-grow:1">
+            <span style="font-weight:600">netadmin (switches)</span>
+            <span style="color:#9aa3ae;font-size:12px">From folder “Network” · user netadmin · SSH agent: Bitwarden</span>
+          </span>
+          <a href="#folder" style="font-size:12px">Edit folder</a>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="hprof" style="color:#9aa3ae;font-size:12px">Device type (highlighting)</label>
+          <select id="hprof" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Auto-detect</option><option>Cisco IOS</option><option>Juniper Junos</option><option>Linux</option></select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <span style="color:#9aa3ae;font-size:12px">Connection route</span>
+          <div style="height:34px;display:flex;align-items:center;gap:10px">
+            <button type="button" aria-label="Route through server" aria-pressed="true" style="width:38px;height:22px;border-radius:11px;background:{{accent}};border:0;padding:2px;display:flex;justify-content:flex-end">
+              <span style="width:18px;height:18px;border-radius:50%;background:#fff"></span>
+            </button>
+            <span>Route through Home server</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div style="padding:14px 22px;border-top:1px solid #2c313a;display:flex;align-items:center;gap:8px">
+      <button type="button" style="background:none;border:0;color:#9aa3ae;font:inherit">Test connection</button>
+      <span style="flex-grow:1"></span>
+      <button type="button" style="height:32px;padding:0 14px;background:#20242b;border:1px solid #3a404a;color:#e6e8eb;font:inherit;border-radius:7px">Cancel</button>
+      <button type="submit" style="height:32px;padding:0 16px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:7px">Save host</button>
+    </div>
+  </form>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm host — advanced SSH algorithms</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#0d0f13;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <form style="width:760px;background:#1b1e24;border:1px solid #333944;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column">
+    <div style="padding:18px 22px 0;display:flex;align-items:center">
+      <span style="font-size:16px;font-weight:600">old-core-3550</span>
+      <span style="margin-left:10px;color:#9aa3ae;font-size:12px">SSH · Home › Network › Legacy</span>
+    </div>
+    <div style="display:flex;gap:4px;padding:12px 22px 0;border-bottom:1px solid #2c313a">
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">General</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">Terminal</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:600;padding:8px 10px">Advanced</button>
+    </div>
+
+    <div style="padding:18px 22px;display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;align-items:center;gap:14px;background:#2a2219;border:1px solid #5a4429;border-radius:10px;padding:12px 14px">
+        <span style="display:flex;flex-direction:column;gap:3px;flex-grow:1">
+          <span style="font-weight:600;color:#f7d2a6">Allow legacy algorithms</span>
+          <span style="color:#d9c3a8;font-size:12px">For old switches and routers that can't speak modern SSH. Less secure, so only turn it on for hosts that need it.</span>
+        </span>
+        <button type="button" aria-label="Allow legacy algorithms" aria-pressed="true" style="width:38px;height:22px;border-radius:11px;background:#e0a458;border:0;padding:2px;display:flex;justify-content:flex-end;flex-shrink:0">
+          <span style="width:18px;height:18px;border-radius:50%;background:#fff"></span>
+        </button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px">
+        <fieldset style="border:1px solid #2c313a;border-radius:9px;padding:10px 14px;margin:0;display:flex;flex-direction:column;gap:6px">
+          <legend style="color:#9aa3ae;font-size:12px;padding:0 4px">Key exchange</legend>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">curve25519-sha256</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">ecdh-sha2-nistp256</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:#e0a458">diffie-hellman-group14-sha1<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:#e0a458">diffie-hellman-group1-sha1<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+        </fieldset>
+        <fieldset style="border:1px solid #2c313a;border-radius:9px;padding:10px 14px;margin:0;display:flex;flex-direction:column;gap:6px">
+          <legend style="color:#9aa3ae;font-size:12px;padding:0 4px">Host key</legend>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">ssh-ed25519</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">rsa-sha2-256</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:#e0a458">ssh-rsa (SHA-1)<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" style="accent-color:#e0a458">ssh-dss<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+        </fieldset>
+        <fieldset style="border:1px solid #2c313a;border-radius:9px;padding:10px 14px;margin:0;display:flex;flex-direction:column;gap:6px">
+          <legend style="color:#9aa3ae;font-size:12px;padding:0 4px">Ciphers</legend>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">chacha20-poly1305</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">aes256-gcm · aes128-ctr</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:#e0a458">aes128-cbc · aes256-cbc<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" style="accent-color:#e0a458">3des-cbc<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+        </fieldset>
+        <fieldset style="border:1px solid #2c313a;border-radius:9px;padding:10px 14px;margin:0;display:flex;flex-direction:column;gap:6px">
+          <legend style="color:#9aa3ae;font-size:12px;padding:0 4px">MACs</legend>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">hmac-sha2-256-etm</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:{{accent}}">hmac-sha2-256</label>
+          <label style="display:flex;align-items:center;gap:8px;font-family:'JetBrains Mono',monospace;font-size:12px"><input type="checkbox" checked style="accent-color:#e0a458">hmac-sha1<span style="font-family:Inter,sans-serif;font-size:10px;color:#f0b77a;border:1px solid #5a4429;border-radius:4px;padding:0 5px">legacy</span></label>
+        </fieldset>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:10px;color:#9aa3ae;font-size:12px">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M1.5 4.5a1 1 0 011-1h3.5l1.5 1.5h6a1 1 0 011 1v6.5a1 1 0 01-1 1h-11a1 1 0 01-1-1z"/></svg>
+        Inherited from folder “Legacy”. Every host in that folder gets these settings.
+        <a href="#override" style="font-size:12px">Override for this host</a>
+      </div>
+    </div>
+
+    <div style="padding:14px 22px;border-top:1px solid #2c313a;display:flex;align-items:center;gap:8px">
+      <button type="button" style="background:none;border:0;color:#9aa3ae;font:inherit">Test connection</button>
+      <span style="flex-grow:1"></span>
+      <button type="button" style="height:32px;padding:0 14px;background:#20242b;border:1px solid #3a404a;color:#e6e8eb;font:inherit;border-radius:7px">Cancel</button>
+      <button type="submit" style="height:32px;padding:0 16px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:7px">Save host</button>
+    </div>
+  </form>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

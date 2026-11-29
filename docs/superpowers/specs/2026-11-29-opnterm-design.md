@@ -1,0 +1,600 @@
+# OpnTerm — Design
+
+Status: draft for owner approval · 2026-11-29
+
+## 1. What this is, and why
+
+OpnTerm is an open-source, self-hostable remote-access workstation written in Rust:
+a native desktop app (macOS first) that puts a local shell, SSH, Telnet, SFTP, RDP
+and VNC in one tabbed window, plus an optional server you host yourself that syncs
+your connections across devices and acts as a gateway so you can reach machines
+behind your network from anywhere.
+
+**Why it exists.** The owner uses Termix and MobaXterm daily and Microsoft Remote
+Desktop Manager heavily. Termix breaks on updates and carries many features they never
+use; MobaXterm is Windows-only. They want MobaXterm's "everything in one window" feel
+in something they control: lean, stable across updates, extended only when *they*
+decide. It is open source so anyone can host their own server.
+
+**Who it's for.**
+- The owner: a network/systems person who works with Cisco gear, Linux servers and
+  Windows machines, at home and at work.
+- Anyone who self-hosts it: individuals, households, and small company teams
+  sharing one server.
+
+**What success looks like.** The owner switches off Termix for daily work after
+phase 1 (hosts + SSH + RDP + SFTP), and updates never break their setup.
+
+## 2. Goals, non-goals, anti-goals
+
+### Goals
+- A native macOS app with a fast terminal, tabs and split panes.
+- Protocols: local shell (zsh etc.), SSH, Telnet, SFTP, RDP, VNC.
+- **Standalone mode:** fully usable with no server at all.
+- **Optional self-hosted server:** accounts, 2FA, encrypted sync, a gateway, and
+  team sharing.
+- **Several workspaces at once** (e.g. Local, Home server, Work server), kept
+  strictly separate.
+- **Saved credentials and folder inheritance** of credentials and settings.
+- **Bitwarden integration** through the SSH agent, and a Bitwarden-stored passkey for
+  server sign-in.
+- **Per-device highlighting profiles**, plus customizable fonts and colors.
+- **Legacy SSH algorithm support** for old network gear.
+- **Full-look skins** (default, Steampunk, Cursed) that people can make and share.
+- **Snippets now, automation scripts later.**
+- **Releases:** proper versioned GitHub releases, a `.dmg` for the Mac, and a
+  one-line Docker install for the server.
+
+### Non-goals (for now; can come later)
+- Windows and Linux desktop builds. The design must not block them, but they are
+  not built or tested until after phase 7.
+- Mobile apps or a web client.
+- SSH port forwarding, jump hosts (ProxyJump), X11 forwarding, serial consoles.
+  These are likely later additions; keep the SSH layer open to them.
+- Microsoft RD Gateway, RDP audio, drive redirection, multi-monitor RDP. Later
+  phases may add them; v1 RDP covers display, input and text clipboard.
+- Auto-installing updates. The app *notifies* of new versions; installing stays
+  manual.
+- A code-plugin system. Skins and highlighting profiles are data only; scripts
+  (phase 7) are sandboxed Rhai.
+
+### Anti-goals (would make it a failure even if it "works")
+- **Updates that break existing setups.** Data formats are versioned and migrated;
+  a new version must open old data.
+- **Feature bloat.** Every feature traces to an owner need. Nothing gets added
+  "because Termix has it."
+- **A server that can read your secrets.** The server must never see a plaintext
+  password, key or vault item.
+- **Home and work bleeding together.** Credentials, hosts and keys never cross
+  workspaces.
+- **A UI that needs redesigning later.** The approved mockups are the target, and
+  the skin system is built in from the start.
+- **Cloud-service dependence.** Everything works on a LAN with no Internet, and
+  with no server at all.
+
+## 3. Approved UI (mockups)
+
+Mockup canvas (private, owner's account): https://claude.ai/artifact/9eaH6f88kLBCxpPr2icmSu
+
+**The mockup source is in the repo** at `docs/mockups/*.dc.html`. Each file is plain
+HTML with inline styles, and is the authoritative reference for exact colors, sizes,
+spacing and fonts. The `{{accent}}`/`{{brass}}`/`{{blood}}`/`{{ember}}` holes take
+the defaults declared in each file's `data-props`.
+
+**Skin artwork is ours to make (my call):**
+- Textures, frames, gauges, wax seals and drips are built as vector/procedural
+  drawing (SVG or GPUI paths and gradients, as in the mockups), not licensed bitmaps.
+- Fonts are SIL OFL (Inter, JetBrains Mono, IBM Plex, Cinzel, Crimson Pro, Courier
+  Prime, Cormorant Garamond, Grenze Gotisch), so they can be bundled with each
+  skin's license file.
+
+| # | Screen | What it fixes |
+|---|---|---|
+| 1 | Main window | Left sidebar: workspaces → folders → hosts, drag reorder, per-folder Custom/A–Z sort, sync status. Tabs (mixed protocols). Terminal with highlighting. Status bar (detected device type, auth source, route, latency). Right Snippets panel with "send to this / selected / all tabs". |
+| 2 | RDP tab | Collapsible sidebar (icon rail). RDP toolbar: fit-to-window, clipboard toggle, Ctrl+Alt+Del, full screen, disconnect, route and latency. |
+| 3 | Host editor: General | Tabs General / Terminal / Advanced. Protocol (SSH, RDP, VNC, Telnet). Name, folder, address, port. Credential: **Inherit from folder / Saved credential / Just this host**. Device type. Route-through-server toggle. Test connection. |
+| 4 | Add workspace / sign in | "Local only" vs "Connect to a server". Server URL check (version + registration state). Email + master password, or passkey. Step 2: passkey or 6-digit TOTP; recovery code. |
+| 5 | Settings: Workspaces | Workspace list with role. Admin server settings: **allow registration** toggle, require 2FA, gateway on/off, users/invites. |
+| 6 | Host editor: Advanced (SSH) | "Allow legacy algorithms" switch plus per-algorithm checkboxes (KEX, host key, cipher, MAC). Inheritable from a folder. |
+| 7 | RDP host: Display | Quality presets Best / Balanced / Low bandwidth / Auto. Resolution, color depth, Retina scaling. Experience checkboxes (RDM-style); editing one makes the preset "Custom". |
+| 8 | Saved credentials + folder settings | Per-workspace credential library showing "used by". Folder panel: default credential, device type and route, with an inheritance summary and an optional override for hosts that set their own. |
+| 9 | Appearance & highlighting | Interface font, terminal font (any installed monospace font), size, theme. Highlighting profiles (Cisco IOS / Junos / Linux / custom). Rule table: pattern, color, B/I/U, scope. Color picker, live preview, import/export. |
+| 10 | Copper | A colors-only theme on the default skin. |
+| 11 | Steampunk skin | A full look: brass frame and nameplate, tag tabs, leather sidebar, brass porthole terminal, instrument-panel status bar (gauges, lever), index-card snippets. |
+| 12 | Files (SFTP) | Dual pane Mac ↔ remote. New folder/file, upload/download, copy/paste, rename, duplicate, delete (confirmed), permissions, copy path, open terminal here, "Edit on my Mac" with save-back. Follow-the-terminal's-folder. Hidden files. Transfer queue. |
+| 13 | Cursed skin | A full look: black stone, blood-red drips, blackletter, tombstone tabs, candle status, obsidian terminal, heartbeat latency, "Incantations" with wax-seal buttons, and reworded labels. |
+
+The default skin uses Inter (UI) and JetBrains Mono (terminal), dark, with a teal
+accent. A light variant of the default skin is required; it was not mocked up, so
+the builder derives it from the dark tokens.
+
+## 4. Constraints
+
+- **Language:** Rust throughout. On macOS, system APIs (Keychain, pasteboard,
+  `ASWebAuthenticationSession`, menus) are reached through Rust bindings, with no
+  hand-written C, Swift or Obj-C files.
+- **UI toolkit:** GPUI (from Zed), chosen by the owner. Pin an exact version or git
+  revision, and wrap GPUI behind our own component layer so upstream churn stays
+  contained.
+- **macOS:** Apple Silicon is the primary target. Minimum macOS version is the
+  builder's call, based on GPUI's requirements.
+- **Network:** the owner fronts their server with Cloudflare Tunnel and Nginx Proxy
+  Manager. All client↔server traffic must therefore be plain HTTPS or WebSocket on
+  one hostname, with no extra client software and no raw TCP ports.
+- **Self-hosting:** the server runs as one Docker container with one volume, and
+  installs with one command.
+- **Development:** primary development happens in a Linux container. GPUI builds on
+  Linux, so most code compiles and is tested there. macOS-specific behavior is
+  verified in GitHub Actions macOS runners and on the owner's Mac.
+
+## 5. Approaches considered
+
+### 5.1 UI toolkit
+| Option | Trade-off | Decision |
+|---|---|---|
+| **GPUI** | Most polished, proven fast terminal (Zed), Mac-native feel. Young API that churns, few docs. | **Chosen by owner** (after trying Zed). Mitigate churn by pinning and wrapping it. |
+| iced | Stable, well documented, cross-platform. Takes more work to feel Mac-native, and its terminal widget is less proven. | Not chosen. |
+| egui | Fastest to build, but looks like a dev tool and is hard to polish. | Rejected. |
+| Tauri | Web UI, which breaks the all-Rust goal. | Rejected. |
+
+### 5.2 What the server does
+| Option | Trade-off | Decision |
+|---|---|---|
+| A. Sync only | Simple. You can only reach machines that are already reachable from where you are. | Not enough on its own. |
+| **B. Sync + gateway** | Reach anything the server can reach, through one HTTPS hostname. More to build and secure, and adds a little lag. | **Chosen by owner.** Built in stages: sync (phase 3), then the gateway (phase 4) as a per-connection toggle. |
+| Server renders sessions (Guacamole/Termix style) | Thin client, but heavy server CPU, laggier RDP, and the server sees all traffic. | Rejected. The server is a **TCP relay**; the client speaks every protocol. |
+
+### 5.3 Where secrets live
+| Option | Trade-off | Decision |
+|---|---|---|
+| Bitwarden only | No crypto of our own, but excludes people who don't use Bitwarden. | Rejected; owner: "some people may not use Bitwarden". |
+| **Built-in zero-knowledge vault + optional external sources** | We own crypto code, so it must be done carefully. Works for everyone. | **Chosen.** SSH keys can come from any SSH agent (Bitwarden, 1Password, Secretive). Bitwarden password lookup for RDP/VNC is a later add-on. |
+| Pull keys directly from Bitwarden's vault/SDK | Lots of work, handles vault crypto ourselves, SDK licensing unclear. | Rejected for now. |
+
+### 5.4 How looks are customized
+| Option | Trade-off | Decision |
+|---|---|---|
+| A. Steampunk as the only identity | Simple and distinctive, but alienates plain/work use. | Rejected. |
+| **B. Swappable full-look skins** | More upfront UI-layer work, but allows new looks to ship later. | **Chosen by owner.** |
+| C. Colors-only themes | Cheapest, but loses gauges, levers and shapes. | Kept only as a layer *inside* skins (e.g. Copper). |
+
+## 6. Architecture
+
+### 6.1 Repository layout (Cargo workspace)
+
+```
+crates/
+  opnterm-core      domain model, settings, inheritance resolution, storage (SQLite), migrations
+  opnterm-vault     key derivation, encryption, key wrapping, org keys
+  opnterm-term      terminal emulation (alacritty_terminal), local PTY, highlighting engine
+  opnterm-ssh       SSH client (russh), agent client, algorithm policy, known hosts, SFTP (russh-sftp)
+  opnterm-telnet    Telnet client
+  opnterm-rdp       RDP client (IronRDP)
+  opnterm-vnc       VNC/RFB client (phase 5)
+  opnterm-proto     client↔server API types + gateway framing (shared by app and server)
+  opnterm-sync      client side of sync
+  opnterm-skin      skin/theme format, loader, validation, built-in skins
+  opnterm-script    Rhai automation (phase 7)
+  opnterm-ui        our GPUI component layer (all widgets read from the active skin)
+apps/
+  opnterm-mac       the desktop app binary (GPUI)
+  opnterm-server    the server binary (axum)
+deploy/
+  install.sh, docker/Dockerfile, docker/compose.yml
+docs/
+```
+
+Protocol crates must not depend on GPUI. They expose async sessions with byte and
+frame streams, so they are testable headless and reusable on other platforms. The
+async runtime is the builder's call; it must coexist with GPUI's executor (Zed's
+approach is the reference).
+
+### 6.2 Data model (opnterm-core)
+
+- **Workspace:** `Local`, or `Server{url, account}`. Each workspace owns everything
+  below. Nothing references across workspaces.
+- **Folder:** a tree. Fields: `sort_mode: Custom | Alphabetical`, `order_key`, and
+  inheritable defaults (below).
+- **Host:**
+  - `protocol: Ssh | Telnet | Rdp | Vnc`
+  - name, address, port
+  - credential mode: `Inherit | Saved(id) | Own(inline credential)`
+  - device profile: `Auto | Named`
+  - route: `Inherit | Direct | ViaServer`
+  - protocol settings (SSH algorithm policy, RDP display, …), each field
+    `Inherit | Value`
+  - `order_key`
+- **Credential:** name, username, `kind`:
+  - `Agent{socket?, key_hint}`: Bitwarden / 1Password / any agent
+  - `VaultKey{private_key, passphrase?}`
+  - `VaultPassword{password}`
+  - `AskEveryTime`
+
+  Secret fields live encrypted in the vault.
+- **Snippet:** name, body with `{variable}` placeholders, optional device-profile
+  filter, `kind: Text | Script`.
+- **Known host keys:** per workspace, trust-on-first-use, with a mismatch warning.
+- **Moving between workspaces (my call):** "nothing crosses workspaces" means
+  nothing crosses *implicitly*. Two explicit actions are allowed:
+  - **Copy/Move to workspace…** on any host, folder or credential. Secrets are
+    decrypted with the source vault and re-encrypted with the target's.
+  - On the first sign-in to a server, an offer to **upload the Local workspace**
+    into it.
+
+  So from phase 1a, item IDs are UUIDs and records are encrypted per item in the
+  same format that sync uses. Local items then move to a server with no format
+  change.
+- **Ordering:** fractional index strings for `order_key`, so drag-reorders are
+  single-row writes and merge cleanly in sync. Alphabetical folders ignore
+  `order_key` for display, but keep it so switching back restores the custom order.
+
+**Inheritance.** A host's effective value for each inheritable field comes from the
+first explicit value in this chain: host → its folder → parent folders → workspace
+defaults → app defaults.
+
+- Inheritable fields: credential, device profile, route, SSH algorithm policy,
+  terminal settings, and RDP display/quality settings.
+- The UI always shows where an effective value comes from ("From folder 'Network'").
+- The folder panel's "also apply to hosts with their own" action *clears* those
+  hosts' overrides. It does not copy values.
+
+### 6.3 Local storage
+- An SQLite database in `~/Library/Application Support/OpnTerm/`, with schema
+  migrations embedded and run on start.
+- Secrets are stored only as vault ciphertext.
+- Every format has a version number, and old versions must always load.
+
+### 6.4 Vault and crypto (opnterm-vault)
+- **Unlocking:**
+  - The master password goes through Argon2id (parameters stored with the account,
+    default ≥ 64 MiB, t=3) to give the *master key*.
+  - The master key unwraps a random 256-bit *account key*.
+  - The account key encrypts items with XChaCha20-Poly1305, with a random nonce
+    per item and the item id + version as associated data.
+- **Server sign-in is separate from vault unlock.** The server receives only
+  `HKDF(master key, "auth")`, which it stores as an Argon2id hash. It never sees the
+  master key or account key. A passkey or TOTP proves identity to the server only;
+  the vault is still unlocked with the master password. (Unlocking with a passkey
+  via WebAuthn PRF is a possible later addition.)
+- **Touch ID unlock (my call):** after the first unlock, the account key can be
+  stored in the macOS Keychain behind a biometric access control, so day-to-day
+  unlock is Touch ID. There is an auto-lock timeout, and a manual lock.
+- **The Local workspace** uses the same vault with its own master password, and the
+  same Touch ID option.
+- **Organizations (phase 6):**
+  - Each user has an X25519 key pair; the private key is encrypted with their
+    account key.
+  - Each org collection has a symmetric collection key, sealed to each member's
+    public key.
+  - Removing a member rotates the collection key.
+- **Tests:** use known-answer test vectors and property tests. Only well-reviewed
+  crates (RustCrypto and the `argon2` crate) are used. No custom primitives.
+
+### 6.5 Server (apps/opnterm-server)
+- **Stack:** axum, SQLite in the data volume, one static binary. Postgres support
+  is a possible later addition and is not needed now.
+- **Accounts:**
+  - Email plus the master-password-derived auth hash.
+  - **The first user to register becomes admin**, through a one-time setup link
+    that the installer prints. After that, registration follows the admin toggle.
+  - **Registration toggle:** when it's off, sign-up works only through an admin's
+    invite link.
+- **2FA:**
+  - TOTP (`totp-rs`).
+  - Passkeys via WebAuthn (`webauthn-rs`).
+  - 10 one-time recovery codes.
+  - An admin "require 2FA for everyone" toggle.
+- **Passkey flow (Mac):**
+  - The app opens the server's small built-in web login page in
+    `ASWebAuthenticationSession`. The page runs WebAuthn, then redirects to
+    `opnterm://auth?code=…`, and the app exchanges the code for tokens (PKCE).
+  - A "Sign in with browser" fallback opens the default browser with the same flow.
+    This works with any passkey provider, including Bitwarden, and with security
+    keys.
+  - The WebAuthn RP ID is the host of `OPNTERM_PUBLIC_URL`, which is required
+    configuration for passkeys.
+- **Sessions:**
+  - Short-lived access token plus a rotating refresh token, per device.
+  - A device list with revoke.
+  - Sign-in is rate-limited, with lockout.
+- **Running behind proxies:** honor `X-Forwarded-*` only from configured trusted
+  proxies. The server listens on plain HTTP inside the container, and TLS is
+  terminated by Cloudflare/NPM. Optional built-in TLS, for people without a proxy,
+  is the builder's call.
+
+### 6.6 Sync (opnterm-proto / opnterm-sync)
+- **Zero-knowledge:** the server stores opaque items
+  `{id, type, revision, ciphertext, updated_at, deleted}` per user (and per org
+  collection). Host names and addresses are encrypted too; the server learns only
+  counts and sizes.
+- **Pulling:** the client asks for everything since its last known server revision.
+- **Pushing:** sends item and base revision. If the server's revision is newer, the
+  push is rejected and the client refetches.
+- **Conflicts:** the client merges field-by-field where it can. Otherwise the last
+  write wins, and the losing version is kept as a "conflicted copy" notice the user
+  can restore.
+- **Offline:** the app works fully offline, queues changes, and syncs when back.
+
+### 6.7 Gateway (phase 4)
+- **One WebSocket** (`wss://<server>/v1/gateway`), authenticated with the access
+  token, carries many streams: `OPEN{stream, host, port}`, `OPEN_OK/ERR`,
+  `DATA{stream, bytes}`, `WINDOW{stream, credit}` (flow control), `CLOSE{stream}`,
+  and `PING/PONG` every 25 s. Cloudflare drops idle WebSockets at about 100 s.
+- **Inner encryption, always on (my call):** a Noise (`snow`) channel inside the
+  WebSocket, with the server's static key pinned on first sign-in. Cloudflare then
+  can't read Telnet, VNC or anything else. SSH and RDP are encrypted again end-to-end
+  by their own protocols.
+- **Destination policy:** the gateway is an authenticated TCP proxy, so it is
+  dangerous if it's open-ended.
+  - The admin sets allowed destination CIDRs and ports.
+  - The default allows RFC1918/ULA ranges and denies loopback, link-local, and the
+    server's own address.
+  - An org can restrict which members may use the gateway.
+- **Audit log:** who connected, to what target, when, for how long, and how many
+  bytes. It is visible to admins and never contains payload.
+- **Clients:** protocol crates take a generic async byte stream. A "direct TCP" or a
+  "gateway stream" is just a different transport underneath.
+
+### 6.8 Terminal (opnterm-term)
+- **Emulation:** `alacritty_terminal` for VT parsing and the grid. Rendering is a
+  GPUI element; Zed's terminal element is the reference implementation.
+- **Local shell:** `portable-pty` running the user's login shell (`$SHELL -l`), so
+  PATH, Homebrew and profiles work like Terminal.app.
+- **Features:**
+  - tabs and splits
+  - scrollback (default 10,000 lines, configurable) and search
+  - copy, and paste with a multi-line paste warning
+  - font zoom
+  - clickable URLs
+  - optional session logging to a file
+  - OSC 7 working-directory tracking, which drives SFTP "follow the terminal's
+    folder"
+- **Highlighting engine:**
+  - A profile has detection rules (regexes run against the banner and prompt in the
+    first lines of the session) and style rules (regex, foreground, background,
+    bold/italic/underline, scope `match | line`).
+  - Styles are applied at render time to visible rows and cached per row. The
+    underlying text, logs and copy/paste are unchanged.
+  - Highlighting is disabled automatically on the alternate screen (vim, htop).
+  - Profiles are TOML files, with import/export. Built-in profiles: Cisco IOS/IOS-XE,
+    Juniper Junos, Linux.
+  - The device type can be set per host or folder, or auto-detected.
+
+### 6.9 SSH, Telnet and SFTP
+- **SSH** (`russh`):
+  - **Auth:** agent, vault key, vault password, keyboard-interactive (server-side
+    OTP), and ask.
+  - **Agent socket:** defaults to `SSH_AUTH_SOCK`, and can be set per credential.
+    Bitwarden's macOS agent socket lives in its app container, so the app offers a
+    "Detect Bitwarden agent" button.
+  - **Known-hosts:** trust on first use, per workspace.
+  - **Algorithm policy:** the modern default set, plus the legacy switch and
+    per-algorithm checkboxes from mockup 6.
+  - **Risk:** russh may not implement every legacy algorithm in the mockup
+    (`3des-cbc`, `ssh-dss`, `diffie-hellman-group1-sha1` are the doubtful ones).
+    Phase 1a starts with a spike that lists exactly what's supported. Anything
+    unsupported is either added (upstream PR, or a pinned fork) or shown greyed out
+    with "not supported yet". Never silently ignored.
+- **Telnet:** a minimal option negotiation (NAWS, TTYPE, ECHO, SGA) over the same
+  stream abstraction, so it works through the gateway too.
+- **SFTP** (`russh-sftp`, phase 1c):
+  - Opens as its own tab on an SSH session, using a separate channel on the same
+    connection.
+  - Operations are as in mockup 12. Delete always confirms and shows the count.
+  - Name conflicts prompt for overwrite, skip, rename or apply-to-all.
+  - The transfer queue runs 3 transfers at once by default, with pause and cancel.
+  - **Edit on my Mac:** downloads to a private temp directory, watches the file
+    (`notify`), uploads on save, and warns if the remote file changed since it was
+    opened.
+  - Drag and drop works between panes and from/to Finder.
+  - **Follow-the-terminal's-folder** uses OSC 7 from the paired SSH tab. If the
+    remote shell doesn't emit it, the app offers a one-line shell snippet to enable
+    it. Network devices simply don't follow.
+
+### 6.10 RDP (opnterm-rdp, phase 1b) and VNC (phase 5)
+- **RDP** (IronRDP):
+  - TLS and NLA/CredSSP.
+  - Display settings and quality presets as in mockup 7.
+  - Dynamic resize through the display-control channel.
+  - Text clipboard.
+  - Keyboard mapping from Mac to Windows, with an option to treat ⌘ as Ctrl.
+  - Decoding runs off the UI thread, and frames upload to a GPU texture.
+- **VNC:** RFB 3.8, encodings Raw/CopyRect/Tight/ZRLE, VNC auth, and Apple Remote
+  Desktop auth so it can reach Macs. It goes through the gateway like everything
+  else.
+
+### 6.11 Snippets (phase 2) and scripts (phase 7)
+- **Snippets:**
+  - Stored per workspace and synced.
+  - `{variable}` placeholders prompt for a value before sending.
+  - Send targets: this tab, selected tabs, or all tabs. Sending to more than one tab
+    asks for confirmation.
+  - Snippets can be filtered by the active device profile.
+- **Scripts:**
+  - Written in Rhai, sandboxed.
+  - API: `connect(host)`, `send`, `expect(regex, timeout)`, `capture`, `prompt`,
+    `hosts_in(folder)`, `write_file` (only under a folder the user picks at run
+    time).
+  - No network or file access beyond that.
+  - Runs show a live log, and can be cancelled.
+
+### 6.12 Skin system (opnterm-skin + opnterm-ui)
+- **The two layers:**
+  - A **skin** is the full look: structure variants, textures, wording.
+  - A **theme** is colors and fonts within a skin. Copper is a theme on the default
+    skin.
+- **Skin package:** a directory, or a `.opnskin` zip, containing:
+  - `skin.toml`: name, author, version, minimum app version, license
+  - design tokens: colors, fonts, sizes, radii, spacing, terminal ANSI palette,
+    default highlight colors
+  - per-component style blocks
+  - assets: PNG/SVG images, 9-slice frames, and fonts with their license
+  - `strings.toml`: wording overrides, for example "New host" → "Summon host"
+- **Structural variants:** a fixed set of slots that skins pick from. For example:
+  - tab shape: rect / arched / tag
+  - status bar: plain / instrument panel (gauges + lever) / heartbeat
+  - button style: flat / pill / round seal
+  - sidebar section header: label / plaque / blackletter
+
+  Skins can't move panels or change the layout. The layout and every interaction
+  stay identical across skins, so a skin can never break usability.
+- **Accessibility guardrails:** text contrast is validated at load time (4.5:1),
+  with a warning if a skin fails.
+- **Plain-wording toggle:** a global setting turns off a skin's wording overrides.
+- **Skins are data only:** no code, size-limited, assets sanitized (no SVG scripts or
+  external references).
+- **Built in:** Default (dark and light), Steampunk, Cursed. The skin system's core
+  and the Default skin come in phase 1a. Steampunk and Cursed ship in phase 2.
+- **Fonts:** any installed monospace font can be the terminal font, and any
+  installed font the UI font.
+
+### 6.13 Bitwarden passkey
+No Bitwarden-specific code is involved. Server sign-in uses standard WebAuthn
+(6.5), so a passkey stored in Bitwarden works wherever macOS or the browser offers
+Bitwarden as a passkey provider. Phase 3 includes testing this on the owner's Mac,
+both in the sign-in sheet and with the browser fallback.
+
+## 7. Distribution and releases
+
+- **Versioning:** SemVer tags `vX.Y.Z`. The app and server share one version number.
+  The client↔server API is versioned (`/v1`), and the app shows a clear message if
+  the server is too old or too new.
+- **CI on every PR:** rustfmt, clippy (warnings denied), and tests on Linux and
+  macOS runners.
+- **Release workflow on a tag:**
+  1. Build the Mac app. The default is Apple Silicon; building universal arm64 +
+     x86_64 is the builder's call, based on cost.
+  2. Bundle it as `.app` and package a `.dmg` (`cargo-packager` or equivalent), with
+     a drag-to-Applications background.
+  3. Build multi-arch (amd64/arm64) Docker images, pushed to GHCR as `:X.Y.Z` and
+     `:latest`.
+  4. Generate the changelog (git-cliff, from conventional commits).
+  5. Create the GitHub Release with the dmg, checksums and notes.
+- **Signing:** unsigned at first (users right-click → Open once). The pipeline has
+  ready-but-disabled steps for signing and notarization, so adding an Apple
+  Developer account later is just a config change.
+- **Update check:** the app checks the latest GitHub Release at launch, at most
+  daily, can be turned off, and shows a "new version" banner with the notes.
+
+### 7.1 One-line server install
+```
+curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh | bash
+```
+`install.sh` must:
+1. Check for Docker and Compose (plugin or `docker-compose`), and explain how to
+   install them if they're missing. It never installs them silently.
+2. Ask for the install directory (default `/opt/opnterm`), the public URL (e.g.
+   `https://term.example.net`), and the port (default 8740).
+3. **Check the port is free** (`ss -ltn`, falling back to `lsof`/`netstat`, and
+   checking ports already published by running Docker containers). If the port is
+   taken, it says what is using it when it can tell, suggests the next free port,
+   and asks again. It loops until it gets a free port.
+4. Generate secrets, then write `compose.yml` and `.env`.
+5. Start the container and wait for the health check.
+6. Print the URL and the one-time admin setup link.
+7. Offer a non-interactive mode (`--port`, `--url`, `--dir`, `--yes`), and be safe
+   to re-run (it upgrades in place and keeps data).
+
+It also documents the Cloudflare Tunnel setup: point the tunnel at
+`http://<host>:<port>`, with WebSockets enabled by default.
+
+### 7.2 README (GitHub)
+The README has:
+- a short pitch with screenshots of each built-in skin
+- a feature list per protocol
+- **Install the Mac app:** dmg, plus the first-open note while unsigned
+- **Host a server:** the one-liner, what it asks, a Cloudflare Tunnel / reverse
+  proxy guide, upgrade and backup steps (it's one volume)
+- the security model in plain words
+- Bitwarden setup (SSH agent and passkey)
+- how to make a skin and a highlighting profile
+- building from source, contributing, license, and the roadmap (phases)
+
+## 8. Build phases (approved order)
+
+Each phase ends with a tagged release.
+
+| Phase | Scope | Done when |
+|---|---|---|
+| **1a** | Workspace + crates skeleton; CI and release pipeline (dmg); GPUI window with tabs and splits; sidebar with folders, drag reorder and A–Z sort; local zsh; SSH (agent incl. Bitwarden, vault key/password, keyboard-interactive, known hosts, algorithm policy + legacy, after the russh spike); Telnet; Local vault (master password + Touch ID); saved credentials and folder inheritance; host editor (General, Terminal, Advanced); skin system core + Default dark/light; font settings. | The owner can save their hosts and use SSH/Telnet daily from the dmg. |
+| **1b** | RDP with display/quality settings, resize, clipboard, ⌘-as-Ctrl. | The owner's RDP machines work from OpnTerm. |
+| **1c** | SFTP file tab as in mockup 12. | Owner can manage files on their servers. **Owner switches off Termix.** |
+| **2** | Highlighting profiles and editor; snippets panel; Steampunk and Cursed skins; Copper theme; skin import/export. | Mockups 1, 9, 11 and 13 match the app. |
+| **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |
+| **4** | Gateway: WebSocket mux, Noise layer, destination policy, audit log, per-host/folder route toggle. | The owner reaches a home-LAN machine from outside through the tunnel. |
+| **5** | VNC. | |
+| **6** | Organizations: members, roles, shared collections (hosts + credentials), org-level gateway policy. | Two users at one company share a folder with credentials. |
+| **7** | Automation scripts (Rhai). | The owner's real "back up N switches" job runs from a script. |
+
+## 9. Testing
+
+- **Unit tests:**
+  - inheritance resolution
+  - ordering keys
+  - vault crypto, with known-answer vectors and tamper tests
+  - highlighting rules and detection
+  - skin loading and validation
+  - install.sh port detection (shellcheck + bats tests)
+- **Integration tests in CI (containers):**
+  - OpenSSH with modern settings, and a deliberately legacy-configured SSH server,
+    for the algorithm policy
+  - Telnet server
+  - SFTP operations
+  - xrdp, for basic RDP connect, resize and clipboard
+  - a VNC server
+  - the server API (auth, 2FA, sync conflicts, registration toggle, invites)
+  - the gateway (mux, flow control, policy denials, keep-alive through an idle
+    proxy)
+- **Manual verification on the owner's Mac each phase:**
+  - real Cisco gear (including an old switch, for legacy algorithms)
+  - their Windows RDP hosts
+  - Bitwarden agent and passkey
+  - Cloudflare Tunnel
+- **UI:** view models are unit-tested without GPUI. Each skin gets screenshot
+  checks on the macOS CI runner.
+
+## 10. Security summary
+
+- **What the server can see:** item counts and sizes, account emails, 2FA metadata,
+  and gateway audit metadata. It never sees plaintext secrets or host details.
+  However, as the gateway it *can* see the traffic of connections routed through it
+  (decrypted after Noise), for protocols that aren't encrypted end-to-end
+  (Telnet, VNC). This is stated plainly in the README.
+- **What Cloudflare can see:** TLS-terminated WebSocket frames, which are protected
+  by the inner Noise layer.
+- **If a device is lost:** revoke it in the device list. Its locally cached vault
+  is still protected by the master password or Touch ID, plus auto-lock.
+- **Legacy algorithms** are off by default, per host or folder, and always visibly
+  marked.
+
+## 11. Calls I made (owner should check)
+
+- Telnet included as a fourth protocol (owner later confirmed: keep).
+- Server port default 8740; install dir `/opt/opnterm`.
+- Touch ID vault unlock via Keychain; auto-lock timeout.
+- Always-on Noise inner encryption in the gateway.
+- Default gateway destinations: private ranges only, editable by admin.
+- First registered user becomes admin via a one-time setup link.
+- Everything synced is encrypted, including host names and addresses.
+- Conflict handling: field merge, else last-write-wins plus "conflicted copy".
+- Skins change look, widgets and wording within fixed slots, not layout; there is a
+  plain-wording toggle.
+- Unsigned dmg until an Apple Developer account exists; signing steps ready but off.
+- Update check notifies only, at most daily, and can be disabled.
+- Light variant of the default skin derived from dark tokens (not mocked up).
+- Explicit Copy/Move between workspaces, and "upload Local to server" on first
+  sign-in.
+- Skin art drawn as vectors/procedurally; only OFL fonts bundled; mockup source
+  kept in `docs/mockups/`.
+
+## 12. Left to the builder
+
+- The async runtime and its integration with GPUI's executor.
+- Exact crate versions and the GPUI pin.
+- Minimum macOS version.
+- Universal vs arm64-only builds.
+- Optional built-in TLS on the server.
+- SFTP transfer resume.
+- The Telnet negotiation details.
+- The exact ANSI palettes of each skin.
+- The internal module structure within crates.

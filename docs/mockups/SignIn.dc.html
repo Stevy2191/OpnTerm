@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm add a workspace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#0d0f13;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:40px;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <!-- step 1 -->
+  <form style="width:500px;background:#1b1e24;border:1px solid #333944;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column">
+    <div style="padding:20px 24px 6px;display:flex;flex-direction:column;gap:4px">
+      <span style="color:#9aa3ae;font-size:11px;font-weight:600;letter-spacing:.06em">STEP 1 OF 2</span>
+      <span style="font-size:17px;font-weight:600">Add a workspace</span>
+    </div>
+    <div style="padding:14px 24px;display:flex;flex-direction:column;gap:14px">
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+        <button type="button" style="text-align:left;background:#20242b;border:1px solid #2c313a;border-radius:10px;padding:12px;color:#e6e8eb;font:inherit;display:flex;flex-direction:column;gap:4px">
+          <span style="font-weight:600">Local only</span>
+          <span style="color:#9aa3ae;font-size:12px">Stays on this Mac. No account.</span>
+        </button>
+        <button type="button" style="text-align:left;background:{{accentSoft}};border:1px solid {{accent}};border-radius:10px;padding:12px;color:#e6e8eb;font:inherit;display:flex;flex-direction:column;gap:4px">
+          <span style="font-weight:600">Connect to a server</span>
+          <span style="color:#b8c0ca;font-size:12px">Sync &amp; gateway from your own server</span>
+        </button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="surl" style="color:#9aa3ae;font-size:12px">Server address</label>
+        <input id="surl" value="https://term.example.net" style="height:36px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:12.5px;padding:0 10px">
+        <span style="display:flex;align-items:center;gap:6px;color:#8fd6a4;font-size:12px">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 6.5l2.5 2.5L10 3"/></svg>
+          OpnTerm server 0.3.1 found · registration closed
+        </span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="semail" style="color:#9aa3ae;font-size:12px">Email</label>
+        <input id="semail" value="you@example.net" style="height:36px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 10px">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="spass" style="color:#9aa3ae;font-size:12px">Master password</label>
+        <input id="spass" type="password" value="xxxxxxxxxxxxxxxx" style="height:36px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 10px">
+        <span style="color:#9aa3ae;font-size:12px">Unlocks your vault on this device. The server never sees it.</span>
+      </div>
+    </div>
+    <div style="padding:14px 24px 20px;display:flex;flex-direction:column;gap:10px">
+      <button type="submit" style="height:36px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:8px">Continue</button>
+      <div style="display:flex;align-items:center;gap:10px;color:#7d8590;font-size:12px"><span style="flex:1;height:1px;background:#2c313a"></span>or<span style="flex:1;height:1px;background:#2c313a"></span></div>
+      <button type="button" style="height:36px;background:#20242b;border:1px solid #3a404a;color:#e6e8eb;font:inherit;font-weight:500;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:8px">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6" cy="6" r="3"/><path d="M8.2 8.2L14 14M11.5 11.5l1.5-1.5M12.8 12.8l1.2-1.2"/></svg>
+        Sign in with a passkey
+      </button>
+    </div>
+  </form>
+
+  <!-- step 2 -->
+  <form style="width:420px;background:#1b1e24;border:1px solid #333944;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column">
+    <div style="padding:20px 24px 6px;display:flex;flex-direction:column;gap:4px">
+      <span style="color:#9aa3ae;font-size:11px;font-weight:600;letter-spacing:.06em">STEP 2 OF 2</span>
+      <span style="font-size:17px;font-weight:600">Two-factor check</span>
+      <span style="color:#9aa3ae;font-size:12px">term.example.net requires a second step.</span>
+    </div>
+    <div style="padding:16px 24px;display:flex;flex-direction:column;gap:14px">
+      <button type="button" style="text-align:left;background:{{accentSoft}};border:1px solid {{accent}};border-radius:10px;padding:14px;color:#e6e8eb;font:inherit;display:flex;align-items:center;gap:12px">
+        <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><circle cx="6" cy="6" r="3"/><path d="M8.2 8.2L14 14M11.5 11.5l1.5-1.5M12.8 12.8l1.2-1.2"/></svg>
+        <span style="display:flex;flex-direction:column;gap:3px">
+          <span style="font-weight:600">Use a passkey</span>
+          <span style="color:#b8c0ca;font-size:12px">Bitwarden, iCloud Keychain or a security key</span>
+        </span>
+      </button>
+      <div style="display:flex;align-items:center;gap:10px;color:#7d8590;font-size:12px"><span style="flex:1;height:1px;background:#2c313a"></span>or enter a code<span style="flex:1;height:1px;background:#2c313a"></span></div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <label for="totp1" style="color:#9aa3ae;font-size:12px">6-digit code from your authenticator app</label>
+        <div style="display:flex;gap:8px">
+          <input id="totp1" value="4" aria-label="Digit 1" style="width:46px;height:52px;box-sizing:border-box;text-align:center;background:#121419;border:1px solid {{accent}};border-radius:8px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:20px">
+          <input value="8" aria-label="Digit 2" style="width:46px;height:52px;box-sizing:border-box;text-align:center;background:#121419;border:1px solid #3a404a;border-radius:8px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:20px">
+          <input value="1" aria-label="Digit 3" style="width:46px;height:52px;box-sizing:border-box;text-align:center;background:#121419;border:1px solid #3a404a;border-radius:8px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:20px">
+          <input aria-label="Digit 4" style="width:46px;height:52px;box-sizing:border-box;text-align:center;background:#121419;border:1px solid #3a404a;border-radius:8px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:20px">
+          <input aria-label="Digit 5" style="width:46px;height:52px;box-sizing:border-box;text-align:center;background:#121419;border:1px solid #3a404a;border-radius:8px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:20px">
+          <input aria-label="Digit 6" style="width:46px;height:52px;box-sizing:border-box;text-align:center;background:#121419;border:1px solid #3a404a;border-radius:8px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:20px">
+        </div>
+      </div>
+    </div>
+    <div style="padding:6px 24px 20px;display:flex;flex-direction:column;gap:10px">
+      <button type="submit" style="height:36px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:8px">Verify &amp; sign in</button>
+      <a href="#recovery" style="font-size:12px;text-align:center">Use a recovery code instead</a>
+    </div>
+  </form>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

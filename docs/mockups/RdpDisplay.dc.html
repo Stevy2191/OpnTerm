@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm RDP host — display and quality</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#0d0f13;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <form style="width:780px;background:#1b1e24;border:1px solid #333944;border-radius:14px;box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column">
+    <div style="padding:18px 22px 0;display:flex;align-items:center">
+      <span style="font-size:16px;font-weight:600">file-server</span>
+      <span style="margin-left:10px;color:#9aa3ae;font-size:12px">RDP · Home › Servers</span>
+    </div>
+    <div style="display:flex;gap:4px;padding:12px 22px 0;border-bottom:1px solid #2c313a">
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">General</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:600;padding:8px 10px">Display</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">Local resources</button>
+      <button type="button" style="background:none;border:0;border-bottom:2px solid transparent;color:#9aa3ae;font:inherit;padding:8px 10px">Advanced</button>
+    </div>
+
+    <div style="padding:18px 22px;display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <span style="color:#9aa3ae;font-size:12px">Connection quality</span>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px">
+          <button type="button" style="text-align:left;background:#20242b;border:1px solid #2c313a;border-radius:9px;padding:10px 12px;color:#e6e8eb;font:inherit;display:flex;flex-direction:column;gap:3px">
+            <span style="font-weight:600">Best</span><span style="color:#9aa3ae;font-size:12px">Fast local network</span>
+          </button>
+          <button type="button" style="text-align:left;background:{{accentSoft}};border:1px solid {{accent}};border-radius:9px;padding:10px 12px;color:#e6e8eb;font:inherit;display:flex;flex-direction:column;gap:3px">
+            <span style="font-weight:600">Balanced</span><span style="color:#b8c0ca;font-size:12px">Home broadband</span>
+          </button>
+          <button type="button" style="text-align:left;background:#20242b;border:1px solid #2c313a;border-radius:9px;padding:10px 12px;color:#e6e8eb;font:inherit;display:flex;flex-direction:column;gap:3px">
+            <span style="font-weight:600">Low bandwidth</span><span style="color:#9aa3ae;font-size:12px">Hotspot or slow VPN</span>
+          </button>
+          <button type="button" style="text-align:left;background:#20242b;border:1px solid #2c313a;border-radius:9px;padding:10px 12px;color:#e6e8eb;font:inherit;display:flex;flex-direction:column;gap:3px">
+            <span style="font-weight:600">Auto</span><span style="color:#9aa3ae;font-size:12px">Adjusts to the link</span>
+          </button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px">
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="rres" style="color:#9aa3ae;font-size:12px">Resolution</label>
+          <select id="rres" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Fit to window (resizes live)</option><option>Match this display</option><option>Full screen</option><option>1920 × 1080</option><option>Custom…</option></select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="rdepth" style="color:#9aa3ae;font-size:12px">Colour depth</label>
+          <select id="rdepth" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>32-bit (highest)</option><option>24-bit</option><option>16-bit</option><option>15-bit</option></select>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <label for="rscale" style="color:#9aa3ae;font-size:12px">Scaling</label>
+          <select id="rscale" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Retina (sharp, 2×)</option><option>Standard (1×)</option><option>Remote decides</option></select>
+        </div>
+      </div>
+
+      <fieldset style="border:1px solid #2c313a;border-radius:9px;padding:10px 14px 12px;margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 20px">
+        <legend style="color:#9aa3ae;font-size:12px;padding:0 4px">Experience (set by the quality preset; change any to make it Custom)</legend>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="accent-color:{{accent}}">Desktop background</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="accent-color:{{accent}}">Font smoothing</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="accent-color:{{accent}}">Desktop composition</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="accent-color:{{accent}}">Show window contents while dragging</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="accent-color:{{accent}}">Menu and window animations</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="accent-color:{{accent}}">Visual styles</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="accent-color:{{accent}}">Persistent bitmap caching</label>
+        <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="accent-color:{{accent}}">Use all my monitors</label>
+      </fieldset>
+    </div>
+
+    <div style="padding:14px 22px;border-top:1px solid #2c313a;display:flex;align-items:center;gap:8px">
+      <span style="color:#9aa3ae;font-size:12px">Defaults come from folder “Servers”</span>
+      <span style="flex-grow:1"></span>
+      <button type="button" style="height:32px;padding:0 14px;background:#20242b;border:1px solid #3a404a;color:#e6e8eb;font:inherit;border-radius:7px">Cancel</button>
+      <button type="submit" style="height:32px;padding:0 16px;background:{{accent}};border:0;color:#0c1a1d;font:inherit;font-weight:600;border-radius:7px">Save host</button>
+    </div>
+  </form>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

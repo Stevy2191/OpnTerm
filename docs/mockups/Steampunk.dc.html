@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm main window — steampunk</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&amp;family=Crimson+Pro:wght@400;500;600&amp;family=Courier+Prime:wght@400;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0a0603}
+a{color:#e2c47a}a:hover{color:#f3dc9e}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;border-radius:14px;padding:7px;background-image:linear-gradient(135deg,#e2c47a,{{brass}} 30%,#6e5320 60%,#c9a656 85%,#7a5a22);box-shadow:0 20px 50px rgba(0,0,0,.6);font-family:'Crimson Pro',Georgia,serif;color:#efe2c4;font-size:15px">
+<div style="width:100%;height:100%;box-sizing:border-box;border-radius:9px;overflow:hidden;display:flex;flex-direction:column;background-color:#1c120b;background-image:repeating-linear-gradient(92deg,rgba(255,220,170,.018) 0 3px,transparent 3px 11px),radial-gradient(ellipse at 50% 40%,#2a1b10,#140c06 80%);box-shadow:inset 0 0 0 1px #3a2614">
+
+  <!-- brass title plate -->
+  <div style="height:52px;flex-shrink:0;display:flex;align-items:center;gap:8px;padding:0 16px;background-image:linear-gradient(180deg,#e9cf88,{{brass}} 45%,#8a6a2c 100%);border-bottom:2px solid #4a3412;box-shadow:inset 0 1px 0 rgba(255,255,255,.45)">
+    <span style="width:12px;height:12px;border-radius:50%;background:#ff5f57;box-shadow:0 0 0 1px #5a3a10"></span>
+    <span style="width:12px;height:12px;border-radius:50%;background:#febc2e;box-shadow:0 0 0 1px #5a3a10"></span>
+    <span style="width:12px;height:12px;border-radius:50%;background:#28c840;box-shadow:0 0 0 1px #5a3a10"></span>
+    <span style="width:9px;height:9px;border-radius:50%;margin-left:18px;background-image:radial-gradient(circle at 35% 30%,#fff2c8,#a8822f 55%,#4a3412);box-shadow:0 1px 1px rgba(0,0,0,.5)"></span>
+    <span style="flex-grow:1"></span>
+    <div style="display:flex;align-items:center;gap:14px">
+      <svg width="26" height="26" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="14" fill="none" stroke="#4a3412" stroke-width="6" stroke-dasharray="4.4 3"/><circle cx="20" cy="20" r="10" fill="#8a6a2c" stroke="#4a3412" stroke-width="2"/><circle cx="20" cy="20" r="3.5" fill="#4a3412"/></svg>
+      <span style="font-family:Cinzel,serif;font-weight:700;font-size:19px;letter-spacing:.34em;color:#2e1d08;text-shadow:0 1px 0 rgba(255,240,200,.55)">OPNTERM</span>
+      <svg width="26" height="26" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="14" fill="none" stroke="#4a3412" stroke-width="6" stroke-dasharray="4.4 3"/><circle cx="20" cy="20" r="10" fill="#8a6a2c" stroke="#4a3412" stroke-width="2"/><circle cx="20" cy="20" r="3.5" fill="#4a3412"/></svg>
+    </div>
+    <span style="flex-grow:1"></span>
+    <span style="font-family:Cinzel,serif;font-size:11px;font-weight:600;letter-spacing:.14em;color:#3a2608">EST. MMXXVI</span>
+    <span style="width:9px;height:9px;border-radius:50%;margin-left:12px;background-image:radial-gradient(circle at 35% 30%,#fff2c8,#a8822f 55%,#4a3412);box-shadow:0 1px 1px rgba(0,0,0,.5)"></span>
+  </div>
+
+  <!-- tabs as brass-edged tags -->
+  <div style="height:40px;flex-shrink:0;display:flex;align-items:flex-end;gap:6px;padding:0 14px;background:#140c06;border-bottom:1px solid #6e5320">
+    <button style="height:32px;display:flex;align-items:center;gap:8px;padding:0 16px;background:#21150c;border:1px solid #4a3420;border-bottom:0;color:#c9b48c;font:inherit;border-radius:8px 8px 0 0">zsh — This Mac</button>
+    <button style="height:34px;display:flex;align-items:center;gap:9px;padding:0 16px;background:#2e1e10;border:1px solid {{brass}};border-top:3px solid #e2c47a;border-bottom:0;color:#f6ead0;font:inherit;font-weight:600;border-radius:8px 8px 0 0;margin-bottom:-1px">
+      <span style="width:9px;height:9px;border-radius:50%;background-image:radial-gradient(circle at 40% 35%,#fff3c4,#ffb347 45%,#8a4a05);box-shadow:0 0 7px #ffb347"></span>
+      core-sw01
+      <span style="font-family:Cinzel,serif;font-size:10px;letter-spacing:.12em;color:#d8bf86">SSH</span>
+    </button>
+    <button style="height:32px;display:flex;align-items:center;gap:9px;padding:0 16px;background:#21150c;border:1px solid #4a3420;border-bottom:0;color:#c9b48c;font:inherit;border-radius:8px 8px 0 0">
+      <span style="width:9px;height:9px;border-radius:50%;background-image:radial-gradient(circle at 40% 35%,#fff3c4,#ffb347 45%,#8a4a05);box-shadow:0 0 5px #ffb347"></span>
+      file-server
+      <span style="font-family:Cinzel,serif;font-size:10px;letter-spacing:.12em">RDP</span>
+    </button>
+    <button aria-label="New tab" style="height:30px;width:30px;margin-bottom:2px;border-radius:50%;background-image:radial-gradient(circle at 35% 30%,#f0d898,{{brass}} 55%,#5a4218);border:1px solid #3a2608;color:#2e1d08;font-weight:700;display:flex;align-items:center;justify-content:center">
+      <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M7 2v10M2 7h10"/></svg>
+    </button>
+  </div>
+
+  <div style="display:flex;flex-grow:1;min-height:0">
+
+    <!-- leather ledger sidebar -->
+    <div style="width:268px;flex-shrink:0;position:relative;overflow:hidden;background-color:#24170e;background-image:radial-gradient(ellipse at 30% 20%,rgba(120,70,30,.25),transparent 60%),radial-gradient(ellipse at 80% 90%,rgba(0,0,0,.35),transparent 55%);border-right:3px solid #6e5320;display:flex;flex-direction:column">
+      <div style="position:absolute;inset:6px;border:1px dashed rgba(226,196,122,.28);border-radius:6px;pointer-events:none"></div>
+      <svg style="position:absolute;left:-60px;bottom:-60px;opacity:.12" width="200" height="200" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="15" fill="none" stroke="#e2c47a" stroke-width="5" stroke-dasharray="3.6 2.6"/><circle cx="20" cy="20" r="11" fill="none" stroke="#e2c47a" stroke-width="1.5"/><circle cx="20" cy="20" r="4" fill="none" stroke="#e2c47a" stroke-width="1.5"/><path d="M20 9v22M9 20h22" stroke="#e2c47a" stroke-width="1.2"/></svg>
+
+      <div style="padding:16px 16px 8px;position:relative">
+        <label for="hs3" class="sr">Search hosts</label>
+        <div style="display:flex;align-items:center;gap:8px;background:#150d07;border:1px solid #6e5320;border-radius:16px;padding:0 12px;height:32px;box-shadow:inset 0 2px 4px rgba(0,0,0,.6)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#d8bf86" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <input id="hs3" placeholder="Search the ledger…  ⌘K" style="background:none;border:0;color:#efe2c4;font:inherit;font-size:14px;outline:none;width:100%">
+        </div>
+      </div>
+
+      <div style="flex-grow:1;padding:4px 14px;display:flex;flex-direction:column;gap:1px;position:relative">
+        <div style="align-self:flex-start;margin:8px 0 4px;padding:2px 10px;background-image:linear-gradient(180deg,#e9cf88,{{brass}});border:1px solid #4a3412;border-radius:3px;font-family:Cinzel,serif;font-weight:700;font-size:10.5px;letter-spacing:.2em;color:#2e1d08">LOCAL</div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px;height:30px;background:none;border:0;color:#efe2c4;font:inherit;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#d8bf86" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="3" width="13" height="8.5" rx="1.5"/><path d="M5 14h6"/></svg>
+          This Mac<span style="margin-left:auto;color:#bfa982;font-size:13px;font-style:italic">zsh</span>
+        </button>
+
+        <div style="display:flex;align-items:center;gap:8px;margin:14px 0 4px">
+          <span style="padding:2px 10px;background-image:linear-gradient(180deg,#e9cf88,{{brass}});border:1px solid #4a3412;border-radius:3px;font-family:Cinzel,serif;font-weight:700;font-size:10.5px;letter-spacing:.2em;color:#2e1d08">HOME</span>
+          <span style="color:#bfa982;font-size:13px;font-style:italic">term.example.net</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;padding:0 6px;height:28px;color:#e2cf9f;font-weight:600">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>
+          Network<span style="margin-left:auto;color:#bfa982;font-size:12px;font-weight:400;font-style:italic">custom order</span>
+        </div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 22px;height:30px;background:rgba(226,196,122,.14);border:0;border-left:3px solid #e2c47a;color:#fff4dc;font:inherit;font-weight:600;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="13" fill="none" stroke="#e2c47a" stroke-width="6" stroke-dasharray="4 3"/><circle cx="20" cy="20" r="5" fill="#e2c47a"/></svg>
+          core-sw01
+          <span style="margin-left:auto;width:9px;height:9px;border-radius:50%;background-image:radial-gradient(circle at 40% 35%,#fff3c4,#ffb347 45%,#8a4a05);box-shadow:0 0 7px #ffb347"></span>
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 25px;height:30px;background:none;border:0;color:#efe2c4;font:inherit;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="13" fill="none" stroke="#a88d58" stroke-width="6" stroke-dasharray="4 3"/><circle cx="20" cy="20" r="5" fill="#a88d58"/></svg>
+          edge-rtr01
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 25px;height:30px;background:none;border:0;color:#efe2c4;font:inherit;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="13" fill="none" stroke="#a88d58" stroke-width="6" stroke-dasharray="4 3"/><circle cx="20" cy="20" r="5" fill="#a88d58"/></svg>
+          ap-floor2
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 25px;height:30px;background:none;border:0;color:#efe2c4;font:inherit;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="13" fill="none" stroke="#a88d58" stroke-width="6" stroke-dasharray="4 3"/><circle cx="20" cy="20" r="5" fill="#a88d58"/></svg>
+          dist-sw02
+        </button>
+        <div style="display:flex;align-items:center;gap:6px;padding:0 6px;height:28px;color:#e2cf9f;font-weight:600;margin-top:4px">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>
+          Servers<span style="margin-left:auto;color:#bfa982;font-size:12px;font-weight:400;font-style:italic">A–Z</span>
+        </div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 25px;height:30px;background:none;border:0;color:#efe2c4;font:inherit;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#a88d58" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2" width="13" height="9" rx="1.5"/><path d="M5 14h6M8 11v3"/></svg>
+          file-server<span style="margin-left:auto;font-family:Cinzel,serif;font-size:9.5px;letter-spacing:.12em;color:#bfa982">RDP</span>
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 25px;height:30px;background:none;border:0;color:#efe2c4;font:inherit;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#a88d58" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 6l2 2-2 2M7.5 10h4"/></svg>
+          nas
+        </button>
+
+        <div style="display:flex;align-items:center;gap:8px;margin:14px 0 4px">
+          <span style="padding:2px 10px;background-image:linear-gradient(180deg,#e9cf88,{{brass}});border:1px solid #4a3412;border-radius:3px;font-family:Cinzel,serif;font-weight:700;font-size:10.5px;letter-spacing:.2em;color:#2e1d08">WORK</span>
+          <span style="color:#bfa982;font-size:13px;font-style:italic">gateway.corp.example</span>
+        </div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px;height:30px;background:none;border:0;color:#c9b48c;font:inherit;font-style:italic;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 015 0v2"/><circle cx="8" cy="10.5" r="1"/></svg>
+          Vault sealed — turn the key
+        </button>
+      </div>
+
+      <div style="padding:12px 16px 16px;display:flex;align-items:center;gap:10px;position:relative">
+        <button style="height:34px;padding:0 16px;border-radius:17px;background-image:linear-gradient(180deg,#f0d898,{{brass}} 50%,#7a5a22);border:1px solid #3a2608;box-shadow:0 2px 0 #2a1a06,inset 0 1px 0 rgba(255,255,255,.5);color:#2e1d08;font-family:Cinzel,serif;font-weight:700;font-size:11.5px;letter-spacing:.14em">+ NEW HOST</button>
+        <span style="flex-grow:1;text-align:right;color:#bfa982;font-size:13px;font-style:italic">synced 2 min ago</span>
+      </div>
+    </div>
+
+    <!-- centre: viewport + instrument panel -->
+    <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column;padding:14px 14px 10px;gap:10px">
+      <div style="flex-grow:1;min-height:0;position:relative;border-radius:14px;padding:6px;background-image:linear-gradient(135deg,#e2c47a,{{brass}} 35%,#5a4218 70%,#b8923f);box-shadow:0 6px 16px rgba(0,0,0,.6)">
+        <span style="position:absolute;left:9px;top:9px;width:8px;height:8px;border-radius:50%;background-image:radial-gradient(circle at 35% 30%,#fff2c8,#8a6a2c 60%,#3a2608)"></span>
+        <span style="position:absolute;right:9px;top:9px;width:8px;height:8px;border-radius:50%;background-image:radial-gradient(circle at 35% 30%,#fff2c8,#8a6a2c 60%,#3a2608)"></span>
+        <span style="position:absolute;left:9px;bottom:9px;width:8px;height:8px;border-radius:50%;background-image:radial-gradient(circle at 35% 30%,#fff2c8,#8a6a2c 60%,#3a2608)"></span>
+        <span style="position:absolute;right:9px;bottom:9px;width:8px;height:8px;border-radius:50%;background-image:radial-gradient(circle at 35% 30%,#fff2c8,#8a6a2c 60%,#3a2608)"></span>
+        <div style="width:100%;height:100%;box-sizing:border-box;border-radius:9px;padding:14px 18px;background-image:radial-gradient(ellipse at 50% 45%,#1a120a,#090604 85%);box-shadow:inset 0 0 30px rgba(0,0,0,.9),inset 0 0 0 1px #2a1a08;font-family:'Courier Prime',ui-monospace,monospace;font-size:13px;line-height:1.6;white-space:pre;color:#ecd9b0;overflow:hidden"><span style="color:#a8916a">Last login: Fri Nov 28 13:58:02 2026 from 10.0.0.50</span>
+<span style="color:#ffb347;font-weight:700">core-sw01#</span>show ip interface brief
+<span style="color:#a8916a">Interface              IP-Address      OK? Method Status                Protocol</span>
+<span style="color:#e2c47a">Vlan1</span>                  unassigned      YES NVRAM  <span style="color:#f08a4b">administratively down</span> <span style="color:#f08a4b">down</span>
+<span style="color:#e2c47a">Vlan10</span>                 <span style="color:#a9c4d8">10.10.10.1</span>      YES NVRAM  <span style="color:#6cc0a8">up</span>                    <span style="color:#6cc0a8">up</span>
+<span style="color:#e2c47a">GigabitEthernet1/0/1</span>   unassigned      YES unset  <span style="color:#6cc0a8">up</span>                    <span style="color:#6cc0a8">up</span>
+<span style="color:#e2c47a">GigabitEthernet1/0/2</span>   unassigned      YES unset  <span style="color:#f08a4b">down</span>                  <span style="color:#f08a4b">down</span>
+<span style="color:#e2c47a">GigabitEthernet1/0/24</span>  <span style="color:#a9c4d8">10.0.0.2</span>        YES NVRAM  <span style="color:#6cc0a8">up</span>                    <span style="color:#6cc0a8">up</span>
+<span style="background:#3a1f0c;color:#f6bf8e">*Nov 28 14:02:11: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/2, changed state to down</span>
+<span style="color:#ffb347;font-weight:700">core-sw01#</span>show vlan brief | include active
+<span style="color:#f0d898">10</span>   Users                            <span style="color:#6cc0a8">active</span>    <span style="color:#e2c47a">Gi1/0/1</span>, <span style="color:#e2c47a">Gi1/0/3</span>
+<span style="color:#f0d898">20</span>   Voice                            <span style="color:#6cc0a8">active</span>    <span style="color:#e2c47a">Gi1/0/4</span>
+<span style="color:#ffb347;font-weight:700">core-sw01#</span><span style="background:#ffb347;color:#1a120a"> </span></div>
+      </div>
+
+      <!-- instrument panel -->
+      <div style="height:96px;flex-shrink:0;display:flex;align-items:center;gap:18px;padding:0 16px;border-radius:10px;background-color:#24170e;background-image:repeating-linear-gradient(90deg,rgba(0,0,0,.12) 0 1px,transparent 1px 6px);border:2px solid #6e5320;box-shadow:inset 0 1px 0 rgba(226,196,122,.2)">
+        <!-- latency gauge -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:2px">
+          <svg width="70" height="56" viewBox="0 0 70 56" role="img" aria-label="Latency gauge reading 18 milliseconds">
+            <circle cx="35" cy="35" r="30" fill="#efe2c4" stroke="#b8923f" stroke-width="4"/>
+            <circle cx="35" cy="35" r="24" fill="none" stroke="#5a4218" stroke-width="5" stroke-dasharray="1.2 4.5" transform="rotate(150 35 35)" stroke-dashoffset="0"/>
+            <path d="M14 46 A24 24 0 0 1 56 46" fill="none" stroke="#c8402e" stroke-width="0" />
+            <line x1="35" y1="35" x2="20" y2="22" stroke="#2e1d08" stroke-width="2.5" stroke-linecap="round"/>
+            <circle cx="35" cy="35" r="4" fill="#8a6a2c" stroke="#2e1d08"/>
+          </svg>
+          <span style="font-family:Cinzel,serif;font-size:10px;font-weight:700;letter-spacing:.14em;color:#d8bf86">LATENCY · 18 MS</span>
+        </div>
+        <!-- throughput gauge -->
+        <div style="display:flex;flex-direction:column;align-items:center;gap:2px">
+          <svg width="70" height="56" viewBox="0 0 70 56" role="img" aria-label="Throughput gauge reading low">
+            <circle cx="35" cy="35" r="30" fill="#efe2c4" stroke="#b8923f" stroke-width="4"/>
+            <circle cx="35" cy="35" r="24" fill="none" stroke="#5a4218" stroke-width="5" stroke-dasharray="1.2 4.5"/>
+            <line x1="35" y1="35" x2="44" y2="17" stroke="#2e1d08" stroke-width="2.5" stroke-linecap="round"/>
+            <circle cx="35" cy="35" r="4" fill="#8a6a2c" stroke="#2e1d08"/>
+          </svg>
+          <span style="font-family:Cinzel,serif;font-size:10px;font-weight:700;letter-spacing:.14em;color:#d8bf86">FLOW · 2.1 KB/S</span>
+        </div>
+        <div style="width:1px;height:60px;background:#6e5320"></div>
+        <!-- lever toggle -->
+        <div style="display:flex;align-items:center;gap:10px">
+          <button aria-label="Route through Home server" aria-pressed="true" style="background:none;border:0;padding:0">
+            <svg width="40" height="56" viewBox="0 0 40 56" aria-hidden="true">
+              <rect x="12" y="6" width="16" height="44" rx="8" fill="#140c06" stroke="#b8923f" stroke-width="2"/>
+              <line x1="20" y1="40" x2="20" y2="12" stroke="#d8bf86" stroke-width="4" stroke-linecap="round"/>
+              <circle cx="20" cy="12" r="6" fill="#c8402e" stroke="#3a1408" stroke-width="1.5"/>
+              <circle cx="20" cy="40" r="4" fill="#8a6a2c"/>
+            </svg>
+          </button>
+          <span style="display:flex;flex-direction:column;gap:1px">
+            <span style="font-family:Cinzel,serif;font-size:10.5px;font-weight:700;letter-spacing:.14em;color:#e2cf9f">VIA HOME SERVER</span>
+            <span style="font-size:13px;color:#bfa982;font-style:italic">lever up = routed</span>
+          </span>
+        </div>
+        <span style="flex-grow:1"></span>
+        <!-- engraved plaques -->
+        <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+          <span style="padding:3px 10px;background-image:linear-gradient(180deg,#9fd6c6,#5fa89a);border:1px solid #2a4a42;border-radius:3px;font-family:Cinzel,serif;font-weight:700;font-size:10px;letter-spacing:.16em;color:#0f2620">CISCO IOS · DETECTED</span>
+          <span style="padding:3px 10px;background-image:linear-gradient(180deg,#e9cf88,{{brass}});border:1px solid #4a3412;border-radius:3px;font-family:Cinzel,serif;font-weight:700;font-size:10px;letter-spacing:.16em;color:#2e1d08">KEY · BITWARDEN</span>
+          <span style="font-size:13px;color:#bfa982;font-style:italic">120 × 38 · UTF-8</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- snippets as index cards -->
+    <div style="width:236px;flex-shrink:0;background-color:#1a110a;border-left:3px solid #6e5320;display:flex;flex-direction:column;padding:14px 12px;gap:10px">
+      <div style="align-self:center;padding:3px 14px;background-image:linear-gradient(180deg,#e9cf88,{{brass}});border:1px solid #4a3412;border-radius:3px;font-family:Cinzel,serif;font-weight:700;font-size:11px;letter-spacing:.22em;color:#2e1d08">SNIPPETS</div>
+      <div style="background-color:#ecdcb6;background-image:repeating-linear-gradient(180deg,transparent 0 21px,rgba(120,80,30,.18) 21px 22px);border-radius:3px;padding:10px 12px;color:#2a1a08;box-shadow:0 3px 8px rgba(0,0,0,.5);transform:rotate(-0.6deg)">
+        <div style="display:flex;align-items:center"><span style="font-weight:600;font-size:15px">Interface status</span>
+          <button style="margin-left:auto;height:22px;padding:0 10px;border-radius:11px;background-image:linear-gradient(180deg,#f0d898,{{brass}});border:1px solid #5a4218;color:#2e1d08;font-family:Cinzel,serif;font-size:9.5px;font-weight:700;letter-spacing:.1em">SEND</button></div>
+        <div style="font-family:'Courier Prime',monospace;font-size:12px;margin-top:4px">show ip int brief</div>
+      </div>
+      <div style="background-color:#ecdcb6;background-image:repeating-linear-gradient(180deg,transparent 0 21px,rgba(120,80,30,.18) 21px 22px);border-radius:3px;padding:10px 12px;color:#2a1a08;box-shadow:0 3px 8px rgba(0,0,0,.5);transform:rotate(0.5deg)">
+        <div style="display:flex;align-items:center"><span style="font-weight:600;font-size:15px">Save config</span>
+          <button style="margin-left:auto;height:22px;padding:0 10px;border-radius:11px;background-image:linear-gradient(180deg,#f0d898,{{brass}});border:1px solid #5a4218;color:#2e1d08;font-family:Cinzel,serif;font-size:9.5px;font-weight:700;letter-spacing:.1em">SEND</button></div>
+        <div style="font-family:'Courier Prime',monospace;font-size:12px;margin-top:4px">copy run start</div>
+      </div>
+      <div style="background-color:#ecdcb6;background-image:repeating-linear-gradient(180deg,transparent 0 21px,rgba(120,80,30,.18) 21px 22px);border-radius:3px;padding:10px 12px;color:#2a1a08;box-shadow:0 3px 8px rgba(0,0,0,.5);transform:rotate(-0.4deg)">
+        <div style="display:flex;align-items:center"><span style="font-weight:600;font-size:15px">Backup config</span>
+          <span style="margin-left:auto;font-family:Cinzel,serif;font-size:9.5px;font-weight:700;letter-spacing:.1em;color:#1f4a40;border:1px solid #1f4a40;border-radius:3px;padding:1px 6px">SCRIPT</span></div>
+        <div style="font-family:'Courier Prime',monospace;font-size:12px;margin-top:4px">backup.rhai → ~/Backups</div>
+      </div>
+      <div style="background-color:#ecdcb6;background-image:repeating-linear-gradient(180deg,transparent 0 21px,rgba(120,80,30,.18) 21px 22px);border-radius:3px;padding:10px 12px;color:#2a1a08;box-shadow:0 3px 8px rgba(0,0,0,.5);transform:rotate(0.7deg)">
+        <div style="display:flex;align-items:center"><span style="font-weight:600;font-size:15px">Bounce port</span>
+          <button style="margin-left:auto;height:22px;padding:0 10px;border-radius:11px;background-image:linear-gradient(180deg,#f0d898,{{brass}});border:1px solid #5a4218;color:#2e1d08;font-family:Cinzel,serif;font-size:9.5px;font-weight:700;letter-spacing:.1em">SEND</button></div>
+        <div style="font-family:'Courier Prime',monospace;font-size:12px;margin-top:4px">int {port} · shut / no shut</div>
+      </div>
+      <span style="flex-grow:1"></span>
+      <div style="display:flex;gap:8px;align-items:center;justify-content:center">
+        <span style="font-family:Cinzel,serif;font-size:10px;font-weight:700;letter-spacing:.14em;color:#d8bf86">SEND TO</span>
+        <button style="height:24px;padding:0 10px;border-radius:12px;background-image:linear-gradient(180deg,#f0d898,{{brass}});border:1px solid #3a2608;color:#2e1d08;font:inherit;font-size:13px;font-weight:600">This tab</button>
+        <button style="height:24px;padding:0 10px;border-radius:12px;background:#24170e;border:1px solid #6e5320;color:#d8bf86;font:inherit;font-size:13px">All</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"brass":{"editor":"color","default":"#b8923f","options":["#b8923f","#c8763d","#9aa0a6","#5fa89a"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { brass: this.props.brass ?? '#b8923f' };
+  }
+}
+</script>
+</body>
+</html>

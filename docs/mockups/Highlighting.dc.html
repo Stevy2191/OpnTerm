@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm appearance and highlighting</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0c0d10}
+a{color:#7fd3e3}a:hover{color:#b3e6ef}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#16181d;border:1px solid #2c313a;border-radius:12px;overflow:hidden;display:flex;font-family:Inter,system-ui,sans-serif;color:#e6e8eb;font-size:13px">
+
+  <nav style="width:220px;flex-shrink:0;background:#1b1e24;border-right:1px solid #2c313a;display:flex;flex-direction:column;padding:14px 10px;gap:2px">
+    <div style="display:flex;gap:8px;padding:2px 6px 16px">
+      <span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span>
+      <span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+    </div>
+    <a href="#general" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">General</a>
+    <a href="#appearance" style="display:block;padding:7px 10px;border-radius:6px;background:{{accentSoft}};color:#e6e8eb;font-weight:500;text-decoration:none">Appearance &amp; highlighting</a>
+    <a href="#terminal" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">Terminal</a>
+    <a href="#snippets" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">Snippets &amp; scripts</a>
+    <a href="#credentials" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">Saved credentials</a>
+    <a href="#keys" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">Keys &amp; SSH agent</a>
+    <a href="#workspaces" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">Workspaces</a>
+    <a href="#security" style="display:block;padding:7px 10px;border-radius:6px;color:#c4c9d0;text-decoration:none">Security</a>
+  </nav>
+
+  <main style="flex-grow:1;min-width:0;padding:24px 30px;display:flex;flex-direction:column;gap:16px;overflow:hidden">
+    <h1 style="margin:0;font-size:20px;font-weight:600">Appearance &amp; highlighting</h1>
+
+    <!-- fonts -->
+    <div style="display:grid;grid-template-columns:2fr 2fr 1fr 1fr;gap:12px">
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="fui" style="color:#9aa3ae;font-size:12px">Interface font</label>
+        <select id="fui" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Inter</option><option>SF Pro (system)</option></select>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="fterm" style="color:#9aa3ae;font-size:12px">Terminal font (any installed monospace font)</label>
+        <select id="fterm" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:12.5px;padding:0 8px"><option>JetBrains Mono</option><option>SF Mono</option><option>Menlo</option><option>Fira Code</option></select>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="fsize" style="color:#9aa3ae;font-size:12px">Size</label>
+        <input id="fsize" value="13" style="height:34px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 10px">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <label for="ftheme" style="color:#9aa3ae;font-size:12px">Theme</label>
+        <select id="ftheme" style="height:34px;background:#121419;border:1px solid #3a404a;border-radius:7px;color:#e6e8eb;font:inherit;padding:0 8px"><option>Dark</option><option>Light</option><option>Match macOS</option></select>
+      </div>
+    </div>
+
+    <!-- profiles -->
+    <div style="display:flex;align-items:center;gap:8px;margin-top:4px">
+      <span style="font-weight:600;font-size:15px;margin-right:8px">Highlighting profile</span>
+      <button style="height:28px;padding:0 12px;background:{{accentSoft}};border:1px solid {{accent}};color:#e6e8eb;font:inherit;font-weight:500;border-radius:14px">Cisco IOS</button>
+      <button style="height:28px;padding:0 12px;background:#20242b;border:1px solid #2c313a;color:#c4c9d0;font:inherit;border-radius:14px">Juniper Junos</button>
+      <button style="height:28px;padding:0 12px;background:#20242b;border:1px solid #2c313a;color:#c4c9d0;font:inherit;border-radius:14px">Linux</button>
+      <button style="height:28px;padding:0 12px;background:none;border:1px dashed #4a515c;color:#9aa3ae;font:inherit;border-radius:14px">+ New profile</button>
+      <span style="flex-grow:1"></span>
+      <button style="height:28px;padding:0 10px;background:none;border:0;color:#9aa3ae;font:inherit">Import</button>
+      <button style="height:28px;padding:0 10px;background:none;border:0;color:#9aa3ae;font:inherit">Export</button>
+    </div>
+
+    <div style="display:flex;gap:16px;min-height:0">
+      <table style="flex:3;border-collapse:collapse;border:1px solid #2c313a;align-self:flex-start">
+        <thead>
+          <tr style="background:#1b1e24;color:#9aa3ae;font-size:12px;text-align:left">
+            <th style="padding:8px 12px;font-weight:500">Rule</th>
+            <th style="padding:8px 12px;font-weight:500">Matches (pattern)</th>
+            <th style="padding:8px 12px;font-weight:500">Colour</th>
+            <th style="padding:8px 12px;font-weight:500">Style</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="border-top:1px solid #2c313a"><td style="padding:8px 12px">Interface</td><td style="padding:8px 12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#c4c9d0">(Gi|Te|Fa|Vlan)\S*\d</td><td style="padding:8px 12px"><button aria-label="Interface colour" style="width:44px;height:22px;border-radius:5px;background:#79b8ff;border:1px solid #3a404a"></button></td><td style="padding:8px 12px;color:#9aa3ae">—</td></tr>
+          <tr style="border-top:1px solid #2c313a"><td style="padding:8px 12px">Up / active</td><td style="padding:8px 12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#c4c9d0">\b(up|active)\b</td><td style="padding:8px 12px"><button aria-label="Up colour" style="width:44px;height:22px;border-radius:5px;background:#5fd08a;border:1px solid #3a404a"></button></td><td style="padding:8px 12px;color:#9aa3ae">—</td></tr>
+          <tr style="border-top:1px solid #2c313a;background:{{accentSoft}}"><td style="padding:8px 12px">Down / errors</td><td style="padding:8px 12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#c4c9d0">\b(down|err-disabled)\b</td><td style="padding:8px 12px;display:flex;gap:4px"><button aria-label="Down colour" style="width:44px;height:22px;border-radius:5px;background:#f0a35e;border:2px solid #fff"></button></td><td style="padding:8px 12px;font-weight:700">B</td></tr>
+          <tr style="border-top:1px solid #2c313a"><td style="padding:8px 12px">IP address</td><td style="padding:8px 12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#c4c9d0">\d+\.\d+\.\d+\.\d+</td><td style="padding:8px 12px"><button aria-label="IP colour" style="width:44px;height:22px;border-radius:5px;background:#c3a6ff;border:1px solid #3a404a"></button></td><td style="padding:8px 12px;color:#9aa3ae">—</td></tr>
+          <tr style="border-top:1px solid #2c313a"><td style="padding:8px 12px">MAC address</td><td style="padding:8px 12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#c4c9d0">[0-9a-f]{4}\.[0-9a-f]{4}…</td><td style="padding:8px 12px"><button aria-label="MAC colour" style="width:44px;height:22px;border-radius:5px;background:#e5a3c8;border:1px solid #3a404a"></button></td><td style="padding:8px 12px;color:#9aa3ae">—</td></tr>
+          <tr style="border-top:1px solid #2c313a"><td style="padding:8px 12px">Log message</td><td style="padding:8px 12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;color:#c4c9d0">%[A-Z_]+-[0-7]-\w+</td><td style="padding:8px 12px"><button aria-label="Log colour" style="width:44px;height:22px;border-radius:5px;background:#3a2a1a;border:1px solid #f7c48f"></button></td><td style="padding:8px 12px;color:#9aa3ae">whole line</td></tr>
+          <tr style="border-top:1px solid #2c313a"><td colspan="4" style="padding:8px 12px"><button style="background:none;border:0;color:#7fd3e3;font:inherit">+ Add rule</button></td></tr>
+        </tbody>
+      </table>
+
+      <!-- colour picker + preview -->
+      <div style="flex:2;display:flex;flex-direction:column;gap:12px;min-width:0">
+        <div style="background:#1b1e24;border:1px solid #2c313a;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px">
+          <span style="font-size:12px;color:#9aa3ae">Colour for “Down / errors”</span>
+          <div style="display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px">
+            <button aria-label="Red" style="height:24px;border-radius:5px;background:#ff6b6b;border:0"></button>
+            <button aria-label="Orange" style="height:24px;border-radius:5px;background:#f0a35e;border:2px solid #fff"></button>
+            <button aria-label="Yellow" style="height:24px;border-radius:5px;background:#e5c07b;border:0"></button>
+            <button aria-label="Green" style="height:24px;border-radius:5px;background:#5fd08a;border:0"></button>
+            <button aria-label="Teal" style="height:24px;border-radius:5px;background:#4fb3c8;border:0"></button>
+            <button aria-label="Blue" style="height:24px;border-radius:5px;background:#79b8ff;border:0"></button>
+            <button aria-label="Purple" style="height:24px;border-radius:5px;background:#c3a6ff;border:0"></button>
+            <button aria-label="Pink" style="height:24px;border-radius:5px;background:#e5a3c8;border:0"></button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <label for="hex" style="font-size:12px;color:#9aa3ae">Hex</label>
+            <input id="hex" value="#F0A35E" style="width:90px;height:28px;box-sizing:border-box;background:#121419;border:1px solid #3a404a;border-radius:6px;color:#e6e8eb;font-family:'JetBrains Mono',monospace;font-size:12px;padding:0 8px">
+            <span style="flex-grow:1"></span>
+            <button style="width:28px;height:28px;background:#2a2f37;border:0;color:#e6e8eb;font:inherit;font-weight:700;border-radius:6px">B</button>
+            <button style="width:28px;height:28px;background:none;border:1px solid #3a404a;color:#e6e8eb;font:inherit;font-style:italic;border-radius:6px">I</button>
+            <button style="width:28px;height:28px;background:none;border:1px solid #3a404a;color:#e6e8eb;font:inherit;text-decoration:underline;border-radius:6px">U</button>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <span style="font-size:12px;color:#9aa3ae">Live preview</span>
+          <div style="background:#0f1115;border:1px solid #2c313a;border-radius:10px;padding:12px;font-family:'JetBrains Mono',monospace;font-size:11.5px;line-height:1.7;white-space:pre;color:#d7dae0;overflow:hidden"><span style="color:#79b8ff">Gi1/0/1</span>   unassigned   <span style="color:#5fd08a">up</span>     <span style="color:#5fd08a">up</span>
+<span style="color:#79b8ff">Gi1/0/2</span>   unassigned   <span style="color:#f0a35e;font-weight:700">down</span>   <span style="color:#f0a35e;font-weight:700">down</span>
+<span style="color:#79b8ff">Vlan10</span>    <span style="color:#c3a6ff">10.10.10.1</span>   <span style="color:#5fd08a">up</span>     <span style="color:#5fd08a">up</span>
+<span style="background:#3a2a1a;color:#f7c48f">%LINK-3-UPDOWN: Gi1/0/2 changed state to down</span></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#4fb3c8","options":["#4fb3c8","#6aa8ff","#9b8cff","#e0a458"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const accent = this.props.accent ?? '#4fb3c8';
+    return { accent: accent, accentSoft: accent + '26' };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpnTerm main window — cursed skin</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Grenze+Gotisch:wght@500;700&amp;family=Cormorant+Garamond:wght@500;600;700&amp;family=JetBrains+Mono:wght@400;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#050203}
+a{color:#ff6a5f}a:hover{color:#ffa39b}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;background-color:#0b0607;background-image:radial-gradient(ellipse at 50% 120%,rgba(139,15,26,.35),transparent 60%),radial-gradient(ellipse at 50% -20%,rgba(139,15,26,.18),transparent 50%),repeating-linear-gradient(63deg,rgba(255,255,255,.012) 0 1px,transparent 1px 13px),repeating-linear-gradient(-28deg,rgba(0,0,0,.25) 0 1px,transparent 1px 17px);border:1px solid #3a1418;box-shadow:0 0 0 1px #000,0 20px 60px rgba(0,0,0,.8);font-family:'Cormorant Garamond',Georgia,serif;color:#e8dccb;font-size:15.5px;font-weight:500">
+
+  <!-- title bar with drips -->
+  <div style="height:50px;flex-shrink:0;position:relative;display:flex;align-items:center;gap:8px;padding:0 16px;background:#070304;border-bottom:2px solid {{blood}}">
+    <span style="width:12px;height:12px;border-radius:50%;background:#ff5f57"></span>
+    <span style="width:12px;height:12px;border-radius:50%;background:#febc2e"></span>
+    <span style="width:12px;height:12px;border-radius:50%;background:#28c840"></span>
+    <span style="flex-grow:1"></span>
+    <div style="display:flex;align-items:center;gap:14px">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2C7 2 4 5.5 4 10c0 2.7 1.2 4.4 3 5.5V19h2v2h2v-2h2v2h2v-2h2v-3.5c1.8-1.1 3-2.8 3-5.5 0-4.5-3-8-8-8z" fill="#d9cbb6"/><circle cx="9" cy="10.5" r="2" fill="#0b0607"/><circle cx="15" cy="10.5" r="2" fill="#0b0607"/><path d="M11.2 14h1.6l-.8-1.6z" fill="#0b0607"/></svg>
+      <span style="font-family:'Grenze Gotisch',serif;font-weight:700;font-size:27px;letter-spacing:.04em;color:#e8dccb;text-shadow:0 0 12px rgba(196,30,42,.7)">OpnTerm</span>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2C7 2 4 5.5 4 10c0 2.7 1.2 4.4 3 5.5V19h2v2h2v-2h2v2h2v-2h2v-3.5c1.8-1.1 3-2.8 3-5.5 0-4.5-3-8-8-8z" fill="#d9cbb6"/><circle cx="9" cy="10.5" r="2" fill="#0b0607"/><circle cx="15" cy="10.5" r="2" fill="#0b0607"/><path d="M11.2 14h1.6l-.8-1.6z" fill="#0b0607"/></svg>
+    </div>
+    <span style="flex-grow:1"></span>
+    <span style="font-family:'Grenze Gotisch',serif;font-size:14px;color:#a8908a">☾ the hour is late</span>
+    <svg style="position:absolute;left:0;top:50px" width="1278" height="22" viewBox="0 0 1278 22" aria-hidden="true">
+      <path d="M0 0H1278V2C1240 2 1238 6 1236 12 1234 6 1230 2 1180 2 1120 2 1118 9 1115 18 1112 9 1108 2 1000 2 900 2 898 5 896 9 894 5 890 2 760 2 700 2 697 7 695 14 693 7 690 2 560 2 470 2 468 4 466 8 464 4 460 2 330 2 280 2 277 10 275 20 273 10 270 2 190 2 120 2 118 5 116 10 114 5 110 2 0 2Z" fill="{{blood}}"/>
+    </svg>
+  </div>
+
+  <!-- tombstone tabs -->
+  <div style="height:44px;flex-shrink:0;display:flex;align-items:flex-end;gap:6px;padding:0 14px 0 276px;border-bottom:1px solid #3a1418">
+    <button style="height:32px;padding:0 18px;background:#120809;border:1px solid #2e1114;border-bottom:0;color:#b3a294;font:inherit;border-radius:22px 22px 0 0">zsh — This Mac</button>
+    <button style="height:36px;display:flex;align-items:center;gap:9px;padding:0 20px;background:#1c0c0e;border:1px solid {{blood}};border-bottom:0;color:#f3e9da;font:inherit;font-weight:700;border-radius:26px 26px 0 0;margin-bottom:-1px;box-shadow:0 -4px 14px rgba(196,30,42,.25)">
+      <svg width="9" height="13" viewBox="0 0 9 13" aria-hidden="true"><path d="M4.5 0C6 3 8.5 5 8.5 8.2A4 4 0 01.5 8.2C.5 5 3 3 4.5 0z" fill="#ff4a3d"/><path d="M4.5 5c.8 1.6 1.8 2.5 1.8 3.8a1.8 1.8 0 01-3.6 0C2.7 7.5 3.7 6.6 4.5 5z" fill="#ffd2a0"/></svg>
+      core-sw01
+      <span style="font-family:'Grenze Gotisch',serif;font-size:13px;font-weight:500;color:#c9a9a0">ssh</span>
+    </button>
+    <button style="height:32px;display:flex;align-items:center;gap:9px;padding:0 18px;background:#120809;border:1px solid #2e1114;border-bottom:0;color:#b3a294;font:inherit;border-radius:22px 22px 0 0">
+      <svg width="8" height="12" viewBox="0 0 9 13" aria-hidden="true"><path d="M4.5 0C6 3 8.5 5 8.5 8.2A4 4 0 01.5 8.2C.5 5 3 3 4.5 0z" fill="#c4372e"/></svg>
+      file-server
+      <span style="font-family:'Grenze Gotisch',serif;font-size:13px">rdp</span>
+    </button>
+  </div>
+
+  <div style="display:flex;flex-grow:1;min-height:0">
+
+    <!-- crypt sidebar -->
+    <div style="width:262px;flex-shrink:0;position:relative;overflow:hidden;background:rgba(10,4,5,.75);border-right:1px solid #3a1418;display:flex;flex-direction:column">
+      <svg style="position:absolute;right:-10px;top:0;opacity:.35" width="70" height="560" viewBox="0 0 70 560" aria-hidden="true"><path d="M50 0C40 60 62 100 44 160S58 260 40 330 60 430 46 560" fill="none" stroke="#4a1a1e" stroke-width="2"/><path d="M47 40l-10-6M52 120l9-7M44 200l-11-3M49 280l10-6M42 360l-10-5M52 440l9-6M47 510l-10-4" stroke="#4a1a1e" stroke-width="2"/></svg>
+      <div style="padding:14px 14px 8px;position:relative">
+        <label for="hs4" class="sr">Search hosts</label>
+        <div style="display:flex;align-items:center;gap:8px;background:#060203;border:1px solid #3a1418;border-radius:4px;padding:0 10px;height:32px">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b3a294" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <input id="hs4" placeholder="Seek a host…   ⌘K" style="background:none;border:0;color:#e8dccb;font:inherit;font-size:15px;outline:none;width:100%">
+        </div>
+      </div>
+      <div style="flex-grow:1;padding:2px 10px;display:flex;flex-direction:column;gap:1px;position:relative">
+        <div style="padding:8px 6px 2px;font-family:'Grenze Gotisch',serif;font-size:19px;color:{{ember}}">Local</div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px;height:29px;background:none;border:0;color:#e8dccb;font:inherit;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#b3a294" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="3" width="13" height="8.5" rx="1.5"/><path d="M5 14h6"/></svg>
+          This Mac<span style="margin-left:auto;color:#a8908a;font-style:italic;font-size:14px">zsh</span>
+        </button>
+        <div style="display:flex;align-items:baseline;gap:8px;padding:12px 6px 2px">
+          <span style="font-family:'Grenze Gotisch',serif;font-size:19px;color:{{ember}}">Home</span>
+          <span style="color:#a8908a;font-style:italic;font-size:13.5px">term.example.net</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;padding:0 6px;height:27px;color:#d6c3b2;font-weight:700">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>
+          Network<span style="margin-left:auto;color:#a8908a;font-weight:500;font-style:italic;font-size:13.5px">custom order</span>
+        </div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 22px;height:30px;background:linear-gradient(90deg,rgba(196,30,42,.28),rgba(196,30,42,0));border:0;border-left:2px solid {{ember}};color:#fff3e6;font:inherit;font-weight:700;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#ff6a5f" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 6l2 2-2 2M7.5 10h4"/></svg>
+          core-sw01
+          <svg style="margin-left:auto" width="9" height="13" viewBox="0 0 9 13" aria-hidden="true"><path d="M4.5 0C6 3 8.5 5 8.5 8.2A4 4 0 01.5 8.2C.5 5 3 3 4.5 0z" fill="#ff4a3d"/><path d="M4.5 5c.8 1.6 1.8 2.5 1.8 3.8a1.8 1.8 0 01-3.6 0C2.7 7.5 3.7 6.6 4.5 5z" fill="#ffd2a0"/></svg>
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 24px;height:29px;background:none;border:0;color:#e8dccb;font:inherit;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#9a837b" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 6l2 2-2 2M7.5 10h4"/></svg>edge-rtr01
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 24px;height:29px;background:none;border:0;color:#e8dccb;font:inherit;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#9a837b" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4 6l2 2-2 2M7.5 10h4"/></svg>ap-floor2
+        </button>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 24px;height:29px;background:none;border:0;color:#9a837b;font:inherit;font-style:italic;text-align:left;text-decoration:line-through;text-decoration-color:#8b0f1a">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2C7 2 4 5.5 4 10c0 2.7 1.2 4.4 3 5.5V19h10v-3.5c1.8-1.1 3-2.8 3-5.5 0-4.5-3-8-8-8z" fill="#6a5650"/><circle cx="9" cy="10.5" r="2" fill="#0b0607"/><circle cx="15" cy="10.5" r="2" fill="#0b0607"/></svg>
+          dist-sw02<span style="margin-left:auto;font-size:13px;text-decoration:none">unreachable</span>
+        </button>
+        <div style="display:flex;align-items:center;gap:6px;padding:0 6px;height:27px;color:#d6c3b2;font-weight:700;margin-top:4px">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3.5l3 3 3-3"/></svg>
+          Servers<span style="margin-left:auto;color:#a8908a;font-weight:500;font-style:italic;font-size:13.5px">A–Z</span>
+        </div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px 0 24px;height:29px;background:none;border:0;color:#e8dccb;font:inherit;text-align:left">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="#9a837b" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2" width="13" height="9" rx="1.5"/><path d="M5 14h6M8 11v3"/></svg>
+          file-server<span style="margin-left:auto;font-family:'Grenze Gotisch',serif;color:#a8908a;font-size:13px">rdp</span>
+        </button>
+        <div style="display:flex;align-items:baseline;gap:8px;padding:12px 6px 2px">
+          <span style="font-family:'Grenze Gotisch',serif;font-size:19px;color:{{ember}}">Work</span>
+          <span style="color:#a8908a;font-style:italic;font-size:13.5px">gateway.corp.example</span>
+        </div>
+        <button style="display:flex;align-items:center;gap:10px;padding:0 8px;height:29px;background:none;border:0;color:#c9a9a0;font:inherit;font-style:italic;text-align:left">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="#8b0f1a"/><circle cx="8" cy="8" r="4" fill="none" stroke="#5a060d" stroke-width="1.2"/><path d="M8 5.5v5M5.5 8h5" stroke="#5a060d" stroke-width="1.2"/></svg>
+          Sealed in wax — speak the word
+        </button>
+      </div>
+      <div style="padding:10px 14px 14px;display:flex;align-items:center;gap:10px;position:relative;border-top:1px solid #2e1114">
+        <button style="height:32px;padding:0 14px;background:{{blood}};border:1px solid #c41e2a;color:#fff1e8;font:inherit;font-weight:700;font-size:15px;border-radius:3px;box-shadow:0 0 14px rgba(196,30,42,.45)">+ Summon host</button>
+        <span style="flex-grow:1;text-align:right;color:#a8908a;font-style:italic;font-size:13.5px">bound 2 min ago</span>
+      </div>
+    </div>
+
+    <!-- obsidian mirror terminal -->
+    <div style="flex-grow:1;min-width:0;display:flex;flex-direction:column;padding:12px 12px 0">
+      <div style="flex-grow:1;min-height:0;border:1px solid #4a1a1e;border-radius:4px;padding:14px 18px;background:#060304;box-shadow:inset 0 0 70px rgba(139,15,26,.32),inset 0 0 0 1px #000;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12.5px;line-height:1.65;white-space:pre;color:#e3d6c6;overflow:hidden"><span style="color:#8f7b74">Last login: Fri Nov 28 13:58:02 2026 from 10.0.0.50</span>
+<span style="color:#ff4a3d;font-weight:700">core-sw01#</span>show ip interface brief
+<span style="color:#8f7b74">Interface              IP-Address      OK? Method Status                Protocol</span>
+<span style="color:#d8c08a">Vlan1</span>                  unassigned      YES NVRAM  <span style="color:#ff5a4f">administratively down</span> <span style="color:#ff5a4f">down</span>
+<span style="color:#d8c08a">Vlan10</span>                 <span style="color:#b89ad8">10.10.10.1</span>      YES NVRAM  <span style="color:#8fd1c9">up</span>                    <span style="color:#8fd1c9">up</span>
+<span style="color:#d8c08a">GigabitEthernet1/0/1</span>   unassigned      YES unset  <span style="color:#8fd1c9">up</span>                    <span style="color:#8fd1c9">up</span>
+<span style="color:#d8c08a">GigabitEthernet1/0/2</span>   unassigned      YES unset  <span style="color:#ff5a4f">down</span>                  <span style="color:#ff5a4f">down</span>
+<span style="color:#d8c08a">GigabitEthernet1/0/24</span>  <span style="color:#b89ad8">10.0.0.2</span>        YES NVRAM  <span style="color:#8fd1c9">up</span>                    <span style="color:#8fd1c9">up</span>
+<span style="background:#3a0a0f;color:#ffb0a8">*Nov 28 14:02:11: %LINK-3-UPDOWN: Interface GigabitEthernet1/0/2, changed state to down</span>
+<span style="color:#ff4a3d;font-weight:700">core-sw01#</span>show vlan brief | include active
+<span style="color:#e6cf9a">10</span>   Users                            <span style="color:#8fd1c9">active</span>    <span style="color:#d8c08a">Gi1/0/1</span>, <span style="color:#d8c08a">Gi1/0/3</span>
+<span style="color:#e6cf9a">20</span>   Voice                            <span style="color:#8fd1c9">active</span>    <span style="color:#d8c08a">Gi1/0/4</span>
+<span style="color:#e6cf9a">30</span>   Cameras                          <span style="color:#8fd1c9">active</span>    <span style="color:#d8c08a">Gi1/0/10</span>, <span style="color:#d8c08a">Gi1/0/11</span>
+<span style="color:#ff4a3d;font-weight:700">core-sw01#</span><span style="background:#c41e2a;color:#060304"> </span></div>
+
+      <!-- heartbeat status bar -->
+      <div style="height:42px;flex-shrink:0;display:flex;align-items:center;gap:16px;padding:0 6px;color:#b3a294;font-size:14px">
+        <svg width="120" height="26" viewBox="0 0 120 26" role="img" aria-label="Heartbeat: latency 18 milliseconds">
+          <path d="M0 14H30L35 14 39 4 44 23 48 9 51 14H80L85 14 89 4 94 23 98 9 101 14H120" fill="none" stroke="#ff4a3d" stroke-width="1.8" stroke-linejoin="round"/>
+        </svg>
+        <span style="font-style:italic">pulse 18 ms · via Home server</span>
+        <span style="padding:1px 10px;border:1px solid #6a1a20;border-radius:3px;font-family:'Grenze Gotisch',serif;font-size:14px;color:#ffb0a8;background:rgba(139,15,26,.2)">Cisco IOS · divined</span>
+        <span style="padding:1px 10px;border:1px solid #3a1418;border-radius:3px;font-family:'Grenze Gotisch',serif;font-size:14px;color:#d6c3b2">Key · Bitwarden</span>
+        <span style="flex-grow:1"></span>
+        <span>120 × 38</span>
+      </div>
+    </div>
+
+    <!-- incantations (snippets) -->
+    <div style="width:240px;flex-shrink:0;background:rgba(10,4,5,.75);border-left:1px solid #3a1418;display:flex;flex-direction:column;padding:12px;gap:9px">
+      <div style="font-family:'Grenze Gotisch',serif;font-size:22px;color:{{ember}};text-align:center;text-shadow:0 0 10px rgba(196,30,42,.5)">Incantations</div>
+      <div style="background:#140a0c;border:1px solid #3a1418;border-radius:3px;padding:10px 12px;display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:700">Interface status</span>
+          <button aria-label="Cast Interface status" style="margin-left:auto;width:30px;height:30px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#c41e2a,#6a060e 75%);border:0;box-shadow:0 2px 4px rgba(0,0,0,.6);color:#ffd9d0;font-family:'Grenze Gotisch',serif;font-size:11px">cast</button></div>
+        <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#a8908a">show ip int brief</div>
+      </div>
+      <div style="background:#140a0c;border:1px solid #3a1418;border-radius:3px;padding:10px 12px;display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:700">Save config</span>
+          <button aria-label="Cast Save config" style="margin-left:auto;width:30px;height:30px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#c41e2a,#6a060e 75%);border:0;box-shadow:0 2px 4px rgba(0,0,0,.6);color:#ffd9d0;font-family:'Grenze Gotisch',serif;font-size:11px">cast</button></div>
+        <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#a8908a">copy run start</div>
+      </div>
+      <div style="background:#140a0c;border:1px solid #3a1418;border-radius:3px;padding:10px 12px;display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:700">Backup config</span>
+          <span style="margin-left:auto;font-family:'Grenze Gotisch',serif;font-size:13px;color:#b89ad8;border:1px solid #4a3a5e;border-radius:3px;padding:0 6px">ritual</span></div>
+        <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#a8908a">backup.rhai → ~/Backups</div>
+      </div>
+      <div style="background:#140a0c;border:1px solid #3a1418;border-radius:3px;padding:10px 12px;display:flex;flex-direction:column;gap:4px">
+        <div style="display:flex;align-items:center;gap:8px"><span style="font-weight:700">Bounce port</span>
+          <button aria-label="Cast Bounce port" style="margin-left:auto;width:30px;height:30px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#c41e2a,#6a060e 75%);border:0;box-shadow:0 2px 4px rgba(0,0,0,.6);color:#ffd9d0;font-family:'Grenze Gotisch',serif;font-size:11px">cast</button></div>
+        <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#a8908a">int {port} · shut / no shut</div>
+      </div>
+      <span style="flex-grow:1"></span>
+      <div style="text-align:center;color:#8f7b74;font-style:italic;font-size:13.5px">“What is sent cannot be unsent.”</div>
+    </div>
+
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"blood":{"editor":"color","default":"#8b0f1a","options":["#8b0f1a","#5e0b2e","#3d0f4a","#6b1d0f"]},"ember":{"editor":"color","default":"#ff4a3d","options":["#ff4a3d","#ff3d7a","#c58bff","#ff8a3d"]},"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { blood: this.props.blood ?? '#8b0f1a', ember: this.props.ember ?? '#ff4a3d' };
+  }
+}
+</script>
+</body>
+</html>
