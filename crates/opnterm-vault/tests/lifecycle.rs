@@ -32,7 +32,7 @@ fn rejects_bad_header_params_and_format() {
     let mut bad = h.clone();
     bad.kdf.m_kib = u32::MAX;
     assert_eq!(bad.unlock("pw").unwrap_err(), VaultError::Malformed);
-    h.format = 2;
+    h.format = 3;
     assert_eq!(h.unlock("pw").unwrap_err(), VaultError::Malformed);
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{
-    VaultError,
+    LOCAL_FORMAT, SERVER_FORMAT, VaultError,
     aead::{item_aad, open, seal},
     kdf::{KdfParams, Key32, derive_key},
     recovery::RecoveryKey,
@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const ACCOUNT_KEY_AAD: &[u8] = b"opnterm-account-key-v1";
-const FORMAT: u16 = 1;
+pub(crate) const ACCOUNT_KEY_AAD: &[u8] = b"opnterm-account-key-v1";
 
 /// Persisted vault header. Holds the account key sealed twice: under the
 /// password-derived key and under the recovery key.
@@ -26,7 +25,7 @@ pub struct VaultHeader {
 
 /// An unlocked vault. Holds the account key; not `Clone`, redacted `Debug`.
 pub struct UnlockedVault {
-    account_key: Key32,
+    pub(crate) account_key: Key32,
 }
 
 impl std::fmt::Debug for UnlockedVault {
@@ -35,7 +34,10 @@ impl std::fmt::Debug for UnlockedVault {
     }
 }
 
-fn account_key_from(sealed_key: &Key32, sealed: &[u8]) -> Result<UnlockedVault, VaultError> {
+pub(crate) fn account_key_from(
+    sealed_key: &Key32,
+    sealed: &[u8],
+) -> Result<UnlockedVault, VaultError> {
     let plain = Zeroizing::new(match open(sealed_key, ACCOUNT_KEY_AAD, sealed) {
         Ok(p) => p,
         Err(VaultError::Tampered) => return Err(VaultError::WrongPassword),
@@ -64,7 +66,7 @@ pub fn create_vault(
     let pw_key = derive_key(password.as_bytes(), &salt, &kdf)?;
     let recovery = RecoveryKey::generate();
     let header = VaultHeader {
-        format: FORMAT,
+        format: LOCAL_FORMAT,
         kdf,
         salt,
         by_password: seal(&pw_key, ACCOUNT_KEY_AAD, account_key.as_bytes()),
@@ -75,7 +77,7 @@ pub fn create_vault(
 
 impl VaultHeader {
     fn check(&self) -> Result<(), VaultError> {
-        if self.format != FORMAT || !self.kdf.is_sane() {
+        if !matches!(self.format, LOCAL_FORMAT | SERVER_FORMAT) || !self.kdf.is_sane() {
             return Err(VaultError::Malformed);
         }
         Ok(())
@@ -83,6 +85,10 @@ impl VaultHeader {
 
     pub fn unlock(&self, password: &str) -> Result<UnlockedVault, VaultError> {
         self.check()?;
+        if self.format == SERVER_FORMAT {
+            let keys = crate::server::derive_server_keys(password, &self.salt, &self.kdf)?;
+            return account_key_from(&keys.vault, &self.by_password);
+        }
         let key = derive_key(password.as_bytes(), &self.salt, &self.kdf)?;
         account_key_from(&key, &self.by_password)
     }
@@ -113,7 +119,7 @@ impl UnlockedVault {
             }
         };
         VaultHeader {
-            format: FORMAT,
+            format: LOCAL_FORMAT,
             kdf,
             salt,
             by_password: seal(&key, ACCOUNT_KEY_AAD, self.account_key.as_bytes()),

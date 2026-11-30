@@ -7,6 +7,7 @@ mod header;
 mod kdf;
 mod passphrase;
 mod recovery;
+mod server;
 
 pub use aead::{item_aad, open, seal};
 pub use autolock::{AutoLock, SleepDetector};
@@ -14,6 +15,14 @@ pub use header::{PasswordUnlocker, UnlockedVault, Unlocker, VaultHeader, create_
 pub use kdf::{KdfParams, Key32, derive_key};
 pub use passphrase::{open_with_passphrase, seal_with_passphrase};
 pub use recovery::RecoveryKey;
+pub use server::{
+    AuthKey, ServerKeys, auth_key_for, create_server_vault, derive_auth_key, derive_server_keys,
+};
+
+/// Header format of a local (password-only) vault.
+pub const LOCAL_FORMAT: u16 = 1;
+/// Header format of a server-account vault (vault key and auth key via HKDF).
+pub const SERVER_FORMAT: u16 = 2;
 
 /// Errors from vault primitives.
 #[derive(Debug, Clone, PartialEq, Eq)]
