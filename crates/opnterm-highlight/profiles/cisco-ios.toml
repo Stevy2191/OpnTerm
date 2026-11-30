@@ -1,0 +1,52 @@
+version = 1
+id = "cisco-ios"
+name = "Cisco IOS"
+
+[[detect]]
+pattern = '^[\w.-]+(\(config[^)]*\))?[#>]\s*$'
+
+[[detect]]
+pattern = 'Cisco IOS'
+
+[[rule]]
+name = "Interface"
+pattern = '\b(Port-channel\d+|(Gi|Te|Fa|Eth|Vlan|Po|Lo|Tu)[A-Za-z]*\d+(/\d+)*(\.\d+)?)\b'
+fg = "slot:interface"
+
+[[rule]]
+name = "Up / active"
+pattern = '\b(up|active)\b'
+fg = "slot:up"
+
+[[rule]]
+name = "Down / errors"
+pattern = '\b(down|err-disabled|administratively down)\b'
+fg = "slot:down"
+bold = true
+
+[[rule]]
+name = "IP address"
+pattern = '\b\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?\b'
+fg = "slot:ip"
+
+[[rule]]
+name = "MAC"
+pattern = '\b[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}\b'
+fg = "slot:mac"
+
+[[rule]]
+name = "VLAN"
+pattern = '\b(?i:vlan) \d{1,4}\b'
+fg = "slot:vlan"
+
+[[rule]]
+name = "Prompt"
+pattern = '^[\w.-]+(\(config[^)]*\))?[#>]'
+fg = "slot:prompt"
+bold = true
+
+[[rule]]
+name = "Log message"
+pattern = '%[A-Z0-9_]+-[0-7]-[A-Z0-9_]+'
+fg = "slot:log"
+scope = "line"

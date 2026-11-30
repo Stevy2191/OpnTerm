@@ -4400,6 +4400,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "opnterm-highlight"
+version = "0.1.8"
+dependencies = [
+ "regex",
+ "serde",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "opnterm-mac"
 version = "0.1.8"
 dependencies = [

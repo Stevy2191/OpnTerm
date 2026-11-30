@@ -1,0 +1,53 @@
+version = 1
+id = "junos"
+name = "Junos"
+
+[[detect]]
+pattern = '^[\w.-]+@[\w.-]+[>#]\s*$'
+
+[[detect]]
+pattern = '\bJUNOS\b'
+
+[[rule]]
+name = "Interface"
+pattern = '\b((ge|xe|et|fe|gr|lt)-\d+/\d+/\d+|(ae|lo|em|fxp)\d+|irb|vlan)(\.\d+)?\b'
+fg = "slot:interface"
+
+[[rule]]
+name = "Up / enabled"
+pattern = '\b(up|Up|enabled|Enabled)\b'
+fg = "slot:up"
+
+[[rule]]
+name = "Down / disabled"
+pattern = '\b(down|Down|disabled|Disabled)\b'
+fg = "slot:down"
+bold = true
+
+[[rule]]
+name = "IP address"
+pattern = '\b\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?\b'
+fg = "slot:ip"
+
+[[rule]]
+name = "MAC"
+pattern = '\b[0-9a-f]{2}(:[0-9a-f]{2}){5}\b'
+fg = "slot:mac"
+
+[[rule]]
+name = "Error"
+pattern = '\b(?i:error)\b'
+fg = "slot:error"
+bold = true
+
+[[rule]]
+name = "Prompt"
+pattern = '^[\w.-]+@[\w.-]+[>#]'
+fg = "slot:prompt"
+bold = true
+
+[[rule]]
+name = "Log message"
+pattern = '\b[A-Z][A-Z0-9]+_[A-Z0-9_]+:'
+fg = "slot:log"
+scope = "line"
