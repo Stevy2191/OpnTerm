@@ -50,6 +50,23 @@ pub struct StatusLine {
     pub device: Option<String>,
     /// The tab's port forwards, set by the window.
     pub forwards: Option<crate::forwards::ForwardsLine>,
+    /// The tunnels (forwards running without a tab), whichever tab is
+    /// active. Set by the window.
+    pub tunnels: Option<crate::forwards::ForwardsLine>,
+}
+
+impl StatusLine {
+    /// The bar with no tab open: only the tunnels.
+    pub fn tunnels_only(tunnels: crate::forwards::ForwardsLine) -> Self {
+        StatusLine {
+            connection: String::new(),
+            size: String::new(),
+            encoding: "",
+            device: None,
+            forwards: None,
+            tunnels: Some(tunnels),
+        }
+    }
 }
 
 /// What the active tab is connected through.
@@ -85,5 +102,6 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
         encoding: ENCODING,
         device: None,
         forwards: None,
+        tunnels: None,
     }
 }

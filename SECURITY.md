@@ -87,12 +87,18 @@ Out of scope:
   local forward, which shows a warning, like OpenSSH's `GatewayPorts`; SOCKS forwards
   can never listen for other computers, since anyone reaching an unauthenticated SOCKS
   port could use the server's network. Forwards run only while their host's terminal
-  tab is open: importing a host or a workspace never starts one, and closing the tab
-  (after a confirmation) or losing the connection stops them and closes their
-  connections. They are channels on the tab's existing SSH connection, so they never
-  connect anywhere the host key check has not approved, and running forwards are
-  always shown in the status bar. Remote forwards (`ssh -R`), which would open a port
-  on the server, are not supported.
+  tab is open, or as a tunnel you started (from the host's menu, or the host's own
+  "Start as a tunnel when OpnTerm opens" setting): importing a host or a workspace
+  never starts one and always turns that setting off, and closing the tab (after a
+  confirmation), stopping the tunnel or losing the connection stops them and closes
+  their connections. They are channels on an SSH connection that passed the host key
+  check, and running forwards and tunnels are always shown in the status bar. A
+  tunnel that reconnects asks nothing: it never accepts an unknown or changed host
+  key and never shows a password prompt; it stops instead. It keeps no password or
+  key between attempts, so after the vault locks it waits for an unlock to sign in
+  again (an SSH agent sign-in, which holds no secret, can reconnect while locked).
+  Remote forwards (`ssh -R`), which would open a port on the server, are not
+  supported.
 - **Local files are private.** The data directory is mode `0700`, so nothing in it is
   readable by other users; the database (with its `-wal` and `-shm` files),
   highlighting profiles and session logs are also `0600` themselves.

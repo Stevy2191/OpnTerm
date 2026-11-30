@@ -32,6 +32,7 @@ pub mod theme;
 pub mod titlebar;
 pub mod tmux_view;
 pub mod transfer;
+pub mod tunnels_dialog;
 pub mod vault_dialogs;
 pub mod widgets;
 
@@ -51,7 +52,7 @@ pub use settings::{
     AppSettings, SettingsView, UpdateCheck, UpdateOffer, UserSkins, apply_appearance,
     load_user_fonts,
 };
-pub use sidebar::{SidebarEvent, SidebarView};
+pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
@@ -62,6 +63,7 @@ pub use theme::Theme;
 pub use titlebar::TitleBar;
 pub use tmux_view::{RemoteTmux, RunDone, TmuxEvent, TmuxView};
 pub use transfer::{ExportDialog, ImportDialog};
+pub use tunnels_dialog::{TunnelsDialog, TunnelsEvent};
 pub use vault_dialogs::{ChangePasswordDialog, SetupDialog, UnlockDialog};
 
 gpui::actions!(
@@ -107,6 +109,8 @@ gpui::actions!(
         OpenTmuxSessions,
         /// List the active tab's port forwards and their state.
         ShowForwards,
+        /// List the tunnels (forwards running without a tab).
+        ShowTunnels,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

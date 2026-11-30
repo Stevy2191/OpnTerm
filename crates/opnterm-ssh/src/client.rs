@@ -48,6 +48,8 @@ pub struct ExecOutput {
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// How long `open_shell` waits for the server to answer the shell request.
 const SHELL_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often [`SshClient::closed`] checks the connection.
+const CLOSED_POLL: Duration = Duration::from_millis(250);
 
 pub enum SshAuth {
     Password(Secret),
@@ -446,6 +448,22 @@ impl SshClient {
             .await
             .map_err(open_failure)?;
         Ok(channel.into_stream())
+    }
+
+    /// Waits until the connection has ended (the server closed it, the
+    /// network dropped and keepalives timed out, or [`Self::close`] was
+    /// called) and says why. For connections with no shell, such as tunnels.
+    pub async fn closed(&self) -> String {
+        let mut tick = tokio::time::interval(CLOSED_POLL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        while !self.handle.is_closed() {
+            tick.tick().await;
+        }
+        match lock(&self.shared.ended).clone() {
+            Some(Ended::KeepaliveTimeout) => "the server stopped answering".into(),
+            Some(Ended::RemoteDisconnect) | None => "the server closed the connection".into(),
+            Some(Ended::Error(e)) => format!("the connection failed: {e}"),
+        }
     }
 
     /// Disconnects politely. Open shells end with `Closed`. Takes `&self`

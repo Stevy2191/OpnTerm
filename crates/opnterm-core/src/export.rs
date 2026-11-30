@@ -413,7 +413,7 @@ pub fn apply_import(
         .map(|f| (f.id, FolderId::new()))
         .collect();
 
-    let fix_settings = |s: &mut HostSettings| match &mut s.credential {
+    let fix_credential = |s: &mut HostSettings| match &mut s.credential {
         CredentialChoice::Saved(id) => {
             s.credential = match cred_map.get(id) {
                 Some(n) => CredentialChoice::Saved(*n),
@@ -425,6 +425,11 @@ pub fn apply_import(
             c.workspace = ws;
         }
         CredentialChoice::Inherit => {}
+    };
+    let fix_settings = |s: &mut HostSettings| {
+        // Importing never starts forwards.
+        s.start_tunnels = false;
+        fix_credential(s)
     };
 
     // Existing children of the target folder: new top-level items go after them.

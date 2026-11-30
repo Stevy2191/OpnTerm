@@ -4,7 +4,7 @@
 //! the "New host" footer. Row building and drop planning live in
 //! `opnterm-state` (`build_rows`, `plan_move`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, DragMoveEvent, Entity,
@@ -18,9 +18,9 @@ use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
-    AppData, DropError, DropPlace, DropTarget, Record, Row, TabKind, TabStatus, Workbench,
-    build_rows, drop_place, export_file_name, export_selection, new_folder, plan_move, sort_label,
-    subtree, toggled_sort,
+    AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, TabKind, TabStatus,
+    Workbench, build_rows, drop_place, export_file_name, export_selection, new_folder, plan_move,
+    sort_label, subtree, toggled_sort,
 };
 
 use crate::credentials::CredentialsView;
@@ -48,6 +48,18 @@ pub enum SidebarEvent {
     OpenLocal,
     /// The user clicked a locked workspace.
     Unlock(WorkspaceId),
+    /// Run the host's port forwards as a tunnel (no terminal tab).
+    StartTunnels(WorkspaceId, HostId),
+    /// Stop the host's tunnel.
+    StopTunnels(HostId),
+}
+
+/// What the sidebar shows about a host's tunnel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TunnelMark {
+    pub mark: ForwardMark,
+    /// Running or retrying: the menu offers Stop.
+    pub active: bool,
 }
 
 /// The value carried while dragging a row.
@@ -103,6 +115,8 @@ pub struct SidebarView {
     menu: Option<ContextMenu>,
     drop_hover: Option<(WorkspaceId, DropTarget)>,
     notice: Option<String>,
+    /// Hosts with a tunnel, set by the window.
+    tunnels: HashMap<HostId, TunnelMark>,
     _subs: Vec<Subscription>,
 }
 
@@ -182,6 +196,7 @@ impl SidebarView {
             menu: None,
             drop_hover: None,
             notice: None,
+            tunnels: HashMap::new(),
             _subs: subs,
         };
         this.learn_folders(cx);
@@ -291,6 +306,20 @@ impl SidebarView {
     }
 
     // ----- edits -----
+
+    /// The hosts' tunnels, for their marks and menus.
+    pub fn set_tunnels(&mut self, tunnels: HashMap<HostId, TunnelMark>, cx: &mut Context<Self>) {
+        if self.tunnels != tunnels {
+            self.tunnels = tunnels;
+            cx.notify();
+        }
+    }
+
+    /// A message under the host list (in the warning color).
+    pub fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        self.notice = notice;
+        cx.notify();
+    }
 
     fn report(&mut self, r: Result<(), String>, cx: &mut Context<Self>) {
         self.notice = r.err();
@@ -701,6 +730,12 @@ impl SidebarView {
             (MenuItem::OpenTmux, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenTmux(w, h))
             }
+            (MenuItem::StartTunnels, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::StartTunnels(w, h))
+            }
+            (MenuItem::StopTunnels, MenuTarget::Node(_, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::StopTunnels(h))
+            }
             (MenuItem::Edit, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 self.edit_host(w, Some(h), None, cx)
             }
@@ -980,6 +1015,11 @@ impl SidebarView {
                     // The full name when it does not fit.
                     .tooltip(tooltip(name.clone()))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .children(
+                        self.tunnels
+                            .get(&hid)
+                            .and_then(|t| tunnel_glyph(t.mark, theme)),
+                    )
                     // A fixed column, so the buttons line up whatever the
                     // protocol's name.
                     .child(
@@ -1155,16 +1195,24 @@ impl SidebarView {
                 ),
             ],
             MenuTarget::Node(w, NodeRef::Host(h)) => {
-                let ssh = self
+                let (ssh, forwards) = self
                     .data
                     .read(cx)
                     .snapshot(w)
                     .and_then(|s| s.hosts.iter().find(|x| x.id == h))
-                    .is_some_and(|x| x.protocol == Protocol::Ssh);
+                    .map_or((false, false), |x| {
+                        (x.protocol == Protocol::Ssh, !x.settings.forwards.is_empty())
+                    });
                 let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
                 if ssh {
                     items.push((MenuItem::OpenFiles, "Open files".to_string()));
                     items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
+                }
+                let active = self.tunnels.get(&h).is_some_and(|t| t.active);
+                if active {
+                    items.push((MenuItem::StopTunnels, "Stop tunnels".to_string()));
+                } else if ssh && forwards {
+                    items.push((MenuItem::StartTunnels, "Start tunnels".to_string()));
                 }
                 items.extend(host_menu_rest(s));
                 items
@@ -1224,6 +1272,8 @@ enum MenuItem {
     Connect,
     OpenFiles,
     OpenTmux,
+    StartTunnels,
+    StopTunnels,
     Edit,
     Rename,
     Delete,
@@ -1493,6 +1543,27 @@ fn folder_glyph(color: Hsla) -> gpui::Div {
                 .border_color(color)
                 .rounded(px(1.5)),
         )
+}
+
+/// The sidebar mark for a host's tunnel: ⇄ while it runs, ⚠ when it is
+/// down or a forward could not start.
+fn tunnel_glyph(mark: ForwardMark, theme: &Theme) -> Option<AnyElement> {
+    let (glyph, color, tip) = match mark {
+        ForwardMark::None => return None,
+        ForwardMark::Running => ("\u{21c4}", theme.accent, "Tunnel running"),
+        ForwardMark::Warning => ("\u{26a0}", theme.warning, "Tunnel has a problem"),
+        ForwardMark::Failed => ("\u{26a0}", theme.warning, "Tunnel stopped"),
+    };
+    Some(
+        div()
+            .id("tunnel-mark")
+            .flex_shrink_0()
+            .text_size(px(11.0))
+            .text_color(color)
+            .tooltip(tooltip(format!("{tip} (status bar: list)")))
+            .child(glyph)
+            .into_any_element(),
+    )
 }
 
 /// The host menu after "Open terminal" / "Open files".

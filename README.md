@@ -121,8 +121,17 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   shows a mark while they run, and the status bar shows how many are running (click
   it for each forward's state and connections) and why one could not start, for
   example "port 8080 is already in use". A second tab to the same host leaves them
-  to the first tab. Remote forwards (`ssh -R`), tunnels without a terminal tab and
-  jump hosts are planned.
+  to the first tab.
+- **Tunnels**: run a host's forwards without a terminal tab (right-click the host >
+  Start tunnels), or tick "Start as a tunnel when OpnTerm opens" in its Forwarding
+  tab. A tunnel signs in on its own connection and reconnects by itself when that
+  drops, waiting 1, 2, 5, 10, then 30 seconds between tries (at once when the
+  computer wakes). It never asks anything when it reconnects: if signing in again
+  would need a password or a host key check, or the server refuses, it stops and
+  says why. The sidebar marks the host, and the status bar counts the tunnels
+  whichever tab is open; click the count to stop, retry or restart them. Quitting
+  with forwards or tunnels running asks first. Remote forwards (`ssh -R`) and jump
+  hosts are planned.
 
 **tmux**
 - **Start in tmux**: turn it on for a host or a whole folder (host editor > Terminal, or
