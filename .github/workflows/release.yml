@@ -194,7 +194,7 @@ jobs:
           cp "${{ steps.paths.outputs.dmg }}" "dist/OpnTerm_${{ steps.paths.outputs.version }}_aarch64.dmg"
           cd dist
           ls -la
-          shasum -a 256 OpnTerm_*.dmg opnterm_*.deb opnterm-*.rpm opnterm-*.pkg.tar.zst > SHA256SUMS
+          shasum -a 256 OpnTerm_*.dmg opnterm_*.deb opnterm-*.rpm opnterm-*.pkg.tar.zst opnterm-*-x86_64-linux.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
       - name: Release notes (git-cliff)
@@ -222,4 +222,14 @@ jobs:
             dist/opnterm_*.deb
             dist/opnterm-*.rpm
             dist/opnterm-*.pkg.tar.zst
+            dist/opnterm-*-x86_64-linux.tar.gz
             dist/SHA256SUMS
+
+  # The AUR opnterm-bin package, once the release (and its tarball) is up.
+  aur:
+    needs: dmg
+    uses: ./.github/workflows/aur.yml
+    with:
+      version: ${{ inputs.version || github.ref_name }}
+    secrets:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

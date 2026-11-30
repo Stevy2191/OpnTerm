@@ -5,6 +5,7 @@
 #   deb  (Debian, Ubuntu)   needs dpkg-deb
 #   rpm  (Fedora)           needs rpmbuild
 #   arch (Arch Linux)       needs makepkg (run as a normal user)
+#   tar  (the files under /usr, for the AUR opnterm-bin package)
 #
 # Usage: packaging/linux/build-packages.sh <version> <binary> <out-dir> <format>...
 # Example: packaging/linux/build-packages.sh 0.2.2 target/release/opnterm-mac dist deb rpm
@@ -150,9 +151,15 @@ EOF
   (cd "$d" && PKGDEST="$OUT" makepkg --nodeps --noconfirm --force)
 }
 
+build_tar() {
+  tar -C "$STAGE" --owner=0 --group=0 --numeric-owner -czf \
+    "$OUT/opnterm-${VERSION}-x86_64-linux.tar.gz" usr
+}
+
 for f in "${FORMATS[@]}"; do
   case "$f" in
     deb) build_deb ;;
+    tar) build_tar ;;
     rpm) build_rpm ;;
     arch) build_arch ;;
     *) echo "unknown format: $f" >&2; exit 1 ;;

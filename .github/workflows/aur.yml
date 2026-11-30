@@ -1,0 +1,102 @@
+name: AUR
+
+# Publishes the opnterm-bin package to the AUR for a released version:
+# fills in packaging/aur/opnterm-bin/PKGBUILD.in, test-builds it on Arch
+# (downloading the release tarball), then pushes PKGBUILD and .SRCINFO to
+# ssh://aur@aur.archlinux.org/opnterm-bin.git. The Release workflow calls it
+# after publishing; "Run workflow" re-publishes a version by hand.
+#
+# Setup (once): an AUR account with an SSH public key, and the matching
+# private key in the repository secret AUR_SSH_PRIVATE_KEY. Without the
+# secret the package is still built and checked, but nothing is pushed.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    secrets:
+      AUR_SSH_PRIVATE_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version to publish, e.g. 0.2.2"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  aur:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fill in the PKGBUILD
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          V="${INPUT_VERSION#v}"
+          printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "\"$V\" is not a release version like 0.2.2"; exit 1; }
+          TARBALL="opnterm-${V}-x86_64-linux.tar.gz"
+          SUMS="$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/SHA256SUMS")"
+          SHA="$(printf '%s\n' "$SUMS" | awk -v f="$TARBALL" '$2 == f || $2 == "*"f { print $1 }')"
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{64}$' \
+            || { echo "no checksum for $TARBALL in the v$V release"; exit 1; }
+          mkdir -p aur
+          sed -e "s/@VERSION@/$V/" -e "s/@SHA256@/$SHA/" \
+            packaging/aur/opnterm-bin/PKGBUILD.in > aur/PKGBUILD
+          cat aur/PKGBUILD
+
+      # Builds and installs the package on Arch the way an AUR user would,
+      # and writes .SRCINFO.
+      - name: Test-build on Arch
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/aur:/aur" archlinux:latest bash -euc '
+            pacman -Syu --noconfirm --needed base-devel >/dev/null
+            useradd -m builder
+            cp -r /aur /home/builder/pkg && chown -R builder /home/builder/pkg
+            su builder -c "cd ~/pkg && makepkg --printsrcinfo > .SRCINFO && makepkg -f --noconfirm --nodeps"
+            pacman -U --noconfirm /home/builder/pkg/opnterm-bin-*.pkg.tar.zst
+            test -x /usr/bin/opnterm
+            if ldd /usr/bin/opnterm | grep "not found"; then
+              pacman -S --noconfirm --needed libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader wayland >/dev/null
+              ! ldd /usr/bin/opnterm | grep "not found"
+            fi
+            cp /home/builder/pkg/.SRCINFO /aur/.SRCINFO
+          '
+          cat aur/.SRCINFO
+
+      - name: Push to the AUR
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          GIT_EMAIL: ${{ vars.AUR_GIT_EMAIL || 'stevy2191@users.noreply.github.com' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AUR_KEY" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY is not set; the package was checked but not published."
+            exit 0
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_KEY" > ~/.ssh/aur && chmod 600 ~/.ssh/aur
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/opnterm-bin.git aur-repo
+          cp aur/PKGBUILD aur/.SRCINFO aur-repo/
+          cd aur-repo
+          git config user.name "Stevy2191"
+          git config user.email "$GIT_EMAIL"
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "The AUR already has this version."
+            exit 0
+          fi
+          V="$(sed -n 's/^pkgver=//p' PKGBUILD)"
+          git commit -m "Update to $V"
+          git push origin HEAD:master

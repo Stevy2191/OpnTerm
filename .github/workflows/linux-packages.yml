@@ -47,8 +47,8 @@ jobs:
           V="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="opnterm-mac") | .version')"
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
-      - name: Build the .deb and .rpm
-        run: packaging/linux/build-packages.sh "$VERSION" staging/opnterm dist deb rpm
+      - name: Build the .deb, .rpm and tarball
+        run: packaging/linux/build-packages.sh "$VERSION" staging/opnterm dist deb rpm tar
 
       # makepkg runs on Arch, as a normal user.
       - name: Build the Arch package
