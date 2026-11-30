@@ -128,6 +128,12 @@ pub struct HostSettings {
     /// older records have none.
     #[serde(default)]
     pub forwards: Vec<PortForward>,
+    /// Start this host's forwards as tunnels (no terminal tab) when OpnTerm
+    /// opens. Host-only like `forwards`; importing always turns it off, so
+    /// a file never starts a tunnel. Added after 0.2.3; older records have
+    /// it off.
+    #[serde(default)]
+    pub start_tunnels: bool,
 }
 
 fn inherit<T>() -> Inheritable<T> {
@@ -148,6 +154,7 @@ impl Default for HostSettings {
             tmux: Inheritable::Inherit,
             sudo_autofill: Inheritable::Inherit,
             forwards: Vec::new(),
+            start_tunnels: false,
         }
     }
 }
@@ -176,6 +183,7 @@ impl HostSettings {
             tmux: Inheritable::Value(false),
             sudo_autofill: Inheritable::Value(false),
             forwards: Vec::new(),
+            start_tunnels: false,
         }
     }
 }

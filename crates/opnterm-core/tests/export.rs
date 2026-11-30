@@ -640,3 +640,43 @@ fn records_without_forwards_load() {
     let s: HostSettings = serde_json::from_value(json).unwrap();
     assert!(s.forwards.is_empty());
 }
+
+#[test]
+fn importing_never_starts_tunnels() {
+    let mut snap = sample_with_forwards(WorkspaceId(n(999)));
+    snap.hosts[1].settings.start_tunnels = true;
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+    // The file says so (it is part of the host's settings)...
+    let bundle = read_export(&bytes, None).unwrap();
+    let mid = bundle.hosts.iter().find(|h| h.name == "mid").unwrap();
+    assert!(mid.settings.start_tunnels);
+    // ...older versions skip it...
+    let json: serde_json::Value = serde_json::from_slice(&bytes[11..]).unwrap();
+    for h in json["hosts"].as_array().unwrap() {
+        serde_json::from_value::<HostSettingsV023>(h["settings"].clone()).unwrap();
+    }
+    // ...and importing turns it off, whatever the conflict policy.
+    for policy in [
+        ConflictPolicy::Skip,
+        ConflictPolicy::Replace,
+        ConflictPolicy::KeepBoth,
+    ] {
+        let e = env();
+        let bundle = read_export(&bytes, None).unwrap();
+        apply_import(bundle, &e.repo(), None, policy, false).unwrap();
+        for h in e.repo().hosts().unwrap() {
+            assert!(!h.settings.start_tunnels, "{policy:?}: {}", h.name);
+        }
+        let mid = e.repo().hosts().unwrap();
+        let mid = mid.iter().find(|h| h.name == "mid").unwrap();
+        assert_eq!(mid.settings.forwards.len(), 3);
+    }
+}
+
+#[test]
+fn records_without_start_tunnels_load() {
+    let mut json = serde_json::to_value(HostSettings::default()).unwrap();
+    json.as_object_mut().unwrap().remove("start_tunnels");
+    let s: HostSettings = serde_json::from_value(json).unwrap();
+    assert!(!s.start_tunnels);
+}

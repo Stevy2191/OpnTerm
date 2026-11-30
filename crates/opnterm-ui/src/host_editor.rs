@@ -310,7 +310,13 @@ impl HostEditor {
         }
         let drafts: Vec<ForwardDraft> = self.forwards.iter().map(|f| f.draft(cx)).collect();
         match parse_forwards(&drafts) {
-            Ok(list) => self.form.settings.forwards = list,
+            Ok(list) => {
+                // Nothing to start without forwards (or on another protocol).
+                if list.is_empty() || self.form.protocol != Protocol::Ssh {
+                    self.form.settings.start_tunnels = false;
+                }
+                self.form.settings.forwards = list;
+            }
             Err(e) => errs.extend(e),
         }
         if matches!(self.form.settings.credential, CredentialChoice::Own(_)) {
@@ -1005,8 +1011,9 @@ impl HostEditor {
         }
         let mut col = div().flex().flex_col().gap(px(12.0)).child(caption(
             "Forwards start when a terminal tab to this host connects and stop when it \
-             closes. They listen on this computer only (127.0.0.1) unless you allow other \
-             computers.",
+             closes, or run as a tunnel without a tab (the host\u{2019}s menu in the sidebar: \
+             Start tunnels). They listen on this computer only (127.0.0.1) unless you allow \
+             other computers.",
             theme,
         ));
         if self.form.protocol != Protocol::Ssh {
@@ -1142,13 +1149,39 @@ impl HostEditor {
             }
             col = col.child(card);
         }
-        col.child(
+        col = col.child(
             div().flex().flex_row().child(
                 button("fwd-add", "Add forward", ButtonKind::Secondary, theme)
                     .on_click(cx.listener(|this, _, _, cx| this.add_forward(cx))),
             ),
-        )
-        .into_any_element()
+        );
+        if !self.forwards.is_empty() && self.form.protocol == Protocol::Ssh {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        checkbox(
+                            "fwd-autostart",
+                            self.form.settings.start_tunnels,
+                            true,
+                            div().child("Start as a tunnel when OpnTerm opens"),
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.form.settings.start_tunnels = !this.form.settings.start_tunnels;
+                            cx.notify();
+                        })),
+                    )
+                    .child(caption(
+                        "It starts once the vault is unlocked and reconnects by itself when \
+                         the connection drops. Importing a host always turns this off.",
+                        theme,
+                    )),
+            );
+        }
+        col.into_any_element()
     }
 
     fn advanced(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

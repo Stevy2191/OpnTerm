@@ -185,6 +185,47 @@ impl ForwardStatus {
     }
 }
 
+/// Where a tunnel (a host's forwards on a connection of their own, with no
+/// terminal tab) is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TunnelPhase {
+    /// Signing in (the first time, or again after a drop).
+    Connecting,
+    /// Connected; the forwards report their own states.
+    Running,
+    /// The connection dropped or could not be made; it is tried again after
+    /// `delay_secs` (sooner when the computer wakes or the vault unlocks).
+    Retrying { reason: String, delay_secs: u64 },
+    /// It needs the vault for its credential; it reconnects after unlocking.
+    WaitingForUnlock,
+    /// Not running and not retrying. `reason` is `None` when the user stopped
+    /// it, else why it gave up ("the server rejected the sign-in").
+    Stopped { reason: Option<String> },
+}
+
+impl TunnelPhase {
+    /// Still trying to run: anything but stopped.
+    pub fn active(&self) -> bool {
+        !matches!(self, Self::Stopped { .. })
+    }
+}
+
+/// What a tunnel reports: its phase and its forwards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TunnelReport {
+    pub phase: TunnelPhase,
+    pub forwards: Vec<ForwardStatus>,
+}
+
+impl TunnelReport {
+    pub fn new(forwards: &[PortForward]) -> Self {
+        Self {
+            phase: TunnelPhase::Connecting,
+            forwards: forwards.iter().cloned().map(ForwardStatus::new).collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

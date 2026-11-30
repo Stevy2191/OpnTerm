@@ -8,9 +8,9 @@ use gpui::{
     AnyElement, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, px,
 };
-use opnterm_state::StatusLine;
+use opnterm_state::{ForwardsLine, StatusLine};
 
-use crate::ShowForwards;
+use crate::{ShowForwards, ShowTunnels};
 
 use crate::theme::Theme;
 
@@ -38,6 +38,7 @@ pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
             b.child(div().text_color(theme.accent).child(d))
         })
         .children(forwards_chip(l, theme))
+        .children(tunnels_chip(l, theme))
         .child(div().flex_1())
         .child(div().child(l.size.clone()))
         .child(div().child(l.encoding).into_any_element())
@@ -48,9 +49,25 @@ pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
 /// shows it: running forwards are always visible.
 pub fn forwards_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
     let f = line.forwards.as_ref()?;
-    Some(
+    Some(chip("status-forwards", f, || Box::new(ShowForwards), theme))
+}
+
+/// The tunnels: "⇄ 2 tunnels" (click to list, stop or restart them) and,
+/// in the warning color, the first problem. Shown whichever tab is active.
+pub fn tunnels_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
+    let f = line.tunnels.as_ref()?;
+    Some(chip("status-tunnels", f, || Box::new(ShowTunnels), theme))
+}
+
+fn chip(
+    id: &'static str,
+    f: &ForwardsLine,
+    action: fn() -> Box<dyn gpui::Action>,
+    theme: &Theme,
+) -> AnyElement {
+    {
         div()
-            .id("status-forwards")
+            .id(id)
             .flex()
             .flex_row()
             .flex_shrink_0()
@@ -74,11 +91,11 @@ pub fn forwards_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
                         .child(format!("\u{26a0} {w}")),
                 )
             })
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(ShowForwards), cx);
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(action(), cx);
             })
-            .into_any_element(),
-    )
+            .into_any_element()
+    }
 }
 
 /// The status bar in the skin's style: plain, Steampunk's instruments or

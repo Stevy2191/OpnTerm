@@ -25,9 +25,9 @@ use opnterm_state::{
     SettingsFile, SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind, TabStatus,
     TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text, close_confirm_text,
     connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row, forwards_elsewhere_line,
-    forwards_line, forwards_to_start, lock_allowed, mismatch_replacement, plan_send, send_summary,
-    settings_path, should_check, startup, startup_error_text, status_line, to_wire,
-    update_confirm_text,
+    forwards_in_tunnel_line, forwards_line, forwards_to_start, lock_allowed, mismatch_replacement,
+    plan_send, send_summary, settings_path, should_check, startup, startup_error_text, status_line,
+    to_wire, update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
@@ -39,9 +39,9 @@ use opnterm_ui::{
     ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenFilesHere,
     OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
     ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards,
-    SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent,
-    TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck,
-    apply_appearance, skinned_status_bar,
+    ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight,
+    TerminalEvent, TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog,
+    UpdateCheck, apply_appearance, skinned_status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
@@ -50,9 +50,12 @@ use crate::connect::{
 };
 use crate::install;
 use crate::menus;
+
+mod tunnels;
 use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
 use crate::update;
+use tunnels::Tunnels;
 
 /// How often the auto-lock timer looks at the last input.
 const LOCK_POLL: Duration = Duration::from_secs(5);
@@ -277,6 +280,12 @@ fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
             let data = cx.new(|_| data);
             let shell = cx.new(|cx| Shell::new(data, window, cx));
             shell.read(cx).focus.clone().focus(window, cx);
+            // Closing the window quits: ask first while forwards run.
+            let weak = shell.downgrade();
+            window.on_window_should_close(cx, move |_, cx| {
+                weak.update(cx, |s, cx| s.window_closing(cx))
+                    .unwrap_or(true)
+            });
             shell
         })
         .map_err(|e| e.to_string())?;
@@ -475,6 +484,8 @@ struct Shell {
     forwards_elsewhere: HashMap<TabId, TabId>,
     /// The open forwards list and the tab it shows.
     forwards_dialog: Option<(TabId, WeakEntity<ForwardsDialog>)>,
+    /// Hosts' forwards running without a terminal tab.
+    tunnels: Tunnels,
 }
 
 /// Dragged by the sidebar's edge to resize it.
@@ -536,8 +547,13 @@ impl Shell {
             cx.observe_global::<AppSettings>(|this: &mut Shell, cx| this.settings_changed(cx)),
             // "Match macOS" follows the system appearance.
             cx.observe_window_appearance(_window, |_, _, cx| apply_appearance(cx)),
-            cx.observe(&data, |_, _, cx| cx.notify()),
+            // An unlock starts tunnels and wakes waiting ones.
+            cx.observe(&data, |this: &mut Shell, _, cx| {
+                this.data_changed(cx);
+                cx.notify();
+            }),
         ];
+        let tunnels = Tunnels::new(cx);
         let settings = AppSettings::get(cx);
         // Locks the vaults once the auto-lock delay passes without input,
         // and right after a sleep (if Settings say so) in case the system's
@@ -603,6 +619,7 @@ impl Shell {
             forward_runs: HashMap::new(),
             forwards_elsewhere: HashMap::new(),
             forwards_dialog: None,
+            tunnels,
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -937,7 +954,10 @@ impl Shell {
 
     /// The status bar line for the active tab.
     fn status(&self, cx: &App) -> Option<StatusLine> {
-        let tab = self.workbench.read(cx).active_tab()?;
+        // With no tab open, the bar still shows running tunnels.
+        let Some(tab) = self.workbench.read(cx).active_tab() else {
+            return self.tunnels.line().map(StatusLine::tunnels_only);
+        };
         let size = self
             .content
             .terminals
@@ -972,8 +992,17 @@ impl Shell {
                 let wb = self.workbench.read(cx);
                 wb.tab(*owner).map(|t| forwards_elsewhere_line(&t.title))
             }
+            (None, None)
+                if self
+                    .host_tabs
+                    .get(&tab)
+                    .is_some_and(|h| self.tunnels.runs_for_tab(tab, h.host)) =>
+            {
+                Some(forwards_in_tunnel_line())
+            }
             (None, None) => None,
         };
+        line.tunnels = self.tunnels.line();
         Some(line)
     }
 
@@ -1071,17 +1100,29 @@ impl Shell {
         let wb = self.workbench.read(cx);
         let title_of = |t: TabId| wb.tab(t).map_or_else(String::new, |t| t.title.clone());
         let owner = self.forwards_elsewhere.get(&tab).copied();
-        let note = owner.map(|o| {
-            format!(
+        let tunnel = self
+            .host_tabs
+            .get(&tab)
+            .filter(|_| self.tunnels.deferring_tabs.contains(&tab))
+            .and_then(|h| self.tunnels.report_for(h.host));
+        let note = match (owner, tunnel) {
+            (Some(o), _) => Some(format!(
                 "They run in the tab \u{201c}{}\u{201d}, which connected to this host first.",
                 title_of(o)
-            )
-        });
-        let rows = self
-            .forward_runs
-            .get(&owner.unwrap_or(tab))
-            .map(|r| r.statuses.iter().map(forward_row).collect())
-            .unwrap_or_default();
+            )),
+            (None, Some(_)) => Some(
+                "They run as a tunnel (the status bar\u{2019}s tunnels count lists it).".into(),
+            ),
+            (None, None) => None,
+        };
+        let rows = match (owner, tunnel) {
+            (None, Some(r)) => r.forwards.iter().map(forward_row).collect(),
+            _ => self
+                .forward_runs
+                .get(&owner.unwrap_or(tab))
+                .map(|r| r.statuses.iter().map(forward_row).collect())
+                .unwrap_or_default(),
+        };
         (
             format!("Port forwards \u{b7} {}", title_of(tab)),
             note,
@@ -1194,6 +1235,7 @@ impl Shell {
         self.forward_runs.retain(|t, _| open.contains(t));
         self.forwards_elsewhere
             .retain(|t, owner| open.contains(t) && open.contains(owner));
+        self.tunnels.deferring_tabs.retain(|t| open.contains(t));
         for tab in new_local {
             self.start_local(tab, INITIAL_SIZE, cx);
         }
@@ -1303,6 +1345,8 @@ impl Shell {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
             SidebarEvent::Unlock(ws) => self.show_unlock(*ws, cx),
+            SidebarEvent::StartTunnels(ws, host) => self.start_tunnel(*ws, *host, cx),
+            SidebarEvent::StopTunnels(host) => self.stop_tunnel(*host, cx),
         }
     }
 
@@ -1605,14 +1649,21 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        // A host's forwards run in one tab: a second tab to it would find
-        // their ports taken, so it starts none and says where they run.
+        // A host's forwards run in one place: a second tab to it, or a tab
+        // to a host running as a tunnel, would find their ports taken, so
+        // it starts none and says where they run.
         let owner = self.forwards_owner(plan.host.id, tab);
         let configured = if plan.host.protocol == Protocol::Ssh {
             plan.host.settings.forwards.as_slice()
         } else {
             &[]
         };
+        let in_tunnel = !configured.is_empty() && self.tunnels.holds(plan.host.id);
+        if in_tunnel {
+            self.tunnels.deferring_tabs.insert(tab);
+        } else {
+            self.tunnels.deferring_tabs.remove(&tab);
+        }
         match owner {
             Some(o) if !configured.is_empty() => {
                 self.forwards_elsewhere.insert(tab, o);
@@ -1621,7 +1672,7 @@ impl Shell {
                 self.forwards_elsewhere.remove(&tab);
             }
         }
-        let forwards = forwards_to_start(configured, owner.is_some());
+        let forwards = forwards_to_start(configured, owner.is_some() || in_tunnel);
         let target = with_forwards(target(&plan, session.as_deref()), forwards);
         let this = cx.weak_entity();
         let verified = prompter.clone();
@@ -1952,6 +2003,13 @@ impl Render for Shell {
                 }))
                 .on_action(cx.listener(|this, _: &ShowForwards, _, cx| {
                     this.show_forwards(cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowTunnels, _, cx| {
+                    this.show_tunnels(cx);
+                }))
+                // Quitting asks first while forwards run.
+                .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                    this.request_quit(cx);
                 }))
                 .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
                     this.update(cx, |w| {

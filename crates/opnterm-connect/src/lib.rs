@@ -21,7 +21,10 @@ use opnterm_ssh::client::{Prompter, SshAuth, SshClient, SshConnectOptions, SshEr
 use opnterm_ssh::forward::Forwards;
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
+
+pub mod tunnel;
 use tokio::sync::mpsc;
+pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};
 
 /// Covers the TCP connect, SSH handshake and authentication (R10).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);

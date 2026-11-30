@@ -191,6 +191,7 @@ pub fn instruments(line: Option<&StatusLine>, t: &Throughput, theme: &Theme) -> 
         .child(div().w(px(1.0)).h(px(40.0)).bg(dark))
         .child(lever)
         .children(crate::status_bar::forwards_chip(l, theme))
+        .children(crate::status_bar::tunnels_chip(l, theme))
         .child(div().flex_1());
     let mut right = div().flex().flex_col().items_end().gap(px(4.0));
     let mut plaques = div().flex().flex_row().gap(px(6.0));
@@ -288,6 +289,7 @@ pub fn heartbeat(line: Option<&StatusLine>, t: &Throughput, theme: &Theme) -> Di
         bar = bar.child(badge(l.connection.clone(), theme));
     }
     bar.children(crate::status_bar::forwards_chip(l, theme))
+        .children(crate::status_bar::tunnels_chip(l, theme))
         .child(div().flex_1())
         .child(div().child(l.size.clone()))
 }
