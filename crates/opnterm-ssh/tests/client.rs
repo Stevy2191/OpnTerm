@@ -17,7 +17,10 @@ use tokio::time::{Instant, timeout};
 
 const HOST: &str = "127.0.0.1";
 const PORT: u16 = 2222;
-const CONTAINER: &str = "opnterm-sshd-modern";
+/// The server `dropped_connection_times_out` pauses: its own container, so
+/// the pause never cuts off other tests running at the same time.
+const PAUSE_CONTAINER: &str = "opnterm-sshd-pausable";
+const PAUSE_PORT: u16 = 2225;
 const SIZE: TermSize = TermSize {
     cols: 80,
     rows: 24,
@@ -31,6 +34,7 @@ struct TestPrompter {
     kbd_answer: Option<String>,
     host_prompts: Mutex<Vec<HostKeyStatus>>,
     kbd_prompts: Mutex<Vec<Vec<(String, bool)>>>,
+    verified: Mutex<Vec<KnownHostEntry>>,
 }
 
 impl TestPrompter {
@@ -59,6 +63,10 @@ impl Prompter for TestPrompter {
         self.host_prompts.lock().unwrap().push(status);
         let accept = self.accept_host;
         Box::pin(async move { accept })
+    }
+
+    fn host_key_verified(&self, entry: &KnownHostEntry) {
+        self.verified.lock().unwrap().push(entry.clone());
     }
 }
 
@@ -300,6 +308,36 @@ async fn keyboard_interactive_cancel_is_auth_failed() {
 
 #[tokio::test]
 #[ignore = "needs docker"]
+async fn key_trusted_before_a_failed_sign_in_is_reported() {
+    // The handshake succeeds with a key the user trusts, then the password
+    // is wrong: the key is still reported, so it can be saved.
+    let prompter = TestPrompter::trusting();
+    let err = connect(
+        opts(SshAuth::Password(Secret::from("wrong-password"))),
+        prompter.clone(),
+    )
+    .await
+    .err()
+    .expect("must fail");
+    assert!(matches!(err, SshError::AuthFailed), "{err:?}");
+    let verified = prompter.verified.lock().unwrap().clone();
+    assert_eq!(verified.len(), 1);
+    assert_eq!((verified[0].host.as_str(), verified[0].port), (HOST, PORT));
+
+    // A successful connect reports the same key once, and returns it.
+    let prompter = TestPrompter::trusting();
+    let (client, entry) = connect(opts(password()), prompter.clone()).await.unwrap();
+    client.close().await;
+    assert_eq!(*prompter.verified.lock().unwrap(), vec![entry.unwrap()]);
+
+    // A declined key is never reported.
+    let declining = Arc::new(TestPrompter::default());
+    assert!(connect(opts(password()), declining.clone()).await.is_err());
+    assert!(declining.verified.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
 async fn wrong_password_is_auth_failed() {
     let err = connect(
         opts(SshAuth::Password(Secret::from("wrong-password"))),
@@ -431,7 +469,7 @@ struct UnpauseGuard;
 impl Drop for UnpauseGuard {
     fn drop(&mut self) {
         let _ = Command::new("docker")
-            .args(["unpause", CONTAINER])
+            .args(["unpause", PAUSE_CONTAINER])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -442,6 +480,7 @@ impl Drop for UnpauseGuard {
 #[ignore = "needs docker"]
 async fn dropped_connection_times_out() {
     let mut o = opts(password());
+    o.port = PAUSE_PORT;
     o.keepalive_secs = 1;
     let (client, _) = connect(o, TestPrompter::trusting()).await.unwrap();
     let mut h = client
@@ -453,7 +492,7 @@ async fn dropped_connection_times_out() {
 
     let _guard = UnpauseGuard;
     let paused = Command::new("docker")
-        .args(["pause", CONTAINER])
+        .args(["pause", PAUSE_CONTAINER])
         .status()
         .unwrap();
     assert!(paused.success(), "docker pause failed");
