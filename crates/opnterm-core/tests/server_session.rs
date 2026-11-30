@@ -67,9 +67,49 @@ fn session_is_stored_encrypted_and_replaced_in_place() {
 
     repo.delete_server_session().unwrap();
     assert_eq!(repo.server_session().unwrap(), None);
-    // Not part of the workspace data the UI and exports see.
+}
+
+/// The session record is device-local. Phase 3.2 (sync) must keep it out of
+/// what it uploads; today that means: not in the snapshot (which the UI,
+/// exports and any future sync read) and not in an export.
+#[test]
+fn session_is_never_in_snapshot_or_export() {
+    use opnterm_core::export::{ExportOptions, Selection, export};
+    let store = Store::open_in_memory().unwrap();
+    let (vault, header, _r, _a) = create_server_vault("pw", KDF).unwrap();
+    let ws = Workspace {
+        id: WorkspaceId::new(),
+        name: "Server".into(),
+        kind: WorkspaceKind::Server {
+            url: "https://opnterm.example.net".into(),
+        },
+        defaults: HostSettings::default(),
+    };
+    store.create_workspace(&ws, &header).unwrap();
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    repo.save_server_session(&record("refresh-NEVER-EXPORTED"))
+        .unwrap();
     let snap = repo.snapshot().unwrap();
-    assert!(snap.hosts.is_empty() && snap.credentials.is_empty());
+    assert_eq!(
+        snap,
+        Default::default(),
+        "nothing but the session was saved"
+    );
+    assert!(!format!("{snap:?}").contains("NEVER-EXPORTED"));
+    let bytes = export(
+        &snap,
+        &Selection {
+            folders: vec![],
+            hosts: vec![],
+        },
+        &ExportOptions::default(),
+    )
+    .unwrap();
+    assert!(!bytes.windows(14).any(|w| w == b"NEVER-EXPORTED"));
 }
 
 #[test]

@@ -76,7 +76,8 @@ pub enum RecordKind {
     KnownHost,
     WorkspaceDefaults,
     Snippet,
-    /// The sign-in of a server workspace (its refresh token).
+    /// The sign-in of a server workspace (its refresh token). Device-local:
+    /// never part of the snapshot, exports, or (3.2) what sync uploads.
     ServerSession,
 }
 
