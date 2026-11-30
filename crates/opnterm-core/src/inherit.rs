@@ -39,6 +39,7 @@ pub struct EffectiveSettings {
     pub scrollback: Sourced<u32>,
     pub font_size: Sourced<f32>,
     pub log_session: Sourced<bool>,
+    pub tmux: Sourced<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub enum InheritField {
     Scrollback,
     FontSize,
     LogSession,
+    Tmux,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -134,6 +136,7 @@ pub fn resolve(
         scrollback: pick(&layers, |s| &s.scrollback),
         font_size: pick(&layers, |s| &s.font_size),
         log_session: pick(&layers, |s| &s.log_session),
+        tmux: pick(&layers, |s| &s.tmux),
     }
 }
 
@@ -160,5 +163,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::Scrollback => s.scrollback = Inheritable::Inherit,
         InheritField::FontSize => s.font_size = Inheritable::Inherit,
         InheritField::LogSession => s.log_session = Inheritable::Inherit,
+        InheritField::Tmux => s.tmux = Inheritable::Inherit,
     }
 }

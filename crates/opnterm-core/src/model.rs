@@ -113,6 +113,14 @@ pub struct HostSettings {
     pub scrollback: Inheritable<u32>,
     pub font_size: Inheritable<f32>,
     pub log_session: Inheritable<bool>,
+    /// SSH sessions start inside tmux (attach or create). Added in 0.2.1;
+    /// older records inherit.
+    #[serde(default = "inherit")]
+    pub tmux: Inheritable<bool>,
+}
+
+fn inherit<T>() -> Inheritable<T> {
+    Inheritable::Inherit
 }
 
 impl Default for HostSettings {
@@ -126,6 +134,7 @@ impl Default for HostSettings {
             scrollback: Inheritable::Inherit,
             font_size: Inheritable::Inherit,
             log_session: Inheritable::Inherit,
+            tmux: Inheritable::Inherit,
         }
     }
 }
@@ -151,6 +160,7 @@ impl HostSettings {
             scrollback: Inheritable::Value(10_000),
             font_size: Inheritable::Value(13.0),
             log_session: Inheritable::Value(false),
+            tmux: Inheritable::Value(false),
         }
     }
 }

@@ -24,6 +24,7 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::Scrollback => set(&s.scrollback),
         InheritField::FontSize => set(&s.font_size),
         InheritField::LogSession => set(&s.log_session),
+        InheritField::Tmux => set(&s.tmux),
     }
 }
 

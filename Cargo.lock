@@ -4392,6 +4392,7 @@ dependencies = [
  "futures",
  "opnterm-core",
  "opnterm-ssh",
+ "opnterm-state",
  "opnterm-telnet",
  "opnterm-term",
  "tokio",

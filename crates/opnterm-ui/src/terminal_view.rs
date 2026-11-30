@@ -106,6 +106,9 @@ pub struct TerminalView {
     autoscroll: Option<Task<()>>,
     /// Output highlighting.
     hl: HighlightState,
+    /// The session runs inside tmux, which draws on the alternate screen,
+    /// so highlighting stays on there.
+    in_tmux: bool,
     /// Bytes in and out per second, for the gauge and heartbeat status bars.
     meter: RefCell<ThroughputMeter>,
 }
@@ -221,6 +224,7 @@ impl TerminalView {
             drag_pos: None,
             autoscroll: None,
             hl: HighlightState::new(),
+            in_tmux: false,
             meter: RefCell::new(ThroughputMeter::new(Duration::from_secs(5))),
         }
     }
@@ -235,6 +239,15 @@ impl TerminalView {
             if self.refresh_profile(cx) {
                 cx.emit(TerminalEvent::ProfileChanged);
             }
+            cx.notify();
+        }
+    }
+
+    /// The session runs inside tmux ("Start in tmux").
+    pub fn set_in_tmux(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.in_tmux != on {
+            self.in_tmux = on;
+            self.hl.cache.invalidate();
             cx.notify();
         }
     }
@@ -304,7 +317,7 @@ impl TerminalView {
         let Some(hl) = self.hl.highlighter.clone() else {
             return Vec::new();
         };
-        if !highlights_enabled(self.model.mode()) {
+        if !self.in_tmux && !highlights_enabled(self.model.mode()) {
             return Vec::new();
         }
         if self.hl.colors != theme.highlight {

@@ -312,7 +312,7 @@ impl Connector for AppConnector {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let target = target(&plan);
+        let target = target(&plan, None);
         let data = self.data.clone();
         let workspace = plan.host.workspace;
         cx.global::<Runtime>()
@@ -394,6 +394,9 @@ struct HostTab {
     /// Status bar text ("SSH · password"), set when connecting. Kept as
     /// text so no credential stays around after the vault locks.
     connection: Option<String>,
+    /// The tmux session this tab attaches to ("Start in tmux"), chosen at
+    /// the first connect and kept for reconnects.
+    tmux: Option<String>,
 }
 
 /// How often the gauge and heartbeat status bars redraw.
@@ -1052,6 +1055,7 @@ impl Shell {
                 workspace,
                 host,
                 connection: None,
+                tmux: None,
             },
         );
         Rc::make_mut(&mut self.content)
@@ -1136,7 +1140,7 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let target = target(&plan);
+        let target = target(&plan, None);
         let this = cx.weak_entity();
         cx.global::<Runtime>()
             .spawn_bridged(
@@ -1205,12 +1209,13 @@ impl Shell {
             );
             ht.connection = Some(line.connection);
         }
+        let session = self.tmux_session(tab, &plan);
         let prompter = Arc::new(GpuiPrompter::new(
             self.prompts.clone(),
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let target = target(&plan);
+        let target = target(&plan, session.as_deref());
         let this = cx.weak_entity();
         cx.global::<Runtime>()
             .spawn_bridged(
@@ -1221,6 +1226,31 @@ impl Shell {
                 },
             )
             .detach();
+    }
+
+    /// The tmux session for a host tab when "Start in tmux" is on: the one
+    /// it used before, else a new name no other open tab uses.
+    fn tmux_session(&mut self, tab: TabId, plan: &ConnectPlan) -> Option<String> {
+        if !plan.tmux || plan.host.protocol != Protocol::Ssh {
+            if let Some(ht) = self.host_tabs.get_mut(&tab) {
+                ht.tmux = None;
+            }
+            return None;
+        }
+        if let Some(s) = self.host_tabs.get(&tab).and_then(|h| h.tmux.clone()) {
+            return Some(s);
+        }
+        let taken: Vec<String> = self
+            .host_tabs
+            .values()
+            .filter_map(|h| h.tmux.clone())
+            .collect();
+        let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let name = opnterm_state::tmux_session_name(&plan.host.name, &refs);
+        if let Some(ht) = self.host_tabs.get_mut(&tab) {
+            ht.tmux = Some(name.clone());
+        }
+        Some(name)
     }
 
     fn remote_ready(
@@ -1255,6 +1285,7 @@ impl Shell {
             }
         }
         Rc::make_mut(&mut self.content).messages.remove(&tab);
+        let in_tmux = self.host_tabs.get(&tab).is_some_and(|h| h.tmux.is_some());
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
             // Reconnect (or first success after a failed attempt): apply
             // the host's current settings, including starting a log.
@@ -1273,6 +1304,7 @@ impl Shell {
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
+                v.set_in_tmux(in_tmux, cx);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -1287,6 +1319,7 @@ impl Shell {
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
+                v.set_in_tmux(in_tmux, cx);
             });
             self.add_view(tab, view, cx);
         }

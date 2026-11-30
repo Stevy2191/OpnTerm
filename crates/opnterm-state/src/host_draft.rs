@@ -173,6 +173,8 @@ pub struct ConnectPlan {
     /// `None`: use the skin's terminal font size.
     pub font_size: Option<f32>,
     pub log_session: bool,
+    /// SSH sessions start inside tmux.
+    pub tmux: bool,
 }
 
 pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> ConnectPlan {
@@ -184,6 +186,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         scrollback: settings.scrollback.value,
         font_size: (settings.font_size.source != Source::App).then_some(settings.font_size.value),
         log_session: settings.log_session.value,
+        tmux: settings.tmux.value,
         settings,
     }
 }

@@ -8,11 +8,18 @@ use opnterm_connect::{ConnectError, Target};
 use opnterm_ssh::client::SshError;
 use opnterm_state::ConnectPlan;
 
-pub fn target(plan: &ConnectPlan) -> Target {
+/// The target for `plan`. `tmux_session`: start inside this tmux session
+/// (attach or create) instead of the login shell; SSH only.
+pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>) -> Target {
+    let command = match (plan.host.protocol, tmux_session) {
+        (opnterm_core::model::Protocol::Ssh, Some(s)) => Some(opnterm_state::tmux_command(s)),
+        _ => None,
+    };
     Target::Remote {
         host: plan.host.clone(),
         settings: plan.settings.clone(),
         known_hosts: plan.known_hosts.clone(),
+        command,
     }
 }
 
@@ -102,12 +109,14 @@ mod tests {
             ..Default::default()
         };
         let plan = connect_plan(&h, &snap, &w);
-        match target(&plan) {
+        match target(&plan, Some("opnterm-x")) {
             Target::Remote {
                 host,
                 settings,
                 known_hosts,
+                command,
             } => {
+                assert!(command.unwrap().contains("-s opnterm-x;"));
                 assert_eq!(host, h);
                 assert!(settings.algorithms.value.legacy_enabled);
                 assert_eq!(known_hosts.len(), 1);

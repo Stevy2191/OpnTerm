@@ -786,6 +786,7 @@ impl HostEditor {
         inherit_e.settings.scrollback = Inheritable::Inherit;
         inherit_e.settings.font_size = Inheritable::Inherit;
         inherit_e.settings.log_session = Inheritable::Inherit;
+        inherit_e.settings.tmux = Inheritable::Inherit;
         let ie = effective(&inherit_e, &snap, &ws);
         let sb_hint = format!(
             "{} lines \u{2014} {}",
@@ -829,6 +830,29 @@ impl HostEditor {
                 }),
             ));
         }
+        let tmux = &self.form.settings.tmux;
+        let tmux_inherit = format!(
+            "Inherit ({}, {})",
+            if ie.tmux.value { "on" } else { "off" },
+            hint(InheritField::Tmux)
+        );
+        let mut tmux_seg = segments(theme).w(px(460.0));
+        for (i, (label, value)) in [
+            (tmux_inherit, Inheritable::Inherit),
+            ("On".to_string(), Inheritable::Value(true)),
+            ("Off".to_string(), Inheritable::Value(false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = *tmux == value;
+            tmux_seg = tmux_seg.child(segment(("tmux", i), label, selected, true, theme).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.form.settings.tmux = value.clone();
+                    cx.notify();
+                }),
+            ));
+        }
         let _ = e;
         div()
             .flex()
@@ -858,6 +882,13 @@ impl HostEditor {
                     .gap(px(6.0))
                     .child(caption("Session logging", theme))
                     .child(log_seg)
+                    .child(div().h(px(10.0)))
+                    .child(caption("Start in tmux (SSH)", theme))
+                    .child(tmux_seg)
+                    .child(caption(
+                        "Each tab attaches to its own tmux session, or makes one, so programs keep running after a disconnect and Reconnect brings you back. Without tmux on the server you get the normal shell.",
+                        theme,
+                    ))
                     .child(caption("Logs go to ~/OpnTerm Logs, as plain text.", theme)),
             )
             .into_any_element()

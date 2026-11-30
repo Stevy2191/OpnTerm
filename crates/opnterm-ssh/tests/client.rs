@@ -117,7 +117,10 @@ async fn send(h: &SessionHandle, s: &str) {
 
 /// Connects, opens a shell and checks `echo` round-trips.
 async fn assert_shell_works(client: &SshClient) {
-    let mut h = client.open_shell(SIZE, "xterm-256color").await.unwrap();
+    let mut h = client
+        .open_shell(SIZE, "xterm-256color", None)
+        .await
+        .unwrap();
     send(&h, "echo o''k\n").await;
     read_until(&mut h, "ok").await;
     h.input.send(SessionInput::Close).await.unwrap();
@@ -129,7 +132,10 @@ async fn password_auth_shell_echo() {
     let (client, _) = connect(opts(password()), TestPrompter::trusting())
         .await
         .unwrap();
-    let mut h = client.open_shell(SIZE, "xterm-256color").await.unwrap();
+    let mut h = client
+        .open_shell(SIZE, "xterm-256color", None)
+        .await
+        .unwrap();
     send(&h, "echo o''k\n").await;
     read_until(&mut h, "ok").await;
     send(&h, "exit 3\n").await;
@@ -378,7 +384,10 @@ async fn resize_reaches_remote() {
     let (client, _) = connect(opts(password()), TestPrompter::trusting())
         .await
         .unwrap();
-    let mut h = client.open_shell(SIZE, "xterm-256color").await.unwrap();
+    let mut h = client
+        .open_shell(SIZE, "xterm-256color", None)
+        .await
+        .unwrap();
     send(&h, "stty size\n").await;
     read_until(&mut h, "24 80").await;
     h.input
@@ -413,7 +422,10 @@ async fn dropped_connection_times_out() {
     let mut o = opts(password());
     o.keepalive_secs = 1;
     let (client, _) = connect(o, TestPrompter::trusting()).await.unwrap();
-    let mut h = client.open_shell(SIZE, "xterm-256color").await.unwrap();
+    let mut h = client
+        .open_shell(SIZE, "xterm-256color", None)
+        .await
+        .unwrap();
     send(&h, "echo o''k\n").await;
     read_until(&mut h, "ok").await;
 
@@ -464,7 +476,10 @@ async fn large_paste_does_not_deadlock() {
     let (client, _) = connect(opts(password()), TestPrompter::trusting())
         .await
         .unwrap();
-    let mut h = client.open_shell(SIZE, "xterm-256color").await.unwrap();
+    let mut h = client
+        .open_shell(SIZE, "xterm-256color", None)
+        .await
+        .unwrap();
     // Raw mode without echo so the output is exactly what we send.
     send(&h, "stty raw -echo; cat\n").await;
     tokio::time::sleep(Duration::from_millis(500)).await;

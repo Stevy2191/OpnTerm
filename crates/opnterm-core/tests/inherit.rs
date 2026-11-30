@@ -198,6 +198,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::Scrollback,
         InheritField::FontSize,
         InheritField::LogSession,
+        InheritField::Tmux,
     ] {
         clear_override(&mut h, field);
     }
@@ -216,4 +217,13 @@ fn folder_cycle_does_not_loop() {
     assert_eq!(chain[0].id, a.id);
     assert_eq!(chain[1].id, b.id);
     assert!(folder_chain(&folders, None).is_empty());
+}
+
+#[test]
+fn settings_saved_before_tmux_load_and_inherit() {
+    let mut v = serde_json::to_value(HostSettings::default()).unwrap();
+    v.as_object_mut().unwrap().remove("tmux");
+    let s: HostSettings = serde_json::from_value(v).unwrap();
+    assert_eq!(s.tmux, Inheritable::Inherit);
+    assert_eq!(HostSettings::app_defaults().tmux, Inheritable::Value(false));
 }

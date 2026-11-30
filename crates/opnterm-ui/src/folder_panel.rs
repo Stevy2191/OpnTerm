@@ -242,6 +242,28 @@ impl Render for FolderPanel {
             );
         }
 
+        // Start in tmux for every SSH host inside.
+        let tmux_state = match &d.tmux {
+            Inheritable::Inherit => 0,
+            Inheritable::Value(true) => 1,
+            Inheritable::Value(false) => 2,
+        };
+        let mut tmux = segments(&theme).w(px(300.0));
+        for (i, label) in ["Inherit", "On", "Off"].into_iter().enumerate() {
+            tmux = tmux.child(
+                segment(("folder-tmux", i), label, tmux_state == i, true, &theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.folder.defaults.tmux = match i {
+                            0 => Inheritable::Inherit,
+                            1 => Inheritable::Value(true),
+                            _ => Inheritable::Value(false),
+                        };
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+
         // Who inherits the credential (computed on the saved tree, with this
         // folder's edits applied).
         let mut tree = snap.clone();
@@ -289,6 +311,7 @@ impl Render for FolderPanel {
             .child(Self::row("Default device type", dev_dd, &theme))
             .child(Self::row("Default route", route, &theme))
             .child(Self::row("Legacy SSH algorithms", legacy, &theme))
+            .child(Self::row("Start in tmux (SSH)", tmux, &theme))
             .child(who)
             .children(self.error.clone().map(|e| error_text(e, &theme)))
             .into_any_element();

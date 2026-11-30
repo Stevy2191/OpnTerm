@@ -35,6 +35,9 @@ pub enum Target {
         settings: EffectiveSettings,
         /// Trusted host keys; a different key for a known host is a mismatch.
         known_hosts: Vec<KnownHostEntry>,
+        /// Run this instead of the login shell (SSH only), e.g. to attach
+        /// to a tmux session.
+        command: Option<String>,
     },
 }
 
@@ -99,11 +102,12 @@ pub async fn open(
             host,
             settings,
             known_hosts,
+            command,
         } => match host.protocol {
             Protocol::Ssh => {
                 let (client, new_known_host) =
                     connect_ssh(host, settings, known_hosts, prompter).await?;
-                let shell = client.open_shell(size, TERM).await;
+                let shell = client.open_shell(size, TERM, command.as_deref()).await;
                 match shell {
                     Ok(inner) => Ok(Opened {
                         session: keep_alive(client, inner),
@@ -140,6 +144,7 @@ pub async fn open_sftp(
         host,
         settings,
         known_hosts,
+        ..
     } = target
     else {
         return Err(ConnectError::Io("files need an SSH host".into()));
@@ -167,6 +172,7 @@ pub async fn test_connection(
             host,
             settings,
             known_hosts,
+            ..
         } => match host.protocol {
             Protocol::Ssh => {
                 let (client, _) = connect_ssh(host, settings, known_hosts, prompter).await?;

@@ -1,5 +1,5 @@
 FROM alpine:3.20
-RUN apk add --no-cache openssh openssh-server-pam openssh-sftp-server linux-pam \
+RUN apk add --no-cache openssh openssh-server-pam openssh-sftp-server linux-pam tmux \
  && adduser -D -s /bin/sh opnterm && echo 'opnterm:opnterm' | chpasswd \
  && ssh-keygen -A && mkdir -p /home/opnterm/.ssh
 COPY keys/id_ed25519.pub /home/opnterm/.ssh/authorized_keys

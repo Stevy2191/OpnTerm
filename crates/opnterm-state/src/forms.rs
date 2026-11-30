@@ -209,6 +209,7 @@ pub fn inherited_hint(
         InheritField::Scrollback => e.scrollback.source,
         InheritField::FontSize => e.font_size.source,
         InheritField::LogSession => e.log_session.source,
+        InheritField::Tmux => e.tmux.source,
     };
     source_label(&source, folders)
 }

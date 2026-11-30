@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use opnterm_connect::{ConnectError, CredentialPrompter, Target, open, open_sftp, test_connection};
+use opnterm_connect::{
+    ConnectError, CredentialPrompter, Opened, Target, open, open_sftp, test_connection,
+};
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::*;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential, Source, Sourced};
@@ -121,6 +123,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         scrollback: v(10_000),
         font_size: v(13.0),
         log_session: v(false),
+        tmux: v(false),
     }
 }
 
@@ -129,6 +132,7 @@ fn remote(h: Host, c: ResolvedCredential) -> Target {
         host: h,
         settings: settings(c),
         known_hosts: Vec::new(),
+        command: None,
     }
 }
 
@@ -307,6 +311,7 @@ async fn changed_host_key_is_mismatch() {
         host: host(Protocol::Ssh, "127.0.0.1", 2222),
         settings: settings(pw()),
         known_hosts: vec![entry],
+        command: None,
     };
     let p = FakePrompter::new(None);
     let e = open(&t, SIZE, p.clone()).await.err().unwrap();
@@ -440,4 +445,55 @@ async fn sftp_lists_transfers_renames_and_deletes() {
     assert!(sftp.stat(&dir).await.is_err());
     sftp.close().await;
     std::fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Sends `cmd` and reads output until `want` shows up.
+async fn run_until(o: &mut Opened, cmd: &str, want: &str) -> String {
+    o.session
+        .input
+        .send(SessionInput::Data(cmd.to_string().into()))
+        .await
+        .unwrap();
+    let mut out = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !out.contains(want) {
+        match tokio::time::timeout_at(deadline, o.session.events.recv()).await {
+            Ok(Some(SessionEvent::Data(d))) => out.push_str(&String::from_utf8_lossy(&d)),
+            other => panic!("unexpected {other:?}; got {out:?}"),
+        }
+    }
+    out
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn tmux_session_starts_and_survives_disconnect() {
+    let mut t = pw_target(2222, "opnterm");
+    if let Target::Remote { command, .. } = &mut t {
+        *command = Some(opnterm_state::tmux_command("opnterm-ci"));
+    }
+    let mut o = open(&t, SIZE, FakePrompter::new(None)).await.unwrap();
+    // Inside tmux, $TMUX is set. Split the marker so the echoed command
+    // line does not match.
+    run_until(&mut o, "echo IN''=${TMUX:+yes}\r", "IN=yes").await;
+    let _ = o.session.input.send(SessionInput::Close).await;
+    drop(o);
+
+    // The session is still there after the connection went away.
+    let mut plain = open(&pw_target(2222, "opnterm"), SIZE, FakePrompter::new(None))
+        .await
+        .unwrap();
+    run_until(
+        &mut plain,
+        "tmux has-session -t opnterm-ci && echo ALI''VE\n",
+        "ALIVE",
+    )
+    .await;
+    run_until(
+        &mut plain,
+        "tmux kill-session -t opnterm-ci; echo GO''NE\n",
+        "GONE",
+    )
+    .await;
+    let _ = plain.session.input.send(SessionInput::Close).await;
 }

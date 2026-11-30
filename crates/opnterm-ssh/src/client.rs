@@ -293,9 +293,15 @@ impl SshClient {
         Self::connect(stream, opts, prompter).await
     }
 
-    /// Requests a PTY and a shell. The returned handle reports exactly one
+    /// Requests a PTY and a shell, or runs `command` in the PTY instead
+    /// (for example to start tmux). The returned handle reports exactly one
     /// `Closed` event.
-    pub async fn open_shell(&self, size: TermSize, term: &str) -> Result<SessionHandle, SshError> {
+    pub async fn open_shell(
+        &self,
+        size: TermSize,
+        term: &str,
+        command: Option<&str>,
+    ) -> Result<SessionHandle, SshError> {
         let mut channel = self.handle.channel_open_session().await?;
         channel
             .request_pty(
@@ -308,7 +314,10 @@ impl SshClient {
                 &[],
             )
             .await?;
-        channel.request_shell(true).await?;
+        match command {
+            Some(c) => channel.exec(true, c.as_bytes()).await?,
+            None => channel.request_shell(true).await?,
+        }
 
         // Wait for the shell reply; keep any output that arrives first.
         let mut early: Vec<Bytes> = Vec::new();
