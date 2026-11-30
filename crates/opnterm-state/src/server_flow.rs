@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! "Add workspace" → "Connect to a server": the steps of the dialog, form
+//! checks and texts. The network calls and key derivation run elsewhere
+//! (`opnterm-sync` on the app's runtime); this state machine only takes
+//! their results.
+
+use opnterm_core::model::{Workspace, WorkspaceKind};
+use opnterm_proto::{InfoResponse, normalize_email};
+use opnterm_sync::{JoinToken, ServerAddress, SyncError, UrlSecurity, parse_join_token};
+
+use crate::unlock::check_new_password;
+use crate::vault_flow::password_issue_text;
+
+/// How a server workspace is doing, shown next to its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerStatus {
+    /// Signing in with the stored session.
+    Connecting,
+    SignedIn,
+    /// The server could not be reached; the workspace works offline.
+    Offline,
+    /// The server ended this device's session: sign in again.
+    SignedOut,
+}
+
+impl ServerStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::SignedIn => "signed in",
+            Self::Offline => "offline",
+            Self::SignedOut => "signed out",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountTab {
+    SignIn,
+    CreateAccount,
+}
+
+/// What comes after the account step succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthNext {
+    /// Signed in: the workspace is saved.
+    Done,
+    /// A 6-digit code (or a recovery code) is needed.
+    TotpCode,
+    /// The server requires two-factor and the account has none: set it up.
+    TotpSetup,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerStep {
+    /// Local only or Connect to a server.
+    Choose,
+    /// The server address.
+    Address,
+    /// Plain HTTP to a local-network host: confirm before connecting.
+    ConfirmHttp,
+    /// Sign in or create an account.
+    Account,
+    /// A new account's recovery key, shown once.
+    Recovery {
+        stored: bool,
+        then: AuthNext,
+    },
+    /// The second sign-in step.
+    TotpCode {
+        recovery_code: bool,
+    },
+    /// Two-factor setup (QR code, then a code).
+    TotpSetup,
+    /// The new two-factor recovery codes, shown once.
+    RecoveryCodes {
+        stored: bool,
+    },
+    Done,
+}
+
+/// What the dialog should do after "Continue" on the address step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddressAction {
+    /// Nothing (an error is shown).
+    Nothing,
+    /// Run the server check on this address.
+    Check(ServerAddress),
+    /// Show the plain-HTTP warning first.
+    ConfirmHttp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddServerFlow {
+    pub step: ServerStep,
+    /// A network call or key derivation is running; input is ignored.
+    pub busy: bool,
+    pub error: Option<String>,
+    pub address: Option<ServerAddress>,
+    pub info: Option<InfoResponse>,
+    pub tab: AccountTab,
+    plain_http_confirmed: bool,
+    /// Set when the account step created a new account.
+    created: bool,
+}
+
+impl Default for AddServerFlow {
+    fn default() -> Self {
+        AddServerFlow {
+            step: ServerStep::Choose,
+            busy: false,
+            error: None,
+            address: None,
+            info: None,
+            tab: AccountTab::SignIn,
+            plain_http_confirmed: false,
+            created: false,
+        }
+    }
+}
+
+/// "OpnTerm server 0.3.1 found · registration closed".
+pub fn server_found_text(info: &InfoResponse) -> String {
+    let reg = if info.setup_needed {
+        "waiting for its first admin"
+    } else if info.registration_open {
+        "registration open"
+    } else {
+        "registration closed"
+    };
+    format!("OpnTerm server {} found \u{b7} {reg}", info.server_version)
+}
+
+pub fn plain_http_warning(host: &str) -> String {
+    format!(
+        "{host} does not use HTTPS. Your sign-in and session tokens would cross the network \
+         unencrypted, where anyone on it could read them. Your master password and vault \
+         keys never leave this computer either way. Continue only on a network you trust."
+    )
+}
+
+/// A unique name for a new local workspace: "Local", "Local 2", …
+pub fn next_local_name(workspaces: &[Workspace], base: &str) -> String {
+    let taken = |n: &str| workspaces.iter().any(|w| w.name == n);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|i| format!("{base} {i}"))
+        .find(|n| !taken(n))
+        .expect("some name is free")
+}
+
+/// The name of a new server workspace: the account's email.
+pub fn server_workspace_name(email: &str) -> String {
+    email.to_string()
+}
+
+/// Whether a server workspace for this address already exists.
+pub fn has_server_workspace(workspaces: &[Workspace], base: &str) -> bool {
+    workspaces
+        .iter()
+        .any(|w| matches!(&w.kind, WorkspaceKind::Server { url } if url == base))
+}
+
+/// Digits only, 6 of them (spaces and dashes are ignored).
+pub fn totp_digits(input: &str) -> Option<String> {
+    let d: String = input
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    (d.len() == 6 && d.chars().all(|c| c.is_ascii_digit())).then_some(d)
+}
+
+/// The two-factor recovery codes as a text file the user can keep.
+pub fn recovery_codes_file_text(codes: &[String], host: &str, email: &str) -> String {
+    let mut s = format!(
+        "OpnTerm two-factor recovery codes for {email} on {host}\n\n\
+         Each code signs you in once instead of a code from your authenticator app.\n\
+         Keep them somewhere safe.\n\n"
+    );
+    for c in codes {
+        s.push_str(c);
+        s.push('\n');
+    }
+    s
+}
+
+/// The modules of a QR code for `text` (row by row, `true` = dark) and the
+/// width of a row. `None` if the text does not fit in a QR code.
+pub fn qr_modules(text: &str) -> Option<(usize, Vec<bool>)> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let width = code.width();
+    let dark = code
+        .to_colors()
+        .into_iter()
+        .map(|c| c == qrcode::Color::Dark)
+        .collect();
+    Some((width, dark))
+}
+
+impl AddServerFlow {
+    /// Starts on the address step (the user chose "Connect to a server").
+    pub fn connect() -> Self {
+        AddServerFlow {
+            step: ServerStep::Address,
+            ..Default::default()
+        }
+    }
+
+    /// "STEP 1 OF 2" over the dialog's title.
+    pub fn step_label(&self) -> &'static str {
+        match self.step {
+            ServerStep::Choose | ServerStep::Address | ServerStep::ConfirmHttp => "STEP 1 OF 2",
+            ServerStep::Done => "",
+            _ => "STEP 2 OF 2",
+        }
+    }
+
+    pub fn choose_server(&mut self) {
+        if self.step == ServerStep::Choose {
+            self.step = ServerStep::Address;
+            self.error = None;
+        }
+    }
+
+    /// Back to the address step (from the warning or the account step).
+    pub fn back(&mut self) {
+        if !self.busy && matches!(self.step, ServerStep::ConfirmHttp | ServerStep::Account) {
+            self.step = ServerStep::Address;
+            self.error = None;
+            self.info = None;
+        }
+    }
+
+    /// The user pressed Continue on the address step.
+    pub fn submit_address(&mut self, input: &str) -> AddressAction {
+        if self.busy || self.step != ServerStep::Address {
+            return AddressAction::Nothing;
+        }
+        let addr = match ServerAddress::parse(input) {
+            Ok(a) => a,
+            Err(e) => {
+                self.error = Some(e.user_message());
+                return AddressAction::Nothing;
+            }
+        };
+        let changed = self.address.as_ref().is_none_or(|a| a.base != addr.base);
+        if changed {
+            self.plain_http_confirmed = false;
+        }
+        self.error = None;
+        match addr.security() {
+            UrlSecurity::PublicHttp => {
+                self.error = Some(
+                    "OpnTerm connects to servers on the internet only over HTTPS. Use an \
+                     https:// address."
+                        .into(),
+                );
+                AddressAction::Nothing
+            }
+            UrlSecurity::PlainHttp if !self.plain_http_confirmed => {
+                self.address = Some(addr);
+                self.step = ServerStep::ConfirmHttp;
+                AddressAction::ConfirmHttp
+            }
+            _ => {
+                self.address = Some(addr.clone());
+                self.busy = true;
+                AddressAction::Check(addr)
+            }
+        }
+    }
+
+    /// The user accepted the plain-HTTP warning: check the server now.
+    pub fn confirm_plain_http(&mut self) -> Option<ServerAddress> {
+        if self.busy || self.step != ServerStep::ConfirmHttp {
+            return None;
+        }
+        self.plain_http_confirmed = true;
+        self.step = ServerStep::Address;
+        self.busy = true;
+        self.address.clone()
+    }
+
+    pub fn plain_http_confirmed(&self) -> bool {
+        self.plain_http_confirmed
+    }
+
+    /// The result of `check_server`.
+    pub fn server_checked(&mut self, r: Result<InfoResponse, SyncError>) {
+        self.busy = false;
+        match r {
+            Ok(info) => {
+                let has_token = self.address.as_ref().is_some_and(|a| a.token.is_some());
+                self.tab = if info.setup_needed || has_token {
+                    AccountTab::CreateAccount
+                } else {
+                    AccountTab::SignIn
+                };
+                self.info = Some(info);
+                self.error = None;
+                self.step = ServerStep::Account;
+            }
+            Err(e) => {
+                self.error = Some(e.user_message());
+                self.step = ServerStep::Address;
+            }
+        }
+    }
+
+    pub fn set_tab(&mut self, tab: AccountTab) {
+        if !self.busy && self.step == ServerStep::Account {
+            self.tab = tab;
+            self.error = None;
+        }
+    }
+
+    /// The token typed or pasted into the invite field, else the one from
+    /// the pasted server link.
+    fn token(&self, field: &str) -> Result<Option<JoinToken>, SyncError> {
+        let setup_needed = self.info.as_ref().is_some_and(|i| i.setup_needed);
+        match parse_join_token(field, setup_needed)? {
+            Some(t) => Ok(Some(t)),
+            None => Ok(self.address.as_ref().and_then(|a| a.token.clone())),
+        }
+    }
+
+    /// Checks the sign-in form. `Some(email)`: sign in now.
+    pub fn submit_sign_in(&mut self, email: &str, password: &str) -> Option<String> {
+        if self.busy || self.step != ServerStep::Account || self.tab != AccountTab::SignIn {
+            return None;
+        }
+        let Some(email) = normalize_email(email) else {
+            self.error = Some(SyncError::BadEmail.user_message());
+            return None;
+        };
+        if password.is_empty() {
+            self.error = Some("Enter your master password.".into());
+            return None;
+        }
+        self.error = None;
+        self.busy = true;
+        self.created = false;
+        Some(email)
+    }
+
+    /// Checks the create-account form. `Some`: create the account now.
+    pub fn submit_create(
+        &mut self,
+        email: &str,
+        password: &str,
+        confirm: &str,
+        token_field: &str,
+    ) -> Option<(String, Option<JoinToken>)> {
+        if self.busy || self.step != ServerStep::Account || self.tab != AccountTab::CreateAccount {
+            return None;
+        }
+        let Some(email) = normalize_email(email) else {
+            self.error = Some(SyncError::BadEmail.user_message());
+            return None;
+        };
+        if let Err(issue) = check_new_password(password, confirm) {
+            self.error = Some(password_issue_text(issue));
+            return None;
+        }
+        let token = match self.token(token_field) {
+            Ok(t) => t,
+            Err(e) => {
+                self.error = Some(e.user_message());
+                return None;
+            }
+        };
+        let info = self.info.as_ref();
+        let needs_token = info.is_some_and(|i| i.setup_needed || !i.registration_open);
+        if needs_token && token.is_none() {
+            self.error = Some(if info.is_some_and(|i| i.setup_needed) {
+                "Paste the setup link the server printed when it started.".into()
+            } else {
+                "This server needs an invite link. Ask its admin for one.".into()
+            });
+            return None;
+        }
+        self.error = None;
+        self.busy = true;
+        self.created = true;
+        Some((email, token))
+    }
+
+    /// The result of `sign_in` or `create_account`.
+    pub fn auth_result(&mut self, r: Result<AuthNext, SyncError>) {
+        self.busy = false;
+        match r {
+            Ok(next) if self.created => {
+                self.error = None;
+                self.step = ServerStep::Recovery {
+                    stored: false,
+                    then: next,
+                };
+            }
+            Ok(next) => {
+                self.error = None;
+                self.step = Self::step_for(next);
+            }
+            Err(e) => self.error = Some(e.user_message()),
+        }
+    }
+
+    fn step_for(next: AuthNext) -> ServerStep {
+        match next {
+            AuthNext::Done => ServerStep::Done,
+            AuthNext::TotpCode => ServerStep::TotpCode {
+                recovery_code: false,
+            },
+            AuthNext::TotpSetup => ServerStep::TotpSetup,
+        }
+    }
+
+    pub fn toggle_stored(&mut self) {
+        match &mut self.step {
+            ServerStep::Recovery { stored, .. } | ServerStep::RecoveryCodes { stored } => {
+                *stored = !*stored
+            }
+            _ => {}
+        }
+    }
+
+    /// Continue after the recovery key or the recovery codes: needs "I've
+    /// stored it". `true` when the step changed.
+    pub fn continue_stored(&mut self) -> bool {
+        match self.step {
+            ServerStep::Recovery { stored: true, then } => {
+                self.step = Self::step_for(then);
+                true
+            }
+            ServerStep::RecoveryCodes { stored: true } => {
+                self.step = ServerStep::Done;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The dialog holds a secret shown only once (the recovery key or the
+    /// recovery codes): it must not be closed by locking.
+    pub fn shows_one_time_secret(&self) -> bool {
+        matches!(
+            self.step,
+            ServerStep::Recovery { .. } | ServerStep::RecoveryCodes { .. }
+        )
+    }
+
+    pub fn use_recovery_code(&mut self, on: bool) {
+        if !self.busy && matches!(self.step, ServerStep::TotpCode { .. }) {
+            self.step = ServerStep::TotpCode { recovery_code: on };
+            self.error = None;
+        }
+    }
+
+    /// Checks a typed code. `Some(code)`: send it now.
+    pub fn submit_code(&mut self, input: &str) -> Option<String> {
+        if self.busy {
+            return None;
+        }
+        let code = match self.step {
+            ServerStep::TotpCode {
+                recovery_code: true,
+            } => {
+                let c = input.trim();
+                (!c.is_empty() && c.len() <= 64).then(|| c.to_string())
+            }
+            ServerStep::TotpCode {
+                recovery_code: false,
+            }
+            | ServerStep::TotpSetup => totp_digits(input),
+            _ => return None,
+        };
+        match code {
+            Some(c) => {
+                self.error = None;
+                self.busy = true;
+                Some(c)
+            }
+            None => {
+                self.error = Some(match self.step {
+                    ServerStep::TotpCode {
+                        recovery_code: true,
+                    } => "Enter one of your recovery codes.".into(),
+                    _ => "Enter the 6-digit code from your authenticator app.".into(),
+                });
+                None
+            }
+        }
+    }
+
+    /// The result of sending a code. `start_over`: the sign-in can't be
+    /// retried (the challenge ended); back to the account step.
+    pub fn code_result(&mut self, r: Result<(), SyncError>, start_over: bool) {
+        self.busy = false;
+        match r {
+            Ok(()) => {
+                self.error = None;
+                self.step = if self.step == ServerStep::TotpSetup {
+                    ServerStep::RecoveryCodes { stored: false }
+                } else {
+                    ServerStep::Done
+                };
+            }
+            Err(e) => {
+                let mut msg = e.user_message();
+                if start_over {
+                    msg.push_str(" Sign in again.");
+                    self.step = ServerStep::Account;
+                    self.tab = AccountTab::SignIn;
+                }
+                self.error = Some(msg);
+            }
+        }
+    }
+
+    /// A step's background work failed in a way that only needs a message
+    /// (e.g. loading the two-factor QR code, saving the workspace).
+    pub fn fail(&mut self, message: String) {
+        self.busy = false;
+        self.error = Some(message);
+    }
+
+    pub fn set_busy(&mut self, busy: bool) {
+        self.busy = busy;
+    }
+}

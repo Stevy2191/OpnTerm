@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::ids::WorkspaceId;
+use opnterm_core::model::{HostSettings, Workspace, WorkspaceKind};
+use opnterm_proto::{ApiError, ErrorCode, InfoResponse};
+use opnterm_state::*;
+use opnterm_sync::{JoinToken, SyncError};
+
+const TOK: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+const PW: &str = "a long master password";
+
+fn info(setup_needed: bool, registration_open: bool) -> InfoResponse {
+    InfoResponse {
+        server_version: "0.3.1".into(),
+        api_version: 1,
+        registration_open,
+        setup_needed,
+        require_2fa: false,
+    }
+}
+
+fn at_account(addr: &str, i: InfoResponse) -> AddServerFlow {
+    let mut f = AddServerFlow::default();
+    assert_eq!(f.step, ServerStep::Choose);
+    f.choose_server();
+    assert!(matches!(f.submit_address(addr), AddressAction::Check(_)));
+    assert!(f.busy);
+    f.server_checked(Ok(i));
+    assert_eq!(f.step, ServerStep::Account);
+    f
+}
+
+#[test]
+fn found_text_matches_the_mockup() {
+    assert_eq!(
+        server_found_text(&info(false, false)),
+        "OpnTerm server 0.3.1 found \u{b7} registration closed"
+    );
+    assert_eq!(
+        server_found_text(&info(false, true)),
+        "OpnTerm server 0.3.1 found \u{b7} registration open"
+    );
+    assert!(server_found_text(&info(true, false)).ends_with("waiting for its first admin"));
+}
+
+#[test]
+fn bad_and_public_http_addresses_are_refused() {
+    let mut f = AddServerFlow::connect();
+    assert_eq!(f.submit_address("ftp://x"), AddressAction::Nothing);
+    assert!(
+        f.error
+            .as_deref()
+            .unwrap()
+            .contains("not a valid server address")
+    );
+    assert_eq!(
+        f.submit_address("http://opnterm.example.net"),
+        AddressAction::Nothing
+    );
+    assert!(f.error.as_deref().unwrap().contains("HTTPS"));
+    assert!(!f.busy);
+}
+
+#[test]
+fn lan_http_needs_confirmation_before_any_request() {
+    let mut f = AddServerFlow::connect();
+    assert_eq!(
+        f.submit_address("http://192.168.1.5:8740"),
+        AddressAction::ConfirmHttp
+    );
+    assert_eq!(f.step, ServerStep::ConfirmHttp);
+    assert!(!f.busy, "nothing is sent before the user confirms");
+    let addr = f.confirm_plain_http().unwrap();
+    assert_eq!(addr.base, "http://192.168.1.5:8740");
+    assert!(f.plain_http_confirmed());
+    f.server_checked(Ok(info(false, false)));
+    assert_eq!(f.step, ServerStep::Account);
+    // Back and Continue again with the same address: no second warning.
+    f.back();
+    assert!(matches!(
+        f.submit_address("http://192.168.1.5:8740/"),
+        AddressAction::Check(_)
+    ));
+    // A different address asks again.
+    f.server_checked(Err(SyncError::Network("x".into())));
+    assert_eq!(f.step, ServerStep::Address);
+    assert_eq!(
+        f.submit_address("http://192.168.1.6"),
+        AddressAction::ConfirmHttp
+    );
+    assert!(!f.plain_http_confirmed());
+}
+
+#[test]
+fn localhost_http_needs_no_warning() {
+    let mut f = AddServerFlow::connect();
+    assert!(matches!(
+        f.submit_address("http://localhost:8740"),
+        AddressAction::Check(_)
+    ));
+}
+
+#[test]
+fn check_errors_are_shown() {
+    let mut f = AddServerFlow::connect();
+    f.submit_address("opnterm.example.net");
+    f.server_checked(Err(SyncError::UnsupportedServer { server_api: 9 }));
+    assert_eq!(f.step, ServerStep::Address);
+    assert!(f.error.as_deref().unwrap().contains("Update the app"));
+    assert!(!f.busy);
+}
+
+#[test]
+fn tab_defaults() {
+    let f = at_account("opnterm.example.net", info(false, false));
+    assert_eq!(f.tab, AccountTab::SignIn);
+    let f = at_account("opnterm.example.net", info(true, false));
+    assert_eq!(f.tab, AccountTab::CreateAccount);
+    let f = at_account(
+        &format!("https://opnterm.example.net/invite/{TOK}"),
+        info(false, false),
+    );
+    assert_eq!(f.tab, AccountTab::CreateAccount);
+    assert_eq!(f.step_label(), "STEP 2 OF 2");
+}
+
+#[test]
+fn sign_in_form_checks() {
+    let mut f = at_account("opnterm.example.net", info(false, false));
+    assert_eq!(f.submit_sign_in("nope", PW), None);
+    assert_eq!(f.error.as_deref(), Some("Enter a valid email address."));
+    assert_eq!(f.submit_sign_in("me@example.com", ""), None);
+    assert_eq!(
+        f.submit_sign_in(" Me@Example.com ", PW),
+        Some("me@example.com".into())
+    );
+    assert!(f.busy);
+    f.auth_result(Err(SyncError::Api(ApiError {
+        code: ErrorCode::InvalidCredentials,
+        message: String::new(),
+        retry_after: None,
+    })));
+    assert_eq!(f.error.as_deref(), Some("Wrong email or master password."));
+    assert_eq!(f.step, ServerStep::Account);
+    f.submit_sign_in("me@example.com", PW).unwrap();
+    f.auth_result(Ok(AuthNext::Done));
+    assert_eq!(f.step, ServerStep::Done);
+}
+
+#[test]
+fn create_form_checks_password_and_token() {
+    let mut f = at_account("opnterm.example.net", info(false, false));
+    f.set_tab(AccountTab::CreateAccount);
+    assert_eq!(
+        f.submit_create("me@example.com", "short", "short", ""),
+        None
+    );
+    assert!(f.error.as_deref().unwrap().contains("at least 12"));
+    assert_eq!(
+        f.submit_create("me@example.com", PW, "other password!", ""),
+        None
+    );
+    assert!(f.error.as_deref().unwrap().contains("do not match"));
+    // Registration closed: an invite is needed.
+    assert_eq!(f.submit_create("me@example.com", PW, PW, ""), None);
+    assert!(f.error.as_deref().unwrap().contains("invite link"));
+    assert_eq!(f.submit_create("me@example.com", PW, PW, "garbage!"), None);
+    assert!(
+        f.error
+            .as_deref()
+            .unwrap()
+            .contains("not a valid setup or invite")
+    );
+    let (email, token) = f
+        .submit_create(
+            "me@example.com",
+            PW,
+            PW,
+            &format!("https://opnterm.example.net/invite/{TOK}"),
+        )
+        .unwrap();
+    assert_eq!(email, "me@example.com");
+    assert_eq!(token, Some(JoinToken::Invite(TOK.into())));
+}
+
+#[test]
+fn bare_token_is_setup_while_the_server_needs_its_admin() {
+    let mut f = at_account("opnterm.example.net", info(true, false));
+    let (_, token) = f.submit_create("me@example.com", PW, PW, TOK).unwrap();
+    assert_eq!(token, Some(JoinToken::Setup(TOK.into())));
+}
+
+#[test]
+fn token_from_the_pasted_server_link_is_used() {
+    let mut f = at_account(
+        &format!("http://localhost:8740/setup/{TOK}"),
+        info(true, false),
+    );
+    assert_eq!(f.address.as_ref().unwrap().base, "http://localhost:8740");
+    let (_, token) = f.submit_create("me@example.com", PW, PW, "").unwrap();
+    assert_eq!(token, Some(JoinToken::Setup(TOK.into())));
+}
+
+#[test]
+fn open_registration_needs_no_token() {
+    let mut f = at_account("opnterm.example.net", info(false, true));
+    f.set_tab(AccountTab::CreateAccount);
+    let (_, token) = f.submit_create("me@example.com", PW, PW, "").unwrap();
+    assert_eq!(token, None);
+}
+
+#[test]
+fn new_account_shows_recovery_key_then_two_factor_setup() {
+    let mut f = at_account("opnterm.example.net", info(true, false));
+    f.submit_create("me@example.com", PW, PW, TOK).unwrap();
+    f.auth_result(Ok(AuthNext::TotpSetup));
+    assert_eq!(
+        f.step,
+        ServerStep::Recovery {
+            stored: false,
+            then: AuthNext::TotpSetup
+        }
+    );
+    assert!(f.shows_one_time_secret());
+    assert!(!f.continue_stored(), "needs I've stored it");
+    f.toggle_stored();
+    assert!(f.continue_stored());
+    assert_eq!(f.step, ServerStep::TotpSetup);
+    assert_eq!(f.submit_code("12 34"), None);
+    assert!(f.error.as_deref().unwrap().contains("6-digit"));
+    assert_eq!(f.submit_code("123 456"), Some("123456".into()));
+    f.code_result(Ok(()), false);
+    assert_eq!(f.step, ServerStep::RecoveryCodes { stored: false });
+    assert!(f.shows_one_time_secret());
+    f.toggle_stored();
+    assert!(f.continue_stored());
+    assert_eq!(f.step, ServerStep::Done);
+}
+
+#[test]
+fn totp_code_step_with_recovery_code_and_retry() {
+    let mut f = at_account("opnterm.example.net", info(false, false));
+    f.submit_sign_in("me@example.com", PW).unwrap();
+    f.auth_result(Ok(AuthNext::TotpCode));
+    assert_eq!(
+        f.step,
+        ServerStep::TotpCode {
+            recovery_code: false
+        }
+    );
+    assert!(!f.shows_one_time_secret());
+    let bad = SyncError::Api(ApiError {
+        code: ErrorCode::TotpInvalid,
+        message: String::new(),
+        retry_after: None,
+    });
+    f.submit_code("111111").unwrap();
+    f.code_result(Err(bad.clone()), false);
+    assert!(matches!(f.step, ServerStep::TotpCode { .. }));
+    f.use_recovery_code(true);
+    assert_eq!(f.submit_code("  "), None);
+    assert_eq!(f.submit_code(" abcd-efgh "), Some("abcd-efgh".into()));
+    // The challenge ran out: start over at the account step.
+    f.code_result(Err(bad), true);
+    assert_eq!(f.step, ServerStep::Account);
+    assert!(f.error.as_deref().unwrap().ends_with("Sign in again."));
+    f.submit_sign_in("me@example.com", PW).unwrap();
+    f.auth_result(Ok(AuthNext::TotpCode));
+    f.submit_code("123456").unwrap();
+    f.code_result(Ok(()), false);
+    assert_eq!(f.step, ServerStep::Done);
+}
+
+#[test]
+fn busy_ignores_input() {
+    let mut f = at_account("opnterm.example.net", info(false, false));
+    f.submit_sign_in("me@example.com", PW).unwrap();
+    assert_eq!(f.submit_sign_in("me@example.com", PW), None);
+    f.back();
+    assert_eq!(f.step, ServerStep::Account);
+}
+
+#[test]
+fn totp_digits_and_codes_file() {
+    assert_eq!(totp_digits("123456"), Some("123456".into()));
+    assert_eq!(totp_digits("123-456"), Some("123456".into()));
+    assert_eq!(totp_digits("12345"), None);
+    assert_eq!(totp_digits("12345a"), None);
+    let t = recovery_codes_file_text(
+        &["aaaa-bbbb".into(), "cccc-dddd".into()],
+        "opnterm.example.net",
+        "me@example.com",
+    );
+    assert!(t.contains("aaaa-bbbb\ncccc-dddd\n"));
+    assert!(t.contains("me@example.com on opnterm.example.net"));
+}
+
+#[test]
+fn qr_code_for_an_otpauth_url() {
+    let (w, m) = qr_modules(
+        "otpauth://totp/OpnTerm:me%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=OpnTerm",
+    )
+    .unwrap();
+    assert_eq!(m.len(), w * w);
+    assert!(w >= 21);
+    // The top-left finder pattern: a dark 7x7 ring.
+    assert!((0..7).all(|i| m[i] && m[6 * w + i] && m[i * w] && m[i * w + 6]));
+    assert!(!m[w + 1]);
+}
+
+fn ws(name: &str, kind: WorkspaceKind) -> Workspace {
+    Workspace {
+        id: WorkspaceId::new(),
+        name: name.into(),
+        kind,
+        defaults: HostSettings::default(),
+    }
+}
+
+#[test]
+fn local_names_and_existing_servers() {
+    let list = vec![
+        ws("Local", WorkspaceKind::Local),
+        ws("Local 2", WorkspaceKind::Local),
+        ws(
+            "me@example.com",
+            WorkspaceKind::Server {
+                url: "https://opnterm.example.net".into(),
+            },
+        ),
+    ];
+    assert_eq!(next_local_name(&list, "Local"), "Local 3");
+    assert_eq!(next_local_name(&[], "Local"), "Local");
+    assert!(has_server_workspace(&list, "https://opnterm.example.net"));
+    assert!(!has_server_workspace(&list, "https://other.example.net"));
+    assert_eq!(server_workspace_name("me@example.com"), "me@example.com");
+    assert!(plain_http_warning("nas.local").starts_with("nas.local does not use HTTPS"));
+}
+
+#[test]
+fn status_labels() {
+    assert_eq!(ServerStatus::SignedOut.label(), "signed out");
+    assert_eq!(ServerStatus::Offline.label(), "offline");
+}

@@ -16,11 +16,13 @@ use opnterm_core::model::{
     Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
 };
 use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
+use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::{Store, StoreError};
 use opnterm_vault::{KdfParams, RecoveryKey, UnlockedVault, VaultError, VaultHeader, create_vault};
 use uuid::Uuid;
 
 use crate::library::subtree;
+use crate::server_flow::ServerStatus;
 use crate::sidebar::WorkspaceView;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +70,8 @@ pub struct AppData {
     headers: HashMap<WorkspaceId, VaultHeader>,
     vaults: HashMap<WorkspaceId, UnlockedVault>,
     snapshots: HashMap<WorkspaceId, WorkspaceSnapshot>,
+    /// Sign-in state of unlocked server workspaces (not stored).
+    server_status: HashMap<WorkspaceId, ServerStatus>,
     revision: u64,
 }
 
@@ -99,6 +103,7 @@ impl AppData {
             headers,
             vaults: HashMap::new(),
             snapshots: HashMap::new(),
+            server_status: HashMap::new(),
             revision: 0,
         })
     }
@@ -141,6 +146,70 @@ impl AppData {
         Ok(id)
     }
 
+    /// Stores a new server workspace (format-2 header, cached here so it
+    /// unlocks offline) with its sign-in, and leaves it unlocked and
+    /// signed in.
+    pub fn add_server_workspace(
+        &mut self,
+        name: &str,
+        url: &str,
+        vault: UnlockedVault,
+        header: VaultHeader,
+        session: &ServerSessionRecord,
+    ) -> Result<WorkspaceId, DataError> {
+        if !header.is_server() {
+            return Err(DataError::Vault(VaultError::Malformed));
+        }
+        let kind = WorkspaceKind::Server {
+            url: url.to_string(),
+        };
+        let id = self.add_workspace(name, kind, vault, header)?;
+        // The workspace exists either way; without a stored session it
+        // shows "signed out" and the user signs in again.
+        match self.save_server_session(id, session) {
+            Ok(()) => self.set_server_status(id, ServerStatus::SignedIn),
+            Err(e) => {
+                self.set_server_status(id, ServerStatus::SignedOut);
+                return Err(e);
+            }
+        }
+        Ok(id)
+    }
+
+    /// The stored sign-in of an unlocked server workspace.
+    pub fn server_session(
+        &self,
+        ws: WorkspaceId,
+    ) -> Result<Option<ServerSessionRecord>, DataError> {
+        Ok(self.repo(ws)?.server_session()?)
+    }
+
+    /// Stores the sign-in (e.g. a rotated refresh token).
+    pub fn save_server_session(
+        &mut self,
+        ws: WorkspaceId,
+        s: &ServerSessionRecord,
+    ) -> Result<(), DataError> {
+        Ok(self.repo(ws)?.save_server_session(s)?)
+    }
+
+    /// Forgets the sign-in (signed out).
+    pub fn clear_server_session(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
+        Ok(self.repo(ws)?.delete_server_session()?)
+    }
+
+    /// The sign-in state of an unlocked server workspace.
+    pub fn server_status(&self, ws: WorkspaceId) -> Option<ServerStatus> {
+        self.server_status.get(&ws).copied()
+    }
+
+    /// Ignored while `ws` is locked (locking forgets the state).
+    pub fn set_server_status(&mut self, ws: WorkspaceId, status: ServerStatus) {
+        if self.is_unlocked(ws) && self.server_status.insert(ws, status) != Some(status) {
+            self.revision += 1;
+        }
+    }
+
     /// The vault header of `ws` (to unlock it, or to change its password).
     pub fn header(&self, ws: WorkspaceId) -> Option<&VaultHeader> {
         self.headers.get(&ws)
@@ -170,6 +239,7 @@ impl AppData {
     pub fn lock(&mut self, ws: WorkspaceId) {
         let had = self.vaults.remove(&ws).is_some();
         self.snapshots.remove(&ws);
+        self.server_status.remove(&ws);
         if had {
             self.revision += 1;
         }
@@ -180,6 +250,7 @@ impl AppData {
         let any = !self.vaults.is_empty();
         self.vaults.clear();
         self.snapshots.clear();
+        self.server_status.clear();
         if any {
             self.revision += 1;
         }

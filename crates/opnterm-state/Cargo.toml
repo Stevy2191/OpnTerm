@@ -12,6 +12,10 @@ publish = false
 opnterm-core = { path = "../opnterm-core" }
 opnterm-vault = { path = "../opnterm-vault" }
 opnterm-highlight = { path = "../opnterm-highlight" }
+opnterm-proto = { path = "../opnterm-proto" }
+opnterm-sync = { path = "../opnterm-sync" }
+# The two-factor setup QR code.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
