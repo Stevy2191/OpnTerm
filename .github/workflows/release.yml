@@ -23,7 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Debian/Ubuntu, Fedora and Arch packages, each installed in a clean
+  # container before the release is published.
+  linux:
+    uses: ./.github/workflows/linux-packages.yml
+
   dmg:
+    needs: linux
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -176,13 +182,19 @@ jobs:
             --wait
           xcrun stapler staple "$DMG"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+
       - name: Name the artifact and write checksums
         run: |
           set -euo pipefail
           mkdir -p dist
           cp "${{ steps.paths.outputs.dmg }}" "dist/OpnTerm_${{ steps.paths.outputs.version }}_aarch64.dmg"
           cd dist
-          shasum -a 256 "OpnTerm_${{ steps.paths.outputs.version }}_aarch64.dmg" > SHA256SUMS
+          ls -la
+          shasum -a 256 OpnTerm_*.dmg opnterm_*.deb opnterm-*.rpm opnterm-*.pkg.tar.zst > SHA256SUMS
           cat SHA256SUMS
 
       - name: Release notes (git-cliff)
@@ -207,4 +219,7 @@ jobs:
           prerelease: ${{ contains(env.TAG, '-') }}
           files: |
             dist/OpnTerm_${{ steps.paths.outputs.version }}_aarch64.dmg
+            dist/opnterm_*.deb
+            dist/opnterm-*.rpm
+            dist/opnterm-*.pkg.tar.zst
             dist/SHA256SUMS

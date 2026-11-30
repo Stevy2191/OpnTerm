@@ -49,7 +49,8 @@ and open them in tabs and split panes next to a local shell.
 macOS the title bar shows the standard window buttons and shortcuts read ⌘ (for example
 ⌘K to search hosts).</sub>
 
-> **Status:** pre-release. Apple Silicon Mac app only. Terminals, SSH, Telnet, SFTP
+> **Status:** pre-release. Apple Silicon Macs and x86-64 Linux (Debian, Ubuntu, Fedora,
+> Arch). Terminals, SSH, Telnet, SFTP
 > files, highlighting, snippets and skins work today; the sync server is being built
 > next, and RDP, serial and VNC come later. See the [roadmap](#roadmap).
 
@@ -226,6 +227,29 @@ forget the master password.
 | Session logs (if enabled) | `~/OpnTerm Logs/<host>-<date>_<time>.log` |
 
 The data directory is private to your user (mode 0700). Back it up by copying that folder.
+
+## Install on Linux
+
+Download the package for your distribution from the
+[Releases](https://github.com/Stevy2191/OpnTerm/releases) page (x86-64), optionally
+check it with `sha256sum -c --ignore-missing SHA256SUMS`, and install it:
+
+| Distribution | Package | Install |
+|---|---|---|
+| Debian 12+, Ubuntu 22.04+ | `opnterm_<version>_amd64.deb` | `sudo apt install ./opnterm_<version>_amd64.deb` |
+| Fedora | `opnterm-<version>-1.x86_64.rpm` | `sudo dnf install ./opnterm-<version>-1.x86_64.rpm` |
+| Arch Linux | `opnterm-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./opnterm-<version>-1-x86_64.pkg.tar.zst` |
+
+Then start **OpnTerm** from your applications menu, or run `opnterm`. The package
+manager installs what it needs (libxkbcommon, the Vulkan loader, Wayland). OpnTerm
+draws with Vulkan, so the machine needs a Vulkan driver: Mesa's (installed with most
+desktops; `mesa-vulkan-drivers` on Debian/Ubuntu and Fedora, `vulkan-radeon` or
+`vulkan-intel` on Arch) or NVIDIA's. It runs on X11 and Wayland desktops.
+
+To update, install the new release's package the same way; the in-app banner tells
+you when one is out. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K
+search hosts, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
+in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
 
 ## Bitwarden SSH agent
 
