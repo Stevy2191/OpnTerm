@@ -16,6 +16,7 @@ use gpui::{
     prelude::*, px,
 };
 use opnterm_core::ids::WorkspaceId;
+use opnterm_core::words::THIS_COMPUTER;
 use opnterm_skin::package::{SkinSource, install, read_package, write_package};
 use opnterm_skin::{Builtin, LoadedSkin, builtin, load_skin_dir};
 use opnterm_state::{
@@ -468,7 +469,9 @@ impl SettingsView {
         let view = cx.new(|cx| {
             crate::dialogs::ConfirmDialog::new(
                 format!("Delete the skin \u{201c}{label}\u{201d}?"),
-                "Its files are removed from this Mac. Export it first to keep a copy.",
+                format!(
+                    "Its files are removed from {THIS_COMPUTER}. Export it first to keep a copy."
+                ),
                 "Delete",
                 move |cx| {
                     this.update(cx, |v, cx| v.delete_skin(id.clone(), cx))

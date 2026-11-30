@@ -15,6 +15,7 @@ use gpui::{
 };
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::model::Protocol;
+use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_scan::{Interface, ScanEvent, Targets, interfaces, reach};
 use opnterm_state::{
     AppData, FoundDevice, ScanRow, add_label, added_text, answered_text, found_text,
@@ -296,11 +297,9 @@ impl ScanDialog {
         );
         let current = self.subnet.read(cx).text().trim().to_string();
         if self.interfaces.is_empty() {
-            body = body.child(
-                div()
-                    .text_color(theme.warning)
-                    .child("This Mac has no network connection. You can still type a subnet."),
-            );
+            body = body.child(div().text_color(theme.warning).child(format!(
+                "{THIS_COMPUTER_TITLE} has no network connection. You can still type a subnet."
+            )));
         } else {
             let mut list = segments(theme).flex_wrap();
             for (i, iface) in self.interfaces.iter().enumerate() {
@@ -316,7 +315,11 @@ impl ScanDialog {
                         })),
                 );
             }
-            body = body.child(field("This Mac\u{2019}s networks", list, theme));
+            body = body.child(field(
+                format!("{THIS_COMPUTER_TITLE}\u{2019}s networks"),
+                list,
+                theme,
+            ));
         }
         body = body.child(field("Subnet or range", self.subnet.clone(), theme));
         // What would be scanned, and whether it can be reached.

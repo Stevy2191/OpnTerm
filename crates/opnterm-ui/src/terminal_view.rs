@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use opnterm_core::model::DeviceProfile;
 use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
+use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
 use opnterm_state::{ProfileChoice, TerminalPrefs, ThroughputMeter, choose_profile, shell_folder};
 use opnterm_term::grid::{
@@ -267,7 +268,7 @@ impl TerminalView {
             sudo_offer: false,
             sudo_quiet: false,
             mouse_held: None,
-            log_name: "This Mac".into(),
+            log_name: THIS_COMPUTER_TITLE.into(),
             log_stopped: false,
             note: None,
             _note_timer: Task::ready(()),

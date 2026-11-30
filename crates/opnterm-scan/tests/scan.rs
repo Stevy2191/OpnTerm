@@ -98,7 +98,12 @@ fn reach_descriptions() {
             interface: "en0".into()
         }
     );
-    assert!(r.describe("192.168.1.0/24").contains("on this Mac"));
+    let here = if cfg!(target_os = "macos") {
+        "on this Mac"
+    } else {
+        "on this computer"
+    };
+    assert!(r.describe("192.168.1.0/24").contains(here));
     // Loopback is reached from 127.0.0.1, which is none of `ifaces`.
     match reach(ip("127.0.0.1"), &ifaces) {
         Reach::Routed {
