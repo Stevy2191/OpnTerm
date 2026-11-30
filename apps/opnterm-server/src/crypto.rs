@@ -41,8 +41,7 @@ pub fn hash_token(token: &str) -> [u8; 32] {
 
 /// Keys derived from `OPNTERM_SECRET_KEY` with HKDF-SHA256.
 pub struct ServerKeys {
-    /// Seals TOTP secrets at rest (used from step 4 on).
-    #[allow(dead_code)]
+    /// Seals TOTP secrets at rest.
     pub totp_seal: Zeroizing<[u8; 32]>,
     pub prelogin: Zeroizing<[u8; 32]>,
     pub access: Zeroizing<[u8; 32]>,
@@ -190,6 +189,35 @@ impl AuthHasher {
         Ok(ok && real)
     }
 
+    /// Raw Argon2id(input, salt) (32 bytes) for each input, with the same
+    /// parameters as the auth hash, under one permit. Used for recovery codes:
+    /// one user's codes share a salt, so checking a typed code costs a single
+    /// Argon2 run however many codes are stored.
+    pub async fn derive_many(
+        &self,
+        inputs: Vec<Zeroizing<Vec<u8>>>,
+        salt: [u8; 16],
+    ) -> Result<Vec<Zeroizing<[u8; 32]>>, AppError> {
+        let permit = self.permit().await?;
+        let params = self.params.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+            inputs
+                .iter()
+                .map(|input| {
+                    let mut out = Zeroizing::new([0u8; 32]);
+                    argon
+                        .hash_password_into(input, &salt, out.as_mut())
+                        .map_err(AppError::internal)?;
+                    Ok(out)
+                })
+                .collect()
+        })
+        .await
+        .map_err(AppError::internal)?
+    }
+
     /// An owned permit, to be moved into the blocking task so it is held for
     /// as long as Argon2 runs, even if the caller's future is dropped. Refuses
     /// with `rate_limited` instead of queueing past `max_waiters`.
@@ -281,6 +309,28 @@ mod tests {
         for bad in ["", "v1.", "v1..", "v2.a.b", "v1.a", &format!("{t}A")] {
             assert_eq!(k.verify_access(bad, 0), None, "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn derive_many_is_deterministic_per_salt() {
+        let h = AuthHasher::new();
+        let input = |s: &str| Zeroizing::new(s.as_bytes().to_vec());
+        let a = h
+            .derive_many(vec![input("AAAAABBBBB"), input("CCCCCDDDDD")], [1; 16])
+            .await
+            .unwrap();
+        let b = h
+            .derive_many(vec![input("AAAAABBBBB")], [1; 16])
+            .await
+            .unwrap();
+        let c = h
+            .derive_many(vec![input("AAAAABBBBB")], [2; 16])
+            .await
+            .unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(*a[0], *b[0]);
+        assert_ne!(*a[0], *a[1]);
+        assert_ne!(*a[0], *c[0]);
     }
 
     #[tokio::test]

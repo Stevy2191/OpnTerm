@@ -42,18 +42,29 @@ pub struct Server {
 }
 
 fn command(dir: &Path, secret: &str) -> Command {
+    command_with(dir, secret, &[])
+}
+
+fn command_with(dir: &Path, secret: &str, extra: &[(&str, &str)]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_opnterm-server"));
     c.env_clear()
         .env("OPNTERM_DATA", dir)
         .env("OPNTERM_PORT", "0")
         .env("OPNTERM_SECRET_KEY", secret)
         .env("OPNTERM_PUBLIC_URL", "http://localhost/");
+    for (k, v) in extra {
+        c.env(k, v);
+    }
     c
 }
 
 impl Server {
     pub fn start(dir: &Path, secret: &str) -> Server {
-        let mut child = command(dir, secret)
+        Self::start_with(dir, secret, &[])
+    }
+
+    pub fn start_with(dir: &Path, secret: &str, extra: &[(&str, &str)]) -> Server {
+        let mut child = command_with(dir, secret, extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -129,6 +140,53 @@ impl Server {
             .send()
             .unwrap();
         parse(r)
+    }
+
+    pub fn post_auth(&self, path: &str, access: &str, body: &Value) -> (u16, Value) {
+        let r = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .bearer_auth(access)
+            .json(body)
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
+    pub fn put_auth(&self, path: &str, access: &str, body: &Value) -> (u16, Value) {
+        let r = self
+            .client
+            .put(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .bearer_auth(access)
+            .json(body)
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
+    /// POST as if relayed by the local (trusted) proxy for client `ip`.
+    pub fn post_from(&self, ip: &str, path: &str, body: &Value) -> (u16, Value) {
+        let r = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .header("X-Forwarded-For", ip)
+            .json(body)
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
+    /// Raw POST response (to read headers).
+    pub fn post_raw(&self, path: &str, body: &Value) -> reqwest::blocking::Response {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .json(body)
+            .send()
+            .unwrap()
     }
 
     /// SIGTERM, then wait for a clean exit.
@@ -279,4 +337,79 @@ pub fn now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64
+}
+
+pub fn access(v: &Value) -> String {
+    v["access_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no access token in {v}"))
+        .to_string()
+}
+
+pub fn refresh(v: &Value) -> String {
+    v["refresh_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no refresh token in {v}"))
+        .to_string()
+}
+
+/// An authenticator app: computes codes from the secret the server returned,
+/// never reusing a time step (the server rejects replays).
+pub struct Authenticator {
+    pub secret: Vec<u8>,
+    pub secret_base32: String,
+    totp: totp_rs::Totp,
+    last: Option<u64>,
+}
+
+impl Authenticator {
+    pub fn from_setup(v: &Value) -> Authenticator {
+        let b32 = v["secret_base32"].as_str().unwrap_or_else(|| panic!("{v}"));
+        let secret = totp_rs::Secret::try_from_base32(b32).unwrap().to_vec();
+        let totp = totp_rs::Builder::new()
+            .with_secret(secret.clone())
+            .build()
+            .unwrap();
+        Authenticator {
+            secret,
+            secret_base32: b32.to_string(),
+            totp,
+            last: None,
+        }
+    }
+
+    pub fn code_at_step(&self, step: u64) -> String {
+        self.totp.generate(step * 30).to_string()
+    }
+
+    /// A code for the current or next step (both accepted with skew 1), newer
+    /// than any code given out before. Waits for the clock if needed.
+    pub fn code(&mut self) -> String {
+        loop {
+            let cur = now() as u64 / 30;
+            let step = match self.last {
+                None => cur,
+                Some(l) => cur.max(l + 1),
+            };
+            if step <= cur + 1 {
+                self.last = Some(step);
+                return self.code_at_step(step);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn last_step(&self) -> Option<u64> {
+        self.last
+    }
+}
+
+/// A 6-digit code that is not valid for any step near now.
+pub fn wrong_code(a: &Authenticator) -> String {
+    let cur = now() as u64 / 30;
+    let valid: Vec<String> = (cur - 2..=cur + 2).map(|s| a.code_at_step(s)).collect();
+    (0..1_000_000)
+        .map(|n| format!("{n:06}"))
+        .find(|c| !valid.contains(c))
+        .unwrap()
 }

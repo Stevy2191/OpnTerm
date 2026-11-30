@@ -11,6 +11,8 @@ pub enum AppError {
     Api(ErrorCode, &'static str),
     /// Too busy; retry after this many seconds.
     RateLimited(u64),
+    /// Too many failed attempts (rate limit or lockout); retry after this many seconds.
+    TooManyAttempts(u64),
     /// Logged server-side only; the client sees a generic message.
     Internal(String),
 }
@@ -39,6 +41,9 @@ impl AppError {
             ErrorCode::UnsupportedApiVersion => "unsupported API version; update the app",
             ErrorCode::NotFound => "not found",
             ErrorCode::Unauthorized => "sign in again",
+            ErrorCode::Forbidden => "this needs an admin account",
+            ErrorCode::TotpInvalid => "the code is not valid",
+            ErrorCode::TwoFactorRequired => "two-factor authentication is required on this server",
             _ => "request failed",
         };
         Self::Api(code, msg)
@@ -50,6 +55,7 @@ impl std::fmt::Display for AppError {
         match self {
             Self::Api(code, msg) => write!(f, "{code:?}: {msg}"),
             Self::RateLimited(s) => write!(f, "rate limited ({s} s)"),
+            Self::TooManyAttempts(s) => write!(f, "too many attempts ({s} s)"),
             Self::Internal(e) => write!(f, "{e}"),
         }
     }
@@ -68,6 +74,11 @@ impl IntoResponse for AppError {
             Self::RateLimited(secs) => (
                 ErrorCode::RateLimited,
                 "the server is busy; try again shortly",
+                Some(secs),
+            ),
+            Self::TooManyAttempts(secs) => (
+                ErrorCode::RateLimited,
+                "too many attempts; try again later",
                 Some(secs),
             ),
             Self::Internal(e) => {

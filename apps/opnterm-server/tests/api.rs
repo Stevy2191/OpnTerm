@@ -207,8 +207,8 @@ fn register_validates_input() {
     assert_eq!(code(&v), "bad_request");
     let mut big = a.register_body(None, None);
     big["device_name"] = json!("x".repeat(200 * 1024));
-    let (st, _) = s.post("/v1/register", &big);
-    assert!(st == 400 || st == 413, "{st}");
+    let (st, v) = s.post("/v1/register", &big);
+    assert_eq!((st, code(&v)), (400, "bad_request"), "{v}");
 }
 
 #[test]

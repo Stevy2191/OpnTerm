@@ -2,18 +2,23 @@
 //! HTTP routing, the API version check, JSON and bearer-token extractors.
 
 mod account;
+mod admin;
 mod auth;
 mod info;
+mod totp;
 
-use crate::{AppState, error::AppError, pages};
-use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Request};
-use axum::http::{StatusCode, header, request::Parts};
+use crate::{AppState, error::AppError, limit, pages};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Request,
+};
+use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use opnterm_proto::{API_VERSION, API_VERSION_HEADER, ErrorCode, paths};
 use serde::de::DeserializeOwned;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 pub const BODY_LIMIT: usize = 128 * 1024;
@@ -26,9 +31,21 @@ pub fn router(state: State) -> Router {
         .route(paths::PRELOGIN, post(auth::prelogin))
         .route(paths::REGISTER, post(auth::register))
         .route(paths::LOGIN, post(auth::login))
+        .route(paths::LOGIN_TOTP, post(totp::login_totp))
         .route(paths::TOKEN_REFRESH, post(auth::refresh))
         .route(paths::LOGOUT, post(auth::logout))
         .route(paths::ACCOUNT_VAULT, get(account::vault))
+        .route(paths::ACCOUNT_PASSWORD, post(account::change_password))
+        .route(paths::TOTP_SETUP, post(totp::setup))
+        .route(paths::TOTP_CONFIRM, post(totp::confirm))
+        .route(paths::TOTP_DISABLE, post(totp::disable))
+        .route(
+            paths::ADMIN_SETTINGS,
+            get(admin::get_settings).put(admin::put_settings),
+        )
+        .route(paths::ADMIN_INVITES, post(admin::create_invite))
+        .route(paths::ADMIN_USERS, get(admin::list_users))
+        .route("/v1/admin/users/{id}/disable", post(admin::set_disabled))
         .route(paths::HEALTHZ, get(|| async { "ok" }))
         .route("/setup/{token}", get(pages::setup))
         .route("/invite/{token}", get(pages::invite))
@@ -91,52 +108,91 @@ where
     }
 }
 
+/// The client's address (see `limit::client_ip`).
+pub(crate) struct ClientIp(pub IpAddr);
+
+impl FromRequestParts<State> for ClientIp {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self, AppError> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0.ip())
+            .ok_or_else(|| AppError::internal("no peer address"))?;
+        Ok(ClientIp(limit::client_ip(
+            peer,
+            &parts.headers,
+            &state.trusted_proxies,
+        )))
+    }
+}
+
 /// A valid access token for a live session of an enabled user.
 pub(crate) struct AuthUser {
     pub uid: String,
-    #[allow(dead_code)]
     pub sid: String,
+    pub email: String,
+    pub is_admin: bool,
+}
+
+/// The bearer token's user. A disabled user's token gives `account_disabled`.
+pub(crate) async fn bearer_user(state: &State, headers: &HeaderMap) -> Result<AuthUser, AppError> {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .ok_or_else(AppError::unauthorized)?;
+    let claims = state
+        .keys
+        .verify_access(token, crate::now())
+        .ok_or_else(AppError::unauthorized)?;
+    let (sid, uid) = (claims.sid.clone(), claims.uid.clone());
+    let row: Option<(bool, String, bool)> = state
+        .db
+        .call(move |c| {
+            use rusqlite::OptionalExtension;
+            Ok(c.query_row(
+                "SELECT u.disabled, u.email, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
+                 WHERE s.id = ?1 AND s.user_id = ?2",
+                [&sid, &uid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+        })
+        .await?;
+    match row {
+        None => Err(AppError::unauthorized()),
+        Some((true, _, _)) => Err(AppError::code(ErrorCode::AccountDisabled)),
+        Some((false, email, is_admin)) => Ok(AuthUser {
+            uid: claims.uid,
+            sid: claims.sid,
+            email,
+            is_admin,
+        }),
+    }
 }
 
 impl FromRequestParts<State> for AuthUser {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self, AppError> {
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim)
-            .ok_or_else(AppError::unauthorized)?;
-        let claims = state
-            .keys
-            .verify_access(token, crate::now())
-            .ok_or_else(AppError::unauthorized)?;
-        let (sid, uid) = (claims.sid.clone(), claims.uid.clone());
-        let disabled: Option<bool> = state
-            .db
-            .call(move |c| {
-                let r = c.query_row(
-                    "SELECT u.disabled FROM sessions s JOIN users u ON u.id = s.user_id
-                     WHERE s.id = ?1 AND s.user_id = ?2",
-                    [&sid, &uid],
-                    |r| r.get::<_, bool>(0),
-                );
-                match r {
-                    Ok(d) => Ok(Some(d)),
-                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                    Err(e) => Err(e.into()),
-                }
-            })
-            .await?;
-        match disabled {
-            None => Err(AppError::unauthorized()),
-            Some(true) => Err(AppError::code(ErrorCode::AccountDisabled)),
-            Some(false) => Ok(AuthUser {
-                uid: claims.uid,
-                sid: claims.sid,
-            }),
+        bearer_user(state, &parts.headers).await
+    }
+}
+
+/// An `AuthUser` who is an admin; others get `forbidden`.
+pub(crate) struct AdminUser(pub AuthUser);
+
+impl FromRequestParts<State> for AdminUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self, AppError> {
+        let user = bearer_user(state, &parts.headers).await?;
+        if !user.is_admin {
+            return Err(AppError::code(ErrorCode::Forbidden));
         }
+        Ok(AdminUser(user))
     }
 }

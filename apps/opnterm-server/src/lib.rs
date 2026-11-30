@@ -7,7 +7,9 @@ pub mod config;
 mod crypto;
 mod db;
 mod error;
+mod limit;
 mod pages;
+mod totp;
 
 pub use config::Config;
 
@@ -21,6 +23,7 @@ pub(crate) struct AppState {
     pub keys: ServerKeys,
     pub hasher: AuthHasher,
     pub public_url: String,
+    pub trusted_proxies: Vec<config::Cidr>,
 }
 
 pub(crate) fn now() -> i64 {
@@ -45,15 +48,20 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
             .await
             .map_err(|e| e.to_string())?,
         public_url: config.public_url.clone(),
+        trusted_proxies: config.trusted_proxies.clone(),
     });
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());
+    let shutdown = shutdown_signal();
     println!("listening on {addr}");
     tracing::info!("opnterm-server {} ready", env!("CARGO_PKG_VERSION"));
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(|e| e.to_string())?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
+    .map_err(|e| e.to_string())?;
     state.db.checkpoint();
     tracing::info!("stopped");
     Ok(())
@@ -75,24 +83,31 @@ fn ensure_setup_token(conn: &rusqlite::Connection) -> Result<Option<String>, err
     Ok(Some(token))
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+/// Resolves on SIGTERM or Ctrl-C. The SIGTERM handler is installed when this
+/// is called (not when first polled), so a signal sent right after the
+/// `listening on` line is never missed.
+fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
-    let term = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut s) => {
-                s.recv().await;
+    let term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    async move {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let term = async move {
+            match term {
+                Some(mut s) => {
+                    s.recv().await;
+                }
+                None => std::future::pending::<()>().await,
             }
-            Err(_) => std::future::pending::<()>().await,
+        };
+        #[cfg(not(unix))]
+        let term = std::future::pending::<()>();
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = term => {},
         }
-    };
-    #[cfg(not(unix))]
-    let term = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
+        tracing::info!("shutting down");
     }
-    tracing::info!("shutting down");
 }
