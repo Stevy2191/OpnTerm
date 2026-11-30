@@ -496,9 +496,20 @@ async fn tmux_session_starts_and_survives_disconnect() {
         "MOUSE= on",
     )
     .await;
+    // Rename it; reconnecting the tab still finds it by its tag.
     run_until(
         &mut plain,
-        "tmux kill-session -t opnterm-ci; echo GO''NE\n",
+        "tmux rename-session -t opnterm-ci renamed-ci && echo REN''AMED\n",
+        "RENAMED",
+    )
+    .await;
+    let mut again = open(&t, SIZE, FakePrompter::new(None)).await.unwrap();
+    run_until(&mut again, "tmux display -p 'S=#S'\r", "S=renamed-ci").await;
+    let _ = again.session.input.send(SessionInput::Close).await;
+    drop(again);
+    run_until(
+        &mut plain,
+        "tmux kill-session -t renamed-ci; echo GO''NE\n",
         "GONE",
     )
     .await;

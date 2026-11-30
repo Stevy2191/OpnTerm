@@ -751,6 +751,7 @@ impl Shell {
                         {
                             shell.update = banner;
                             shell.update_phase = UpdatePhase::Available;
+                            shell.publish_update(cx);
                             cx.notify();
                         }
                     });
@@ -763,6 +764,12 @@ impl Shell {
                 }
             })
             .detach();
+    }
+
+    /// Shows the current offer and progress in Settings.
+    fn publish_update(&self, cx: &mut Context<Self>) {
+        let offer = self.update.clone().map(|u| (u, self.update_phase.clone()));
+        cx.set_global(opnterm_ui::UpdateOffer(offer));
     }
 
     /// "Update now": asks first when sessions are open (restarting closes
@@ -805,11 +812,13 @@ impl Shell {
             Ok(b) => b,
             Err(e) => {
                 self.update_phase = UpdatePhase::Failed(e);
+                self.publish_update(cx);
                 cx.notify();
                 return;
             }
         };
         self.update_phase = UpdatePhase::Downloading(None);
+        self.publish_update(cx);
         cx.notify();
         let (tx, progress) = async_channel::bounded(8);
         let done = cx
@@ -824,6 +833,7 @@ impl Shell {
                 };
                 let _ = this.update(cx, |shell, cx| {
                     shell.update_phase = phase;
+                    shell.publish_update(cx);
                     cx.notify();
                 });
             }
@@ -835,11 +845,13 @@ impl Shell {
                 match result.and_then(|app| install::restart_after_exit(&app)) {
                     Ok(()) => {
                         shell.update_phase = UpdatePhase::Restarting;
+                        shell.publish_update(cx);
                         cx.notify();
                         cx.quit();
                     }
                     Err(e) => {
                         shell.update_phase = UpdatePhase::Failed(e);
+                        shell.publish_update(cx);
                         cx.notify();
                     }
                 }
@@ -1793,6 +1805,7 @@ fn update_banner(
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.update = None;
                         this.update_phase = UpdatePhase::Available;
+                        this.publish_update(cx);
                         cx.notify();
                     })),
             )

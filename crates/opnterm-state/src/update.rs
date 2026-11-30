@@ -190,7 +190,7 @@ pub fn check_status_text(status: &CheckStatus, current: &str) -> Option<String> 
         CheckStatus::Checking => Some("Checking\u{2026}".into()),
         CheckStatus::UpToDate => Some(format!("OpnTerm {current} is the latest version.")),
         CheckStatus::Available(tag) => Some(format!(
-            "OpnTerm {} is available. Use Update now in the banner.",
+            "OpnTerm {} is available.",
             tag.trim_start_matches('v')
         )),
         CheckStatus::Failed(why) => Some(format!("Could not check: {why}")),

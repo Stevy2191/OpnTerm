@@ -112,7 +112,7 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   folder settings) and every SSH tab attaches to its own tmux session on the server, or
   makes one (`opnterm-<host>`, then `opnterm-<host>-2` for a second tab). Programs keep
   running if the connection drops or you close the tab, and Reconnect, or opening the
-  host again, brings you back to the same session.
+  host again, brings you back to the same session, even if you renamed it in tmux.
 - A server without tmux gets the normal shell and a one-line note. Highlighting keeps
   working inside tmux, and tmux's mouse mode is on for these sessions: the wheel
   scrolls tmux's history, clicks pick panes, and a drag selects and copies to the Mac
@@ -132,7 +132,9 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   (files). The Files tab is a file manager for the server: a folder tree, Back /
   Forward / Up, a clickable path (or type one), search, sort by name, size or date,
   a grid of icons or a list (links show where they point), and a right-click menu.
-  Upload and download files or whole folders with progress, new folder or file,
+  Select several items with ⌘-click or Shift-click (Ctrl-click on Linux), and drag
+  files or folders from Finder onto the server pane, or onto a folder in it, to upload
+  them. Upload and download files or whole folders with progress, new folder or file,
   rename, delete (with a confirmation), hidden files. Upload picks files with the
   Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
   side-by-side view with your Mac's folders (remembered).
@@ -404,8 +406,9 @@ redistribute, with their license.
 
 | Phase | Scope | Status |
 |---|---|---|
-| **1a** | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates | Done |
-| **1b** | SFTP Files tab: folder tree, grid and list views, transfers, Open files here, Edit on my Mac | Done (multi-select and drag and drop with Finder still to come) |
+| **1a** | Mac and Linux app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates (Mac); Debian/Ubuntu, Fedora and Arch packages | Done |
+| **1b** | SFTP Files tab: folder tree, grid and list views, multi-select, transfers, drag and drop from Finder, Open files here, Edit on my Mac | Done |
+| **1e** | tmux: start sessions in tmux, session browser, mouse support | Done |
 | **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress |
 | **4** | Gateway: reach private networks through the server | Planned |

@@ -12,18 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use gpui::{
-    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
-    deferred, div, prelude::*, px, relative, uniform_list,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    anchored, deferred, div, prelude::*, px, relative, uniform_list,
 };
 use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_state::{
-    Direction, EDIT_MAX_BYTES, FileStamp, History, SortBy, TransferRow, TransferState, ancestors,
-    breadcrumbs, delete_question, edit_copy_path, items_text, local_display, local_resolve,
-    mode_text, modified_text, read_local_dir, remote_changed, remote_join, remote_parent,
-    remote_resolve, shown_entries, size_text, stamp_of, tile_subtitle, transfers_summary,
-    visible_entries,
+    ClickMode, Direction, EDIT_MAX_BYTES, FileStamp, History, SortBy, TransferRow, TransferState,
+    ancestors, breadcrumbs, click_selection, delete_question, edit_copy_path, items_text,
+    local_display, local_resolve, mode_text, modified_text, read_local_dir, remote_changed,
+    remote_join, remote_parent, remote_resolve, selection_summary, shown_entries, size_text,
+    stamp_of, tile_subtitle, transfers_summary, visible_entries,
 };
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
@@ -117,15 +117,45 @@ enum Conn {
 struct Pane<P> {
     path: P,
     entries: Vec<FileEntry>,
+    /// The item last clicked (the anchor for Shift-click).
     selected: Option<String>,
+    /// Every chosen item, in view order (⌘-click and Shift-click choose
+    /// several); empty means just `selected`.
+    chosen: Vec<String>,
     error: Option<String>,
     note: Option<String>,
 }
 
 impl<P> Pane<P> {
-    fn selected_entry(&self) -> Option<&FileEntry> {
-        let name = self.selected.as_ref()?;
-        self.entries.iter().find(|e| &e.name == name)
+    /// The chosen names: several, or the one selected.
+    fn chosen_names(&self) -> Vec<String> {
+        if self.chosen.is_empty() {
+            self.selected.iter().cloned().collect()
+        } else {
+            self.chosen.clone()
+        }
+    }
+
+    /// The chosen entries: several, or the one selected.
+    fn chosen_entries(&self) -> Vec<FileEntry> {
+        self.chosen_names()
+            .iter()
+            .filter_map(|n| self.entries.iter().find(|e| &e.name == n).cloned())
+            .collect()
+    }
+
+    fn is_chosen(&self, name: &str) -> bool {
+        if self.chosen.is_empty() {
+            self.selected.as_deref() == Some(name)
+        } else {
+            self.chosen.iter().any(|c| c == name)
+        }
+    }
+
+    /// Chooses just `name` (or nothing).
+    fn select_one(&mut self, name: Option<String>) {
+        self.chosen.clear();
+        self.selected = name;
     }
 }
 
@@ -251,6 +281,7 @@ impl FilesView {
                 path: start.clone(),
                 entries: Vec::new(),
                 selected: None,
+                chosen: Vec::new(),
                 error: None,
                 note: None,
             },
@@ -258,6 +289,7 @@ impl FilesView {
                 path: String::new(),
                 entries: Vec::new(),
                 selected: None,
+                chosen: Vec::new(),
                 error: None,
                 note: None,
             },
@@ -362,7 +394,7 @@ impl FilesView {
                 self.local.entries = entries;
                 self.local.path = path;
                 self.local.error = None;
-                self.local.selected = None;
+                self.local.select_one(None);
             }
             Err(e) => self.local.error = Some(e),
         }
@@ -398,7 +430,7 @@ impl FilesView {
                             v.server.path = canonical;
                             v.server.entries = entries;
                             v.server.error = None;
-                            v.server.selected = None;
+                            v.server.select_one(None);
                             if !first {
                                 v.server.note = None;
                             }
@@ -841,8 +873,52 @@ impl FilesView {
     fn select(&mut self, side: Side, name: Option<String>, cx: &mut Context<Self>) {
         self.active = side;
         match side {
-            Side::Local => self.local.selected = name,
-            Side::Remote => self.server.selected = name,
+            Side::Local => self.local.select_one(name),
+            Side::Remote => self.server.select_one(name),
+        }
+        cx.notify();
+    }
+
+    /// A click on an item: ⌘-click (Ctrl on Linux) adds or removes it,
+    /// Shift-click chooses the range from the last click.
+    fn click(&mut self, side: Side, name: String, m: &gpui::Modifiers, cx: &mut Context<Self>) {
+        let mode = if m.shift {
+            ClickMode::Range
+        } else if m.secondary() {
+            ClickMode::Toggle
+        } else {
+            ClickMode::Single
+        };
+        let order: Vec<String> = match side {
+            Side::Local => visible_entries(&self.local.entries, self.show_hidden),
+            Side::Remote => self.server_shown(cx),
+        }
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+        self.active = side;
+        let (current, anchor_now) = match side {
+            Side::Local => (self.local.chosen_names(), self.local.selected.clone()),
+            Side::Remote => (self.server.chosen_names(), self.server.selected.clone()),
+        };
+        let (chosen, anchor) =
+            click_selection(&current, anchor_now.as_deref(), &order, &name, mode);
+        let pane_set = |selected: &mut Option<String>, set: &mut Vec<String>| {
+            *selected = anchor.clone();
+            *set = if chosen.len() > 1 {
+                chosen.clone()
+            } else {
+                Vec::new()
+            };
+            if chosen.len() == 1 {
+                *selected = chosen.first().cloned();
+            } else if chosen.is_empty() {
+                *selected = None;
+            }
+        };
+        match side {
+            Side::Local => pane_set(&mut self.local.selected, &mut self.local.chosen),
+            Side::Remote => pane_set(&mut self.server.selected, &mut self.server.chosen),
         }
         cx.notify();
     }
@@ -908,17 +984,16 @@ impl FilesView {
             self.pick_and_upload(cx);
             return;
         }
-        let Some(e) = self.local.selected_entry().cloned() else {
-            return;
-        };
-        let job = TransferJob {
-            direction: Direction::Upload,
-            local: self.local.path.join(&e.name),
-            remote: remote_join(&self.server.path, &e.name),
-            folder: e.is_folder(),
-        };
-        let exists = self.server.entries.iter().any(|x| x.name == e.name);
-        self.start_or_confirm(job, e.name, exists, cx);
+        for e in self.local.chosen_entries() {
+            let job = TransferJob {
+                direction: Direction::Upload,
+                local: self.local.path.join(&e.name),
+                remote: remote_join(&self.server.path, &e.name),
+                folder: e.is_folder(),
+            };
+            let exists = self.server.entries.iter().any(|x| x.name == e.name);
+            self.start_or_confirm(job, e.name, exists, cx);
+        }
     }
 
     /// Upload without the Mac side shown: choose files or folders in the
@@ -935,20 +1010,8 @@ impl FilesView {
             let _ = this.update(cx, |v, cx| {
                 match chosen {
                     Ok(Ok(Some(paths))) => {
-                        for p in paths {
-                            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned())
-                            else {
-                                continue;
-                            };
-                            let job = TransferJob {
-                                direction: Direction::Upload,
-                                remote: remote_join(&v.server.path, &name),
-                                folder: p.is_dir(),
-                                local: p,
-                            };
-                            let exists = v.server.entries.iter().any(|x| x.name == name);
-                            v.start_or_confirm(job, name, exists, cx);
-                        }
+                        let dest = v.server.path.clone();
+                        v.upload_paths(paths, dest, cx);
                     }
                     Ok(Ok(None)) | Err(_) => {}
                     Ok(Err(e)) => {
@@ -963,18 +1026,41 @@ impl FilesView {
         .detach();
     }
 
-    fn download(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.server.selected_entry().cloned() else {
+    /// Uploads files or folders from this Mac into the server folder `dest`
+    /// (the open-file panel, or a drop from Finder).
+    fn upload_paths(&mut self, paths: Vec<PathBuf>, dest: String, cx: &mut Context<Self>) {
+        if self.remote.is_none() || dest.is_empty() {
             return;
-        };
-        let job = TransferJob {
-            direction: Direction::Download,
-            local: self.local.path.join(&e.name),
-            remote: remote_join(&self.server.path, &e.name),
-            folder: e.is_folder(),
-        };
-        let exists = self.local.entries.iter().any(|x| x.name == e.name);
-        self.start_or_confirm(job, e.name, exists, cx);
+        }
+        let here = dest == self.server.path;
+        for p in paths {
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                continue;
+            };
+            let job = TransferJob {
+                direction: Direction::Upload,
+                remote: remote_join(&dest, &name),
+                folder: p.is_dir(),
+                local: p,
+            };
+            // Only names in the open folder are known; elsewhere a file of
+            // the same name is replaced, as a Finder copy would ask.
+            let exists = here && self.server.entries.iter().any(|x| x.name == name);
+            self.start_or_confirm(job, name, exists, cx);
+        }
+    }
+
+    fn download(&mut self, cx: &mut Context<Self>) {
+        for e in self.server.chosen_entries() {
+            let job = TransferJob {
+                direction: Direction::Download,
+                local: self.local.path.join(&e.name),
+                remote: remote_join(&self.server.path, &e.name),
+                folder: e.is_folder(),
+            };
+            let exists = self.local.entries.iter().any(|x| x.name == e.name);
+            self.start_or_confirm(job, e.name, exists, cx);
+        }
     }
 
     fn start_or_confirm(
@@ -1129,7 +1215,7 @@ impl FilesView {
                 std::fs::create_dir(&p).map_err(|e| format!("Could not create {name}: {e}"))?;
                 let dir = self.local.path.clone();
                 self.open_local(dir, cx);
-                self.local.selected = Some(name);
+                self.local.select_one(Some(name));
                 Ok(())
             }
             Side::Remote => {
@@ -1199,7 +1285,7 @@ impl FilesView {
                 std::fs::rename(dir.join(&old), dir.join(&new))
                     .map_err(|e| format!("Could not rename {old}: {e}"))?;
                 self.open_local(dir, cx);
-                self.local.selected = Some(new);
+                self.local.select_one(Some(new));
                 Ok(())
             }
             Side::Remote => {
@@ -1230,15 +1316,20 @@ impl FilesView {
     /// Deletes the selected server entry after asking. Files on this Mac are
     /// deleted in Finder (so they go to the Trash).
     fn delete(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.server.selected_entry().cloned() else {
+        let items = self.server.chosen_entries();
+        if items.is_empty() {
             return;
-        };
+        }
         let Some(remote) = self.remote.clone() else {
             return;
         };
-        let (title, body) =
-            delete_question(std::slice::from_ref(&e.name), usize::from(e.is_folder()));
-        let path = remote_join(&self.server.path, &e.name);
+        let names: Vec<String> = items.iter().map(|e| e.name.clone()).collect();
+        let folders = items.iter().filter(|e| e.is_folder()).count();
+        let (title, body) = delete_question(&names, folders);
+        let targets: Vec<(String, bool)> = items
+            .iter()
+            .map(|e| (remote_join(&self.server.path, &e.name), e.is_folder()))
+            .collect();
         let this = cx.weak_entity();
         let view = cx.new(|cx| {
             ConfirmDialog::new(
@@ -1246,15 +1337,22 @@ impl FilesView {
                 body,
                 "Delete",
                 move |cx| {
-                    let this = this.clone();
-                    remote.remove(
-                        path.clone(),
-                        e.is_folder(),
-                        cx,
-                        Box::new(move |r, cx| {
-                            let _ = this.update(cx, |v, cx| v.after_remote_change(r, cx));
-                        }),
-                    );
+                    let left = Rc::new(std::cell::Cell::new(targets.len()));
+                    for (path, folder) in &targets {
+                        let (this, left) = (this.clone(), left.clone());
+                        remote.remove(
+                            path.clone(),
+                            *folder,
+                            cx,
+                            Box::new(move |r, cx| {
+                                left.set(left.get() - 1);
+                                // Refresh once the last one is done, or on an error.
+                                if left.get() == 0 || r.is_err() {
+                                    let _ = this.update(cx, |v, cx| v.after_remote_change(r, cx));
+                                }
+                            }),
+                        );
+                    }
                     Ok(())
                 },
                 cx,
@@ -1281,7 +1379,11 @@ impl FilesView {
                 self.local.error.clone(),
                 self.local.note.clone(),
                 visible_entries(&self.local.entries, self.show_hidden),
-                self.local.selected.clone(),
+                self.local
+                    .chosen_entries()
+                    .into_iter()
+                    .map(|e| e.name)
+                    .collect::<Vec<_>>(),
                 true,
             ),
             Side::Remote => (
@@ -1290,9 +1392,17 @@ impl FilesView {
                 self.server.error.clone(),
                 self.server.note.clone(),
                 self.server_shown(cx),
-                self.server.selected.clone(),
+                self.server
+                    .chosen_entries()
+                    .into_iter()
+                    .map(|e| e.name)
+                    .collect::<Vec<_>>(),
                 self.conn == Conn::Ready && !self.server.path.is_empty(),
             ),
+        };
+        let summary = match side {
+            Side::Local => selection_summary(&self.local.entries, &selected),
+            Side::Remote => selection_summary(&self.server.entries, &selected),
         };
         let active = self.active == side;
         let id_base = match side {
@@ -1420,9 +1530,7 @@ impl FilesView {
                     range
                         .map(|i| {
                             let entry = (i > 0).then(|| rows[i - 1].clone());
-                            let is_sel = entry
-                                .as_ref()
-                                .is_some_and(|e| Some(&e.name) == selected.as_ref());
+                            let is_sel = entry.as_ref().is_some_and(|e| selected.contains(&e.name));
                             this.render_row(
                                 side,
                                 i,
@@ -1490,6 +1598,15 @@ impl FilesView {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
+                    // Files and folders dropped from Finder upload here.
+                    .when(side == Side::Remote && ready, |d| {
+                        let soft = theme.accent_soft;
+                        d.drag_over::<ExternalPaths>(move |st, _, _, _| st.bg(soft))
+                            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                                let dest = this.server.path.clone();
+                                this.upload_paths(paths.paths().to_vec(), dest, cx);
+                            }))
+                    })
                     .when(self.show_tree && !self.show_mac, |d| {
                         d.child(self.render_tree(theme, cx))
                             .child(div().w(px(1.0)).h_full().bg(theme.border))
@@ -1505,7 +1622,7 @@ impl FilesView {
                     .border_color(theme.border)
                     .text_size(px(11.5))
                     .text_color(theme.text_muted)
-                    .child(items_text(shown_count, total, searching)),
+                    .child(summary.unwrap_or_else(|| items_text(shown_count, total, searching))),
             )
     }
 
@@ -1765,7 +1882,7 @@ impl FilesView {
     fn render_grid(
         &self,
         entries: Vec<FileEntry>,
-        selected: Option<String>,
+        selected: Vec<String>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
@@ -1776,7 +1893,7 @@ impl FilesView {
             .gap(px(10.0))
             .p(px(12.0));
         for (i, e) in entries.into_iter().enumerate() {
-            let is_sel = Some(&e.name) == selected.as_ref();
+            let is_sel = selected.contains(&e.name);
             let sub = tile_subtitle(&e);
             let icon: gpui::AnyElement = match e.kind {
                 FileKind::Folder => {
@@ -1835,7 +1952,7 @@ impl FilesView {
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.focus.focus(window);
-                        this.select(Side::Remote, Some(clicked.name.clone()), cx);
+                        this.click(Side::Remote, clicked.name.clone(), &ev.modifiers(), cx);
                         if ev.click_count() >= 2 {
                             this.activate(Side::Remote, &clicked, cx);
                         }
@@ -1860,7 +1977,10 @@ impl FilesView {
 
     fn open_item_menu(&mut self, at: Point<Pixels>, entry: FileEntry, cx: &mut Context<Self>) {
         self.active = Side::Remote;
-        self.server.selected = Some(entry.name.clone());
+        // Right-clicking one of several chosen items keeps them all chosen.
+        if !self.server.is_chosen(&entry.name) {
+            self.server.select_one(Some(entry.name.clone()));
+        }
         self.item_menu = Some((at, entry));
         cx.stop_propagation();
         cx.notify();
@@ -1932,7 +2052,10 @@ impl FilesView {
             .child(
                 item("im-rename", "Rename\u{2026}", false).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.item_menu = None;
+                        // Rename the item that was right-clicked, even among several.
+                        if let Some((_, e)) = this.item_menu.take() {
+                            this.server.select_one(Some(e.name));
+                        }
                         this.rename(cx);
                     },
                 )),
@@ -2024,6 +2147,7 @@ impl FilesView {
         };
         let clicked = e.clone();
         let menu_entry = e.clone();
+        let drop_folder = e.is_folder().then(|| e.name.clone());
         row.child(
             div()
                 .flex()
@@ -2060,7 +2184,7 @@ impl FilesView {
         })
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             this.focus.focus(window);
-            this.select(side, Some(clicked.name.clone()), cx);
+            this.click(side, clicked.name.clone(), &ev.modifiers(), cx);
             if ev.click_count() >= 2 {
                 this.activate(side, &clicked, cx);
             }
@@ -2072,6 +2196,16 @@ impl FilesView {
                     this.open_item_menu(ev.position, menu_entry.clone(), cx)
                 }),
             )
+        })
+        .when(side == Side::Remote && drop_folder.is_some(), |d| {
+            let soft = theme.accent;
+            let folder = drop_folder.clone().unwrap_or_default();
+            d.drag_over::<ExternalPaths>(move |st, _, _, _| st.border_1().border_color(soft))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    let dest = remote_join(&this.server.path, &folder);
+                    this.upload_paths(paths.paths().to_vec(), dest, cx);
+                }))
         })
         .into_any_element()
     }
@@ -2265,9 +2399,10 @@ impl Render for FilesView {
         let ready = self.conn == Conn::Ready && !self.server.path.is_empty();
         let local_sel = self.local.selected.is_some();
         let server_sel = self.server.selected.is_some();
-        let active_sel = match self.active {
-            Side::Local => local_sel,
-            Side::Remote => server_sel,
+        // Rename works on one item at a time.
+        let active_one = match self.active {
+            Side::Local => self.local.chosen.len() < 2 && local_sel,
+            Side::Remote => self.server.chosen.len() < 2 && server_sel,
         };
         let tool = |id: &'static str, label: &'static str, enabled: bool, kind: ButtonKind| {
             let b = button(id, label, kind, &theme).h(px(28.0)).px(px(12.0));
@@ -2353,7 +2488,7 @@ impl Render for FilesView {
                 let (b, e) = tool(
                     "files-rename",
                     "Rename",
-                    active_sel && (self.active == Side::Local || ready),
+                    active_one && (self.active == Side::Local || ready),
                     ButtonKind::Secondary,
                 );
                 (b, e, FilesView::rename)
@@ -2367,7 +2502,7 @@ impl Render for FilesView {
                 );
                 (
                     b.tooltip(tooltip(
-                        "Delete the selected server item (files on this Mac: use Finder)",
+                        "Delete the selected server items (files on this Mac: use Finder)",
                     )),
                     e,
                     FilesView::delete,

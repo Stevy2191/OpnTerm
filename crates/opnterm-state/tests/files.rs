@@ -337,3 +337,30 @@ fn edit_on_mac_paths_and_stamps() {
         (Some(1000), Some(121))
     ));
 }
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn click_selection_modes() {
+    let order = names(&["a", "b", "c", "d", "e"]);
+    let (c, a) = click_selection(&[], None, &order, "b", ClickMode::Single);
+    assert_eq!((c.clone(), a.as_deref()), (names(&["b"]), Some("b")));
+    // ⌘-click adds, in view order.
+    let (c, a) = click_selection(&c, a.as_deref(), &order, "d", ClickMode::Toggle);
+    assert_eq!((c.clone(), a.as_deref()), (names(&["b", "d"]), Some("d")));
+    let (c2, _) = click_selection(&c, a.as_deref(), &order, "a", ClickMode::Toggle);
+    assert_eq!(c2, names(&["a", "b", "d"]));
+    // ⌘-click on a chosen item removes it.
+    let (c, a) = click_selection(&c, a.as_deref(), &order, "d", ClickMode::Toggle);
+    assert_eq!((c.clone(), a.as_deref()), (names(&["b"]), Some("b")));
+    // Shift-click: anchor to clicked, either direction.
+    let (c, a) = click_selection(&c, a.as_deref(), &order, "e", ClickMode::Range);
+    assert_eq!((c, a.as_deref()), (names(&["b", "c", "d", "e"]), Some("b")));
+    let (c, _) = click_selection(&[], Some("d"), &order, "a", ClickMode::Range);
+    assert_eq!(c, names(&["a", "b", "c", "d"]));
+    // No anchor: acts like a plain click.
+    let (c, _) = click_selection(&[], None, &order, "c", ClickMode::Range);
+    assert_eq!(c, names(&["c"]));
+}

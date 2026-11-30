@@ -116,7 +116,9 @@ mod tests {
                 known_hosts,
                 command,
             } => {
-                assert!(command.unwrap().contains("-s opnterm-x \\;"));
+                let command = command.unwrap();
+                assert!(command.contains("new-session -A -s"));
+                assert!(command.contains("opnterm-x"));
                 assert_eq!(host, h);
                 assert!(settings.algorithms.value.legacy_enabled);
                 assert_eq!(known_hosts.len(), 1);

@@ -45,7 +45,8 @@ pub use panes::{PaneContent, PaneView};
 pub use profiles::Profiles;
 pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
 pub use settings::{
-    AppSettings, SettingsView, UpdateCheck, UserSkins, apply_appearance, load_user_fonts,
+    AppSettings, SettingsView, UpdateCheck, UpdateOffer, UserSkins, apply_appearance,
+    load_user_fonts,
 };
 pub use sidebar::{SidebarEvent, SidebarView};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
@@ -78,6 +79,8 @@ gpui::actions!(
         OpenSettings,
         /// Ask GitHub for the latest release now (Settings > Check now).
         CheckForUpdates,
+        /// Download and install the release a check found ("Update now").
+        InstallUpdate,
         /// Focus the sidebar's host search field.
         FocusHostSearch,
         /// Quit OpnTerm.

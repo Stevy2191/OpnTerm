@@ -33,23 +33,37 @@ pub fn tmux_session_name(host_name: &str, taken: &[&str]) -> String {
 pub const NO_TMUX_NOTE: &str =
     "OpnTerm: tmux is not installed on this server, so this is a plain shell.";
 
-/// The command run instead of the login shell: attach to `session` or
-/// create it, with tmux's mouse mode on for that session (the wheel
-/// scrolls tmux's history, clicks pick panes, drags select and copy). Without tmux on the server, prints [`NO_TMUX_NOTE`] and
-/// starts the login shell. Runs under `sh` so it works whatever the user's
-/// shell is; Homebrew's folders are added for Macs used as servers.
+/// The tmux option that marks the session a tab belongs to, so a reconnect
+/// finds it again even after it was renamed.
+pub const TMUX_TAG_OPTION: &str = "@opnterm_tab";
+
+/// The command run instead of the login shell for a tab whose tmux session
+/// is `session`:
+/// - a session tagged with [`TMUX_TAG_OPTION`] = `session` (the tab's, even
+///   if renamed since) is attached;
+/// - otherwise the session named `session` is attached, or created, and
+///   tagged;
+/// - tmux's mouse mode is turned on for it (the wheel scrolls tmux's
+///   history, clicks pick panes, drags select and copy);
+/// - without tmux on the server, [`NO_TMUX_NOTE`] is printed and the login
+///   shell starts.
+///
+/// Runs under `sh` so it works whatever the user's shell is; Homebrew's
+/// folders are added for Macs used as servers.
 pub fn tmux_command(session: &str) -> String {
-    // Session names come from `tmux_session_name`; drop anything else so
-    // the name can never break out of the quoting.
-    let name: String = session
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    format!(
-        "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; \
-         if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {name} \\; set-option -t {name} mouse on; \
-         else printf \"%s\\r\\n\" \"{NO_TMUX_NOTE}\"; exec \"${{SHELL:-/bin/sh}}\" -l; fi'"
-    )
+    let n = shell_quote(session);
+    let tag = TMUX_TAG_OPTION;
+    let script = format!(
+        "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; \
+         if ! command -v tmux >/dev/null 2>&1; then \
+           printf \"%s\\r\\n\" {note}; exec \"${{SHELL:-/bin/sh}}\" -l; fi; \
+         t=$(tmux list-sessions -F \"#{{session_id}} #{{{tag}}}\" 2>/dev/null \
+           | while read -r id k; do [ \"$k\" = {n} ] && {{ echo \"$id\"; break; }}; done); \
+         if [ -n \"$t\" ]; then exec tmux attach-session -t \"$t\" \\; set-option mouse on; fi; \
+         exec tmux new-session -A -s {n} \\; set-option {tag} {n} \\; set-option mouse on",
+        note = shell_quote(NO_TMUX_NOTE),
+    );
+    format!("sh -c {}", shell_quote(&script))
 }
 
 // ----- session browser -----

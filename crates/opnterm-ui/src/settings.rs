@@ -302,8 +302,17 @@ pub struct UpdateCheck(pub CheckStatus);
 
 impl Global for UpdateCheck {}
 
+/// The release the app offers to install, and how far installing it has
+/// got; set by the app whenever either changes, shown in Settings > General
+/// so updating never needs the window behind Settings.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateOffer(pub Option<(opnterm_state::UpdateInfo, opnterm_state::UpdatePhase)>);
+
+impl Global for UpdateOffer {}
+
 pub struct SettingsView {
     _check: Subscription,
+    _offer: Subscription,
     data: Entity<AppData>,
     modals: Entity<ModalLayer>,
     section: Section,
@@ -328,6 +337,7 @@ impl SettingsView {
         let fonts = font_lists(cx);
         SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
+            _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
             data,
             modals,
             section: Section::General,
@@ -600,6 +610,7 @@ impl SettingsView {
                     theme,
                 )
             })
+            .children(self.update_row(cx, theme))
             .child(Self::row(
                 "Plain wording",
                 Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s."),
@@ -612,6 +623,50 @@ impl SettingsView {
                 format!("OpnTerm {}", env!("CARGO_PKG_VERSION")),
                 theme,
             )))
+    }
+
+    /// "OpnTerm 0.3.0 is available" with Update now (macOS) or View release
+    /// (Linux, where the package manager updates it), then the download
+    /// and install progress.
+    fn update_row(&self, cx: &mut Context<Self>, theme: &Theme) -> Option<gpui::Div> {
+        let (info, phase) = cx.try_global::<UpdateOffer>()?.0.clone()?;
+        let busy = matches!(
+            phase,
+            opnterm_state::UpdatePhase::Downloading(_)
+                | opnterm_state::UpdatePhase::Installing
+                | opnterm_state::UpdatePhase::Restarting
+        );
+        let failed = matches!(phase, opnterm_state::UpdatePhase::Failed(_));
+        let text = opnterm_state::banner_text(&info.version, &phase);
+        let url = info.url.clone();
+        let control = if busy {
+            div()
+        } else if cfg!(target_os = "macos") && info.installable() {
+            div().flex().child(
+                button(
+                    "settings-update-now",
+                    if failed { "Try again" } else { "Update now" },
+                    ButtonKind::Primary,
+                    theme,
+                )
+                .h(px(30.0))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(crate::InstallUpdate), cx)
+                }),
+            )
+        } else {
+            div().flex().child(
+                button(
+                    "settings-view-release",
+                    "View release",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .h(px(30.0))
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            )
+        };
+        Some(Self::row("Update", Some(&text), control, theme))
     }
 
     fn appearance(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {

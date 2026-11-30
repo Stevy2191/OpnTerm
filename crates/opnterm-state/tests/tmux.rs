@@ -20,20 +20,33 @@ fn session_names() {
 fn command_attaches_or_falls_back() {
     let c = tmux_command("opnterm-nas");
     assert!(c.starts_with("sh -c '"));
-    assert!(c.contains(
-        "exec tmux new-session -A -s opnterm-nas \\; set-option -t opnterm-nas mouse on;"
-    ));
+    assert!(c.contains("new-session -A -s"));
+    assert!(c.contains(TMUX_TAG_OPTION));
+    assert!(c.contains("attach-session"));
     assert!(c.contains(NO_TMUX_NOTE));
-    assert!(c.contains("exec \"${SHELL:-/bin/sh}\" -l"));
-    // Nothing in a name can break out of the quotes.
-    let evil = tmux_command("x'; rm -rf ~; '");
-    assert!(evil.contains("-s xrm-rf \\;"));
-    assert_eq!(evil.matches('\'').count(), 2);
 }
 
-/// Runs the command with `sh` and no tmux on the PATH: it prints the note
-/// and starts the shell.
+/// A name with quotes and shell syntax reaches tmux unchanged and runs
+/// nothing: `sh` sees one quoted argument.
 #[cfg(unix)]
+#[test]
+fn command_quotes_odd_names() {
+    let c = tmux_command("x'; touch /tmp/opnterm-pwned; '");
+    let inner = c.strip_prefix("sh -c ").unwrap();
+    // Ask sh to print the argument it would receive instead of running it.
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("printf %s {inner}"))
+        .output()
+        .unwrap();
+    let script = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        script.contains(r#"-s 'x'\''; touch /tmp/opnterm-pwned; '\'''"#),
+        "{script}"
+    );
+    assert!(!std::path::Path::new("/tmp/opnterm-pwned").exists());
+}
+
 #[test]
 fn command_runs_without_tmux() {
     let dir = tempfile::tempdir().unwrap();
