@@ -28,6 +28,14 @@ use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
+/// "this Mac" / "this computer" (opnterm-core has the same words; this crate
+/// does not depend on it).
+const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
+    "this Mac"
+} else {
+    "this computer"
+};
+
 pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
 
 /// Ports probed by default: SSH, Telnet, and common management ports that
@@ -92,7 +100,7 @@ impl Reach {
     pub fn describe(&self, target: &str) -> String {
         match self {
             Reach::Direct { interface } => {
-                format!("{target} is on this Mac\u{2019}s network ({interface}).")
+                format!("{target} is on {THIS_COMPUTER}\u{2019}s network ({interface}).")
             }
             Reach::Routed {
                 interface: Some(i),

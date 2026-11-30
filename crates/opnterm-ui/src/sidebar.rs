@@ -16,6 +16,7 @@ use gpui::{
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
+use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
     AppData, DropError, DropPlace, DropTarget, Record, Row, TabKind, TabStatus, Workbench,
     build_rows, drop_place, export_file_name, export_selection, new_folder, plan_move, sort_label,
@@ -1300,7 +1301,7 @@ impl Render for SidebarView {
                             .text_color(theme.text_muted)
                             .child(">_"),
                     )
-                    .child("This Mac")
+                    .child(THIS_COMPUTER_TITLE)
                     .child(
                         div()
                             .ml_auto()

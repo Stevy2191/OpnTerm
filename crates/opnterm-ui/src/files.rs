@@ -18,6 +18,7 @@ use gpui::{
     anchored, deferred, div, prelude::*, px, relative, uniform_list,
 };
 use opnterm_core::files::{FileEntry, FileKind};
+use opnterm_core::words::{FILE_MANAGER, THIS_COMPUTER, THIS_COMPUTER_TITLE};
 use opnterm_state::{
     ClickMode, Direction, EDIT_MAX_BYTES, FileStamp, History, SortBy, TransferRow, TransferState,
     ancestors, breadcrumbs, click_selection, delete_question, edit_copy_path, items_text,
@@ -33,6 +34,13 @@ use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
     ButtonKind, DropdownItem, button, checkbox, disabled, dropdown, segment, segments, tooltip,
+};
+
+/// The file menu item that opens a server file in a local editor.
+const EDIT_HERE: &str = if cfg!(target_os = "macos") {
+    "Edit on my Mac"
+} else {
+    "Edit on this computer"
 };
 
 /// Called once with an operation's outcome (or an error sentence).
@@ -604,7 +612,7 @@ impl FilesView {
         if let Some(dir) = local.parent()
             && let Err(e) = opnterm_state::ensure_private_dir(dir)
         {
-            self.server.note = Some(format!("Could not prepare a copy on this Mac: {e}"));
+            self.server.note = Some(format!("Could not prepare a copy on {THIS_COMPUTER}: {e}"));
             cx.notify();
             return;
         }
@@ -785,7 +793,7 @@ impl FilesView {
         self.next_transfer += 1;
         self.transfers.push(TransferRow {
             id: row,
-            name: format!("{name} (saved on this Mac)"),
+            name: format!("{name} (saved on {THIS_COMPUTER})"),
             direction: Direction::Upload,
             done: 0,
             total: None,
@@ -1016,7 +1024,7 @@ impl FilesView {
                     Ok(Ok(None)) | Err(_) => {}
                     Ok(Err(e)) => {
                         v.server.note = Some(format!(
-                            "No file picker is available ({e}). Turn on \u{201c}Show this Mac\u{201d} to upload."
+                            "No file picker is available ({e}). Turn on \u{201c}Show {THIS_COMPUTER}\u{201d} to upload."
                         ));
                     }
                 }
@@ -1076,7 +1084,7 @@ impl FilesView {
         }
         let where_ = match job.direction {
             Direction::Upload => format!("on {}", self.host_name),
-            Direction::Download => "on this Mac".to_string(),
+            Direction::Download => format!("on {THIS_COMPUTER}"),
         };
         let this = cx.weak_entity();
         let body = if job.folder {
@@ -1156,7 +1164,7 @@ impl FilesView {
                             v.open_local(p, cx);
                             if !v.show_mac {
                                 v.server.note = Some(format!(
-                                    "Downloads go to {} (turn on \u{201c}Show this Mac\u{201d} to choose).",
+                                    "Downloads go to {} (turn on \u{201c}Show {THIS_COMPUTER}\u{201d} to choose).",
                                     local_display(&v.local.path, v.home.as_deref())
                                 ));
                             }
@@ -1374,7 +1382,7 @@ impl FilesView {
     fn render_pane(&self, side: Side, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let (title, path_field, pane_error, note, entries, selected, ready) = match side {
             Side::Local => (
-                "This Mac".to_string(),
+                THIS_COMPUTER_TITLE.to_string(),
                 self.local_field.clone(),
                 self.local.error.clone(),
                 self.local.note.clone(),
@@ -2033,14 +2041,12 @@ impl FilesView {
         }
         if !entry.is_folder() {
             let file = entry.clone();
-            list = list.child(
-                item("im-edit", "Edit on my Mac", false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.item_menu = None;
-                        this.edit_on_mac(file.clone(), cx);
-                    },
-                )),
-            );
+            list = list.child(item("im-edit", EDIT_HERE, false).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.item_menu = None;
+                    this.edit_on_mac(file.clone(), cx);
+                },
+            )));
         }
         list = list
             .child(item("im-download", "Download", false).on_click(cx.listener(
@@ -2228,7 +2234,7 @@ impl FilesView {
             } else if let Some(t) = &s.last_saved {
                 format!("Saved to the server at {t}")
             } else {
-                "Open on this Mac; saving uploads it".to_string()
+                format!("Open on {THIS_COMPUTER}; saving uploads it")
             };
             list = list.child(
                 div()
@@ -2274,7 +2280,7 @@ impl FilesView {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Editing on this Mac"),
+                    .child(format!("Editing on {THIS_COMPUTER}")),
             )
             .child(list)
     }
@@ -2433,9 +2439,9 @@ impl Render for FilesView {
                 );
                 (
                     b.tooltip(tooltip(if self.show_mac {
-                        "Copy the selected item on this Mac to the server folder"
+                        format!("Copy the selected item on {THIS_COMPUTER} to the server folder")
                     } else {
-                        "Choose files or folders on this Mac to copy to the server folder"
+                        format!("Choose files or folders on {THIS_COMPUTER} to copy to the server folder")
                     })),
                     e,
                     FilesView::upload,
@@ -2454,9 +2460,9 @@ impl Render for FilesView {
                 );
                 (
                     b.tooltip(tooltip(if self.show_mac {
-                        "Copy the selected server item to the folder on this Mac"
+                        format!("Copy the selected server item to the folder on {THIS_COMPUTER}")
                     } else {
-                        "Copy the selected server item to Downloads on this Mac"
+                        format!("Copy the selected server item to Downloads on {THIS_COMPUTER}")
                     })),
                     e,
                     FilesView::download,
@@ -2502,7 +2508,7 @@ impl Render for FilesView {
                 );
                 (
                     b.tooltip(tooltip(
-                        "Delete the selected server items (files on this Mac: use Finder)",
+                        format!("Delete the selected server items (files on {THIS_COMPUTER}: use {FILE_MANAGER})"),
                     )),
                     e,
                     FilesView::delete,
@@ -2524,7 +2530,7 @@ impl Render for FilesView {
                     "files-show-mac",
                     self.show_mac,
                     true,
-                    "Show this Mac",
+                    format!("Show {THIS_COMPUTER}"),
                     &theme,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_show_mac(cx))),

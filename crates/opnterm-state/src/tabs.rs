@@ -51,7 +51,11 @@ pub struct Tab {
     pub forwards: ForwardMark,
 }
 /// Title of a new local terminal tab.
-pub const LOCAL_TAB_TITLE: &str = "zsh \u{2014} This Mac";
+pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
+    "zsh \u{2014} This Mac"
+} else {
+    "This computer"
+};
 
 /// Direction of a split: `Horizontal` lays panes side by side (a left, b
 /// right: "split right"); `Vertical` stacks them (a top, b bottom: "split down").
