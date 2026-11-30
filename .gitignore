@@ -1,1 +1,61 @@
+# Build output
 /target
+**/*.rs.bk
+*.pdb
+
+# Coverage and profiling
+*.profraw
+*.profdata
+lcov.info
+/coverage
+
+# Release and packaging output (made by CI or packaging/linux/build-packages.sh)
+/dist
+/staging
+/aur
+/aur-repo
+*.dmg
+*.deb
+*.rpm
+*.pkg.tar.zst
+/opnterm-*-linux.tar.gz
+/SHA256SUMS
+/SHA256SUMS.minisig
+
+# Secrets: never commit keys, certificates or environment files. Test fixtures
+# under tests/fixtures/ that are already tracked are not affected.
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+.env
+.env.*
+!.env.example
+
+# Workspace exports and skins made while trying the app; they can hold host
+# names, usernames and (encrypted) secrets. Fixtures live in tests/fixtures/.
+/*.opnterm
+/*.opnskin
+
+# Session logs, if pointed here while testing
+/OpnTerm Logs
+
+# Editors and IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.\#*
+\#*\#
+
+# Operating systems
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+Desktop.ini
+
+# Local tool settings
+.claude/settings.local.json
