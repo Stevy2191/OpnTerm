@@ -222,3 +222,15 @@ fn skin_choice_keys_roundtrip_and_unknown_kept() {
     assert!(f.settings.skin.is_dark(false));
     assert!(f.to_json().contains("\"aurora\""));
 }
+
+#[test]
+fn sidebar_width_saved_and_clamped() {
+    let f = SettingsFile::parse(r#"{"version":1,"sidebar_width":9000,"sidebar_collapsed":true}"#);
+    assert_eq!(f.settings.sidebar_width(), 600.0);
+    assert!(f.settings.sidebar_collapsed);
+    assert_eq!(Settings::default().sidebar_width(), SIDEBAR_DEFAULT_WIDTH);
+    let mut f = SettingsFile::parse("{}");
+    f.settings.sidebar_width = Some(320.0);
+    let back = SettingsFile::parse(&f.to_json());
+    assert_eq!(back.settings.sidebar_width(), 320.0);
+}

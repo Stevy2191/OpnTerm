@@ -10,7 +10,7 @@ use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     CloseTab, Copy, Find, FocusHostSearch, ImportHosts, LockVault, NewLocalTab, NextTab,
     OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, ScanNetwork,
-    SplitDown, SplitRight, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
+    SplitDown, SplitRight, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -40,6 +40,7 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-k", FocusHostSearch, None),
         KeyBinding::new("cmd-shift-o", OpenFilesHere, None),
         KeyBinding::new("cmd-alt-s", ToggleSnippets, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-l", LockVault, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-c", Copy, TERMINAL),
@@ -72,6 +73,7 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-k", FocusHostSearch, None),
         KeyBinding::new("ctrl-shift-o", OpenFilesHere, None),
         KeyBinding::new("ctrl-alt-s", ToggleSnippets, None),
+        KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-shift-l", LockVault, None),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-c", Copy, TERMINAL),
@@ -130,6 +132,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Search Hosts", FocusHostSearch),
                 MenuItem::action("Snippets", ToggleSnippets),
+                MenuItem::action("Sidebar", ToggleSidebar),
             ],
         },
         Menu {
@@ -150,8 +153,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 22);
-        assert_eq!(other_bindings().len(), 25);
+        assert_eq!(mac_bindings().len(), 23);
+        assert_eq!(other_bindings().len(), 26);
         assert_eq!(app_menus().len(), 5);
     }
 

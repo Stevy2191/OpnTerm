@@ -133,6 +133,10 @@ pub struct Settings {
     pub snippets_open: bool,
     /// Session logs start each line with the time.
     pub log_timestamps: bool,
+    /// Sidebar width in points (`None`: the default).
+    pub sidebar_width: Option<f32>,
+    /// The sidebar is hidden.
+    pub sidebar_collapsed: bool,
     pub update_check: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
@@ -155,6 +159,8 @@ impl Default for Settings {
             files_grid: true,
             snippets_open: false,
             log_timestamps: false,
+            sidebar_width: None,
+            sidebar_collapsed: false,
             update_check: true,
             last_update_check: None,
         }
@@ -214,6 +220,8 @@ const KNOWN: &[&str] = &[
     "files_grid",
     "snippets_open",
     "log_timestamps",
+    "sidebar_width",
+    "sidebar_collapsed",
     "update_check",
     "last_update_check",
 ];
@@ -270,6 +278,10 @@ impl SettingsFile {
             files_grid: flag("files_grid", d.files_grid),
             snippets_open: flag("snippets_open", d.snippets_open),
             log_timestamps: flag("log_timestamps", d.log_timestamps),
+            sidebar_width: get("sidebar_width")
+                .and_then(Value::as_f64)
+                .map(|w| clamp_sidebar_width(w as f32)),
+            sidebar_collapsed: flag("sidebar_collapsed", d.sidebar_collapsed),
             update_check: flag("update_check", d.update_check),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
         };
@@ -316,6 +328,8 @@ impl SettingsFile {
             "files_grid": s.files_grid,
             "snippets_open": s.snippets_open,
             "log_timestamps": s.log_timestamps,
+            "sidebar_width": s.sidebar_width,
+            "sidebar_collapsed": s.sidebar_collapsed,
             "update_check": s.update_check,
             "last_update_check": s.last_update_check,
         });
@@ -348,4 +362,24 @@ impl SettingsFile {
 /// `<data dir>/settings.json`.
 pub fn settings_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SETTINGS_FILE)
+}
+
+/// The sidebar's default width.
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 260.0;
+
+/// A sidebar width the window can show: 180 to 600 points.
+pub fn clamp_sidebar_width(w: f32) -> f32 {
+    if w.is_finite() {
+        w.clamp(180.0, 600.0)
+    } else {
+        SIDEBAR_DEFAULT_WIDTH
+    }
+}
+
+impl Settings {
+    /// The sidebar's width in points.
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+            .map_or(SIDEBAR_DEFAULT_WIDTH, clamp_sidebar_width)
+    }
 }

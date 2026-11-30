@@ -939,6 +939,8 @@ impl SidebarView {
                     .cursor(CursorStyle::PointingHand)
                     .when(selected, |d| d.bg(theme.accent_soft))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
+                    // The full name when it does not fit.
+                    .tooltip(tooltip(name.clone()))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     // A fixed column, so the buttons line up whatever the
                     // protocol's name.
@@ -1377,8 +1379,7 @@ impl Render for SidebarView {
         let mut root = div()
             .flex()
             .flex_col()
-            .flex_shrink_0()
-            .w(px(crate::theme::metrics::SIDEBAR_WIDTH))
+            .w_full()
             .h_full()
             .bg(theme.bg_sidebar)
             .border_r_1()

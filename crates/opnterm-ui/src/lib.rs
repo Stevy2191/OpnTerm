@@ -95,6 +95,8 @@ gpui::actions!(
         OpenFilesHere,
         /// Show or hide the Snippets panel.
         ToggleSnippets,
+        /// Show or hide the host sidebar.
+        ToggleSidebar,
         /// Open the tmux session browser for the active SSH tab's host.
         OpenTmuxSessions,
         /// Copy the terminal selection.

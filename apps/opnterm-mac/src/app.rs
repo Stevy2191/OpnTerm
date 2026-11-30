@@ -438,6 +438,17 @@ struct Shell {
     snippets: Entity<SnippetsPanel>,
     /// Redraws the gauge or heartbeat status bar 4 times a second.
     _gauges: Task<()>,
+    /// The sidebar's width while it is being dragged (saved on drop).
+    sidebar_w: f32,
+}
+
+/// Dragged by the sidebar's edge to resize it.
+struct SidebarResize;
+
+impl Render for SidebarResize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
 }
 
 impl Shell {
@@ -529,6 +540,7 @@ impl Shell {
             update: None,
             update_phase: UpdatePhase::Available,
             setup: None,
+            sidebar_w: AppSettings::get(cx).sidebar_width(),
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -1626,6 +1638,7 @@ impl Render for Shell {
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;
+        let sidebar_collapsed = AppSettings::get(cx).sidebar_collapsed;
         let traffic = self
             .workbench
             .read(cx)
@@ -1668,6 +1681,9 @@ impl Render for Shell {
                         }
                     }),
                 )
+                .on_action(cx.listener(|_, _: &opnterm_ui::ToggleSidebar, _, cx| {
+                    AppSettings::update(cx, |s| s.sidebar_collapsed = !s.sidebar_collapsed);
+                }))
                 .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
                     AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
                 }))
@@ -1710,14 +1726,51 @@ impl Render for Shell {
                 .text_color(theme.text)
                 .font_family(theme.ui_font.clone())
                 .text_size(theme.ui_size)
-                .child(TitleBar::new(self.workbench.clone()))
+                .child(TitleBar::new(
+                    self.workbench.clone(),
+                    (!sidebar_collapsed).then_some(self.sidebar_w),
+                ))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .flex_1()
                         .min_h_0()
-                        .child(self.sidebar.clone())
+                        // Dragging the sidebar's edge resizes it.
+                        .on_drag_move(cx.listener(
+                            |this, e: &gpui::DragMoveEvent<SidebarResize>, _, cx| {
+                                let x = f32::from(e.event.position.x - e.bounds.origin.x);
+                                this.sidebar_w = opnterm_state::clamp_sidebar_width(x);
+                                cx.notify();
+                            },
+                        ))
+                        .on_drop(cx.listener(|this, _: &SidebarResize, _, cx| {
+                            let w = this.sidebar_w;
+                            AppSettings::update(cx, |s| s.sidebar_width = Some(w));
+                        }))
+                        .when(!sidebar_collapsed, |d| {
+                            d.child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .w(px(self.sidebar_w))
+                                    .h_full()
+                                    .child(self.sidebar.clone())
+                                    .child(
+                                        div()
+                                            .id("sidebar-resize")
+                                            .absolute()
+                                            .top_0()
+                                            .right(px(-3.0))
+                                            .w(px(6.0))
+                                            .h_full()
+                                            .cursor(gpui::CursorStyle::ResizeLeftRight)
+                                            .on_drag(SidebarResize, |_, _, _, cx| {
+                                                cx.new(|_| SidebarResize)
+                                            }),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
