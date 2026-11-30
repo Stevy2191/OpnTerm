@@ -46,6 +46,8 @@ pub struct StatusLine {
     /// "120×38".
     pub size: String,
     pub encoding: &'static str,
+    /// The highlighting profile: "Cisco IOS · auto-detected", "Cisco IOS".
+    pub device: Option<String>,
 }
 
 /// What the active tab is connected through.
@@ -79,5 +81,6 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
         connection,
         size: format!("{cols}\u{d7}{rows}"),
         encoding: ENCODING,
+        device: None,
     }
 }

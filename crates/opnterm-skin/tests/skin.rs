@@ -122,3 +122,43 @@ fn too_new_skin_rejected() {
         Err(SkinError::TooNew(_))
     ));
 }
+
+#[test]
+fn highlight_defaults_and_overrides() {
+    let plain = parse_skin(&doc("0.1.0", GOOD), None).unwrap().skin;
+    assert_eq!(
+        plain.highlight_color(Slot::Down),
+        default_highlight(Slot::Down)
+    );
+    let with = format!(
+        "{}\n[highlight]\ndown = \"#ff0000\"\nfuture_slot = \"#00ff00\"\n",
+        doc("0.1.0", GOOD)
+    );
+    let s = parse_skin(&with, None).unwrap().skin;
+    assert_eq!(s.highlight_color(Slot::Down), Rgba::rgb(255, 0, 0));
+    assert_eq!(s.highlight_color(Slot::Up), default_highlight(Slot::Up));
+    let bad = format!("{}\n[highlight]\ndown = \"red\"\n", doc("0.1.0", GOOD));
+    assert!(matches!(
+        parse_skin(&bad, None),
+        Err(SkinError::BadColor(_))
+    ));
+}
+
+#[test]
+fn light_skin_highlight_contrast() {
+    let light = builtin(Builtin::DefaultLight).skin;
+    let bg = light.tokens.colors["bg"];
+    for slot in Slot::ALL {
+        let r = contrast_ratio(light.highlight_color(slot), bg);
+        assert!(r >= 3.0, "{slot:?}: {r}");
+    }
+    // The dark defaults on a light background would warn.
+    let colors = GOOD
+        .split("[colors]")
+        .nth(1)
+        .unwrap()
+        .replace("\"bg\" = \"#16181d\"", "\"bg\" = \"#f6f7f9\"");
+    let on_light = doc("0.1.0", &colors);
+    let l = parse_skin(&on_light, None).unwrap();
+    assert!(l.warnings.iter().any(|w| w.fg.starts_with("highlight.")));
+}

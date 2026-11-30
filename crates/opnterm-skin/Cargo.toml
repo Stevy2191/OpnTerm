@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 opnterm-core = { path = "../opnterm-core" }
+opnterm-highlight = { path = "../opnterm-highlight" }
 serde.workspace = true
 toml = "0.8"
 semver = "1"

@@ -11,6 +11,7 @@ publish = false
 
 opnterm-core = { path = "../opnterm-core" }
 opnterm-vault = { path = "../opnterm-vault" }
+opnterm-highlight = { path = "../opnterm-highlight" }
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -11,6 +11,7 @@ pub use strings::{Strings, default_strings};
 pub use tokens::{Rgba, Tokens};
 pub use variants::{ButtonStyle, SectionHeaderStyle, StatusBarStyle, TabShape, Variants};
 
+pub use opnterm_highlight::Slot;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -34,6 +35,35 @@ pub struct Skin {
     pub variants: Variants,
     pub strings: Strings,
     pub ansi: [Rgba; 16],
+    /// Output-highlighting colours by slot; missing slots use
+    /// `default_highlight`.
+    pub highlight: BTreeMap<Slot, Rgba>,
+}
+
+/// The highlight colours of mockup 1, used for slots a skin leaves out.
+pub fn default_highlight(slot: Slot) -> Rgba {
+    match slot {
+        Slot::Interface => Rgba::rgb(0x79, 0xb8, 0xff),
+        Slot::Up => Rgba::rgb(0x5f, 0xd0, 0x8a),
+        Slot::Down => Rgba::rgb(0xf0, 0xa3, 0x5e),
+        Slot::Ip => Rgba::rgb(0xc3, 0xa6, 0xff),
+        Slot::Mac => Rgba::rgb(0xe5, 0xa3, 0xc8),
+        Slot::Vlan => Rgba::rgb(0xe5, 0xc0, 0x7b),
+        Slot::Log => Rgba::rgb(0xf7, 0xc4, 0x8f),
+        Slot::Prompt => Rgba::rgb(0x7f, 0xd3, 0xe3),
+        Slot::Error => Rgba::rgb(0xff, 0x6b, 0x6b),
+        Slot::Warning => Rgba::rgb(0xe5, 0xc0, 0x7b),
+    }
+}
+
+impl Skin {
+    /// The colour this skin gives a highlight slot.
+    pub fn highlight_color(&self, slot: Slot) -> Rgba {
+        self.highlight
+            .get(&slot)
+            .copied()
+            .unwrap_or_else(|| default_highlight(slot))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +115,8 @@ struct RawSkin {
     #[serde(default)]
     variants: Variants,
     ansi: Vec<String>,
+    #[serde(default)]
+    highlight: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +154,13 @@ pub fn parse_skin(skin_toml: &str, strings_toml: Option<&str>) -> Result<LoadedS
     for (i, s) in raw.ansi.iter().enumerate() {
         ansi[i] = Rgba::parse(s)?;
     }
+    // Unknown slot names are ignored so a skin made for a newer app loads.
+    let mut highlight = BTreeMap::new();
+    for (k, v) in &raw.highlight {
+        if let Some(slot) = Slot::from_key(k) {
+            highlight.insert(slot, Rgba::parse(v)?);
+        }
+    }
     let strings = match strings_toml {
         Some(t) => {
             let rs: RawStrings = toml::from_str(t).map_err(|e| SkinError::Toml(e.to_string()))?;
@@ -142,8 +181,12 @@ pub fn parse_skin(skin_toml: &str, strings_toml: Option<&str>) -> Result<LoadedS
         variants: raw.variants,
         strings,
         ansi,
+        highlight,
     };
-    let warnings = contrast::check(&skin.tokens);
+    let mut warnings = contrast::check(&skin.tokens);
+    if let Some(bg) = skin.tokens.colors.get("bg") {
+        warnings.extend(contrast::check_highlight(*bg, |s| skin.highlight_color(s)));
+    }
     Ok(LoadedSkin { skin, warnings })
 }
 

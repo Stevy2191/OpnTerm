@@ -4445,6 +4445,7 @@ name = "opnterm-skin"
 version = "0.1.8"
 dependencies = [
  "opnterm-core",
+ "opnterm-highlight",
  "semver",
  "serde",
  "tempfile",
@@ -4471,6 +4472,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "opnterm-core",
+ "opnterm-highlight",
  "opnterm-vault",
  "semver",
  "serde",

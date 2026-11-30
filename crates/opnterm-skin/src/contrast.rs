@@ -50,3 +50,23 @@ pub(crate) fn check(t: &Tokens) -> Vec<SkinWarning> {
         })
         .collect()
 }
+
+/// Highlight colours are drawn on the terminal background; each needs at
+/// least 3:1 (large-text level, as they colour words in otherwise readable
+/// output).
+pub(crate) fn check_highlight(
+    bg: Rgba,
+    color: impl Fn(opnterm_highlight::Slot) -> Rgba,
+) -> Vec<SkinWarning> {
+    opnterm_highlight::Slot::ALL
+        .into_iter()
+        .filter_map(|slot| {
+            let ratio = contrast_ratio(color(slot), bg);
+            (ratio < 3.0).then(|| SkinWarning {
+                fg: format!("highlight.{}", slot.key()),
+                bg: "bg".into(),
+                ratio,
+            })
+        })
+        .collect()
+}
