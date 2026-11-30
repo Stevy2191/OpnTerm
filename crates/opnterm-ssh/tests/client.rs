@@ -330,6 +330,7 @@ async fn unknown_key_prompts_then_returns_entry() {
             port: PORT,
             algorithm: entry.algorithm.clone(),
             fingerprint: entry.fingerprint_sha256.clone(),
+            other_key_types: Vec::new(),
         }]
     );
 
@@ -350,6 +351,27 @@ async fn unknown_key_prompts_then_returns_entry() {
         .expect("must fail");
     assert!(matches!(err, SshError::HostKeyRejected), "{err:?}");
     assert_eq!(declining.host_prompts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn trusted_key_type_is_negotiated_first() {
+    // The fixture has RSA and ed25519 host keys and offers ed25519 first.
+    // With only an RSA key trusted, the client must ask for RSA, so a wrong
+    // RSA pin is a mismatch rather than a prompt about an "unknown" ed25519
+    // key.
+    let pin = KnownHostEntry {
+        host: HOST.to_string(),
+        port: PORT,
+        algorithm: "ssh-rsa".to_string(),
+        fingerprint_sha256: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+    };
+    let prompter = TestPrompter::trusting();
+    let mut o = opts(password());
+    o.known_hosts = vec![pin];
+    let err = connect(o, prompter.clone()).await.err().expect("must fail");
+    assert!(matches!(err, SshError::HostKeyMismatch { .. }), "{err:?}");
+    assert!(prompter.host_prompts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

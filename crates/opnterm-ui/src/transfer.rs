@@ -18,8 +18,9 @@ use opnterm_core::export::{ExportError, Selection, export, read_export};
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::secret::Secret;
 use opnterm_state::{
-    AppData, DataError, ImportFlow, ImportStep, POLICIES, export_options, import_error_text,
-    mismatch_warning, needs_overwrite_confirm, policy_label, preview_counts, preview_notes,
+    AppData, DataError, ImportFlow, ImportStep, POLICIES, TRUST_HOST_KEYS_NOTE, export_options,
+    import_error_text, mismatch_warning, needs_overwrite_confirm, policy_label, preview_counts,
+    preview_notes, trust_host_keys_label,
 };
 
 use crate::dialogs::Dismissed;
@@ -509,8 +510,9 @@ impl ImportDialog {
             return;
         };
         let (ws, target, policy) = (self.workspace, self.target, self.flow.policy);
+        let trust_host_keys = self.flow.trust_host_keys;
         let r = self.data.update(cx, |d, cx| {
-            let r = d.import(ws, bundle, target, policy);
+            let r = d.import(ws, bundle, target, policy, trust_host_keys);
             cx.notify();
             r
         });
@@ -589,6 +591,33 @@ impl Render for ImportDialog {
                                 .bg(theme.danger_bg)
                                 .text_color(theme.danger)
                                 .child(w),
+                        );
+                    }
+                    if let Some(label) = trust_host_keys_label(p) {
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    checkbox(
+                                        "trust-host-keys",
+                                        self.flow.trust_host_keys,
+                                        !self.flow.busy,
+                                        div().child(label),
+                                        &theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if !this.flow.busy {
+                                                this.flow.trust_host_keys =
+                                                    !this.flow.trust_host_keys;
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                )
+                                .child(caption(TRUST_HOST_KEYS_NOTE, &theme)),
                         );
                     }
                 }

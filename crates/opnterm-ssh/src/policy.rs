@@ -107,3 +107,25 @@ pub fn to_preferred(policy: &AlgorithmPolicy) -> Preferred {
         ..Preferred::DEFAULT
     }
 }
+
+/// The key type an algorithm signs with, as a trusted host key records it
+/// (`rsa-sha2-256` and `ssh-rsa` are both `ssh-rsa` keys).
+fn key_type(alg: &Algorithm) -> String {
+    match alg {
+        Algorithm::Rsa { .. } => Algorithm::Rsa { hash: None }.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Moves the host key algorithms whose key type is already trusted for this
+/// host to the front, keeping the order otherwise (as OpenSSH does). A
+/// server that has the trusted key then always shows that one, so a key of
+/// another type only appears when something is wrong.
+pub fn prefer_trusted_key_types(preferred: &mut Preferred, trusted: &[String]) {
+    if trusted.is_empty() {
+        return;
+    }
+    let mut keys = preferred.key.to_vec();
+    keys.sort_by_key(|a| !trusted.contains(&key_type(a)));
+    preferred.key = Cow::Owned(keys);
+}

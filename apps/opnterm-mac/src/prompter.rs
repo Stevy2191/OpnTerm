@@ -85,6 +85,7 @@ impl Prompter for GpuiPrompter {
             port,
             algorithm,
             fingerprint,
+            other_key_types,
         } = status
         else {
             return Box::pin(async { false });
@@ -100,6 +101,7 @@ impl Prompter for GpuiPrompter {
             port,
             algorithm,
             fingerprint,
+            other_key_types,
             reply,
         });
         let trusted = self.trusted.clone();
@@ -222,15 +224,21 @@ mod tests {
             port: 22,
             algorithm: "ssh-ed25519".into(),
             fingerprint: "SHA256:x".into(),
+            other_key_types: vec!["ssh-rsa".into()],
         };
         let fut = p.confirm_host_key(unknown);
         let ok = block(async move {
             let ui = async {
                 if let PromptRequest::HostKey {
-                    reply, fingerprint, ..
+                    reply,
+                    fingerprint,
+                    other_key_types,
+                    ..
                 } = rx.recv().await.unwrap()
                 {
                     assert_eq!(fingerprint, "SHA256:x");
+                    // The dialog learns that another key type is trusted.
+                    assert_eq!(other_key_types, ["ssh-rsa"]);
                     reply.send(true).ok();
                 }
             };
@@ -247,7 +255,8 @@ mod tests {
             host: "h".into(),
             port: 22,
             algorithm: "a".into(),
-            fingerprint: "f".into()
+            fingerprint: "f".into(),
+            other_key_types: Vec::new(),
         })));
     }
 }

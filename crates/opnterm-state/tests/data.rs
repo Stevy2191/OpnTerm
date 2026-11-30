@@ -509,3 +509,17 @@ fn private_key_summary_never_needs_the_secret() {
     );
     assert_eq!(private_key_label("not a key"), "Private key set");
 }
+
+#[test]
+fn host_key_prompt_warns_when_key_type_changed() {
+    use opnterm_state::host_key_prompt_text;
+    let first = host_key_prompt_text(&[]);
+    assert_eq!(first.title, "Unknown host key");
+    assert!(first.warning.is_none());
+
+    let changed = host_key_prompt_text(&["ssh-ed25519".to_string()]);
+    assert_eq!(changed.title, "Host key type changed");
+    let w = changed.warning.unwrap();
+    assert!(w.contains("ssh-ed25519"), "{w}");
+    assert!(w.contains("intercepting"), "{w}");
+}

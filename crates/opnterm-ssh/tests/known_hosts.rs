@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_ssh::agent::detect_agent_sockets;
-use opnterm_ssh::known_hosts::{HostKeyStatus, check, fingerprint_sha256};
+use opnterm_ssh::known_hosts::{HostKeyStatus, check, fingerprint_sha256, trusted_key_types};
+use opnterm_ssh::policy::prefer_trusted_key_types;
+use russh::Preferred;
 use russh::keys::PublicKey;
+use russh::keys::{Algorithm, HashAlg};
 
 const PUB: &str = include_str!("../../../tests/fixtures/keys/id_ed25519.pub");
 // Output of `ssh-keygen -lf id_ed25519.pub` (OpenSSH).
@@ -40,6 +43,7 @@ fn trusted_unknown_mismatch() {
             port: 22,
             algorithm: alg.clone(),
             fingerprint: OPENSSH_FP.into(),
+            other_key_types: Vec::new(),
         }
     );
     // Different port or different algorithm only: Unknown, not Mismatch.
@@ -98,4 +102,61 @@ fn env_socket_first_and_missing_skipped() {
     assert_eq!(labels, ["System SSH agent", "Bitwarden"]);
     let empty = tempfile::tempdir().unwrap();
     assert!(detect_agent_sockets(Some("/nonexistent/x"), empty.path()).is_empty());
+}
+
+#[test]
+fn new_key_type_for_known_host_reports_trusted_types() {
+    let k = key();
+    // An RSA key is trusted (twice, with different case); the server now
+    // shows an ed25519 key. Other hosts and ports do not count.
+    let entries = [
+        entry("h.example", 22, "ssh-rsa", "SHA256:rsa"),
+        entry("H.EXAMPLE", 22, "ssh-rsa", "SHA256:rsa"),
+        entry("h.example", 2222, "ssh-dss", "SHA256:dss"),
+        entry("other.example", 22, "ecdsa-sha2-nistp256", "SHA256:ec"),
+    ];
+    match check(&entries, "h.example", 22, &k) {
+        HostKeyStatus::Unknown {
+            other_key_types, ..
+        } => assert_eq!(other_key_types, ["ssh-rsa"]),
+        s => panic!("expected Unknown, got {s:?}"),
+    }
+    assert_eq!(trusted_key_types(&entries, "h.example", 2222), ["ssh-dss"]);
+    assert!(trusted_key_types(&entries, "new.example", 22).is_empty());
+}
+
+#[test]
+fn trusted_key_types_are_negotiated_first() {
+    let rsa256 = Algorithm::Rsa {
+        hash: Some(HashAlg::Sha256),
+    };
+    let rsa1 = Algorithm::Rsa { hash: None };
+    let mut p = Preferred {
+        key: vec![
+            Algorithm::Ed25519,
+            rsa256.clone(),
+            rsa1.clone(),
+            Algorithm::Dsa,
+        ]
+        .into(),
+        ..Preferred::DEFAULT
+    };
+    // Nothing trusted: unchanged.
+    prefer_trusted_key_types(&mut p, &[]);
+    assert_eq!(
+        p.key.to_vec(),
+        [
+            Algorithm::Ed25519,
+            rsa256.clone(),
+            rsa1.clone(),
+            Algorithm::Dsa
+        ]
+    );
+    // A trusted ssh-rsa key moves both RSA signature algorithms forward, in
+    // their order; the rest keep theirs.
+    prefer_trusted_key_types(&mut p, &["ssh-rsa".to_string()]);
+    assert_eq!(
+        p.key.to_vec(),
+        [rsa256, rsa1, Algorithm::Ed25519, Algorithm::Dsa]
+    );
 }

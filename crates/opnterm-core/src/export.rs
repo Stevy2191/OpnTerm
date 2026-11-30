@@ -307,19 +307,55 @@ pub struct ImportPreview {
     /// (incoming host, existing host)
     pub conflicts: Vec<(HostId, HostId)>,
     pub needs_secret: usize,
-    /// Known-host entries in the bundle whose fingerprint differs from an
-    /// already pinned one. These are never imported (a pin is not overwritten).
+    /// Known-host entries in the bundle that conflict with what is already
+    /// trusted: a different fingerprint for a pinned key, or a key of a new
+    /// type for a host that already has a pinned key. These are never
+    /// imported (a pin is not overwritten, and a key type swap must be
+    /// confirmed when connecting).
     pub known_host_mismatches_skipped: usize,
+    /// Known-host entries for hosts and ports with no pinned key yet. They
+    /// are trusted only when the import is asked to (`trust_host_keys`).
+    pub new_host_keys: usize,
     pub snippets: usize,
     /// Snippets with the same name and body as an existing one (skipped).
     pub snippet_duplicates: usize,
 }
 
 fn same_pin_key(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
-    a.host.to_lowercase() == b.host.to_lowercase() && a.port == b.port && a.algorithm == b.algorithm
+    same_endpoint(a, b) && a.algorithm == b.algorithm
+}
+
+fn same_endpoint(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
+    a.host.to_lowercase() == b.host.to_lowercase() && a.port == b.port
+}
+
+/// Sorts the bundle's known-host entries against the existing pins:
+/// returns the entries that are new (once each) and how many conflict.
+/// An entry already pinned with the same fingerprint is neither.
+fn classify_pins<'a>(
+    incoming: &'a [KnownHostEntry],
+    existing: &[KnownHostEntry],
+) -> (Vec<&'a KnownHostEntry>, usize) {
+    let mut new: Vec<&KnownHostEntry> = Vec::new();
+    let mut conflicts = 0;
+    for k in incoming {
+        if let Some(e) = existing.iter().find(|e| same_pin_key(e, k)) {
+            if e.fingerprint_sha256 != k.fingerprint_sha256 {
+                conflicts += 1;
+            }
+        } else if existing.iter().any(|e| same_endpoint(e, k)) {
+            // A new key type for a host we already trust: importing it
+            // would skip the "key type changed" warning on connect.
+            conflicts += 1;
+        } else if !new.iter().any(|n| same_pin_key(n, k)) {
+            new.push(k);
+        }
+    }
+    (new, conflicts)
 }
 
 pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> ImportPreview {
+    let pins = classify_pins(&bundle.known_hosts, &existing.known_hosts);
     let conflicts = bundle
         .hosts
         .iter()
@@ -337,16 +373,8 @@ pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> Im
         credentials: bundle.credentials.len(),
         conflicts,
         needs_secret: bundle.needs_secret.len(),
-        known_host_mismatches_skipped: bundle
-            .known_hosts
-            .iter()
-            .filter(|k| {
-                existing
-                    .known_hosts
-                    .iter()
-                    .any(|e| same_pin_key(e, k) && e.fingerprint_sha256 != k.fingerprint_sha256)
-            })
-            .count(),
+        known_host_mismatches_skipped: pins.1,
+        new_host_keys: pins.0.len(),
         snippets: bundle.snippets.len(),
         snippet_duplicates: bundle
             .snippets
@@ -360,11 +388,15 @@ fn same_snippet(a: &Snippet, b: &Snippet) -> bool {
     a.name.to_lowercase() == b.name.to_lowercase() && a.body == b.body
 }
 
+/// Imports `bundle`. Host keys from the file are trusted only with
+/// `trust_host_keys`: a file can come from anyone, and a trusted key means
+/// OpnTerm connects without asking. Existing pins are never changed.
 pub fn apply_import(
     bundle: ExportBundle,
     repo: &WorkspaceRepo,
     target_folder: Option<FolderId>,
     policy: ConflictPolicy,
+    trust_host_keys: bool,
 ) -> Result<ImportPreview, ExportError> {
     let existing = repo.snapshot()?;
     let preview = preview_import(&bundle, &existing);
@@ -513,9 +545,10 @@ pub fn apply_import(
         repo.save_snippet(&s)?;
     }
 
-    // Never overwrite an existing pin: only entries with no match are added.
-    for k in &bundle.known_hosts {
-        if !existing.known_hosts.iter().any(|e| same_pin_key(e, k)) {
+    // Never overwrite an existing pin, and add none for a host that
+    // already has one: only keys for hosts with no pin are added.
+    if trust_host_keys {
+        for k in classify_pins(&bundle.known_hosts, &existing.known_hosts).0 {
             repo.save_known_host(k)?;
         }
     }
