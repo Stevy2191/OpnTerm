@@ -41,6 +41,7 @@ radius = 8.0
 "brass.dark" = "#6e5320"
 "leather" = "#2e1e10"
 "ember" = "#ffb347"
+"ember.dark" = "#c4560a"
 "glow" = "#ffb347"
 "patina" = "#5fa89a"
 "parchment" = "#ecdcb6"

@@ -36,3 +36,19 @@ pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
         .child(div().child(l.size.clone()))
         .child(div().child(l.encoding).into_any_element())
 }
+
+/// The status bar in the skin's style: plain, Steampunk's instruments or
+/// Cursed's heartbeat. `traffic` is the active tab's.
+pub fn skinned_status_bar(
+    line: Option<&StatusLine>,
+    traffic: &crate::terminal_view::Throughput,
+    theme: &Theme,
+) -> Div {
+    match theme.variants.status_bar {
+        opnterm_skin::StatusBarStyle::Plain => status_bar(line, theme),
+        opnterm_skin::StatusBarStyle::Instruments => {
+            crate::gauges::instruments(line, traffic, theme)
+        }
+        opnterm_skin::StatusBarStyle::Heartbeat => crate::gauges::heartbeat(line, traffic, theme),
+    }
+}

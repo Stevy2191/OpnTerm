@@ -36,7 +36,8 @@ use opnterm_ui::{
     PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
     ScanNetwork, ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView,
     SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone,
-    Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, status_bar,
+    Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance,
+    skinned_status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams};
 
@@ -393,6 +394,9 @@ struct HostTab {
     connection: Option<String>,
 }
 
+/// How often the gauge and heartbeat status bars redraw.
+const GAUGE_REFRESH: Duration = Duration::from_millis(250);
+
 /// The main window's root view: title bar, sidebar, panes, modals.
 struct Shell {
     workbench: Entity<Workbench>,
@@ -424,6 +428,8 @@ struct Shell {
     setup: Option<WeakEntity<SetupDialog>>,
     /// The Snippets panel (shown when the setting is on).
     snippets: Entity<SnippetsPanel>,
+    /// Redraws the gauge or heartbeat status bar 4 times a second.
+    _gauges: Task<()>,
 }
 
 impl Shell {
@@ -515,6 +521,21 @@ impl Shell {
             update_phase: UpdatePhase::Available,
             setup: None,
             snippets,
+            _gauges: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(GAUGE_REFRESH).await;
+                    let alive = this.update(cx, |_, cx| {
+                        let decorated = Theme::get(cx).variants.status_bar
+                            != opnterm_skin::StatusBarStyle::Plain;
+                        if decorated {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }),
         };
         shell.sync_terminals(cx);
         shell
@@ -1400,6 +1421,13 @@ impl Render for Shell {
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;
+        let traffic = self
+            .workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|t| self.content.terminals.get(&t))
+            .map(|v| v.read(cx).throughput())
+            .unwrap_or_default();
         if snippets_open {
             self.sync_snippets(cx);
         }
@@ -1486,7 +1514,7 @@ impl Render for Shell {
                                     self.workbench.clone(),
                                     self.content.clone(),
                                 )))
-                                .child(status_bar(status.as_ref(), &theme)),
+                                .child(skinned_status_bar(status.as_ref(), &traffic, &theme)),
                         )
                         .when(snippets_open, |d| d.child(self.snippets.clone())),
                 )

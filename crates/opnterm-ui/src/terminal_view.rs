@@ -12,12 +12,14 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
     div, px,
 };
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use opnterm_core::model::DeviceProfile;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
-use opnterm_state::{ProfileChoice, TerminalPrefs, choose_profile, shell_folder};
+use opnterm_state::{ProfileChoice, TerminalPrefs, ThroughputMeter, choose_profile, shell_folder};
 use opnterm_term::grid::{
     CellMetrics, ScrollAccumulator, WheelAction, autoscroll_lines, cell_at, viewport_to_line,
     wheel_action, zoom,
@@ -104,6 +106,18 @@ pub struct TerminalView {
     autoscroll: Option<Task<()>>,
     /// Output highlighting.
     hl: HighlightState,
+    /// Bytes in and out per second, for the gauge and heartbeat status bars.
+    meter: RefCell<ThroughputMeter>,
+}
+
+/// What the gauge and heartbeat status bars show for a tab.
+#[derive(Debug, Clone, Default)]
+pub struct Throughput {
+    /// Bytes per second over the last few seconds.
+    pub rate_in: f64,
+    pub rate_out: f64,
+    /// Bytes per second for each of the last 60 seconds, oldest first.
+    pub history: Vec<f64>,
 }
 
 /// Which profile a tab highlights with, and the compiled form of it.
@@ -207,6 +221,7 @@ impl TerminalView {
             drag_pos: None,
             autoscroll: None,
             hl: HighlightState::new(),
+            meter: RefCell::new(ThroughputMeter::new(Duration::from_secs(5))),
         }
     }
 
@@ -441,8 +456,23 @@ impl TerminalView {
         self.send_bytes(bytes);
     }
 
+    /// Traffic over the last minute.
+    pub fn throughput(&self) -> Throughput {
+        let now = Instant::now();
+        let m = self.meter.borrow();
+        let (rate_in, rate_out) = m.rates(now);
+        Throughput {
+            rate_in,
+            rate_out,
+            history: m.history(now, 60),
+        }
+    }
+
     fn send_bytes(&self, bytes: Vec<u8>) {
         if !bytes.is_empty() && self.closed.is_none() {
+            self.meter
+                .borrow_mut()
+                .record(Instant::now(), 0, bytes.len());
             self.send(SessionInput::Data(Bytes::from(bytes)));
         }
     }
@@ -471,6 +501,9 @@ impl TerminalView {
     fn apply(&mut self, batch: Batch, cx: &mut Context<Self>) {
         if !batch.data.is_empty() {
             let before = self.model.scrolled_total();
+            self.meter
+                .borrow_mut()
+                .record(Instant::now(), batch.data.len(), 0);
             self.model.feed(&batch.data);
             // Written on the log's own thread; never blocks the UI.
             if let Some(log) = &self.log {
