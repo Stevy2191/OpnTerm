@@ -1,0 +1,34 @@
+[package]
+name = "opnterm-sync"
+description = "OpnTerm client for the self-hosted sync server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Test helpers for other crates' tests (a recording transport and the
+# leak check). Never enabled in the app.
+test-util = ["dep:base64"]
+
+[dependencies]
+opnterm-proto = { path = "../opnterm-proto" }
+opnterm-vault = { path = "../opnterm-vault" }
+opnterm-core = { path = "../opnterm-core" }
+# rustls only (no OpenSSL), the platform's root certificates; same as the
+# app's update check.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+tokio = { workspace = true, features = ["rt"] }
+serde.workspace = true
+serde_json.workspace = true
+url = "2"
+uuid.workspace = true
+zeroize.workspace = true
+base64 = { version = "0.22", optional = true }
+
+[dev-dependencies]
+opnterm-sync = { path = ".", features = ["test-util"] }
+opnterm-vault = { path = "../opnterm-vault", features = ["test-util"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+base64 = "0.22"

@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One method per server API endpoint.
+
+use opnterm_proto::{
+    AdminSettings, AdminUsersResponse, ApiError, ChangePasswordRequest, CreateInviteResponse,
+    DisableUserRequest, Empty, InfoResponse, LoginRequest, LoginResponse, LogoutRequest,
+    PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest, Tokens, TotpConfirmRequest,
+    TotpConfirmResponse, TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse,
+    VaultResponse, paths,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::SyncError;
+use crate::transport::{Method, Transport};
+
+/// The server API over a [`Transport`]. Holds no credentials: every
+/// authenticated call takes the access token.
+pub struct ServerClient<T> {
+    transport: T,
+}
+
+fn to_value<B: Serialize>(b: &B) -> Result<Value, SyncError> {
+    serde_json::to_value(b).map_err(|e| SyncError::Protocol(e.to_string()))
+}
+
+/// Turns a non-success answer into an error. Gateway errors without an API
+/// error body (a proxy in front of a stopped server) count as network
+/// errors.
+fn error_of(status: u16, body: Value) -> SyncError {
+    match serde_json::from_value::<ApiError>(body) {
+        Ok(e) => SyncError::Api(e),
+        Err(_) if matches!(status, 502..=504) => {
+            SyncError::Network(format!("the server is not answering (HTTP {status})"))
+        }
+        Err(_) => SyncError::Protocol(format!("unexpected answer (HTTP {status})")),
+    }
+}
+
+impl<T: Transport> ServerClient<T> {
+    pub fn new(transport: T) -> Self {
+        ServerClient { transport }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    async fn call<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        bearer: Option<&str>,
+    ) -> Result<R, SyncError> {
+        let (status, value) = self.transport.send(method, path, body, bearer).await?;
+        if !(200..300).contains(&status) {
+            return Err(error_of(status, value));
+        }
+        serde_json::from_value(value).map_err(|e| SyncError::Protocol(format!("{path}: {e}")))
+    }
+
+    pub async fn info(&self) -> Result<InfoResponse, SyncError> {
+        self.call(Method::Get, paths::INFO, None, None).await
+    }
+
+    pub async fn prelogin(&self, email: &str) -> Result<PreloginResponse, SyncError> {
+        let body = to_value(&PreloginRequest {
+            email: email.to_string(),
+        })?;
+        self.call(Method::Post, paths::PRELOGIN, Some(body), None)
+            .await
+    }
+
+    pub async fn register(&self, req: &RegisterRequest) -> Result<LoginResponse, SyncError> {
+        self.call(Method::Post, paths::REGISTER, Some(to_value(req)?), None)
+            .await
+    }
+
+    pub async fn login(&self, req: &LoginRequest) -> Result<LoginResponse, SyncError> {
+        self.call(Method::Post, paths::LOGIN, Some(to_value(req)?), None)
+            .await
+    }
+
+    pub async fn login_totp(&self, req: &TotpLoginRequest) -> Result<LoginResponse, SyncError> {
+        self.call(Method::Post, paths::LOGIN_TOTP, Some(to_value(req)?), None)
+            .await
+    }
+
+    pub async fn refresh(&self, refresh_token: &str) -> Result<Tokens, SyncError> {
+        let body = to_value(&RefreshRequest {
+            refresh_token: refresh_token.to_string(),
+        })?;
+        self.call(Method::Post, paths::TOKEN_REFRESH, Some(body), None)
+            .await
+    }
+
+    pub async fn logout(&self, refresh_token: &str) -> Result<(), SyncError> {
+        let body = to_value(&LogoutRequest {
+            refresh_token: refresh_token.to_string(),
+        })?;
+        let _: Empty = self
+            .call(Method::Post, paths::LOGOUT, Some(body), None)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn vault(&self, access: &str) -> Result<VaultResponse, SyncError> {
+        self.call(Method::Get, paths::ACCOUNT_VAULT, None, Some(access))
+            .await
+    }
+
+    pub async fn change_password(
+        &self,
+        access: &str,
+        req: &ChangePasswordRequest,
+    ) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Post,
+                paths::ACCOUNT_PASSWORD,
+                Some(to_value(req)?),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// With a sign-in challenge (`req.challenge`) and no bearer, or with a
+    /// bearer and `req.current_auth_key`.
+    pub async fn totp_setup(
+        &self,
+        bearer: Option<&str>,
+        req: &TotpSetupRequest,
+    ) -> Result<TotpSetupResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::TOTP_SETUP,
+            Some(to_value(req)?),
+            bearer,
+        )
+        .await
+    }
+
+    pub async fn totp_confirm(
+        &self,
+        bearer: Option<&str>,
+        req: &TotpConfirmRequest,
+    ) -> Result<TotpConfirmResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::TOTP_CONFIRM,
+            Some(to_value(req)?),
+            bearer,
+        )
+        .await
+    }
+
+    pub async fn totp_disable(
+        &self,
+        access: &str,
+        req: &TotpDisableRequest,
+    ) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Post,
+                paths::TOTP_DISABLE,
+                Some(to_value(req)?),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn admin_settings(&self, access: &str) -> Result<AdminSettings, SyncError> {
+        self.call(Method::Get, paths::ADMIN_SETTINGS, None, Some(access))
+            .await
+    }
+
+    pub async fn admin_set_settings(
+        &self,
+        access: &str,
+        s: &AdminSettings,
+    ) -> Result<AdminSettings, SyncError> {
+        self.call(
+            Method::Put,
+            paths::ADMIN_SETTINGS,
+            Some(to_value(s)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn admin_create_invite(
+        &self,
+        access: &str,
+    ) -> Result<CreateInviteResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ADMIN_INVITES,
+            Some(to_value(&Empty {})?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn admin_users(&self, access: &str) -> Result<AdminUsersResponse, SyncError> {
+        self.call(Method::Get, paths::ADMIN_USERS, None, Some(access))
+            .await
+    }
+
+    pub async fn admin_set_disabled(
+        &self,
+        access: &str,
+        user: uuid::Uuid,
+        disabled: bool,
+    ) -> Result<(), SyncError> {
+        let body = to_value(&DisableUserRequest { disabled })?;
+        let _: Empty = self
+            .call(
+                Method::Post,
+                &paths::admin_user_disable(user),
+                Some(body),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+}

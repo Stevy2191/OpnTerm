@@ -4682,6 +4682,7 @@ dependencies = [
  "hmac 0.13.0",
  "nix 0.31.4",
  "opnterm-proto",
+ "opnterm-sync",
  "opnterm-vault",
  "reqwest",
  "rusqlite",
@@ -4739,6 +4740,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "opnterm-sync"
+version = "0.2.3"
+dependencies = [
+ "base64 0.22.1",
+ "opnterm-core",
+ "opnterm-proto",
+ "opnterm-sync",
+ "opnterm-vault",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
