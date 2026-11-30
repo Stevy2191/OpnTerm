@@ -240,9 +240,9 @@ check it with `sha256sum -c --ignore-missing SHA256SUMS`, and install it:
 | Fedora | `opnterm-<version>-1.x86_64.rpm` | `sudo dnf install ./opnterm-<version>-1.x86_64.rpm` |
 | Arch Linux | `opnterm-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U ./opnterm-<version>-1-x86_64.pkg.tar.zst` |
 
-On Arch you can also install from the AUR, which keeps OpnTerm updated with the rest
-of the system: `yay -S opnterm-bin` (or `paru -S opnterm-bin`, or clone
-`https://aur.archlinux.org/opnterm-bin.git` and run `makepkg -si`).
+An AUR package (`opnterm-bin`, so `yay` or `paru` keep OpnTerm updated with the rest of
+the system) is ready and will be published once AUR account registration reopens.
+Until then, use the package from the Releases page as above.
 
 Then start **OpnTerm** from your applications menu, or run `opnterm`. The package
 manager installs what it needs (libxkbcommon, the Vulkan loader, Wayland). OpnTerm
