@@ -36,8 +36,15 @@ pub mod paths {
 }
 
 /// Binary field, serialized as URL-safe base64 without padding.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `Debug` prints only the length, never the contents.
+#[derive(Clone, PartialEq, Eq)]
 pub struct B64(pub Vec<u8>);
+
+impl std::fmt::Debug for B64 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "B64(<{} bytes>)", self.0.len())
+    }
+}
 
 impl B64 {
     pub fn new(bytes: Vec<u8>) -> Self {
@@ -131,13 +138,25 @@ pub struct TotpLoginRequest {
     pub code: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `Debug` redacts both tokens.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
     pub access_token: String,
     /// Seconds.
     pub access_expires_in: u64,
     pub refresh_token: String,
     pub user: UserInfo,
+}
+
+impl std::fmt::Debug for Tokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens")
+            .field("access_token", &"<redacted>")
+            .field("access_expires_in", &self.access_expires_in)
+            .field("refresh_token", &"<redacted>")
+            .field("user", &self.user)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -263,6 +282,9 @@ pub enum ErrorCode {
     UnsupportedApiVersion,
     TwoFactorRequired,
     Internal,
+    /// Any code this version does not know (sent by a newer server).
+    #[serde(other)]
+    Unknown,
 }
 
 impl ErrorCode {
@@ -283,6 +305,7 @@ impl ErrorCode {
             Self::UnsupportedApiVersion => 400,
             Self::TwoFactorRequired => 403,
             Self::Internal => 500,
+            Self::Unknown => 500,
         }
     }
 }

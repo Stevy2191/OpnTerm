@@ -261,3 +261,47 @@ fn admin_user_disable_path() {
     assert_eq!(API_VERSION_HEADER, "OpnTerm-Api");
     assert_eq!(paths::SETUP_PAGE, "/setup/");
 }
+
+#[test]
+fn b64_debug_redacted() {
+    let b = B64::new(vec![0x41, 0x42, 0x43, 0x44, 0x45]);
+    let s = format!("{b:?}");
+    assert_eq!(s, "B64(<5 bytes>)");
+    let s = format!(
+        "{:?}",
+        PreloginResponse {
+            salt: b,
+            kdf: kdf()
+        }
+    );
+    assert!(!s.contains("65, 66") && !s.contains("QUJD"), "{s}");
+}
+
+#[test]
+fn tokens_debug_redacted() {
+    let t = Tokens {
+        access_token: "secret-access-value".into(),
+        access_expires_in: 900,
+        refresh_token: "secret-refresh-value".into(),
+        user: user(),
+    };
+    let s = format!("{t:?}");
+    assert!(!s.contains("secret-access-value"), "{s}");
+    assert!(!s.contains("secret-refresh-value"), "{s}");
+    assert!(
+        s.contains("access_expires_in: 900") && s.contains("a@b.c"),
+        "{s}"
+    );
+    let s = format!("{:?}", LoginResponse::Ok(t));
+    assert!(!s.contains("secret-"), "{s}");
+}
+
+#[test]
+fn unknown_error_code_parses() {
+    let e: ApiError =
+        serde_json::from_value(json!({"code":"some_future_code","message":"x"})).unwrap();
+    assert_eq!(e.code, ErrorCode::Unknown);
+    assert_eq!(ErrorCode::Unknown.http_status(), 500);
+    let e: ApiError = serde_json::from_value(json!({"code":"email_taken","message":"x"})).unwrap();
+    assert_eq!(e.code, ErrorCode::EmailTaken);
+}
