@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,6 +71,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     val revision by open.screenRevision.collectAsStateWithLifecycle()
     var modifiers by remember { mutableStateOf(Modifiers.NONE) }
     var menu by remember { mutableStateOf(false) }
+    var snippetsOpen by remember { mutableStateOf(false) }
     val view = remember {
         TerminalView(context).apply {
             onModifiersUsed = { modifiers = Modifiers.NONE }
@@ -102,6 +104,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 }
                 sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
             }
+            IconButton(onClick = { snippetsOpen = true }) { Icon(Icons.Filled.Code, "Snippets") }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -163,6 +166,12 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     }
 
     prompts.firstOrNull()?.let { p -> PromptDialog(open, p) }
+    if (snippetsOpen) {
+        SnippetsSheet(state, open) {
+            snippetsOpen = false
+            view.showKeyboard()
+        }
+    }
 }
 
 /** Esc, Ctrl, Alt, Tab, arrows and symbols that soft keyboards hide. */

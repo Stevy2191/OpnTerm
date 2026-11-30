@@ -101,6 +101,10 @@ impl Core {
             .map(|w| w.id)
     }
 
+    pub(crate) fn unlocked_local(data: &AppData) -> Result<WorkspaceId, MobileError> {
+        Self::local_or_locked(data)
+    }
+
     fn local_or_locked(data: &AppData) -> Result<WorkspaceId, MobileError> {
         let ws = Self::local(data).ok_or(MobileError::Locked)?;
         if data.is_unlocked(ws) {

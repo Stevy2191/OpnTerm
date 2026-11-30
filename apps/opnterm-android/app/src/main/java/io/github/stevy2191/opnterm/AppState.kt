@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.HostInfo
 import uniffi.opnterm_mobile.HostInput
+import uniffi.opnterm_mobile.SnippetInfo
+import uniffi.opnterm_mobile.SnippetInput
 
 sealed interface Screen {
     data object Setup : Screen
@@ -37,6 +39,9 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private val _hosts = MutableStateFlow<List<HostInfo>>(emptyList())
     val hosts: StateFlow<List<HostInfo>> = _hosts.asStateFlow()
+
+    private val _snippets = MutableStateFlow<List<SnippetInfo>>(emptyList())
+    val snippets: StateFlow<List<SnippetInfo>> = _snippets.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -126,6 +131,37 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun deleteHost(id: String) = run {
         withContext(Dispatchers.Default) { core.deleteHost(id) }
         _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
+    }
+
+    fun reloadSnippets() = run {
+        _snippets.value = withContext(Dispatchers.Default) { core.snippets() }
+    }
+
+    fun saveSnippet(input: SnippetInput, done: () -> Unit) = run {
+        withContext(Dispatchers.Default) { core.saveSnippet(input) }
+        _snippets.value = withContext(Dispatchers.Default) { core.snippets() }
+        done()
+    }
+
+    fun deleteSnippet(id: String) = run {
+        withContext(Dispatchers.Default) { core.deleteSnippet(id) }
+        _snippets.value = withContext(Dispatchers.Default) { core.snippets() }
+    }
+
+    /**
+     * Types `snippet` into each connected session in `targets`. Returns an
+     * error message (a missing value), or null when it was sent.
+     */
+    fun sendSnippet(snippet: SnippetInfo, values: Map<String, String>, targets: List<io.github.stevy2191.opnterm.session.OpenSession>): String? {
+        for (t in targets) {
+            val s = t.session ?: continue
+            try {
+                s.sendSnippet(snippet.body, values)
+            } catch (e: Exception) {
+                return e.message ?: e.toString()
+            }
+        }
+        return null
     }
 
     fun connect(host: HostInfo) {

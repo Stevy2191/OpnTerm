@@ -70,6 +70,22 @@ class EndToEndTest {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("android-42") }
         }
 
+        // A snippet with a placeholder, sent from the snippets sheet.
+        rule.onNodeWithContentDescription("Snippets").performClick()
+        waitForText("New")
+        rule.onNodeWithText("New").performClick()
+        field("Name").performTextInput("Say")
+        field("Commands").performTextInput("echo snippet-{word}")
+        rule.onNodeWithText("Save").performClick()
+        waitForText("Say")
+        rule.onNodeWithText("Say").performClick()
+        waitFor { rule.onAllNodes(hasSetTextAction() and hasText("word")).fetchSemanticsNodes().isNotEmpty() }
+        field("word").performTextInput("ok")
+        rule.onNodeWithText("Send").performClick()
+        waitFor {
+            session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("snippet-ok") }
+        }
+
         // The vault locks, the session keeps running.
         app.core.lock()
         assertTrue(session.isConnected())

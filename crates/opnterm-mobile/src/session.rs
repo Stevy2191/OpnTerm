@@ -267,6 +267,10 @@ impl Session {
         self.listener.on_closed(reason);
     }
 
+    pub(crate) fn send_bytes(&self, bytes: Vec<u8>) {
+        self.send(bytes);
+    }
+
     fn send(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
