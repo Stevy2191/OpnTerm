@@ -43,10 +43,20 @@ fn release_assets() {
     let j = r#"{"tag_name":"v0.1.2","html_url":"h","body":"n","assets":[
         {"name":"SHA256SUMS","browser_download_url":"https://x/SHA256SUMS"},
         {"name":"OpnTerm_0.1.2_aarch64.dmg","browser_download_url":"https://x/OpnTerm_0.1.2_aarch64.dmg"}]}"#;
+    // A release without a signature is not installable.
+    assert!(!parse_latest_release(j).unwrap().installable());
+    let j = r#"{"tag_name":"v0.1.2","html_url":"h","body":"n","assets":[
+        {"name":"SHA256SUMS","browser_download_url":"https://x/SHA256SUMS"},
+        {"name":"SHA256SUMS.minisig","browser_download_url":"https://x/SHA256SUMS.minisig"},
+        {"name":"OpnTerm_0.1.2_aarch64.dmg","browser_download_url":"https://x/OpnTerm_0.1.2_aarch64.dmg"}]}"#;
     let u = parse_latest_release(j).unwrap();
     assert!(u.installable());
     assert_eq!(u.dmg.as_ref().unwrap().name, "OpnTerm_0.1.2_aarch64.dmg");
     assert_eq!(u.checksums.as_ref().unwrap().url, "https://x/SHA256SUMS");
+    assert_eq!(
+        u.checksums_sig.as_ref().unwrap().url,
+        "https://x/SHA256SUMS.minisig"
+    );
     // No assets (or no checksum file): only "View release" is possible.
     let j = r#"{"tag_name":"v0.1.2","html_url":"h","body":null}"#;
     assert!(!parse_latest_release(j).unwrap().installable());
@@ -132,4 +142,46 @@ fn check_now_texts() {
         check_status_text(&CheckStatus::Failed("offline".into()), "0.1.3").unwrap(),
         "Could not check: offline"
     );
+}
+
+const TEST_KEY: &str = include_str!("fixtures/update/test.pub");
+const TEST_SUMS: &[u8] = include_bytes!("fixtures/update/SHA256SUMS");
+const TEST_SIG: &str = include_str!("fixtures/update/SHA256SUMS.minisig");
+
+#[test]
+fn signed_checksums_verify() {
+    assert_eq!(release_trusted_comment("v0.2.3"), "opnterm-release v0.2.3");
+    assert_eq!(release_trusted_comment("0.2.3"), "opnterm-release v0.2.3");
+    assert_eq!(
+        verify_checksums_with(TEST_KEY, TEST_SUMS, TEST_SIG, "v0.2.3"),
+        Ok(())
+    );
+    assert_eq!(
+        verify_checksums_with(TEST_KEY, TEST_SUMS, TEST_SIG, "0.2.3"),
+        Ok(())
+    );
+}
+
+#[test]
+fn bad_signatures_are_refused() {
+    // A changed checksum file.
+    let mut sums = TEST_SUMS.to_vec();
+    sums[0] = b'c';
+    let e = verify_checksums_with(TEST_KEY, &sums, TEST_SIG, "v0.2.3").unwrap_err();
+    assert!(e.contains("not signed"), "{e}");
+    // The right file, but signed for another release.
+    let e = verify_checksums_with(TEST_KEY, TEST_SUMS, TEST_SIG, "v0.2.4").unwrap_err();
+    assert!(e.contains("another release"), "{e}");
+    // A signature that is not a signature.
+    let e = verify_checksums_with(TEST_KEY, TEST_SUMS, "garbage", "v0.2.3").unwrap_err();
+    assert!(e.contains("not signed"), "{e}");
+    // The app trusts only the release key, never the test key.
+    let e = verify_checksums(TEST_SUMS, TEST_SIG, "v0.2.3").unwrap_err();
+    assert!(e.contains("not signed"), "{e}");
+}
+
+#[test]
+fn release_key_is_readable() {
+    assert!(minisign_verify::PublicKey::decode(RELEASE_PUBLIC_KEY.trim()).is_ok());
+    assert_ne!(RELEASE_PUBLIC_KEY.trim(), TEST_KEY.trim());
 }

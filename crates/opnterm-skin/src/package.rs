@@ -104,7 +104,7 @@ pub fn read_package(bytes: &[u8]) -> Result<SkinPackage, PackageError> {
     let mut wanted = Vec::new();
     for i in 0..zip.len() {
         let e = zip.by_index_raw(i).map_err(|_| PackageError::NotAZip)?;
-        let name = e.name().to_string();
+        let name = e.name().map_err(|_| PackageError::NotAZip)?.to_string();
         if !safe_path(&name) {
             return Err(PackageError::BadPath(name));
         }
@@ -137,7 +137,7 @@ pub fn read_package(bytes: &[u8]) -> Result<SkinPackage, PackageError> {
     let mut files = Vec::new();
     for i in wanted {
         let e = zip.by_index(i).map_err(|_| PackageError::NotAZip)?;
-        let name = e.name().to_string();
+        let name = e.name().map_err(|_| PackageError::NotAZip)?.to_string();
         let mut buf = Vec::new();
         e.take(MAX_FILE_BYTES + 1)
             .read_to_end(&mut buf)

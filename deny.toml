@@ -23,3 +23,16 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+
+[advisories]
+# Vulnerabilities fail the build wherever they are in the tree. Unmaintained
+# crates fail only when this workspace depends on them directly: the rest
+# come in through gpui and are tracked upstream.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+    # chrono: unmaintained, not vulnerable. russh-sftp needs it too, so
+    # dropping it here would not remove it; revisit when russh-sftp moves
+    # to jiff or time.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained only; also required by russh-sftp" },
+]

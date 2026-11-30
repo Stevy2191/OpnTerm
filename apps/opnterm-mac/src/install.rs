@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! "Update now": downloads the release dmg, checks it against the release's
-//! `SHA256SUMS`, copies the new app next to the running one and swaps the
-//! two, then restarts OpnTerm once this process has quit.
+//! "Update now": checks the release's signed `SHA256SUMS` (minisign, with
+//! the release key built into the app), downloads the release dmg, checks it
+//! against those checksums, copies the new app next to the running one and
+//! swaps the two, then restarts OpnTerm once this process has quit.
 //!
 //! The old app is only moved aside after the new one is fully copied and
 //! verified, and is moved back if the swap fails, so a failed update never
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use opnterm_state::{ReleaseFile, UpdateInfo, app_bundle_of, checksum_for};
+use opnterm_state::{ReleaseFile, UpdateInfo, app_bundle_of, checksum_for, verify_checksums};
 use sha2::{Digest, Sha256};
 
 use crate::update::user_agent;
@@ -36,6 +37,17 @@ pub fn current_bundle() -> Result<PathBuf, String> {
     app_bundle_of(&exe).ok_or_else(|| "updating works only from the installed app".to_string())
 }
 
+/// How the checksum file's signature is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SigCheck {
+    /// Required, against the built-in release key. The app always uses this.
+    Release,
+    /// Not checked: only for the install test against v0.1.1, which was
+    /// released before checksums were signed (a macOS-only test).
+    #[cfg(all(test, target_os = "macos"))]
+    SkipForUnsignedTestRelease,
+}
+
 /// Downloads, verifies and installs `info`, replacing the app at `bundle`
 /// (the running one, from [`current_bundle`]). Returns the path of the
 /// installed app to restart.
@@ -44,8 +56,26 @@ pub async fn download_and_install(
     bundle: PathBuf,
     progress: async_channel::Sender<Progress>,
 ) -> Result<PathBuf, String> {
+    install_checked(info, bundle, progress, SigCheck::Release).await
+}
+
+async fn install_checked(
+    info: UpdateInfo,
+    bundle: PathBuf,
+    progress: async_channel::Sender<Progress>,
+    sig_check: SigCheck,
+) -> Result<PathBuf, String> {
     let (Some(dmg), Some(sums)) = (info.dmg.clone(), info.checksums.clone()) else {
         return Err("this release has no installer".into());
+    };
+    // Refuse an unsigned release before anything is downloaded or written.
+    let sig = match (sig_check, info.checksums_sig.clone()) {
+        (SigCheck::Release, Some(sig)) => Some(sig),
+        (SigCheck::Release, None) => {
+            return Err("this release is not signed, so it cannot be installed here".into());
+        }
+        #[cfg(all(test, target_os = "macos"))]
+        (SigCheck::SkipForUnsignedTestRelease, _) => None,
     };
     let staging = Staging::create(&bundle)?;
     let client = reqwest::Client::builder()
@@ -56,6 +86,11 @@ pub async fn download_and_install(
         .map_err(|e| e.to_string())?;
 
     let sums_text = fetch_text(&client, &sums).await?;
+    if let Some(sig) = sig {
+        let sig_text = fetch_text(&client, &sig).await?;
+        verify_checksums(sums_text.as_bytes(), &sig_text, &info.version)
+            .map_err(|e| format!("{e}; nothing was changed"))?;
+    }
     let expected = checksum_for(&sums_text, &dmg.name)
         .ok_or_else(|| format!("{} does not list {}", sums.name, dmg.name))?;
     let dmg_path = staging.path().join(&dmg.name);
@@ -326,6 +361,7 @@ mod tests {
             notes: String::new(),
             dmg: Some(file("OpnTerm_0.1.1_aarch64.dmg")),
             checksums: Some(file("SHA256SUMS")),
+            checksums_sig: None,
         };
         let tmp = std::env::temp_dir().join(format!("opnterm-install-test-{}", std::process::id()));
         let bundle = tmp.join("OpnTerm.app");
@@ -333,8 +369,14 @@ mod tests {
         std::fs::write(bundle.join("Contents/old-marker"), b"old").unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let (tx, rx) = async_channel::unbounded();
+        // v0.1.1 predates signed checksums; the rest of the path is real.
         let installed = rt
-            .block_on(download_and_install(info, bundle.clone(), tx))
+            .block_on(install_checked(
+                info,
+                bundle.clone(),
+                tx,
+                SigCheck::SkipForUnsignedTestRelease,
+            ))
             .unwrap();
         assert_eq!(installed, bundle);
         let plist = std::fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
@@ -370,6 +412,7 @@ mod tests {
                 name: "SHA256SUMS".into(),
                 url: format!("{base}/v0.1.0/SHA256SUMS"),
             }),
+            checksums_sig: None,
         };
         let tmp = std::env::temp_dir().join(format!("opnterm-install-bad-{}", std::process::id()));
         let bundle = tmp.join("OpnTerm.app");
@@ -378,10 +421,47 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let (tx, _rx) = async_channel::unbounded();
         let err = rt
-            .block_on(download_and_install(info, bundle.clone(), tx))
+            .block_on(install_checked(
+                info,
+                bundle.clone(),
+                tx,
+                SigCheck::SkipForUnsignedTestRelease,
+            ))
             .unwrap_err();
         assert!(err.contains("does not list"), "{err}");
         assert!(bundle.join("old-marker").exists());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// The app refuses a release without a signed checksum file before it
+    /// downloads or writes anything (no network needed).
+    #[test]
+    fn unsigned_release_is_refused() {
+        let file = |name: &str| ReleaseFile {
+            name: name.into(),
+            url: "https://example.invalid/never-fetched".into(),
+        };
+        let info = UpdateInfo {
+            version: "v9.9.9".into(),
+            url: String::new(),
+            notes: String::new(),
+            dmg: Some(file("OpnTerm_9.9.9_aarch64.dmg")),
+            checksums: Some(file("SHA256SUMS")),
+            checksums_sig: None,
+        };
+        let tmp = std::env::temp_dir().join(format!("opnterm-unsigned-{}", std::process::id()));
+        let bundle = tmp.join("OpnTerm.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        let err = rt
+            .block_on(download_and_install(info, bundle.clone(), tx))
+            .unwrap_err();
+        assert!(err.contains("not signed"), "{err}");
+        assert!(rx.is_empty());
+        // No staging folder was made next to the app.
+        let entries: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

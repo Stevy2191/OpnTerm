@@ -33,8 +33,17 @@ jobs:
   aur:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+
+      - name: Install rsign
+        run: cargo install rsign2 --locked --version 0.6.7
+
+      # The tarball's checksum comes from the release's SHA256SUMS, which must
+      # be signed with the release key (packaging/release-signing.pub).
       - name: Fill in the PKGBUILD
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -44,7 +53,13 @@ jobs:
           printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' \
             || { echo "\"$V\" is not a release version like 0.2.2"; exit 1; }
           TARBALL="opnterm-${V}-x86_64-linux.tar.gz"
-          SUMS="$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}/SHA256SUMS")"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${V}"
+          curl -fsSL -o SHA256SUMS "$BASE/SHA256SUMS"
+          curl -fsSL -o SHA256SUMS.minisig "$BASE/SHA256SUMS.minisig"
+          rsign verify -P "$(sed -n 2p packaging/release-signing.pub)" -x SHA256SUMS.minisig SHA256SUMS
+          grep -qx "trusted comment: opnterm-release v$V" SHA256SUMS.minisig \
+            || { echo "SHA256SUMS is signed for another release"; exit 1; }
+          SUMS="$(cat SHA256SUMS)"
           SHA="$(printf '%s\n' "$SUMS" | awk -v f="$TARBALL" '$2 == f || $2 == "*"f { print $1 }')"
           printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{64}$' \
             || { echo "no checksum for $TARBALL in the v$V release"; exit 1; }

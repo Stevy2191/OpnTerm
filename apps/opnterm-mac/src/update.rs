@@ -61,6 +61,7 @@ mod tests {
             notes: String::new(),
             dmg: None,
             checksums: None,
+            checksums_sig: None,
         }
     }
 
