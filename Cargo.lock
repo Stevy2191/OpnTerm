@@ -4503,7 +4503,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-sysevents"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "async-channel 2.5.0",
  "block2",

@@ -8,8 +8,8 @@
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
-    CloseTab, Copy, Find, FocusHostSearch, ImportHosts, LockVault, NewLocalTab, NextTab,
-    OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, ScanNetwork,
+    CloseTab, Copy, Find, FocusHostSearch, ImportHosts, ImportSshConfig, LockVault, NewLocalTab,
+    NextTab, OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, ScanNetwork,
     SplitDown, SplitRight, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
 };
 
@@ -112,6 +112,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Import Hosts\u{2026}", ImportHosts),
                 MenuItem::action("Scan Network for Hosts\u{2026}", ScanNetwork),
+                MenuItem::action("Import SSH Config\u{2026}", ImportSshConfig),
             ],
         },
         Menu {

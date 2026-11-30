@@ -1720,6 +1720,10 @@ impl Render for Shell {
                 .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
                     this.sidebar.update(cx, |s, cx| s.scan_current(cx));
                 }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::ImportSshConfig, _, cx| {
+                    this.sidebar
+                        .update(cx, |s, cx| s.import_ssh_config_current(cx));
+                }))
                 .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                     this.sidebar.read(cx).focus_search(window, cx);
                 }))
