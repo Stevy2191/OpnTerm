@@ -25,6 +25,7 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::FontSize => set(&s.font_size),
         InheritField::LogSession => set(&s.log_session),
         InheritField::Tmux => set(&s.tmux),
+        InheritField::SudoAutofill => set(&s.sudo_autofill),
     }
 }
 

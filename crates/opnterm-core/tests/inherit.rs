@@ -199,6 +199,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::FontSize,
         InheritField::LogSession,
         InheritField::Tmux,
+        InheritField::SudoAutofill,
     ] {
         clear_override(&mut h, field);
     }

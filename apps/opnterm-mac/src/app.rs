@@ -1486,6 +1486,7 @@ impl Shell {
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
+                v.set_sudo_password(opened.sudo_password, cx);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -1496,8 +1497,10 @@ impl Shell {
             };
             let view =
                 TerminalView::new(opened.session, plan.scrollback, log, self.prefs.clone(), cx);
+            let sudo = opened.sudo_password;
             view.update(cx, |v, cx| {
                 v.set_log_name(&plan.host.name);
+                v.set_sudo_password(sudo, cx);
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);

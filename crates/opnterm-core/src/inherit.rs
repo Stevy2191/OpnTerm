@@ -40,6 +40,7 @@ pub struct EffectiveSettings {
     pub font_size: Sourced<f32>,
     pub log_session: Sourced<bool>,
     pub tmux: Sourced<bool>,
+    pub sudo_autofill: Sourced<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub enum InheritField {
     FontSize,
     LogSession,
     Tmux,
+    SudoAutofill,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -137,6 +139,7 @@ pub fn resolve(
         font_size: pick(&layers, |s| &s.font_size),
         log_session: pick(&layers, |s| &s.log_session),
         tmux: pick(&layers, |s| &s.tmux),
+        sudo_autofill: pick(&layers, |s| &s.sudo_autofill),
     }
 }
 
@@ -164,5 +167,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::FontSize => s.font_size = Inheritable::Inherit,
         InheritField::LogSession => s.log_session = Inheritable::Inherit,
         InheritField::Tmux => s.tmux = Inheritable::Inherit,
+        InheritField::SudoAutofill => s.sudo_autofill = Inheritable::Inherit,
     }
 }

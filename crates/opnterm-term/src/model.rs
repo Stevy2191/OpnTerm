@@ -416,6 +416,26 @@ impl TerminalModel {
         (p.line.0.max(0) as u16, p.column.0 as u16)
     }
 
+    /// Text of the live cursor line, from the start up to the cursor
+    /// (whatever the scroll position). Wide spacers are skipped.
+    pub fn cursor_line(&self) -> String {
+        let grid = self.term.grid();
+        let p = grid.cursor.point;
+        let end = p.column.0.min(grid.columns());
+        let mut s = String::new();
+        for x in 0..end {
+            let cell = &grid[Point::new(p.line, Column(x))];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            s.push(cell.c);
+        }
+        s
+    }
+
     pub fn title(&self) -> Option<String> {
         self.shared.lock().ok().and_then(|s| s.title.clone())
     }

@@ -56,6 +56,9 @@ pub struct Opened {
     pub session: SessionHandle,
     /// A host key the user just trusted, for the caller to save.
     pub new_known_host: Option<KnownHostEntry>,
+    /// The SSH password the session logged in with, kept only when the
+    /// host's "Fill sudo password" setting is on.
+    pub sudo_password: Option<Secret>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,13 +109,15 @@ pub async fn open(
             command,
         } => match host.protocol {
             Protocol::Ssh => {
-                let (client, new_known_host) =
-                    connect_ssh(host, settings, known_hosts, prompter).await?;
+                let (client, new_known_host, password) =
+                    connect_ssh_keep_password(host, settings, known_hosts, prompter).await?;
+                let sudo_password = password.filter(|_| settings.sudo_autofill.value);
                 let shell = client.open_shell(size, TERM, command.as_deref()).await;
                 match shell {
                     Ok(inner) => Ok(Opened {
                         session: keep_alive(client, inner),
                         new_known_host,
+                        sudo_password,
                     }),
                     Err(e) => {
                         client.close().await;
@@ -125,6 +130,7 @@ pub async fn open(
                 Ok(Opened {
                     session,
                     new_known_host: None,
+                    sudo_password: None,
                 })
             }
             p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial) => {
@@ -231,6 +237,7 @@ fn open_local(size: TermSize) -> Result<Opened, ConnectError> {
     Ok(Opened {
         session,
         new_known_host: None,
+        sudo_password: None,
     })
 }
 
@@ -253,11 +260,27 @@ async fn connect_ssh(
     known_hosts: &[KnownHostEntry],
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SshClient, Option<KnownHostEntry>), ConnectError> {
+    let (client, known, _) =
+        connect_ssh_keep_password(host, settings, known_hosts, prompter).await?;
+    Ok((client, known))
+}
+
+/// [`connect_ssh`], also returning the password it signed in with (if any).
+async fn connect_ssh_keep_password(
+    host: &Host,
+    settings: &EffectiveSettings,
+    known_hosts: &[KnownHostEntry],
+    prompter: Arc<dyn CredentialPrompter>,
+) -> Result<(SshClient, Option<KnownHostEntry>, Option<Secret>), ConnectError> {
     let port = host
         .effective_port()
         .ok_or_else(|| ConnectError::Io("no port".into()))?;
     // Prompting happens before the timeout starts and before any connection.
     let (username, auth) = resolve_auth(host, &settings.credential.value, &*prompter).await?;
+    let password = match &auth {
+        SshAuth::Password(p) => Some(p.clone()),
+        _ => None,
+    };
     let opts = SshConnectOptions {
         host: host.address.clone(),
         port,
@@ -273,10 +296,11 @@ async fn connect_ssh(
         inner: prompter,
         in_prompt: in_prompt.clone(),
     });
-    with_deadline(SshClient::connect_tcp(opts, guarded), &in_prompt)
+    let (client, new_known_host) = with_deadline(SshClient::connect_tcp(opts, guarded), &in_prompt)
         .await
         .map_err(|()| timed_out())?
-        .map_err(ConnectError::Ssh)
+        .map_err(ConnectError::Ssh)?;
+    Ok((client, new_known_host, password))
 }
 
 /// Counts the prompts the user is currently looking at.

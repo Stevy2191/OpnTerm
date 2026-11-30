@@ -70,6 +70,9 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
   may copy to the Mac clipboard (OSC 52) but can never read it.
 - Optional plain-text session logs in `~/OpnTerm Logs/`
+- **Fill sudo password** (per host or folder, SSH): when sudo asks for a password, the
+  terminal offers the password the host signs in with. Press Enter to fill it, or Esc
+  (or just start typing) to enter it yourself. Off by default; works inside tmux too.
 - Five built-in skins: Default Dark and Default Light (or follow macOS), Copper,
   Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
   Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
@@ -150,7 +153,8 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
 
 **Organising hosts**
 - Sidebar with folders and folders inside folders, drag and drop reordering, and A-Z
-  sorting. Create a folder with the **+** next to the workspace name, by right-clicking
+  sorting. Drag its right edge to make it wider (hover a host for its full name), or
+  hide it with ⌘B (Ctrl+Shift+B on Linux) or the button in the title bar. Create a folder with the **+** next to the workspace name, by right-clicking
   the sidebar (or a folder, to nest one inside it), or from the Folder list in the host
   editor
 - Saved credentials, and folder defaults that hosts inherit (credential, terminal
@@ -213,6 +217,7 @@ forget the master password.
 | Find in terminal | ⌘F |
 | Open files here (SSH tab) | ⇧⌘O |
 | Snippets panel | ⌥⌘S |
+| Show or hide the sidebar | ⌘B |
 | Pick tabs for a snippet | ⌘-click a tab |
 | Copy / paste | ⌘C / ⌘V |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |

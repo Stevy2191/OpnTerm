@@ -175,6 +175,8 @@ pub struct ConnectPlan {
     pub log_session: bool,
     /// SSH sessions start inside tmux.
     pub tmux: bool,
+    /// Offer the SSH password at sudo prompts.
+    pub sudo_autofill: bool,
 }
 
 pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> ConnectPlan {
@@ -187,6 +189,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         font_size: (settings.font_size.source != Source::App).then_some(settings.font_size.value),
         log_session: settings.log_session.value,
         tmux: settings.tmux.value,
+        sudo_autofill: settings.sudo_autofill.value,
         settings,
     }
 }

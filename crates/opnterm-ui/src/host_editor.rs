@@ -787,6 +787,7 @@ impl HostEditor {
         inherit_e.settings.font_size = Inheritable::Inherit;
         inherit_e.settings.log_session = Inheritable::Inherit;
         inherit_e.settings.tmux = Inheritable::Inherit;
+        inherit_e.settings.sudo_autofill = Inheritable::Inherit;
         let ie = effective(&inherit_e, &snap, &ws);
         let sb_hint = format!(
             "{} lines \u{2014} {}",
@@ -853,6 +854,29 @@ impl HostEditor {
                 }),
             ));
         }
+        let sudo = &self.form.settings.sudo_autofill;
+        let sudo_inherit = format!(
+            "Inherit ({}, {})",
+            if ie.sudo_autofill.value { "on" } else { "off" },
+            hint(InheritField::SudoAutofill)
+        );
+        let mut sudo_seg = segments(theme).w(px(460.0));
+        for (i, (label, value)) in [
+            (sudo_inherit, Inheritable::Inherit),
+            ("On".to_string(), Inheritable::Value(true)),
+            ("Off".to_string(), Inheritable::Value(false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = *sudo == value;
+            sudo_seg = sudo_seg.child(segment(("sudo", i), label, selected, true, theme).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.form.settings.sudo_autofill = value.clone();
+                    cx.notify();
+                }),
+            ));
+        }
         let _ = e;
         div()
             .flex()
@@ -888,6 +912,13 @@ impl HostEditor {
                     .child(tmux_seg)
                     .child(caption(
                         "Each tab attaches to its own tmux session, or makes one, so programs keep running after a disconnect and Reconnect brings you back. Without tmux on the server you get the normal shell.",
+                        theme,
+                    ))
+                    .child(div().h(px(10.0)))
+                    .child(caption("Fill sudo password (SSH)", theme))
+                    .child(sudo_seg)
+                    .child(caption(
+                        "When sudo asks for a password, the terminal offers the password this host signs in with: press Enter to fill it, Esc to type it yourself. Only for hosts that sign in with a password.",
                         theme,
                     ))
             )

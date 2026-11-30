@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use opnterm_core::model::DeviceProfile;
+use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
 use opnterm_state::{ProfileChoice, TerminalPrefs, ThroughputMeter, choose_profile, shell_folder};
@@ -29,6 +30,7 @@ use opnterm_term::mouse::{
     MouseAction, MouseButton as TermButton, MouseMods, mouse_report, mouse_reporting,
 };
 use opnterm_term::pump::{BATCH_BUDGET, Batch, FRAME_INTERVAL, channel_ended, close_reason_text};
+use opnterm_term::sudo::is_sudo_prompt;
 use opnterm_term::{HighlightCache, Rgb, RowSnapshot};
 use opnterm_term::{
     LogWriter, Modifiers, SearchState, SelRange, Selection, SelectionKind, TerminalModel,
@@ -120,6 +122,14 @@ pub struct TerminalView {
     /// The session runs inside tmux, which draws on the alternate screen,
     /// so highlighting stays on there.
     in_tmux: bool,
+    /// The host's SSH password, for "Fill sudo password". `None` when the
+    /// setting is off or the host signs in another way.
+    sudo_password: Option<Secret>,
+    /// A sudo prompt is on the cursor line and the fill offer is showing.
+    sudo_offer: bool,
+    /// The user filled or waved off the current prompt; no offer until the
+    /// cursor line changes.
+    sudo_quiet: bool,
     /// A button whose press went to the program (mouse reporting), and the
     /// last cell reported while dragging it.
     mouse_held: Option<(TermButton, (u16, u16))>,
@@ -253,6 +263,9 @@ impl TerminalView {
             autoscroll: None,
             hl: HighlightState::new(),
             in_tmux: false,
+            sudo_password: None,
+            sudo_offer: false,
+            sudo_quiet: false,
             mouse_held: None,
             log_name: "This Mac".into(),
             log_stopped: false,
@@ -377,6 +390,40 @@ impl TerminalView {
                     .get_or_compute(&text, || style_spans(row, &hl, &resolve))
             })
             .collect()
+    }
+
+    /// The password to offer at sudo prompts (`None` turns the offer off).
+    pub fn set_sudo_password(&mut self, password: Option<Secret>, cx: &mut Context<Self>) {
+        self.sudo_password = password;
+        self.check_sudo_prompt();
+        cx.notify();
+    }
+
+    /// Shows or hides the sudo fill offer for the current cursor line.
+    fn check_sudo_prompt(&mut self) {
+        if self.sudo_password.is_none() || self.closed.is_some() {
+            self.sudo_offer = false;
+            return;
+        }
+        let prompt = is_sudo_prompt(&self.model.cursor_line());
+        if !prompt {
+            self.sudo_quiet = false;
+        }
+        self.sudo_offer = prompt && !self.sudo_quiet;
+    }
+
+    /// Types the saved password and Enter into the prompt.
+    fn fill_sudo(&mut self, cx: &mut Context<Self>) {
+        let Some(pw) = &self.sudo_password else {
+            return;
+        };
+        let mut bytes = pw.expose().as_bytes().to_vec();
+        bytes.push(b'\r');
+        self.sudo_offer = false;
+        self.sudo_quiet = true;
+        self.model.scroll_to_bottom();
+        self.send_bytes(bytes);
+        cx.notify();
     }
 
     /// Offers "Open files here" in the menu (the tab is an SSH host).
@@ -758,12 +805,14 @@ impl TerminalView {
             if let Some(text) = self.model.take_clipboard() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
+            self.check_sudo_prompt();
         }
         if let Some(reason) = batch.closed {
             let text = close_reason_text(&reason);
             self.closed = Some(text.clone());
             self.outbox = None;
             self.selecting = false;
+            self.sudo_offer = false;
             cx.emit(TerminalEvent::Closed(text));
         }
         cx.notify();
@@ -1048,6 +1097,27 @@ impl TerminalView {
                 cx.stop_propagation();
             }
             return;
+        }
+        if self.sudo_offer {
+            match k.key.as_str() {
+                "enter" if !m.modified() => {
+                    self.fill_sudo(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "escape" => {
+                    self.sudo_offer = false;
+                    self.sudo_quiet = true;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                // Typing the password by hand: step aside.
+                _ => {
+                    self.sudo_offer = false;
+                    self.sudo_quiet = true;
+                }
+            }
         }
         let mods = Modifiers {
             ctrl: m.control,
@@ -1408,6 +1478,39 @@ impl Render for TerminalView {
         if let Some(at) = self.menu {
             root = root.child(self.render_menu(at, &theme, cx));
         }
+        // The sudo fill offer leads the corner stack (tmux keeps its status
+        // line at the bottom).
+        let offer = self.sudo_offer.then(|| {
+            div()
+                .id("sudo-offer")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(theme.bg_panel)
+                .border_1()
+                .border_color(theme.accent)
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(MouseButton::Left, stop())
+                .on_click(cx.listener(|this, _, _, cx| this.fill_sudo(cx)))
+                .child(
+                    div()
+                        .text_color(theme.accent)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Enter"),
+                )
+                .child("fills the sudo password")
+                .child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child("\u{00b7} Esc to type it"),
+                )
+        });
         // Status in the corner: logging, alerts, the last note.
         let mut badges = Vec::new();
         if self.log.is_some() {
@@ -1422,7 +1525,7 @@ impl Render for TerminalView {
         if let Some((n, _)) = &self.note {
             badges.push(n.clone());
         }
-        if !badges.is_empty() {
+        if !badges.is_empty() || offer.is_some() {
             let mut stack = div()
                 .absolute()
                 .top(px(8.0))
@@ -1433,6 +1536,9 @@ impl Render for TerminalView {
                 .gap(px(4.0))
                 .font_family(theme.ui_font.clone())
                 .text_size(px(11.5));
+            if let Some(o) = offer {
+                stack = stack.child(o);
+            }
             for (i, b) in badges.into_iter().enumerate() {
                 let logging = i == 0 && self.log.is_some();
                 stack = stack.child(

@@ -12,6 +12,7 @@ pub mod pty;
 pub mod pump;
 pub mod search;
 pub mod selection;
+pub mod sudo;
 pub mod urls;
 
 pub use highlight_cache::HighlightCache;

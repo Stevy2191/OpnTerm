@@ -279,3 +279,19 @@ fn all_text_joins_wraps_and_includes_history() {
     assert_eq!(m.history_size(), 0);
     assert!(!m.all_text().contains("first"));
 }
+
+#[test]
+fn cursor_line_is_the_prompt_up_to_the_cursor() {
+    let size = TermSize {
+        cols: 40,
+        rows: 5,
+        px_width: 0,
+        px_height: 0,
+    };
+    let mut m = TerminalModel::new(size, 100);
+    m.feed(b"alice@box:~$ sudo ls\r\n[sudo] password for alice: ");
+    assert_eq!(m.cursor_line(), "[sudo] password for alice: ");
+    assert!(opnterm_term::sudo::is_sudo_prompt(&m.cursor_line()));
+    m.feed(b"\r\nfile1  file2\r\nalice@box:~$ ");
+    assert!(!opnterm_term::sudo::is_sudo_prompt(&m.cursor_line()));
+}

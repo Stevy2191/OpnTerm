@@ -117,6 +117,10 @@ pub struct HostSettings {
     /// older records inherit.
     #[serde(default = "inherit")]
     pub tmux: Inheritable<bool>,
+    /// Offer the saved SSH password at sudo prompts (Enter fills it). Added
+    /// in 0.2.3; older records inherit.
+    #[serde(default = "inherit")]
+    pub sudo_autofill: Inheritable<bool>,
 }
 
 fn inherit<T>() -> Inheritable<T> {
@@ -135,6 +139,7 @@ impl Default for HostSettings {
             font_size: Inheritable::Inherit,
             log_session: Inheritable::Inherit,
             tmux: Inheritable::Inherit,
+            sudo_autofill: Inheritable::Inherit,
         }
     }
 }
@@ -161,6 +166,7 @@ impl HostSettings {
             font_size: Inheritable::Value(13.0),
             log_session: Inheritable::Value(false),
             tmux: Inheritable::Value(false),
+            sudo_autofill: Inheritable::Value(false),
         }
     }
 }

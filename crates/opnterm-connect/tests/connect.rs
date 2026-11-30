@@ -124,6 +124,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         font_size: v(13.0),
         log_session: v(false),
         tmux: v(false),
+        sudo_autofill: v(false),
     }
 }
 

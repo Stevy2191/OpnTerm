@@ -210,6 +210,7 @@ pub fn inherited_hint(
         InheritField::FontSize => e.font_size.source,
         InheritField::LogSession => e.log_session.source,
         InheritField::Tmux => e.tmux.source,
+        InheritField::SudoAutofill => e.sudo_autofill.source,
     };
     source_label(&source, folders)
 }
