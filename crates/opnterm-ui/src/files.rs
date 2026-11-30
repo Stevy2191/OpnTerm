@@ -884,7 +884,7 @@ impl FilesView {
     fn click(&mut self, side: Side, name: String, m: &gpui::Modifiers, cx: &mut Context<Self>) {
         let mode = if m.shift {
             ClickMode::Range
-        } else if m.secondary() {
+        } else if m.secondary(cx) {
             ClickMode::Toggle
         } else {
             ClickMode::Single
@@ -1689,7 +1689,7 @@ impl FilesView {
                     .tooltip(tooltip("Type a path"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.editing_path = true;
-                        this.server_field.read(cx).focus(window);
+                        this.server_field.update(cx, |f, cx| f.focus(window, cx));
                         cx.notify();
                     })),
             );
@@ -1951,7 +1951,7 @@ impl FilesView {
                         )
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        this.focus.focus(window);
+                        this.focus.focus(window, cx);
                         this.click(Side::Remote, clicked.name.clone(), &ev.modifiers(), cx);
                         if ev.click_count() >= 2 {
                             this.activate(Side::Remote, &clicked, cx);
@@ -2183,7 +2183,7 @@ impl FilesView {
             )
         })
         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            this.focus.focus(window);
+            this.focus.focus(window, cx);
             this.click(side, clicked.name.clone(), &ev.modifiers(), cx);
             if ev.click_count() >= 2 {
                 this.activate(side, &clicked, cx);

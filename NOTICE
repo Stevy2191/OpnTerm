@@ -16,12 +16,6 @@ in this file.
 
 ----------------------------------------------------------------------------
 
-third_party/xattr-0.2.3
-  Copyright (c) Steven Allen
-  Licensed under MIT OR Apache-2.0 (see third_party/xattr-0.2.3/LICENSE-MIT
-  and LICENSE-APACHE). Patched for current libc on Linux; see
-  third_party/README.md.
-
 apps/opnterm-mac/assets/fonts/JetBrainsMono-*.ttf
   JetBrains Mono 2.304, Copyright 2020 The JetBrains Mono Project Authors
   (JetBrains s.r.o.). https://www.jetbrains.com/lp/mono/

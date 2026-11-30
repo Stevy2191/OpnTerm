@@ -91,7 +91,7 @@ impl Render for ModalLayer {
         if self.needs_focus {
             self.needs_focus = false;
             if let Some(top) = self.stack.last() {
-                (top.focus)(cx).focus(window);
+                (top.focus)(cx).focus(window, cx);
             }
         }
         if self.stack.is_empty() {

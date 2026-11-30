@@ -571,7 +571,7 @@ impl Render for PromptDialog {
                         // Enter and Space never trust; ⌘↩ does, after the delay.
                         match host_key_keypress(
                             &k.key,
-                            k.modifiers.secondary(),
+                            k.modifiers.secondary(cx),
                             this.shown_at.elapsed(),
                         ) {
                             Some(HostKeyAnswer::Trust) => this.accept(cx),

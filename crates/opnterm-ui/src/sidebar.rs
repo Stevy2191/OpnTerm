@@ -202,8 +202,8 @@ impl SidebarView {
     }
 
     /// Focuses the search field (⌘K).
-    pub fn focus_search(&self, window: &mut Window, cx: &App) {
-        self.search.read(cx).focus(window);
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |f, cx| f.focus(window, cx));
     }
 
     fn filter(&self, cx: &App) -> String {
@@ -1255,7 +1255,7 @@ impl Render for SidebarView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                     if this.menu.take().is_some() {
                         cx.notify();
                     }

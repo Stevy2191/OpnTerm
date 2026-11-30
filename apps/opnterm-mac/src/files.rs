@@ -101,9 +101,7 @@ impl RemoteFs for AppRemoteFs {
         // Progress: tokio -> main thread (dropped updates are fine).
         cx.spawn(async move |cx: &mut AsyncApp| {
             while let Ok((n, total)) = rx.recv().await {
-                if cx.update(|cx| progress(n, total, cx)).is_err() {
-                    break;
-                }
+                cx.update(|cx| progress(n, total, cx));
             }
         })
         .detach();

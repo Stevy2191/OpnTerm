@@ -91,6 +91,7 @@ pub fn app_menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "OpnTerm".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Settings\u{2026}", OpenSettings),
                 MenuItem::action("Lock", LockVault),
@@ -100,6 +101,7 @@ pub fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: "Shell".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("New Tab", NewLocalTab),
                 MenuItem::action("Close Tab", CloseTab),
@@ -117,6 +119,7 @@ pub fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: "Edit".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Copy", Copy),
                 MenuItem::action("Paste", Paste),
@@ -126,6 +129,7 @@ pub fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: "View".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Bigger", ZoomIn),
                 MenuItem::action("Smaller", ZoomOut),
@@ -138,6 +142,7 @@ pub fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: "Window".into(),
+            disabled: false,
             items: vec![
                 MenuItem::action("Show Previous Tab", PreviousTab),
                 MenuItem::action("Show Next Tab", NextTab),

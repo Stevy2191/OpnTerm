@@ -41,6 +41,7 @@ fn glow(color: Hsla, blur: f32) -> Vec<BoxShadow> {
         offset: point(px(0.0), px(0.0)),
         blur_radius: px(blur),
         spread_radius: px(0.0),
+        inset: false,
     }]
 }
 

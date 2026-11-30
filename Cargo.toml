@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/opnterm-mac", "apps/opnterm-server"]
-exclude = ["third_party"]
 
 [workspace.package]
 version = "0.2.3"
@@ -24,15 +23,12 @@ tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
 bytes = "1"
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
-gpui = "=0.2.2"
+# GPUI from Zed's v1.30.2 release: crates.io stops at 0.2.2 (October 2025).
+# gpui_platform picks the macOS or Linux backend. Bump both revs together.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "610ea4b8de1c6e887f03563f067278002f41256e" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "610ea4b8de1c6e887f03563f067278002f41256e", features = ["font-kit", "wayland", "x11"] }
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [profile.dev.package.argon2]
 opt-level = 3
-
-# xattr 0.2.3 (pulled in by gpui -> gpui_http_client -> zed-async-tar) does not
-# build on Linux with libc >= 0.2.190. third_party/xattr-0.2.3 is the upstream
-# crate with a one-line fix; see third_party/README.md.
-[patch.crates-io]
-xattr = { path = "third_party/xattr-0.2.3" }

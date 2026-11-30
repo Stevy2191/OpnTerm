@@ -593,7 +593,7 @@ impl Render for UnlockDialog {
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.flow.use_recovery();
-                        this.recovery.read(cx).focus(window);
+                        this.recovery.update(cx, |f, cx| f.focus(window, cx));
                         cx.notify();
                     })),
                 );
@@ -645,7 +645,7 @@ impl Render for UnlockDialog {
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.flow.use_password();
-                        this.password.read(cx).focus(window);
+                        this.password.update(cx, |f, cx| f.focus(window, cx));
                         cx.notify();
                     })),
                 );
@@ -658,7 +658,7 @@ impl Render for UnlockDialog {
                     .contains_focused(window, cx)
                     && !self.confirm.focus_handle(cx).contains_focused(window, cx)
                 {
-                    self.new_password.read(cx).focus(window);
+                    self.new_password.update(cx, |f, cx| f.focus(window, cx));
                 }
                 body = body
                     .child(title("Choose a new master password"))
