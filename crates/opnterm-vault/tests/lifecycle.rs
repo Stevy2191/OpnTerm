@@ -83,7 +83,7 @@ fn recovery_checksum_rejects_typo() {
 #[test]
 fn change_password_keeps_recovery() {
     let (v, h, r) = create_vault("old", KDF).unwrap();
-    let h2 = v.change_password(&h, "new");
+    let h2 = v.change_password(&h, "new").unwrap();
     assert_eq!(h2.by_recovery, h.by_recovery);
     assert_eq!(h2.unlock("old").unwrap_err(), VaultError::WrongPassword);
     assert!(h2.unlock("new").is_ok());
@@ -141,7 +141,7 @@ fn argon2_incompatible_params_are_malformed_and_do_not_panic() {
     );
     // Unlock via the good header, then change password against the bad header.
     let v = h.unlock_with_recovery(&r).unwrap();
-    let h2 = v.change_password(&bad, "new password");
+    let h2 = v.change_password(&bad, "new password").unwrap();
     assert!(h2.unlock("new password").is_ok());
 }
 

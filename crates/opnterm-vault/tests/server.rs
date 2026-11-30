@@ -206,3 +206,40 @@ proptest! {
         prop_assert_ne!(k.vault.as_bytes(), k.auth.as_bytes());
     }
 }
+
+#[test]
+fn unlock_with_server_keys_uses_derived_vault_key() {
+    let (v, h, _r, _a) = create_server_vault(PW, KDF).unwrap();
+    let id = Uuid::new_v4();
+    let sealed = v.encrypt_item(id, 1, b"x");
+    let keys = derive_server_keys(PW, &h.salt, &h.kdf).unwrap();
+    let v2 = h.unlock_with_server_keys(&keys).unwrap();
+    assert_eq!(v2.decrypt_item(id, 1, &sealed).unwrap(), b"x");
+    let wrong = derive_server_keys("nope", &h.salt, &h.kdf).unwrap();
+    assert_eq!(
+        h.unlock_with_server_keys(&wrong).unwrap_err(),
+        VaultError::WrongPassword
+    );
+}
+
+#[test]
+fn unlock_with_server_keys_refuses_local_header() {
+    let (_v, h, _r) = create_vault(PW, KDF).unwrap();
+    let keys = derive_server_keys(PW, &h.salt, &h.kdf).unwrap();
+    assert_eq!(
+        h.unlock_with_server_keys(&keys).unwrap_err(),
+        VaultError::Malformed
+    );
+}
+
+#[test]
+fn local_change_password_refuses_server_header() {
+    // A server vault's password changes through `change_server_password`
+    // (the server must get the new auth key); a local re-seal would turn
+    // it into a format-1 header the server account no longer matches.
+    let (v, h, _r, _a) = create_server_vault(PW, KDF).unwrap();
+    assert_eq!(
+        v.change_password(&h, "a new password").unwrap_err(),
+        VaultError::Malformed
+    );
+}

@@ -54,7 +54,9 @@ fn first_run_then_restart_unlock_keeps_hosts() {
     // Recovery key unlock, then a forced new password that persists.
     let rk = RecoveryKey::parse(&recovery).unwrap();
     let vault = header.unlock_with_recovery(&rk).unwrap();
-    let new_header = vault.change_password(&header, "a whole new password");
+    let new_header = vault
+        .change_password(&header, "a whole new password")
+        .unwrap();
     data.set_vault_header(ws_id, new_header).unwrap();
     data.unlock_with(ws_id, vault).unwrap();
     drop(data);

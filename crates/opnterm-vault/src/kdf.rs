@@ -61,6 +61,8 @@ pub fn derive_key(
     salt: &[u8; 16],
     params: &KdfParams,
 ) -> Result<Key32, VaultError> {
+    #[cfg(feature = "test-util")]
+    crate::test_util::count_derivation();
     let p = Params::new(params.m_kib, params.t, params.p, Some(32))
         .map_err(|e| VaultError::Kdf(e.to_string()))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, p);

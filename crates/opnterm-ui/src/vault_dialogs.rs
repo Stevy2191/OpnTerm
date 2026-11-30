@@ -42,6 +42,17 @@ fn data_error_text(e: &DataError) -> String {
     }
 }
 
+/// A server workspace's password changes with the server (Settings >
+/// Workspaces); the local re-seal refuses its header.
+fn server_password_text(e: &VaultError) -> String {
+    match e {
+        VaultError::Malformed => "This workspace belongs to a server account. Change its \
+             master password in Settings \u{2192} Workspaces while online."
+            .into(),
+        e => e.to_string(),
+    }
+}
+
 fn masked(placeholder: &str, cx: &mut App) -> Entity<TextField> {
     let p = placeholder.to_string();
     cx.new(|cx| TextField::new("", cx).masked().placeholder(p))
@@ -540,7 +551,8 @@ impl UnlockDialog {
             let r = rx.recv().await;
             let _ = this.update(cx, |this, cx| {
                 let result = match r {
-                    Ok((vault, header)) => {
+                    Ok((_, Err(e))) => Err(server_password_text(&e)),
+                    Ok((vault, Ok(header))) => {
                         let ws = this.workspace;
                         let saved = this.data.update(cx, |d, cx| {
                             let r = d
@@ -770,9 +782,15 @@ impl ChangePasswordDialog {
             cx.notify();
             return;
         };
+        if header.is_server() {
+            self.flow.busy = false;
+            self.flow.error = Some(server_password_text(&VaultError::Malformed));
+            cx.notify();
+            return;
+        }
         let rx = offload(cx, move || {
             let vault = header.unlock(current.expose())?;
-            Ok(vault.change_password(&header, new.expose()))
+            vault.change_password(&header, new.expose())
         });
         cx.notify();
         cx.spawn(async move |this, cx| {

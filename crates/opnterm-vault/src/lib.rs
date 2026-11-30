@@ -8,6 +8,8 @@ mod kdf;
 mod passphrase;
 mod recovery;
 mod server;
+#[cfg(feature = "test-util")]
+pub mod test_util;
 
 pub use aead::{item_aad, open, seal};
 pub use autolock::{AutoLock, SleepDetector};

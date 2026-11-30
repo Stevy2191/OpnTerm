@@ -102,7 +102,18 @@ impl VaultHeader {
 impl UnlockedVault {
     /// Re-seal the account key under a new password (fresh salt). Keeps
     /// `by_recovery`. If `header.kdf` is not sane, default params are used.
-    pub fn change_password(&self, header: &VaultHeader, new_password: &str) -> VaultHeader {
+    ///
+    /// Local (format 1) vaults only: a server vault's password changes with
+    /// [`UnlockedVault::change_server_password`], so the server gets the new
+    /// auth key; a server header here is refused with `Malformed`.
+    pub fn change_password(
+        &self,
+        header: &VaultHeader,
+        new_password: &str,
+    ) -> Result<VaultHeader, VaultError> {
+        if header.format == SERVER_FORMAT {
+            return Err(VaultError::Malformed);
+        }
         let kdf = if header.kdf.is_sane() {
             header.kdf
         } else {
@@ -118,13 +129,13 @@ impl UnlockedVault {
                 (d, k)
             }
         };
-        VaultHeader {
+        Ok(VaultHeader {
             format: LOCAL_FORMAT,
             kdf,
             salt,
             by_password: seal(&key, ACCOUNT_KEY_AAD, self.account_key.as_bytes()),
             by_recovery: header.by_recovery.clone(),
-        }
+        })
     }
 
     pub fn encrypt_item(&self, id: Uuid, version: u64, plaintext: &[u8]) -> Vec<u8> {

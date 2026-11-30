@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Test hooks for other crates' tests: an Argon2 run counter and raw key
+# bytes (to assert that no key leaves the device). Never enabled in the app.
+test-util = []
+
 [dependencies]
 argon2.workspace = true
 chacha20poly1305.workspace = true

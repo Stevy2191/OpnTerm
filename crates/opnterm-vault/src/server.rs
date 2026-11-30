@@ -120,6 +120,16 @@ impl VaultHeader {
         let vault = account_key_from(&keys.vault, &self.by_password)?;
         Ok((vault, keys.auth))
     }
+
+    /// Unlock a format-2 vault with keys already derived (from the salt and
+    /// params the server returned at prelogin), without a second Argon2 run.
+    /// The caller must have derived `keys` with this header's salt and params.
+    pub fn unlock_with_server_keys(&self, keys: &ServerKeys) -> Result<UnlockedVault, VaultError> {
+        if self.format != SERVER_FORMAT || !self.kdf.is_sane() {
+            return Err(VaultError::Malformed);
+        }
+        account_key_from(&keys.vault, &self.by_password)
+    }
 }
 
 impl UnlockedVault {

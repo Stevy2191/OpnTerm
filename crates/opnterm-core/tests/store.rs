@@ -370,7 +370,9 @@ fn vault_header_can_be_replaced_and_persists() {
         let store = Store::open(&path).unwrap();
         setup(&store, "Local")
     };
-    let new_header = vault.change_password(&header, "a brand new password");
+    let new_header = vault
+        .change_password(&header, "a brand new password")
+        .unwrap();
     {
         let store = Store::open(&path).unwrap();
         store.set_vault_header(ws.id, &new_header).unwrap();
