@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use gpui::{App, Global, Hsla, Pixels, SharedString, px};
-use opnterm_skin::{Rgba, Skin, Slot, Strings, TabShape};
+use std::collections::BTreeMap;
+
+use opnterm_skin::{Rgba, Skin, Slot, Strings, TabShape, Variants};
 
 /// Fixed layout metrics taken from `docs/mockups/Main.dc.html`.
 pub mod metrics {
@@ -63,6 +65,12 @@ pub struct Theme {
     pub mono_size: Pixels,
     pub radius: Pixels,
     pub tab_shape: TabShape,
+    /// Every variant slot of the skin (tab shape, frame, cards…).
+    pub variants: Variants,
+    /// Headings in decorated skins; the UI font when the skin has none.
+    pub display_font: SharedString,
+    /// Every colour in the skin's `[colors]`, including optional ones.
+    pub colors: BTreeMap<String, Hsla>,
     pub ansi: [Hsla; 16],
     /// Output-highlighting colours, in `Slot::ALL` order.
     pub highlight: [Rgba; 10],
@@ -144,10 +152,26 @@ impl Theme {
             mono_size: px(t.mono_size),
             radius: px(t.radius),
             tab_shape: skin.variants.tab,
+            variants: skin.variants,
+            display_font: t
+                .display_font
+                .clone()
+                .unwrap_or_else(|| t.ui_font.clone())
+                .into(),
+            colors: t
+                .colors
+                .iter()
+                .map(|(k, v)| (k.clone(), hsla(*v)))
+                .collect(),
             ansi: skin.ansi.map(hsla),
             highlight: Slot::ALL.map(|s| skin.highlight_color(s)),
             strings: Arc::new(skin.strings.clone()),
         }
+    }
+
+    /// An optional skin colour ("brass", "blood"…), else `fallback`.
+    pub fn color_or(&self, key: &str, fallback: Hsla) -> Hsla {
+        self.colors.get(key).copied().unwrap_or(fallback)
     }
 
     /// The colour of a highlight slot, for the terminal layout.

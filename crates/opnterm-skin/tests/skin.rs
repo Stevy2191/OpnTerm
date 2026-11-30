@@ -196,7 +196,7 @@ fn old_skin_without_new_slots_loads_with_defaults() {
 #[test]
 fn cursed_wording_and_plain_toggle() {
     let c = builtin(Builtin::Cursed).skin;
-    assert_eq!(c.strings.get("new_host", false), "+ Summon host");
+    assert_eq!(c.strings.get("new_host", false), "Summon host");
     assert_eq!(c.strings.get("new_host", true), "New host");
     assert_eq!(c.strings.get("snippets", false), "Incantations");
     assert_eq!(c.strings.get("send", true), "Send");

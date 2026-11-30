@@ -9,6 +9,8 @@ use gpui::{
     Styled, Window, anchored, deferred, div, prelude::*, px,
 };
 
+use opnterm_skin::ButtonStyle;
+
 use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,10 +41,29 @@ pub fn button(
         .whitespace_nowrap()
         .child(label.into());
     match kind {
-        ButtonKind::Primary => b
-            .bg(theme.accent)
-            .text_color(theme.accent_text)
-            .font_weight(gpui::FontWeight::SEMIBOLD),
+        ButtonKind::Primary => match theme.variants.button {
+            ButtonStyle::Flat => b.bg(theme.accent),
+            // A brass pill.
+            ButtonStyle::Pill => {
+                let (light, mid, _) = crate::chrome::brass(theme);
+                b.rounded_full().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(light, 0.0),
+                    gpui::linear_color_stop(mid, 1.0),
+                ))
+            }
+            // Red wax.
+            ButtonStyle::Seal => {
+                let (bright, dark) = crate::chrome::blood(theme);
+                b.rounded_full().bg(gpui::linear_gradient(
+                    160.0,
+                    gpui::linear_color_stop(bright, 0.0),
+                    gpui::linear_color_stop(dark, 1.0),
+                ))
+            }
+        }
+        .text_color(theme.accent_text)
+        .font_weight(gpui::FontWeight::SEMIBOLD),
         ButtonKind::Secondary => b
             .bg(theme.bg_panel)
             .border_1()

@@ -29,12 +29,15 @@ impl RenderOnce for TitleBar {
         // options); other platforms keep their own window decorations.
         let lights = if cfg!(target_os = "macos") {
             div().w(px(m::TRAFFIC_LIGHTS_WIDTH)).flex_shrink_0()
+        } else if theme.variants.title != opnterm_skin::TitleStyle::Plain {
+            div()
         } else {
             div()
                 .text_color(theme.text_muted)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child("OpnTerm")
         };
+        let title = crate::chrome::title(theme);
         div()
             .id("titlebar")
             .flex()
@@ -63,7 +66,8 @@ impl RenderOnce for TitleBar {
                     .border_r_1()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(lights),
+                    .child(lights)
+                    .children(title.map(|t| div().flex_1().flex().justify_center().child(t))),
             )
             .child(TabStrip::new(self.workbench))
     }

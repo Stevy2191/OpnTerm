@@ -33,11 +33,13 @@ fn status_color(status: &TabStatus, theme: &Theme) -> Hsla {
     }
 }
 
-/// Applies the skin's tab shape. Only `Rect` exists in 1a; the other shapes
-/// fall back to it until their artwork lands.
+/// Applies the skin's tab shape: square-topped, a tombstone arch
+/// (Arched) or a brass-edged tag (Tag).
 fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
     match shape {
-        TabShape::Rect | TabShape::Arched | TabShape::Tag => d.rounded_t(theme.radius),
+        TabShape::Rect => d.rounded_t(theme.radius),
+        TabShape::Arched => d.rounded_t(px(16.0)),
+        TabShape::Tag => d.rounded_t(px(9.0)),
     }
 }
 
@@ -87,13 +89,11 @@ fn tab_element(
                 .text_color(theme.text_muted)
                 .child(">_"),
         ),
-        TabKind::Host(_) | TabKind::Files(_) => el.child(
-            div()
-                .flex_shrink_0()
-                .size(px(m::STATUS_DOT))
-                .rounded_full()
-                .bg(status_color(&tab.status, theme)),
-        ),
+        TabKind::Host(_) | TabKind::Files(_) => el.child(crate::chrome::status_dot(
+            status_color(&tab.status, theme),
+            m::STATUS_DOT,
+            theme,
+        )),
     };
     el = el.child(
         div()

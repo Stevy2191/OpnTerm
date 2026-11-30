@@ -1403,95 +1403,96 @@ impl Render for Shell {
         if snippets_open {
             self.sync_snippets(cx);
         }
-        div()
-            .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
-            .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
-            .on_action(
-                cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
-                this.sidebar.update(cx, |s, cx| s.import_current(cx));
-            }))
-            .on_action(cx.listener(|this, _: &OpenFilesHere, _, cx| {
-                if let Some(tab) = this.workbench.read(cx).active_tab() {
-                    this.open_files_here(tab, cx);
-                }
-            }))
-            .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
-                AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
-            }))
-            .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
-                this.sidebar.update(cx, |s, cx| s.scan_current(cx));
-            }))
-            .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
-                this.sidebar.read(cx).focus_search(window, cx);
-            }))
-            .key_context("Workbench")
-            .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
-                this.update(cx, |w| {
-                    w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
-                });
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                this.update(cx, Workbench::close_active);
-            }))
-            .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
-                this.update(cx, |w| {
-                    w.split(w.focused(), SplitDir::Horizontal);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
-                this.update(cx, |w| {
-                    w.split(w.focused(), SplitDir::Vertical);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
-                this.update(cx, |w| w.cycle(false));
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, _, cx| {
-                this.update(cx, |w| w.cycle(true));
-            }))
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(theme.bg)
-            .text_color(theme.text)
-            .font_family(theme.ui_font.clone())
-            .text_size(theme.ui_size)
-            .child(TitleBar::new(self.workbench.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .children(
-                                self.update
-                                    .clone()
-                                    .map(|u| update_banner(u, &self.update_phase, &theme, cx)),
-                            )
-                            .child(
-                                div().flex().flex_1().min_h_0().child(PaneView::new(
+        let root =
+            div()
+                .track_focus(&self.focus)
+                .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
+                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
+                .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(cx)))
+                .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+                .on_action(
+                    cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
+                )
+                .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
+                    this.sidebar.update(cx, |s, cx| s.import_current(cx));
+                }))
+                .on_action(cx.listener(|this, _: &OpenFilesHere, _, cx| {
+                    if let Some(tab) = this.workbench.read(cx).active_tab() {
+                        this.open_files_here(tab, cx);
+                    }
+                }))
+                .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
+                    AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
+                }))
+                .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
+                    this.sidebar.update(cx, |s, cx| s.scan_current(cx));
+                }))
+                .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
+                    this.sidebar.read(cx).focus_search(window, cx);
+                }))
+                .key_context("Workbench")
+                .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
+                    this.update(cx, |w| {
+                        w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+                    });
+                }))
+                .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
+                    this.update(cx, Workbench::close_active);
+                }))
+                .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
+                    this.update(cx, |w| {
+                        w.split(w.focused(), SplitDir::Horizontal);
+                    });
+                }))
+                .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+                    this.update(cx, |w| {
+                        w.split(w.focused(), SplitDir::Vertical);
+                    });
+                }))
+                .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
+                    this.update(cx, |w| w.cycle(false));
+                }))
+                .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                    this.update(cx, |w| w.cycle(true));
+                }))
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(theme.bg)
+                .text_color(theme.text)
+                .font_family(theme.ui_font.clone())
+                .text_size(theme.ui_size)
+                .child(TitleBar::new(self.workbench.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.sidebar.clone())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .children(
+                                    self.update
+                                        .clone()
+                                        .map(|u| update_banner(u, &self.update_phase, &theme, cx)),
+                                )
+                                .child(div().flex().flex_1().min_h_0().child(PaneView::new(
                                     self.workbench.clone(),
                                     self.content.clone(),
-                                )),
-                            )
-                            .child(status_bar(status.as_ref(), &theme)),
-                    )
-                    .when(snippets_open, |d| d.child(self.snippets.clone())),
-            )
-            .child(self.modals.clone())
+                                )))
+                                .child(status_bar(status.as_ref(), &theme)),
+                        )
+                        .when(snippets_open, |d| d.child(self.snippets.clone())),
+                )
+                .children(opnterm_ui::chrome::drips(&theme))
+                .child(self.modals.clone());
+        opnterm_ui::chrome::window_frame(root, &theme)
     }
 }
 

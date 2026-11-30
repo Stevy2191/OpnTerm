@@ -3,6 +3,7 @@
 //! GPUI views for OpnTerm. All state lives in `opnterm-state`; these views
 //! only render it and dispatch actions.
 
+pub mod chrome;
 pub mod connector;
 pub mod credentials;
 pub mod dialogs;

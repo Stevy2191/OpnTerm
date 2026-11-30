@@ -122,7 +122,15 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                     });
                 });
             match (terminal, files) {
-                (Some(view), _) => pane_div.min_w_0().min_h_0().child(view),
+                (Some(view), _) => {
+                    pane_div
+                        .min_w_0()
+                        .min_h_0()
+                        .child(crate::chrome::terminal_frame(
+                            view.into_any_element(),
+                            theme,
+                        ))
+                }
                 (None, Some(view)) => pane_div
                     .min_w_0()
                     .min_h_0()

@@ -746,7 +746,7 @@ impl SidebarView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text_muted)
                     .when(target, |d| d.bg(theme.accent_soft))
-                    .child(name.to_uppercase())
+                    .child(crate::chrome::section_header(&name, &theme))
                     .children(subtitle.clone().map(|s| {
                         div()
                             .font_weight(gpui::FontWeight::NORMAL)
@@ -947,9 +947,7 @@ impl SidebarView {
                             .text_color(theme.text_muted)
                             .child(protocol_label(*protocol)),
                     )
-                    .children(
-                        status.map(|c| div().flex_shrink_0().size(px(7.0)).rounded_full().bg(c)),
-                    )
+                    .children(status.map(|c| crate::chrome::status_dot(c, 7.0, &theme)))
                     // Open a terminal, or (SSH) the Files tab, in one click.
                     .child(
                         row_button(("host-term", index), theme)
@@ -1226,10 +1224,7 @@ impl Render for SidebarView {
                     .px(px(8.0))
                     .pt(px(8.0))
                     .pb(px(4.0))
-                    .text_size(px(11.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text_muted)
-                    .child("LOCAL"),
+                    .child(crate::chrome::section_header("Local", &theme)),
             )
             .child(
                 div()

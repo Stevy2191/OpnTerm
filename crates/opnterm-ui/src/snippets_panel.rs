@@ -194,13 +194,14 @@ impl SnippetsPanel {
     fn card(&self, s: &Snippet, cx: &mut Context<Self>, theme: &Theme) -> AnyElement {
         let id = s.id;
         let send_label = theme.strings.get("send", false).to_string();
+        let colors = crate::chrome::card_colors(theme);
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(1.0))
             .font_family(theme.mono_font.clone())
             .text_size(px(11.5))
-            .text_color(theme.text_muted)
+            .text_color(colors.body)
             .overflow_hidden();
         let lines = preview_lines(&s.body, 3);
         let more = s.body.lines().count() > 3;
@@ -214,16 +215,14 @@ impl SnippetsPanel {
         }
         let vars = placeholders(&s.body);
         let send = s.clone();
-        div()
+        // Decorated skins send with their own button (brass pill, wax seal).
+        let send_kind = if theme.variants.button == opnterm_skin::ButtonStyle::Flat {
+            ButtonKind::Secondary
+        } else {
+            ButtonKind::Primary
+        };
+        crate::chrome::card(theme)
             .id(("snippet", s.id.0.as_u128() as u64 as usize))
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .p(px(10.0))
-            .rounded(theme.radius)
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -250,7 +249,7 @@ impl SnippetsPanel {
                         button(
                             ("send", id.0.as_u128() as u64 as usize),
                             send_label,
-                            ButtonKind::Secondary,
+                            send_kind,
                             theme,
                         )
                         .h(px(24.0))
@@ -261,16 +260,18 @@ impl SnippetsPanel {
             )
             .child(body)
             .when(!vars.is_empty(), |d| {
-                d.child(caption(
-                    format!(
-                        "Asks for {}",
-                        vars.iter()
-                            .map(|v| format!("{{{v}}}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    theme,
-                ))
+                d.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(colors.body)
+                        .child(format!(
+                            "Asks for {}",
+                            vars.iter()
+                                .map(|v| format!("{{{v}}}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )),
+                )
             })
             .into_any_element()
     }
@@ -448,7 +449,7 @@ impl Render for SnippetsPanel {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .child(crate::chrome::section_header(&title, &theme))
                     .children(self.profile.as_ref().map(|p| {
                         div()
                             .text_size(px(11.5))
