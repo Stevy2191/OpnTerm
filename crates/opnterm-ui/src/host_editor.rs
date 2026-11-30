@@ -18,7 +18,7 @@ use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
 use opnterm_state::{
     AppData, CredentialDraft, CredentialMode, FieldError, HostForm, SignInKind, connect_plan,
-    device_choices, device_label, effective, finalize_host, folder_choices, folder_path,
+    device_choices_in, device_label_in, effective, finalize_host, folder_choices, folder_path,
     inheritable_text, inherited_credential_card, inherited_hint, new_folder, parse_font_size,
     parse_scrollback, preview_host,
 };
@@ -639,15 +639,16 @@ impl HostEditor {
         };
 
         // Device type and route.
+        let profiles = crate::Profiles::lib(cx);
         let e = effective(&preview, &snap, &ws);
         let inherit_device = format!(
             "Inherit \u{2014} {} ({})",
-            device_label(&e.device_profile.value),
+            device_label_in(&profiles, &e.device_profile.value),
             source_label(&e.device_profile.source, &snap.folders)
         );
         let device_value = match &self.form.settings.device_profile {
             Inheritable::Inherit => inherit_device.clone(),
-            Inheritable::Value(d) => device_label(d),
+            Inheritable::Value(d) => device_label_in(&profiles, d),
         };
         let mut device_items = vec![DropdownItem::new(
             inherit_device,
@@ -657,9 +658,9 @@ impl HostEditor {
                 this.set_dropdown(None, cx);
             }),
         )];
-        for d in device_choices() {
+        for d in device_choices_in(&profiles) {
             let selected = self.form.settings.device_profile == Inheritable::Value(d.clone());
-            let label = device_label(&d);
+            let label = device_label_in(&profiles, &d);
             device_items.push(DropdownItem::new(
                 label,
                 selected,

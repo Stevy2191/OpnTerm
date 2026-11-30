@@ -12,19 +12,26 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
     div, px,
 };
+use std::rc::Rc;
+
+use opnterm_core::model::DeviceProfile;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
-use opnterm_state::{TerminalPrefs, shell_folder};
+use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
+use opnterm_state::{ProfileChoice, TerminalPrefs, choose_profile, shell_folder};
 use opnterm_term::grid::{
     CellMetrics, ScrollAccumulator, WheelAction, autoscroll_lines, cell_at, viewport_to_line,
     wheel_action, zoom,
 };
+use opnterm_term::layout::{StyleSpan, highlights_enabled, style_spans};
 use opnterm_term::pump::{BATCH_BUDGET, Batch, FRAME_INTERVAL, channel_ended, close_reason_text};
+use opnterm_term::{HighlightCache, Rgb, RowSnapshot};
 use opnterm_term::{
     LogWriter, Modifiers, SearchState, SelRange, Selection, SelectionKind, TerminalModel,
     encode_keystroke, paste_bytes, paste_line_count, paste_needs_warning,
 };
 use tokio::sync::mpsc;
 
+use crate::profiles::Profiles;
 use crate::terminal_element::TerminalElement;
 use crate::theme::Theme;
 use crate::{Copy, Find, Paste, ZoomIn, ZoomOut, ZoomReset};
@@ -93,6 +100,37 @@ pub struct TerminalView {
     drag_pos: Option<Point<Pixels>>,
     /// Scrolls while a selection is dragged above or below the terminal.
     autoscroll: Option<Task<()>>,
+    /// Output highlighting.
+    hl: HighlightState,
+}
+
+/// Which profile a tab highlights with, and the compiled form of it.
+struct HighlightState {
+    /// The host's device-type setting.
+    device: DeviceProfile,
+    choice: ProfileChoice,
+    highlighter: Option<Rc<Highlighter>>,
+    cache: HighlightCache,
+    /// `Profiles::generation` the choice was made with.
+    generation: Option<u64>,
+    /// Auto-detection has seen enough lines and stopped.
+    detect_done: bool,
+    /// The highlight colours the cache was filled with.
+    colors: [opnterm_skin::Rgba; 10],
+}
+
+impl HighlightState {
+    fn new() -> Self {
+        HighlightState {
+            device: DeviceProfile::Auto,
+            choice: ProfileChoice::None,
+            highlighter: None,
+            cache: HighlightCache::new(512),
+            generation: None,
+            detect_done: false,
+            colors: [opnterm_skin::Rgba::default(); 10],
+        }
+    }
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -166,7 +204,105 @@ impl TerminalView {
             menu: None,
             drag_pos: None,
             autoscroll: None,
+            hl: HighlightState::new(),
         }
+    }
+
+    /// Sets the host's device type; the tab picks its highlighting profile
+    /// again (auto-detect starts over).
+    pub fn set_device(&mut self, device: DeviceProfile, cx: &mut Context<Self>) {
+        if self.hl.device != device {
+            self.hl.device = device;
+            self.hl.generation = None;
+            self.hl.detect_done = false;
+            cx.notify();
+        }
+    }
+
+    /// The status-bar device label ("Cisco IOS · auto-detected").
+    pub fn device_label(&self, cx: &App) -> Option<String> {
+        self.hl.choice.label(&Profiles::lib(cx))
+    }
+
+    /// The profile the tab highlights with.
+    pub fn profile_choice(&self) -> &ProfileChoice {
+        &self.hl.choice
+    }
+
+    /// The lines output so far, for auto-detection (up to the cursor).
+    fn detect_lines(&self) -> Vec<String> {
+        let (crow, _) = self.model.cursor();
+        let rows = self.model.rows();
+        rows.iter()
+            .take(usize::from(crow) + 1)
+            .map(|r| r.text())
+            .collect()
+    }
+
+    /// Picks the profile again when the library or setting changed, and
+    /// runs auto-detection while the session is young.
+    fn refresh_profile(&mut self, cx: &App) {
+        let generation = Profiles::generation(cx);
+        let stale = self.hl.generation != Some(generation);
+        let detecting = matches!(self.hl.device, DeviceProfile::Auto)
+            && !self.hl.detect_done
+            && self.hl.choice.id().is_none();
+        if !stale && !detecting {
+            return;
+        }
+        let lib = Profiles::lib(cx);
+        let lines = self.detect_lines();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let choice = choose_profile(&self.hl.device, &lib, &refs);
+        let seen = self.model.scrolled_total() + u64::from(self.model.cursor().0);
+        if choice.id().is_some() || seen >= DETECT_LINES as u64 {
+            self.hl.detect_done = true;
+        }
+        if stale || choice != self.hl.choice {
+            self.hl.highlighter = choice
+                .id()
+                .and_then(|id| lib.get(id))
+                .map(|p| Rc::new(Highlighter::lenient(p)));
+            self.hl.choice = choice;
+            self.hl.cache.invalidate();
+        }
+        self.hl.generation = Some(generation);
+    }
+
+    /// Highlight styles for each row on screen (empty on the alternate
+    /// screen or without a profile).
+    pub(crate) fn highlight_rows(
+        &mut self,
+        rows: &[RowSnapshot],
+        theme: &Theme,
+        cx: &App,
+    ) -> Vec<Vec<StyleSpan>> {
+        self.refresh_profile(cx);
+        let Some(hl) = self.hl.highlighter.clone() else {
+            return Vec::new();
+        };
+        if !highlights_enabled(self.model.mode()) {
+            return Vec::new();
+        }
+        if self.hl.colors != theme.highlight {
+            self.hl.colors = theme.highlight;
+            self.hl.cache.invalidate();
+        }
+        let resolve = |c: &ColorRef| match c {
+            ColorRef::Hex([r, g, b]) => Rgb::new(*r, *g, *b),
+            ColorRef::Slot(s) => theme.highlight_rgb(*s),
+        };
+        rows.iter()
+            .map(|row| {
+                let text = row.text();
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                self.hl
+                    .cache
+                    .get_or_compute(&text, || style_spans(row, &hl, &resolve))
+            })
+            .collect()
     }
 
     /// Offers "Open files here" in the menu (the tab is an SSH host).

@@ -159,9 +159,12 @@ impl Element for TerminalElement {
         self.view
             .update(cx, |v, _| v.set_layout(GridGeometry { origin, cell }, grid));
 
+        let rows = self.view.read(cx).model.rows();
+        let styles = self
+            .view
+            .update(cx, |v, cx| v.highlight_rows(&rows, &theme, cx));
         let v = self.view.read(cx);
         let model = &v.model;
-        let rows = model.rows();
         let offset = model.display_offset();
         let selection = v.selection_range();
         let (matches, active) = v
@@ -184,7 +187,14 @@ impl Element for TerminalElement {
         let mut lines = Vec::new();
         for (r, row) in rows.iter().enumerate() {
             let line = viewport_to_line(r as u16, offset);
-            let layout = layout_row(row, line, selection.as_ref(), matches, active, &[]);
+            let layout = layout_row(
+                row,
+                line,
+                selection.as_ref(),
+                matches,
+                active,
+                styles.get(r).map_or(&[][..], Vec::as_slice),
+            );
             for b in &layout.bg {
                 rects.push((cell_bounds(r, b.col, b.cells), color(b.color, &theme)));
             }

@@ -13,6 +13,7 @@ opnterm-skin = { path = "../opnterm-skin" }
 opnterm-state = { path = "../opnterm-state" }
 opnterm-core = { path = "../opnterm-core" }
 opnterm-term = { path = "../opnterm-term" }
+opnterm-highlight = { path = "../opnterm-highlight" }
 opnterm-ssh = { path = "../opnterm-ssh" }
 opnterm-vault = { path = "../opnterm-vault" }
 opnterm-scan = { path = "../opnterm-scan" }

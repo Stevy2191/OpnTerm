@@ -124,6 +124,10 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
         Some(settings),
     ));
     apply_appearance(cx);
+    opnterm_ui::Profiles::install(
+        opnterm_state::ProfileLibrary::load(&opnterm_state::data_highlight_dir(&dir)),
+        cx,
+    );
     AppData::open(&dir.join(DB_FILE)).map_err(|e| startup_error_text(&e))
 }
 
@@ -714,6 +718,11 @@ impl Shell {
             .get(&tab)
             .map_or(INITIAL_SIZE, |v| v.read(cx).size());
         let mut line = status_line(StatusSource::Local, size.cols, size.rows);
+        line.device = self
+            .content
+            .terminals
+            .get(&tab)
+            .and_then(|v| v.read(cx).device_label(cx));
         if self.files_tabs.contains_key(&tab) {
             line.connection = "SFTP".into();
             line.size = String::new();
@@ -1128,6 +1137,7 @@ impl Shell {
                 v.set_scrollback(plan.scrollback);
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
+                v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -1141,6 +1151,7 @@ impl Shell {
             view.update(cx, |v, cx| {
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
+                v.set_device(plan.settings.device_profile.value.clone(), cx);
             });
             self.add_view(tab, view, cx);
         }

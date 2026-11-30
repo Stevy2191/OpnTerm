@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Global, Hsla, Pixels, SharedString, px};
-use opnterm_skin::{Rgba, Skin, Strings, TabShape};
+use opnterm_skin::{Rgba, Skin, Slot, Strings, TabShape};
 
 /// Fixed layout metrics taken from `docs/mockups/Main.dc.html`.
 pub mod metrics {
@@ -64,6 +64,8 @@ pub struct Theme {
     pub radius: Pixels,
     pub tab_shape: TabShape,
     pub ansi: [Hsla; 16],
+    /// Output-highlighting colours, in `Slot::ALL` order.
+    pub highlight: [Rgba; 10],
     pub strings: Arc<Strings>,
 }
 
@@ -143,8 +145,16 @@ impl Theme {
             radius: px(t.radius),
             tab_shape: skin.variants.tab,
             ansi: skin.ansi.map(hsla),
+            highlight: Slot::ALL.map(|s| skin.highlight_color(s)),
             strings: Arc::new(skin.strings.clone()),
         }
+    }
+
+    /// The colour of a highlight slot, for the terminal layout.
+    pub fn highlight_rgb(&self, slot: Slot) -> opnterm_term::Rgb {
+        let i = Slot::ALL.iter().position(|s| *s == slot).unwrap_or(0);
+        let c = self.highlight[i];
+        opnterm_term::Rgb::new(c.r, c.g, c.b)
     }
 
     /// The installed theme. Panics if [`Theme::install`] was never called.

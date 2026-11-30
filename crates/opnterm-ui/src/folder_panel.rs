@@ -14,7 +14,7 @@ use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::inherit::InheritField;
 use opnterm_core::model::{CredentialChoice, Folder, Inheritable};
 use opnterm_state::{
-    AppData, apply_to_own, apply_to_own_label, device_choices, device_label, inherit_summary,
+    AppData, apply_to_own, apply_to_own_label, device_choices_in, device_label_in, inherit_summary,
     summary_header, summary_lines,
 };
 
@@ -169,9 +169,10 @@ impl Render for FolderPanel {
         );
 
         // Default device type.
+        let profiles = crate::Profiles::lib(cx);
         let device_value = match &d.device_profile {
             Inheritable::Inherit => "Inherit".to_string(),
-            Inheritable::Value(p) => device_label(p),
+            Inheritable::Value(p) => device_label_in(&profiles, p),
         };
         let mut dev_items = vec![DropdownItem::new(
             "Inherit",
@@ -181,10 +182,10 @@ impl Render for FolderPanel {
                 this.set_dropdown(None, cx);
             }),
         )];
-        for p in device_choices() {
+        for p in device_choices_in(&profiles) {
             let selected = d.device_profile == Inheritable::Value(p.clone());
             dev_items.push(DropdownItem::new(
-                device_label(&p),
+                device_label_in(&profiles, &p),
                 selected,
                 cx.listener(move |this, _, _, cx| {
                     this.folder.defaults.device_profile = Inheritable::Value(p.clone());

@@ -4512,6 +4512,7 @@ dependencies = [
  "bytes",
  "gpui",
  "opnterm-core",
+ "opnterm-highlight",
  "opnterm-scan",
  "opnterm-skin",
  "opnterm-ssh",
