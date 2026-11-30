@@ -802,7 +802,7 @@ impl HostEditor {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .flex_grow()
+                            .flex_grow_1()
                             .flex_basis(gpui::relative(0.75))
                             .min_w_0()
                             .child(field("Address", self.address.clone(), theme)),

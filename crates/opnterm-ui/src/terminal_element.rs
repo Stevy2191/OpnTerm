@@ -8,8 +8,8 @@
 
 use gpui::{
     App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, FontFeatures,
-    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
+    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
     UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 use opnterm_term::grid::{CellMetrics, grid_size, line_to_viewport, viewport_to_line};
@@ -27,14 +27,6 @@ pub struct TerminalElement {
 impl TerminalElement {
     pub fn new(view: Entity<TerminalView>, focused: bool) -> Self {
         TerminalElement { view, focused }
-    }
-}
-
-impl IntoElement for TerminalElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -288,11 +280,25 @@ impl Element for TerminalElement {
                 window.paint_quad(fill(cur.bounds, text_color));
             }
             for (origin, line) in &state.lines {
-                let _ = line.paint(*origin, state.line_height, window, cx);
+                let _ = line.paint(
+                    *origin,
+                    state.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if let Some(cur) = &state.cursor {
                 if let Some((origin, glyph)) = &cur.glyph {
-                    let _ = glyph.paint(*origin, state.line_height, window, cx);
+                    let _ = glyph.paint(
+                        *origin,
+                        state.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
                 if !cur.block {
                     window.paint_quad(outline(cur.bounds, text_color, gpui::BorderStyle::Solid));

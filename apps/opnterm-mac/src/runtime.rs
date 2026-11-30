@@ -91,7 +91,7 @@ impl Runtime {
         let rx = self.spawn_channel(fut);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let value = rx.recv().await.ok()?;
-            cx.update(|cx| then(value, cx)).ok()
+            Some(cx.update(|cx| then(value, cx)))
         })
     }
 }

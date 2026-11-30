@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    App, AppContext, Application, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
-    prelude::FluentBuilder, px, size,
+    App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder,
+    px, size,
 };
 use opnterm_connect::{ConnectError, ForwardWatch, Opened};
 use opnterm_core::forward::ForwardStatus;
@@ -182,7 +182,7 @@ fn load_bundled_fonts(cx: &mut App) {
 }
 
 pub fn run() {
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         load_bundled_fonts(cx);
         let runtime = match Runtime::new() {
             Ok(rt) => rt,
@@ -196,7 +196,7 @@ pub fn run() {
         smoke_test_runtime(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx| {
+        cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -276,7 +276,7 @@ fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
         .open_window(options, |window, cx| {
             let data = cx.new(|_| data);
             let shell = cx.new(|cx| Shell::new(data, window, cx));
-            shell.read(cx).focus.focus(window);
+            shell.read(cx).focus.clone().focus(window, cx);
             shell
         })
         .map_err(|e| e.to_string())?;
@@ -388,9 +388,7 @@ impl NetworkScanner for AppScanner {
         });
         cx.spawn(async move |cx: &mut AsyncApp| {
             while let Ok(ev) = events.recv().await {
-                if cx.update(|cx| on_event(ev, cx)).is_err() {
-                    break;
-                }
+                cx.update(|cx| on_event(ev, cx));
             }
         })
         .detach();
@@ -1861,10 +1859,10 @@ impl Shell {
             return;
         }
         if let Some(view) = active.and_then(|t| self.content.terminals.get(&t)) {
-            view.focus_handle(cx).focus(window);
+            view.focus_handle(cx).focus(window, cx);
             self.focused_tab = active;
         } else if active.is_none() {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
             self.focused_tab = None;
         }
     }
@@ -1940,7 +1938,7 @@ impl Render for Shell {
                         .update(cx, |s, cx| s.import_ssh_config_current(cx));
                 }))
                 .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
-                    this.sidebar.read(cx).focus_search(window, cx);
+                    this.sidebar.update(cx, |s, cx| s.focus_search(window, cx));
                 }))
                 .key_context("Workbench")
                 .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {

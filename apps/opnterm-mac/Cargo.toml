@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 gpui.workspace = true
+gpui_platform.workspace = true
 async-channel.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 opnterm-ui = { path = "../../crates/opnterm-ui" }

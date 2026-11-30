@@ -252,7 +252,7 @@ impl Render for ExportDialog {
                         this.include_secrets = !this.include_secrets;
                         this.message = None;
                         if this.include_secrets {
-                            this.passphrase.read(cx).focus(window);
+                            this.passphrase.update(cx, |f, cx| f.focus(window, cx));
                         }
                         cx.notify();
                     }))
@@ -416,9 +416,9 @@ impl ImportDialog {
         }
         self.focused_for = Some(key);
         match step {
-            1 => self.passphrase.read(cx).focus(window),
-            0 if self.use_path_field => self.path.read(cx).focus(window),
-            _ => self.focus.focus(window),
+            1 => self.passphrase.update(cx, |f, cx| f.focus(window, cx)),
+            0 if self.use_path_field => self.path.update(cx, |f, cx| f.focus(window, cx)),
+            _ => self.focus.focus(window, cx),
         }
     }
 

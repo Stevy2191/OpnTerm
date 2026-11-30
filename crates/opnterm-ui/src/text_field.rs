@@ -134,8 +134,8 @@ impl TextField {
         }
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        self.focus.focus(window);
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus.focus(window, cx);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -168,7 +168,7 @@ impl TextField {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         cx.stop_propagation();
         if !self.enabled {
             return;
@@ -211,7 +211,7 @@ impl TextField {
         let m = &k.modifiers;
         let shift = m.shift;
         // ⌘ on macOS, Ctrl elsewhere.
-        if m.secondary() {
+        if m.secondary(cx) {
             match k.key.as_str() {
                 "v" => {
                     if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
@@ -275,9 +275,9 @@ impl TextField {
             "escape" => cx.emit(TextFieldEvent::Cancel),
             "tab" => {
                 if m.shift {
-                    window.focus_prev();
+                    window.focus_prev(cx);
                 } else {
-                    window.focus_next();
+                    window.focus_next(cx);
                 }
             }
             _ => match k.key_char.as_deref() {

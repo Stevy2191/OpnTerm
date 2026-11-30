@@ -230,7 +230,7 @@ impl RenderOnce for TabStrip {
                 .on_click(move |e, _, cx| {
                     cx.stop_propagation();
                     // ⌘-click (Ctrl-click on Linux) picks tabs for snippets.
-                    let pick = e.modifiers().secondary();
+                    let pick = e.modifiers().secondary(cx);
                     workbench.update(cx, |w, cx| {
                         if pick {
                             w.toggle_selected(id);

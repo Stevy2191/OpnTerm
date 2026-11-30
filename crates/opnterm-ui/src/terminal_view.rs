@@ -8,9 +8,8 @@ use bytes::Bytes;
 use gpui::{
     App, AppContext, AsyncApp, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
-    div, px,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -871,7 +870,7 @@ impl TerminalView {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         self.user_active();
         if std::mem::take(&mut self.overlay_click) {
             return;
@@ -894,7 +893,7 @@ impl TerminalView {
         let Some(pos) = self.cell_under(e.position) else {
             return;
         };
-        if e.modifiers.secondary() {
+        if e.modifiers.secondary(cx) {
             if let Some(url) = self.model.url_at(pos.0, pos.1) {
                 cx.open_url(&url);
             }
@@ -1020,7 +1019,7 @@ impl TerminalView {
 
     /// Right-click: pastes ("Right-click pastes") or opens the menu.
     fn right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         // Programs that read the mouse (tmux's menus) get the right button.
         if self.report_mouse(
             TermButton::Right,
@@ -1043,7 +1042,7 @@ impl TerminalView {
         cx.stop_propagation();
     }
 
-    fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn scroll_wheel(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let cell_h = self.geometry.map_or(16.0, |g| g.cell.cell_height);
         let delta = match e.delta {
             ScrollDelta::Lines(p) => p.y,
@@ -1316,7 +1315,7 @@ impl Render for TerminalView {
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .cursor(CursorStyle::IBeam)
             .relative()
             .flex()
