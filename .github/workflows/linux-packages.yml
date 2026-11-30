@@ -1,0 +1,110 @@
+name: Linux packages
+
+# Builds the Linux packages (Debian/Ubuntu .deb, Fedora .rpm, Arch
+# .pkg.tar.zst) and installs each one in a clean container of its distro.
+# The Release workflow calls this; "Run workflow" in the Actions tab runs it
+# alone to try the packages without releasing.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The oldest supported Ubuntu: a binary built against its glibc (2.35)
+    # runs on Debian 12, Ubuntu 22.04 and later, Fedora and Arch.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libxcb1-dev libfontconfig-dev rpm
+
+      - name: Build the app
+        run: |
+          set -euo pipefail
+          cargo build --release -p opnterm-mac
+          mkdir -p staging
+          cp target/release/opnterm-mac staging/opnterm
+          strip staging/opnterm
+
+      - name: Work out the version
+        run: |
+          set -euo pipefail
+          V="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="opnterm-mac") | .version')"
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Build the .deb and .rpm
+        run: packaging/linux/build-packages.sh "$VERSION" staging/opnterm dist deb rpm
+
+      # makepkg runs on Arch, as a normal user.
+      - name: Build the Arch package
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/src" -w /src -e VERSION archlinux:latest bash -euc '
+            pacman -Syu --noconfirm --needed base-devel >/dev/null
+            useradd -m builder
+            mkdir -p /tmp/out && chown builder /tmp/out
+            su builder -c "packaging/linux/build-packages.sh $VERSION staging/opnterm /tmp/out arch"
+            cp /tmp/out/*.pkg.tar.zst dist/
+          '
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/*
+          if-no-files-found: error
+
+  install:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            install: apt-get update && apt-get install -y ./dist/*.deb
+          - image: ubuntu:22.04
+            install: apt-get update && apt-get install -y ./dist/*.deb
+          - image: ubuntu:24.04
+            install: apt-get update && apt-get install -y ./dist/*.deb
+          - image: fedora:latest
+            install: dnf install -y ./dist/*.rpm
+          - image: archlinux:latest
+            install: pacman -Syu --noconfirm && pacman -U --noconfirm ./dist/*.pkg.tar.zst
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist
+
+      # Installs the package with its dependencies, then checks that every
+      # library the app links or loads at run time is there.
+      - name: Install on ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/dist:/dist" -w / -e DEBIAN_FRONTEND=noninteractive \
+            "${{ matrix.image }}" bash -euc '
+              ${{ matrix.install }}
+              test -x /usr/bin/opnterm
+              test -f /usr/share/applications/opnterm.desktop
+              test -f /usr/share/icons/hicolor/256x256/apps/opnterm.png
+              if ldd /usr/bin/opnterm | grep "not found"; then exit 1; fi
+              ldconfig -p | grep -q "libvulkan.so.1"
+              ldconfig -p | grep -q "libwayland-client.so.0"
+              echo "OpnTerm installs on ${{ matrix.image }}"
+            '

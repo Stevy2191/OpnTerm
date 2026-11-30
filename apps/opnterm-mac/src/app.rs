@@ -1764,7 +1764,9 @@ fn update_banner(
                 .when(failed, |d| d.text_color(theme.danger))
                 .child(banner_text(&u.version, phase)),
         )
-        .when(!busy && u.installable(), |d| {
+        // Linux packages update through the system's package manager, so
+        // only macOS installs in place.
+        .when(!busy && u.installable() && cfg!(target_os = "macos"), |d| {
             d.child(
                 link(
                     "update-now",

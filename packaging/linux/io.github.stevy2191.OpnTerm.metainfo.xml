@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.stevy2191.OpnTerm</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>OpnTerm</name>
+  <summary>Terminal and SSH, Telnet and SFTP connection manager</summary>
+  <description>
+    <p>A fast, native terminal with an organised host sidebar, credentials in an
+    encrypted vault, tabs and split panes, SFTP files, output highlighting,
+    snippets, tmux sessions and skins.</p>
+  </description>
+  <launchable type="desktop-id">opnterm.desktop</launchable>
+  <url type="homepage">https://github.com/Stevy2191/OpnTerm</url>
+  <provides>
+    <binary>opnterm</binary>
+  </provides>
+</component>

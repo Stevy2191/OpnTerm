@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpnTerm
+GenericName=Terminal
+Comment=Terminal and SSH, Telnet and SFTP connection manager
+Exec=opnterm
+Icon=opnterm
+Terminal=false
+Categories=System;TerminalEmulator;Network;RemoteAccess;
+Keywords=terminal;ssh;telnet;sftp;tmux;shell;
+StartupWMClass=opnterm
