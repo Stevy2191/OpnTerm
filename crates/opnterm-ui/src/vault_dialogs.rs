@@ -439,6 +439,8 @@ pub struct UnlockDialog {
     confirm: Entity<TextField>,
     /// Unlocked with the recovery key, waiting for the new password.
     pending: Option<UnlockedVault>,
+    /// A server workspace: no recovery-key unlock yet.
+    server: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -461,6 +463,12 @@ impl UnlockDialog {
             .workspace(workspace)
             .map(|w| w.name.clone())
             .unwrap_or_default();
+        // Until a server account's password can be changed with the server
+        // (Settings, step 7), its recovery-key unlock has nowhere to go.
+        let server = data
+            .read(cx)
+            .workspace(workspace)
+            .is_some_and(|w| matches!(w.kind, WorkspaceKind::Server { .. }));
         let password = masked("Master password", cx);
         let recovery = cx.new(|cx| {
             TextField::new("", cx)
@@ -486,6 +494,7 @@ impl UnlockDialog {
             new_password,
             confirm,
             pending: None,
+            server,
             _subs: subs,
         }
     }
@@ -652,19 +661,21 @@ impl Render for UnlockDialog {
                         self.name
                     )))
                     .child(field("Master password", self.password.clone(), &theme));
-                footer = footer.child(
-                    button(
-                        "use-recovery",
-                        "Use recovery key",
-                        ButtonKind::Ghost,
-                        &theme,
+                footer = footer.when(!self.server, |f| {
+                    f.child(
+                        button(
+                            "use-recovery",
+                            "Use recovery key",
+                            ButtonKind::Ghost,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.flow.use_recovery();
+                            this.recovery.update(cx, |f, cx| f.focus(window, cx));
+                            cx.notify();
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.flow.use_recovery();
-                        this.recovery.update(cx, |f, cx| f.focus(window, cx));
-                        cx.notify();
-                    })),
-                );
+                });
                 action = s.get("unlock", false).to_string();
             }
             UnlockStep::Recovery => {

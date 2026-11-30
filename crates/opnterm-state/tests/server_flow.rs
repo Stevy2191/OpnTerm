@@ -371,3 +371,25 @@ fn plain_http_warning_does_not_overpromise() {
     assert!(w.contains("never sent"));
     assert!(!w.contains("vault keys never leave"));
 }
+
+#[test]
+fn one_resume_per_workspace_and_stale_results() {
+    let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+    let mut t = ResumeTracker::default();
+    assert!(t.start(a, 1));
+    assert!(t.is_running(a));
+    // Locked and unlocked again (generation 2) while the first runs: no
+    // second resume with the same refresh token.
+    assert!(!t.start(a, 2));
+    assert!(t.start(b, 1), "other workspaces are independent");
+    // The first one ends in generation 2: stale.
+    assert_eq!(t.finish(a, Some(2)), ResumeVerdict::Stale);
+    assert!(!t.is_running(a));
+    // Still locked when it ends: stale.
+    assert!(t.start(a, 3));
+    assert_eq!(t.finish(a, None), ResumeVerdict::Stale);
+    // Same unlock: apply.
+    assert_eq!(t.finish(b, Some(1)), ResumeVerdict::Apply);
+    // Finishing something never started is stale.
+    assert_eq!(t.finish(b, Some(1)), ResumeVerdict::Stale);
+}

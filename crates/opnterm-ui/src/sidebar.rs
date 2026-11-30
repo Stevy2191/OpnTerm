@@ -835,12 +835,12 @@ impl SidebarView {
                             .read(cx)
                             .server_status(id)
                             .filter(|st| *st != opnterm_state::ServerStatus::SignedIn);
-                        let mut text = subtitle
-                            .clone()
-                            .map(|s| format!("\u{b7} {s}"))
+                        // The status first: the host is what gets cut off.
+                        let mut text = status
+                            .map(|st| format!("\u{b7} {} ", st.label()))
                             .unwrap_or_default();
-                        if let Some(st) = status {
-                            text.push_str(&format!(" \u{b7} {}", st.label()));
+                        if let Some(s) = subtitle {
+                            text.push_str(&format!("\u{b7} {s}"));
                         }
                         div()
                             .flex_1()

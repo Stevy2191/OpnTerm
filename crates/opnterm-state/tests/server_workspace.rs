@@ -48,8 +48,11 @@ fn server_workspace_is_saved_with_its_session_and_unlocks_offline() {
     );
     d.save_server_session(id, &session("r2")).unwrap();
 
+    // Every unlock gets its own generation; locking forgets it.
+    assert!(d.unlock_generation(id).is_some());
     // Locking forgets the status and makes the session unreadable.
     d.lock(id);
+    assert_eq!(d.unlock_generation(id), None);
     assert_eq!(d.server_status(id), None);
     assert!(d.server_session(id).is_err());
     d.set_server_status(id, ServerStatus::Offline);
@@ -63,6 +66,13 @@ fn server_workspace_is_saved_with_its_session_and_unlocks_offline() {
     assert_eq!(h, header);
     let v = h.unlock("pw for the server").unwrap();
     d.unlock_with(id, v).unwrap();
+    // (A reopened AppData counts again; nothing outlives the process.)
+    let g2 = d.unlock_generation(id).unwrap();
+    d.lock_all();
+    assert_eq!(d.unlock_generation(id), None);
+    d.unlock_with(id, h.unlock("pw for the server").unwrap())
+        .unwrap();
+    assert_ne!(d.unlock_generation(id), Some(g2));
     assert_eq!(
         d.server_session(id)
             .unwrap()

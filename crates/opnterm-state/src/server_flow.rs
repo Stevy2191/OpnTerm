@@ -4,6 +4,9 @@
 //! (`opnterm-sync` on the app's runtime); this state machine only takes
 //! their results.
 
+use std::collections::HashMap;
+
+use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::{Workspace, WorkspaceKind};
 use opnterm_proto::{InfoResponse, normalize_email};
 use opnterm_sync::{JoinToken, ServerAddress, SyncError, UrlSecurity, parse_join_token};
@@ -557,5 +560,49 @@ pub fn device_name(hostname: &str) -> String {
         }
     } else {
         h.chars().filter(|c| !c.is_control()).take(64).collect()
+    }
+}
+
+/// What to do with the result of a session resume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeVerdict {
+    /// Same unlock as when it started: store the new refresh token.
+    Apply,
+    /// The workspace was locked (and maybe unlocked again) meanwhile: the
+    /// result belongs to an unlock that is over. Sign that session out.
+    Stale,
+}
+
+/// Session resumes in flight, one per workspace at most. A refresh token is
+/// single-use (reuse revokes the session), so a second resume with the same
+/// token while the first is running would sign the device out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResumeTracker {
+    /// Workspace -> the unlock generation the resume started in.
+    in_flight: HashMap<WorkspaceId, u64>,
+}
+
+impl ResumeTracker {
+    /// Starts a resume for `ws` in unlock generation `generation`; `false`
+    /// if one is already running for `ws` (whatever its generation).
+    pub fn start(&mut self, ws: WorkspaceId, generation: u64) -> bool {
+        if self.in_flight.contains_key(&ws) {
+            return false;
+        }
+        self.in_flight.insert(ws, generation);
+        true
+    }
+
+    pub fn is_running(&self, ws: WorkspaceId) -> bool {
+        self.in_flight.contains_key(&ws)
+    }
+
+    /// The resume of `ws` ended; `current` is the workspace's unlock
+    /// generation now (`None` while locked).
+    pub fn finish(&mut self, ws: WorkspaceId, current: Option<u64>) -> ResumeVerdict {
+        match self.in_flight.remove(&ws) {
+            Some(g) if current == Some(g) => ResumeVerdict::Apply,
+            _ => ResumeVerdict::Stale,
+        }
     }
 }

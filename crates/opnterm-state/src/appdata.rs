@@ -72,6 +72,10 @@ pub struct AppData {
     snapshots: HashMap<WorkspaceId, WorkspaceSnapshot>,
     /// Sign-in state of unlocked server workspaces (not stored).
     server_status: HashMap<WorkspaceId, ServerStatus>,
+    /// A new number for every unlock of a workspace (forgotten on lock), so
+    /// background work started during one unlock can tell it is stale.
+    unlock_gen: HashMap<WorkspaceId, u64>,
+    next_gen: u64,
     revision: u64,
 }
 
@@ -104,6 +108,8 @@ impl AppData {
             vaults: HashMap::new(),
             snapshots: HashMap::new(),
             server_status: HashMap::new(),
+            unlock_gen: HashMap::new(),
+            next_gen: 0,
             revision: 0,
         })
     }
@@ -198,6 +204,12 @@ impl AppData {
         Ok(self.repo(ws)?.delete_server_session()?)
     }
 
+    /// Which unlock of `ws` this is (`None` while locked). Each unlock gets
+    /// a new number.
+    pub fn unlock_generation(&self, ws: WorkspaceId) -> Option<u64> {
+        self.unlock_gen.get(&ws).copied()
+    }
+
     /// The sign-in state of an unlocked server workspace.
     pub fn server_status(&self, ws: WorkspaceId) -> Option<ServerStatus> {
         self.server_status.get(&ws).copied()
@@ -240,6 +252,7 @@ impl AppData {
         let had = self.vaults.remove(&ws).is_some();
         self.snapshots.remove(&ws);
         self.server_status.remove(&ws);
+        self.unlock_gen.remove(&ws);
         if had {
             self.revision += 1;
         }
@@ -251,6 +264,7 @@ impl AppData {
         self.vaults.clear();
         self.snapshots.clear();
         self.server_status.clear();
+        self.unlock_gen.clear();
         if any {
             self.revision += 1;
         }
@@ -272,6 +286,8 @@ impl AppData {
             self.vaults.remove(&ws);
             return Err(e);
         }
+        self.next_gen += 1;
+        self.unlock_gen.insert(ws, self.next_gen);
         Ok(())
     }
 
