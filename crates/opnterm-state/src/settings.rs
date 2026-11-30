@@ -120,6 +120,8 @@ pub struct Settings {
     /// Use the built-in English wording instead of the skin's.
     pub plain_wording: bool,
     pub auto_lock_minutes: u32,
+    /// Lock the vault when the computer sleeps or its screen locks.
+    pub lock_on_sleep: bool,
     pub option_as_meta: bool,
     /// Selecting text in a terminal copies it (PuTTY style).
     pub copy_on_select: bool,
@@ -146,6 +148,7 @@ impl Default for Settings {
             skin: SkinChoice::DefaultDark,
             plain_wording: false,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
+            lock_on_sleep: true,
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
             copy_on_select: false,
             right_click_paste: false,
@@ -203,6 +206,7 @@ const KNOWN: &[&str] = &[
     "skin",
     "plain_wording",
     "auto_lock_minutes",
+    "lock_on_sleep",
     "option_as_meta",
     "copy_on_select",
     "right_click_paste",
@@ -258,6 +262,7 @@ impl SettingsFile {
                 .and_then(|m| u32::try_from(m).ok())
                 .filter(|m| AUTO_LOCK_MINUTES.contains(m))
                 .unwrap_or(d.auto_lock_minutes),
+            lock_on_sleep: flag("lock_on_sleep", d.lock_on_sleep),
             option_as_meta: flag("option_as_meta", d.option_as_meta),
             copy_on_select: flag("copy_on_select", d.copy_on_select),
             right_click_paste: flag("right_click_paste", d.right_click_paste),
@@ -303,6 +308,7 @@ impl SettingsFile {
             "skin": s.skin.key(),
             "plain_wording": s.plain_wording,
             "auto_lock_minutes": s.auto_lock_minutes,
+            "lock_on_sleep": s.lock_on_sleep,
             "option_as_meta": s.option_as_meta,
             "copy_on_select": s.copy_on_select,
             "right_click_paste": s.right_click_paste,

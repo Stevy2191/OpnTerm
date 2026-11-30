@@ -868,6 +868,21 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row(
+                if cfg!(target_os = "macos") {
+                    "Lock when the Mac sleeps"
+                } else {
+                    "Lock when the computer sleeps"
+                },
+                Some(
+                    "Also when the screen locks. Only the vault locks: terminals and open \
+                     sessions keep running.",
+                ),
+                switch("lock-on-sleep", s.lock_on_sleep, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.lock_on_sleep = !s.lock_on_sleep),
+                )),
+                theme,
+            ))
+            .child(Self::row(
                 "Master password",
                 Some("Your recovery key keeps working after a change."),
                 if can_change {

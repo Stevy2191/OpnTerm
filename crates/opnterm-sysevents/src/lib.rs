@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Tells the app when the computer is about to sleep or its screen locks,
+//! so it can lock the vault (Settings > Security, on by default).
+//!
+//! - macOS: `NSWorkspace` sleep and session notifications, and the
+//!   `com.apple.screenIsLocked` distributed notification. Registering for
+//!   them is the only `unsafe` code in OpnTerm, kept in `macos.rs`.
+//! - Linux: logind over D-Bus (`PrepareForSleep`, and the session's `Lock`
+//!   signal and `LockedHint` property).
+//!
+//! The app also notices a sleep afterwards with
+//! `opnterm_vault::SleepDetector`, which needs no system support at all, so
+//! a missing notification here only means the lock comes on wake.
+#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+#![cfg_attr(target_os = "macos", deny(unsafe_code))]
+
+/// Something that should lock the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemEvent {
+    /// The computer is about to sleep.
+    WillSleep,
+    /// The screen locked, or the user switched to another account.
+    ScreenLocked,
+}
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as imp;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "linux")]
+use linux as imp;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod imp {
+    pub struct Watcher;
+    pub fn watch(_: async_channel::Sender<super::SystemEvent>) -> Option<Watcher> {
+        None
+    }
+}
+
+/// Keeps the notifications coming while it is alive.
+pub struct Watcher {
+    _inner: imp::Watcher,
+}
+
+/// Starts watching; events arrive on `events` (from any thread). `None`
+/// when the system offers no way to watch (the wake-up check still works).
+pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {
+    imp::watch(events).map(|inner| Watcher { _inner: inner })
+}

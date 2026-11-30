@@ -14,6 +14,7 @@ fn settings_round_trip_and_defaults() {
     assert_eq!(d.auto_lock_minutes, 15);
     assert!(d.update_check && d.option_as_meta && !d.plain_wording);
     assert_eq!(d.auto_lock(), std::time::Duration::from_secs(900));
+    assert!(d.lock_on_sleep, "locking on sleep is on by default");
 
     let dir = tempfile::tempdir().unwrap();
     let path = settings_path(dir.path());
@@ -24,6 +25,7 @@ fn settings_round_trip_and_defaults() {
     s.terminal_size = Some(14.0);
     s.skin = SkinChoice::MatchSystem;
     s.auto_lock_minutes = 1;
+    s.lock_on_sleep = false;
     s.option_as_meta = false;
     s.set_last_update_check(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000));
     SettingsFile::new(s.clone()).save(&path).unwrap();
@@ -59,6 +61,13 @@ fn settings_parse_is_lenient_and_keeps_unknown_fields() {
     assert_eq!(f.settings.terminal_size, Some(15.0));
     assert!(!f.settings.plain_wording, "wrong type → default");
     assert!(!f.settings.update_check);
+    // A file from before the setting existed: on.
+    assert!(f.settings.lock_on_sleep);
+    assert!(
+        !SettingsFile::parse(r#"{"lock_on_sleep": false}"#)
+            .settings
+            .lock_on_sleep
+    );
     let json: serde_json::Value = serde_json::from_str(&f.to_json()).unwrap();
     assert_eq!(json["version"], 7, "a newer version number is kept");
     assert_eq!(json["future_thing"]["a"], 1, "unknown fields are kept");

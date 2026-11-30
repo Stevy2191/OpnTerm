@@ -20,6 +20,7 @@ opnterm-term = { path = "../../crates/opnterm-term" }
 opnterm-connect = { path = "../../crates/opnterm-connect" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh" }
 opnterm-scan = { path = "../../crates/opnterm-scan" }
+opnterm-sysevents = { path = "../../crates/opnterm-sysevents" }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 chrono.workspace = true
 # Update check: rustls only (no OpenSSL), the platform's root certificates.
