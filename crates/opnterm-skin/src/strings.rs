@@ -26,6 +26,9 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("coming_later", "Coming in a later release"),
     ("needs_server", "Needs a server"),
     ("not_supported_yet", "Not supported yet"),
+    ("snippets", "Snippets"),
+    ("send", "Send"),
+    ("script", "Script"),
 ];
 
 pub fn default_strings() -> &'static BTreeMap<String, String> {

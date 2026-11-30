@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Snippets panel on the right of the terminals (mockup `Main.dc.html`):
+//! a "Send to" switch (this tab, selected tabs, all tabs) and a card per
+//! snippet. Sending asks for `{variables}` first; the window then sends the
+//! text to the tabs and reports how many it reached.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Task,
+    Window, anchored, deferred, div, prelude::*, px,
+};
+use opnterm_core::ids::{SnippetId, WorkspaceId};
+use opnterm_core::model::Snippet;
+use opnterm_state::{AppData, SendTarget, placeholders, preview_lines, render};
+
+use crate::dialogs::ConfirmDialog;
+use crate::modal::ModalLayer;
+use crate::profiles::Profiles;
+use crate::snippet_dialogs::{SnippetDialog, VariablesDialog};
+use crate::theme::Theme;
+use crate::widgets::{ButtonKind, button, caption, segment, segments};
+
+/// Width of the panel.
+pub const SNIPPETS_WIDTH: f32 = 250.0;
+
+/// How long a "Sent to …" note stays.
+const TOAST_FOR: Duration = Duration::from_secs(4);
+
+/// The window sends the text (with every line ending in Enter) to the
+/// tabs `target` names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetsEvent {
+    Send {
+        name: String,
+        text: String,
+        target: SendTarget,
+    },
+}
+
+pub struct SnippetsPanel {
+    data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
+    workspace: Option<WorkspaceId>,
+    /// The active tab's highlighting profile: `(id, name)`.
+    profile: Option<(String, String)>,
+    selected: usize,
+    target: SendTarget,
+    show_all: bool,
+    menu: Option<(SnippetId, Point<Pixels>)>,
+    toast: Option<(String, Instant)>,
+    _toast_timer: Task<()>,
+}
+
+impl EventEmitter<SnippetsEvent> for SnippetsPanel {}
+
+impl SnippetsPanel {
+    pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&data, |_, _, cx| cx.notify()).detach();
+        SnippetsPanel {
+            data,
+            modals,
+            workspace: None,
+            profile: None,
+            selected: 0,
+            target: SendTarget::ThisTab,
+            show_all: false,
+            menu: None,
+            toast: None,
+            _toast_timer: Task::ready(()),
+        }
+    }
+
+    /// What the window shows now: the workspace whose snippets to list, the
+    /// active tab's profile and how many tabs are selected.
+    pub fn set_context(
+        &mut self,
+        workspace: Option<WorkspaceId>,
+        profile: Option<(String, String)>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.workspace, &self.profile, self.selected) != (workspace, &profile, selected) {
+            self.workspace = workspace;
+            self.profile = profile;
+            self.selected = selected;
+            if selected == 0 && self.target == SendTarget::Selected {
+                self.target = SendTarget::ThisTab;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Shows a short note at the bottom ("Sent to 3 tabs").
+    pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
+        self.toast = Some((text, Instant::now()));
+        self._toast_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_FOR).await;
+            let _ = this.update(cx, |p, cx| {
+                if p.toast.as_ref().is_some_and(|t| t.1.elapsed() >= TOAST_FOR) {
+                    p.toast = None;
+                    cx.notify();
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    fn profile_choices(cx: &gpui::App) -> Vec<(Option<String>, String)> {
+        let lib = Profiles::lib(cx);
+        std::iter::once((None, "Any device".to_string()))
+            .chain(
+                lib.all()
+                    .into_iter()
+                    .map(|p| (Some(p.id.clone()), p.name.clone())),
+            )
+            .collect()
+    }
+
+    fn open_editor(
+        &mut self,
+        existing: Option<Snippet>,
+        copy: Option<Snippet>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.workspace else { return };
+        self.menu = None;
+        let data = self.data.clone();
+        let profiles = Self::profile_choices(cx);
+        // New snippets show for every device until the user narrows them.
+        let default = None;
+        let view = cx.new(|cx| SnippetDialog::new(data, ws, existing, copy, profiles, default, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn delete(&mut self, s: Snippet, cx: &mut Context<Self>) {
+        self.menu = None;
+        let data = self.data.clone();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("Delete \u{201c}{}\u{201d}?", s.name),
+                "The snippet is removed from this workspace.",
+                theme_delete(cx),
+                move |cx| {
+                    data.update(cx, |d, cx| {
+                        let r = d.delete_snippet(s.workspace, s.id);
+                        cx.notify();
+                        r
+                    })
+                    .map_err(|e| format!("Could not delete: {e}"))
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn send(&mut self, s: Snippet, cx: &mut Context<Self>) {
+        self.menu = None;
+        let target = self.target;
+        let vars = placeholders(&s.body);
+        if vars.is_empty() {
+            if let Ok(text) = render(&s.body, &Default::default()) {
+                cx.emit(SnippetsEvent::Send {
+                    name: s.name,
+                    text,
+                    target,
+                });
+            }
+            return;
+        }
+        let this = cx.weak_entity();
+        let body = s.body.clone();
+        let name = s.name.clone();
+        let view = cx.new(|cx| {
+            VariablesDialog::new(
+                &s.name,
+                vars,
+                move |values, cx| {
+                    if let Ok(text) = render(&body, &values) {
+                        let name = name.clone();
+                        let _ = this.update(cx, |_, cx| {
+                            cx.emit(SnippetsEvent::Send { name, text, target })
+                        });
+                    }
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn card(&self, s: &Snippet, cx: &mut Context<Self>, theme: &Theme) -> AnyElement {
+        let id = s.id;
+        let send_label = theme.strings.get("send", false).to_string();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .font_family(theme.mono_font.clone())
+            .text_size(px(11.5))
+            .text_color(theme.text_muted)
+            .overflow_hidden();
+        let lines = preview_lines(&s.body, 3);
+        let more = s.body.lines().count() > 3;
+        for (i, l) in lines.iter().enumerate() {
+            let text = if more && i == 2 {
+                format!("{l} \u{2026}")
+            } else {
+                l.clone()
+            };
+            body = body.child(div().whitespace_nowrap().child(text));
+        }
+        let vars = placeholders(&s.body);
+        let send = s.clone();
+        div()
+            .id(("snippet", s.id.0.as_u128() as u64 as usize))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .p(px(10.0))
+            .rounded(theme.radius)
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.menu = Some((id, e.position));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        button(
+                            ("send", id.0.as_u128() as u64 as usize),
+                            send_label,
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .text_size(px(11.5))
+                        .on_click(cx.listener(move |this, _, _, cx| this.send(send.clone(), cx))),
+                    ),
+            )
+            .child(body)
+            .when(!vars.is_empty(), |d| {
+                d.child(caption(
+                    format!(
+                        "Asks for {}",
+                        vars.iter()
+                            .map(|v| format!("{{{v}}}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    theme,
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>, theme: &Theme) -> Option<AnyElement> {
+        let (id, pos) = self.menu?;
+        let s = self.workspace.and_then(|ws| {
+            self.data
+                .read(cx)
+                .snippets(ws)
+                .iter()
+                .find(|s| s.id == id)
+                .cloned()
+        })?;
+        let item = |key: &'static str, label: String| {
+            div()
+                .id(key)
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .hover(|h| h.bg(theme.accent_soft))
+                .child(label)
+        };
+        let (e, d, x) = (s.clone(), s.clone(), s);
+        let menu = div()
+            .flex()
+            .flex_col()
+            .min_w(px(150.0))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(item("snippet-edit", "Edit\u{2026}".into()).on_click(
+                cx.listener(move |this, _, _, cx| this.open_editor(Some(e.clone()), None, cx)),
+            ))
+            .child(item("snippet-dup", "Duplicate\u{2026}".into()).on_click(
+                cx.listener(move |this, _, _, cx| this.open_editor(None, Some(d.clone()), cx)),
+            ))
+            .child(
+                item("snippet-delete", theme_delete_label(theme))
+                    .text_color(theme.danger)
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete(x.clone(), cx))),
+            );
+        Some(deferred(anchored().position(pos).child(menu)).into_any_element())
+    }
+}
+
+fn theme_delete(cx: &gpui::App) -> String {
+    Theme::get(cx).strings.get("delete", false).to_string()
+}
+
+fn theme_delete_label(theme: &Theme) -> String {
+    format!("{}\u{2026}", theme.strings.get("delete", false))
+}
+
+impl Render for SnippetsPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let title = theme.strings.get("snippets", false).to_string();
+        let all: Vec<Snippet> = self
+            .workspace
+            .map(|ws| self.data.read(cx).snippets(ws).to_vec())
+            .unwrap_or_default();
+        let profile_id = self.profile.as_ref().map(|p| p.0.clone());
+        let fits = |s: &Snippet| s.profile.is_none() || s.profile == profile_id;
+        let hidden = all.iter().filter(|s| !fits(s)).count();
+        let shown: Vec<&Snippet> = all.iter().filter(|s| self.show_all || fits(s)).collect();
+
+        let mut targets = segments(&theme);
+        let opts = [
+            (SendTarget::ThisTab, "This tab".to_string(), true),
+            (
+                SendTarget::Selected,
+                format!("Selected ({})", self.selected),
+                self.selected > 0,
+            ),
+            (SendTarget::All, "All".to_string(), true),
+        ];
+        for (i, (t, label, enabled)) in opts.into_iter().enumerate() {
+            let seg = segment(("send-to", i), label, self.target == t, enabled, &theme)
+                .text_size(px(11.5))
+                .px(px(4.0));
+            targets = targets.child(if enabled {
+                seg.on_click(cx.listener(move |this, _, _, cx| {
+                    this.target = t;
+                    cx.notify();
+                }))
+            } else {
+                seg
+            });
+        }
+
+        let locked = self
+            .workspace
+            .is_none_or(|ws| !self.data.read(cx).is_unlocked(ws));
+        let mut list = div()
+            .id("snippet-list")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        if locked {
+            list = list.child(caption(
+                theme.strings.get("vault_locked", false).to_string(),
+                &theme,
+            ));
+        } else if shown.is_empty() {
+            list = list.child(caption(
+                "No snippets yet. Click + to save a command you send often.",
+                &theme,
+            ));
+        }
+        for s in shown {
+            list = list.child(self.card(s, cx, &theme));
+        }
+        if hidden > 0 || self.show_all {
+            let label = if self.show_all {
+                "Show only this device\u{2019}s".to_string()
+            } else {
+                format!("Show all ({hidden} for other devices)")
+            };
+            list = list.child(
+                div()
+                    .id("snippets-show-all")
+                    .text_size(px(11.5))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_all = !this.show_all;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let add = div()
+            .id("snippet-add")
+            .w(px(24.0))
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .text_color(theme.text_muted)
+            .when(!locked, |d| {
+                d.cursor_pointer()
+                    .hover(|h| h.bg(theme.bg_input).text_color(theme.text))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_editor(None, None, cx)))
+            })
+            .child("+");
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .w(px(SNIPPETS_WIDTH))
+            .h_full()
+            .gap(px(10.0))
+            .p(px(12.0))
+            .bg(theme.bg_sidebar)
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .children(self.profile.as_ref().map(|p| {
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_muted)
+                            .child(p.1.clone())
+                    }))
+                    .child(div().flex_1())
+                    .child(add),
+            )
+            .child(caption("Send to", &theme))
+            .child(targets)
+            .child(list)
+            .children(self.toast.as_ref().map(|(t, _)| {
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(theme.accent_soft)
+                    .text_size(px(12.0))
+                    .child(t.clone())
+            }))
+            .children(self.render_menu(cx, &theme))
+    }
+}

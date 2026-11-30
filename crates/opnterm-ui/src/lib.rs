@@ -17,6 +17,8 @@ pub mod profiles;
 pub mod scan;
 pub mod settings;
 pub mod sidebar;
+pub mod snippet_dialogs;
+pub mod snippets_panel;
 pub mod status_bar;
 pub mod tabs;
 pub mod terminal_element;
@@ -41,6 +43,7 @@ pub use profiles::Profiles;
 pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
 pub use settings::{AppSettings, SettingsView, UpdateCheck, apply_appearance};
 pub use sidebar::{SidebarEvent, SidebarView};
+pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use status_bar::status_bar;
 pub use tabs::TabStrip;
 pub use terminal_view::{TerminalEvent, TerminalView};
@@ -81,6 +84,8 @@ gpui::actions!(
         ScanNetwork,
         /// Open the Files tab at the folder the active SSH tab's shell is in.
         OpenFilesHere,
+        /// Show or hide the Snippets panel.
+        ToggleSnippets,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

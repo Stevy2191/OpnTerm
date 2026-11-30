@@ -59,6 +59,8 @@ pub enum TerminalEvent {
     ReconnectRequested,
     /// "Open files here" from the terminal's menu (SSH tabs).
     OpenFilesHere,
+    /// The highlighting profile changed (detected, or the setting changed).
+    ProfileChanged,
 }
 
 /// Where the grid sits in the window, measured by the element each frame.
@@ -215,6 +217,9 @@ impl TerminalView {
             self.hl.device = device;
             self.hl.generation = None;
             self.hl.detect_done = false;
+            if self.refresh_profile(cx) {
+                cx.emit(TerminalEvent::ProfileChanged);
+            }
             cx.notify();
         }
     }
@@ -240,15 +245,16 @@ impl TerminalView {
     }
 
     /// Picks the profile again when the library or setting changed, and
-    /// runs auto-detection while the session is young.
-    fn refresh_profile(&mut self, cx: &App) {
+    /// runs auto-detection while the session is young. True when the
+    /// choice changed.
+    fn refresh_profile(&mut self, cx: &App) -> bool {
         let generation = Profiles::generation(cx);
         let stale = self.hl.generation != Some(generation);
         let detecting = matches!(self.hl.device, DeviceProfile::Auto)
             && !self.hl.detect_done
             && self.hl.choice.id().is_none();
         if !stale && !detecting {
-            return;
+            return false;
         }
         let lib = Profiles::lib(cx);
         let lines = self.detect_lines();
@@ -258,7 +264,8 @@ impl TerminalView {
         if choice.id().is_some() || seen >= DETECT_LINES as u64 {
             self.hl.detect_done = true;
         }
-        if stale || choice != self.hl.choice {
+        let changed = choice != self.hl.choice;
+        if stale || changed {
             self.hl.highlighter = choice
                 .id()
                 .and_then(|id| lib.get(id))
@@ -267,6 +274,7 @@ impl TerminalView {
             self.hl.cache.invalidate();
         }
         self.hl.generation = Some(generation);
+        changed
     }
 
     /// Highlight styles for each row on screen (empty on the alternate
@@ -277,7 +285,7 @@ impl TerminalView {
         theme: &Theme,
         cx: &App,
     ) -> Vec<Vec<StyleSpan>> {
-        self.refresh_profile(cx);
+        let _ = self.refresh_profile(cx);
         let Some(hl) = self.hl.highlighter.clone() else {
             return Vec::new();
         };
@@ -428,6 +436,11 @@ impl TerminalView {
         }
     }
 
+    /// Types `bytes` into the session (a snippet). Ignored once it ended.
+    pub fn send_text(&self, bytes: Vec<u8>) {
+        self.send_bytes(bytes);
+    }
+
     fn send_bytes(&self, bytes: Vec<u8>) {
         if !bytes.is_empty() && self.closed.is_none() {
             self.send(SessionInput::Data(Bytes::from(bytes)));
@@ -473,6 +486,9 @@ impl TerminalView {
                 if let Some(s) = &mut self.search {
                     s.shift_up(grew);
                 }
+            }
+            if self.refresh_profile(cx) {
+                cx.emit(TerminalEvent::ProfileChanged);
             }
             // Replies the emulator owes the application (cursor reports etc.).
             let replies = self.model.take_pty_writes();

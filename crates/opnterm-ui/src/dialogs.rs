@@ -137,6 +137,8 @@ pub struct ConfirmDialog {
     on_confirm: Confirm,
     error: Option<String>,
     focus: FocusHandle,
+    /// The action is not destructive: a normal button, not a red one.
+    safe: bool,
 }
 
 impl EventEmitter<Dismissed> for ConfirmDialog {}
@@ -162,7 +164,14 @@ impl ConfirmDialog {
             on_confirm: Box::new(on_confirm),
             error: None,
             focus: cx.focus_handle(),
+            safe: false,
         }
+    }
+
+    /// Shows the action as a normal (not destructive) button.
+    pub fn safe(mut self) -> Self {
+        self.safe = true;
+        self
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -218,8 +227,17 @@ impl Render for ConfirmDialog {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                         )
                         .child(
-                            button("confirm", self.action.clone(), ButtonKind::Danger, &theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                            button(
+                                "confirm",
+                                self.action.clone(),
+                                if self.safe {
+                                    ButtonKind::Primary
+                                } else {
+                                    ButtonKind::Danger
+                                },
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                         ),
                 ),
         )

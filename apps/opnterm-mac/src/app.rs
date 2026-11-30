@@ -19,11 +19,11 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
-    AppData, CheckStatus, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SettingsFile, SplitDir, Startup,
-    StatusLine, StatusSource, TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase,
-    Workbench, banner_text, connect_plan, data_dir, ensure_private_dir, lock_allowed,
-    mismatch_replacement, settings_path, should_check, startup, startup_error_text, status_line,
-    update_confirm_text,
+    AppData, CheckStatus, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SendTarget, SettingsFile,
+    SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind, TabStatus, TerminalPrefs,
+    UpdateInfo, UpdatePhase, Workbench, banner_text, connect_plan, data_dir, ensure_private_dir,
+    lock_allowed, mismatch_replacement, plan_send, send_summary, settings_path, should_check,
+    startup, startup_error_text, status_line, to_wire, update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
@@ -34,9 +34,9 @@ use opnterm_ui::{
     FilesView, FocusHostSearch, HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer,
     ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenFilesHere, OpenSettings,
     PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
-    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView, SplitDown,
-    SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar, UnlockDialog, UpdateCheck,
-    apply_appearance, status_bar,
+    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView,
+    SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone,
+    Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams};
 
@@ -408,6 +408,8 @@ struct Shell {
     update_phase: UpdatePhase,
     /// The first-run setup dialog while it is open; locking waits for it.
     setup: Option<WeakEntity<SetupDialog>>,
+    /// The Snippets panel (shown when the setting is on).
+    snippets: Entity<SnippetsPanel>,
 }
 
 impl Shell {
@@ -442,7 +444,11 @@ impl Shell {
                 }
             }
         });
+        let snippets = cx.new(|cx| SnippetsPanel::new(data.clone(), modals.clone(), cx));
         let subs = vec![
+            cx.subscribe(&snippets, |this: &mut Shell, _, ev: &SnippetsEvent, cx| {
+                this.snippets_event(ev, cx)
+            }),
             cx.subscribe(&sidebar, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
                 this.sidebar_event(ev, cx)
             }),
@@ -494,6 +500,7 @@ impl Shell {
             update: None,
             update_phase: UpdatePhase::Available,
             setup: None,
+            snippets,
         };
         shell.sync_terminals(cx);
         shell
@@ -560,6 +567,95 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    /// The workspace whose snippets the panel lists: the active host tab's,
+    /// else the first one.
+    fn snippet_workspace(&self, cx: &App) -> Option<WorkspaceId> {
+        let tab = self.workbench.read(cx).active_tab();
+        tab.and_then(|t| self.host_tabs.get(&t).map(|h| h.workspace))
+            .or_else(|| self.data.read(cx).workspaces().first().map(|w| w.id))
+    }
+
+    /// Updates what the Snippets panel shows for the active tab.
+    fn sync_snippets(&self, cx: &mut Context<Self>) {
+        let ws = self.snippet_workspace(cx);
+        let wb = self.workbench.read(cx);
+        let selected = wb.selected().len();
+        let profile = wb
+            .active_tab()
+            .and_then(|t| self.content.terminals.get(&t))
+            .and_then(|v| {
+                let id = v.read(cx).profile_choice().id()?.to_string();
+                let name = opnterm_ui::Profiles::lib(cx).get(&id)?.name.clone();
+                Some((id, name))
+            });
+        self.snippets
+            .update(cx, |p, cx| p.set_context(ws, profile, selected, cx));
+    }
+
+    /// Sends a snippet's text to the tabs it targets, asking first when it
+    /// goes to more than one.
+    fn snippets_event(&mut self, ev: &SnippetsEvent, cx: &mut Context<Self>) {
+        let SnippetsEvent::Send { name, text, target } = ev;
+        let plan = {
+            let terminals = &self.content.terminals;
+            plan_send(self.workbench.read(cx), *target, &|t| {
+                terminals.contains_key(&t)
+            })
+        };
+        if plan.send_to.is_empty() && plan.skipped_disconnected == 0 {
+            let note = match target {
+                SendTarget::Selected => "No tabs are selected. \u{2318}-click tabs to select them.",
+                _ => "No terminal tab to send to.",
+            };
+            self.snippets
+                .update(cx, |p, cx| p.show_toast(note.into(), cx));
+            return;
+        }
+        let bytes = to_wire(text);
+        if plan.needs_confirm {
+            let this = cx.weak_entity();
+            let n = plan.send_to.len();
+            let view = cx.new(|cx| {
+                ConfirmDialog::new(
+                    format!("Send \u{201c}{name}\u{201d} to {n} tabs?"),
+                    "Each tab receives the commands as if you typed them.",
+                    "Send",
+                    move |cx| {
+                        let (bytes, plan) = (bytes.clone(), plan.clone());
+                        this.update(cx, |shell, cx| shell.send_to_tabs(&plan, bytes, cx))
+                            .map_err(|_| "The window is gone.".to_string())
+                    },
+                    cx,
+                )
+                .safe()
+            });
+            self.modals.update(cx, |m, cx| m.show(view, cx));
+        } else {
+            self.send_to_tabs(&plan, bytes, cx);
+        }
+    }
+
+    fn send_to_tabs(
+        &mut self,
+        plan: &opnterm_state::SendPlan,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut sent = 0;
+        let mut skipped = plan.skipped_disconnected;
+        for tab in &plan.send_to {
+            match self.content.terminals.get(tab) {
+                Some(v) if !v.read(cx).is_closed() => {
+                    v.read(cx).send_text(bytes.clone());
+                    sent += 1;
+                }
+                _ => skipped += 1,
+            }
+        }
+        let note = send_summary(sent, skipped);
+        self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -847,6 +943,8 @@ impl Shell {
         match ev {
             TerminalEvent::Connected => self.set_status(tab, TabStatus::Connected, cx),
             TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
+            // The status bar and Snippets panel show the device type.
+            TerminalEvent::ProfileChanged => cx.notify(),
             TerminalEvent::Closed(reason) => {
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
@@ -1287,6 +1385,10 @@ impl Render for Shell {
         self.focus_active_terminal(window, cx);
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
+        let snippets_open = AppSettings::get(cx).snippets_open;
+        if snippets_open {
+            self.sync_snippets(cx);
+        }
         div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
@@ -1303,6 +1405,9 @@ impl Render for Shell {
                 if let Some(tab) = this.workbench.read(cx).active_tab() {
                     this.open_files_here(tab, cx);
                 }
+            }))
+            .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
+                AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
             }))
             .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.scan_current(cx));
@@ -1369,7 +1474,8 @@ impl Render for Shell {
                                 )),
                             )
                             .child(status_bar(status.as_ref(), &theme)),
-                    ),
+                    )
+                    .when(snippets_open, |d| d.child(self.snippets.clone())),
             )
             .child(self.modals.clone())
     }

@@ -41,7 +41,13 @@ fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
     }
 }
 
-fn tab_element(tab: &Tab, active: bool, workbench: &Entity<Workbench>, theme: &Theme) -> Div {
+fn tab_element(
+    tab: &Tab,
+    active: bool,
+    selected: bool,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> Div {
     let id = tab.id;
     let mut el = div()
         .h(px(m::TAB_HEIGHT))
@@ -67,6 +73,10 @@ fn tab_element(tab: &Tab, active: bool, workbench: &Entity<Workbench>, theme: &T
         el.border_color(gpui::transparent_black())
             .text_color(theme.text_muted)
     };
+    // Picked with ⌘-click for sending a snippet to several tabs.
+    if selected {
+        el = el.border_color(theme.accent).bg(theme.accent_soft);
+    }
 
     el = match tab.kind {
         TabKind::Local => el.child(
@@ -170,15 +180,27 @@ impl RenderOnce for TabStrip {
             let id = tab.id;
             let workbench = self.workbench.clone();
             strip = strip.child(
-                tab_element(tab, active == Some(id), &self.workbench, &theme)
-                    .id(("tab", id.0))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        workbench.update(cx, |w, cx| {
+                tab_element(
+                    tab,
+                    active == Some(id),
+                    wb.is_selected(id),
+                    &self.workbench,
+                    &theme,
+                )
+                .id(("tab", id.0))
+                .on_click(move |e, _, cx| {
+                    cx.stop_propagation();
+                    // ⌘-click (Ctrl-click on Linux) picks tabs for snippets.
+                    let pick = e.modifiers().secondary();
+                    workbench.update(cx, |w, cx| {
+                        if pick {
+                            w.toggle_selected(id);
+                        } else {
                             w.activate(id);
-                            cx.notify();
-                        });
-                    }),
+                        }
+                        cx.notify();
+                    });
+                }),
             );
         }
         strip.child(

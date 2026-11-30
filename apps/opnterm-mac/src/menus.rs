@@ -10,7 +10,7 @@ use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     CloseTab, Copy, Find, FocusHostSearch, ImportHosts, LockVault, NewLocalTab, NextTab,
     OpenFilesHere, OpenSettings, Paste, PreviousTab, Quit, ScanNetwork, SplitDown, SplitRight,
-    ZoomIn, ZoomOut, ZoomReset,
+    ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -39,6 +39,7 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-k", FocusHostSearch, None),
         KeyBinding::new("cmd-shift-o", OpenFilesHere, None),
+        KeyBinding::new("cmd-alt-s", ToggleSnippets, None),
         KeyBinding::new("cmd-l", LockVault, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-c", Copy, TERMINAL),
@@ -70,6 +71,7 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-<", OpenSettings, None),
         KeyBinding::new("ctrl-shift-k", FocusHostSearch, None),
         KeyBinding::new("ctrl-shift-o", OpenFilesHere, None),
+        KeyBinding::new("ctrl-alt-s", ToggleSnippets, None),
         KeyBinding::new("ctrl-shift-l", LockVault, None),
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-c", Copy, TERMINAL),
@@ -126,6 +128,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Actual Size", ZoomReset),
                 MenuItem::separator(),
                 MenuItem::action("Search Hosts", FocusHostSearch),
+                MenuItem::action("Snippets", ToggleSnippets),
             ],
         },
         Menu {
@@ -146,8 +149,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 21);
-        assert_eq!(other_bindings().len(), 24);
+        assert_eq!(mac_bindings().len(), 22);
+        assert_eq!(other_bindings().len(), 25);
         assert_eq!(app_menus().len(), 5);
     }
 
