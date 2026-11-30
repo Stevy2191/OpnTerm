@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.stevy2191.opnterm.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.Screen
+import io.github.stevy2191.opnterm.session.SessionStatus
+import uniffi.opnterm_mobile.HostInfo
+import uniffi.opnterm_mobile.HostInput
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun HostsScreen(state: AppState) {
+    val hosts by state.hosts.collectAsStateWithLifecycle()
+    val open by state.sessions.sessions.collectAsStateWithLifecycle()
+    val error by state.error.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    var editing by remember { mutableStateOf<HostInfo?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<HostInfo?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("OpnTerm") },
+                actions = {
+                    IconButton(onClick = { state.lock() }) { Icon(Icons.Filled.Lock, "Lock") }
+                },
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New host") }
+        },
+    ) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 88.dp)) {
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    placeholder = { Text("Search hosts") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
+            if (open.isNotEmpty()) {
+                item { Section("Open sessions") }
+                items(open, key = { "s${it.id}" }) { s ->
+                    val status by s.status.collectAsStateWithLifecycle()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { state.go(Screen.Terminal(s.id)) }.padding(16.dp, 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Filled.Terminal, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f)) {
+                            Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                when (val st = status) {
+                                    SessionStatus.Connecting -> "Connecting…"
+                                    SessionStatus.Connected -> "Connected"
+                                    is SessionStatus.Closed -> st.reason
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
+                    }
+                }
+                item { HorizontalDivider() }
+            }
+            val shown = hosts.filter { h ->
+                query.isBlank() || listOf(h.name, h.address, h.folder ?: "").any { it.contains(query.trim(), ignoreCase = true) }
+            }
+            if (hosts.isEmpty()) {
+                item {
+                    Text(
+                        "No hosts yet. Tap + to add one.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                }
+            }
+            var lastFolder: String? = "\u0000"
+            shown.forEach { h ->
+                if (h.folder != lastFolder) {
+                    lastFolder = h.folder
+                    item(key = "f${h.folder}") { Section(h.folder ?: "Hosts") }
+                }
+                item(key = h.id) {
+                    HostRow(h, onOpen = { state.connect(h) }, onEdit = { editing = h }, onDelete = { deleting = h })
+                }
+            }
+        }
+    }
+
+    if (adding || editing != null) {
+        HostEditor(
+            host = editing,
+            onDismiss = { adding = false; editing = null },
+            onSave = { input -> state.saveHost(input) { adding = false; editing = null } },
+        )
+    }
+    deleting?.let { h ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete ${h.name}?") },
+            text = { Text("Its saved password is deleted too.") },
+            confirmButton = {
+                TextButton(onClick = { state.deleteHost(h.id); deleting = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun Section(title: String) {
+    Text(
+        title.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HostRow(h: HostInfo, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(enabled = true, onClick = { if (h.canConnect) onOpen() else onEdit() }, onLongClick = { menu = true })
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val who = h.username?.let { "$it@" } ?: ""
+                Text(
+                    "$who${h.address}" + if (h.port.toInt() != defaultPort(h.protocol)) ":${h.port}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(h.protocol.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (h.canConnect) DropdownMenuItem(text = { Text("Connect") }, onClick = { menu = false; onOpen() })
+            DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+            DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
+        }
+    }
+}
+
+private fun defaultPort(protocol: String) = when (protocol) {
+    "ssh" -> 22
+    "telnet" -> 23
+    else -> -1
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HostEditor(host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInput) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(host?.name ?: "") }
+    var address by rememberSaveable { mutableStateOf(host?.address ?: "") }
+    var protocol by rememberSaveable { mutableStateOf(host?.protocol?.takeIf { it == "telnet" } ?: "ssh") }
+    var port by rememberSaveable { mutableStateOf(host?.port?.toString() ?: "") }
+    var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
+    var password by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (host == null) "New host" else "Edit host") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("ssh" to "SSH", "telnet" to "Telnet").forEachIndexed { i, (value, label) ->
+                        SegmentedButton(
+                            selected = protocol == value,
+                            onClick = { protocol = value },
+                            shape = SegmentedButtonDefaults.itemShape(i, 2),
+                        ) { Text(label) }
+                    }
+                }
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    address, { address = it }, label = { Text("Address") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    port, { port = it.filter(Char::isDigit).take(5) },
+                    label = { Text("Port") }, placeholder = { Text(if (protocol == "ssh") "22" else "23") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (protocol == "ssh") {
+                    OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    PasswordField(password, if (host == null) "Password (optional)" else "New password (blank keeps it)", { password = it })
+                    Text(
+                        "Without a password you're asked each time you connect.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = address.isNotBlank(),
+                onClick = {
+                    onSave(
+                        HostInput(
+                            id = host?.id,
+                            name = name,
+                            address = address,
+                            port = port.toIntOrNull()?.takeIf { it in 1..65535 }?.toUShort(),
+                            protocol = protocol,
+                            username = username,
+                            password = if (host == null) password else password.ifEmpty { null },
+                        ),
+                    )
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

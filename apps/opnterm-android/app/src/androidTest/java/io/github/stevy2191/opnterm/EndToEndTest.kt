@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.stevy2191.opnterm
+
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.stevy2191.opnterm.session.SessionStatus
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The whole app on an emulator: create the vault, add the test SSH server
+ * (the fixture container on the CI host, which the emulator reaches at
+ * 10.0.2.2), connect, trust its key and run a command.
+ */
+@RunWith(AndroidJUnit4::class)
+class EndToEndTest {
+    @get:Rule
+    val rule = createAndroidComposeRule<MainActivity>()
+
+    private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as OpnTermApp
+
+    private fun field(label: String) = rule.onNode(hasSetTextAction() and hasText(label))
+
+    private fun waitFor(timeoutMs: Long = 30_000, what: () -> Boolean) = rule.waitUntil(timeoutMs) { what() }
+
+    private fun waitForText(text: String, timeoutMs: Long = 30_000) =
+        waitFor(timeoutMs) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test
+    fun createVaultAddHostConnectAndRunACommand() {
+        // Vault
+        field("Master password").performTextInput("correct horse battery")
+        field("Repeat it").performTextInput("correct horse battery")
+        rule.onNodeWithText("Create vault").performClick()
+        waitForText("Your recovery key")
+        rule.onNodeWithText("I've written it down").performClick()
+        rule.onNodeWithText("Continue").performClick()
+
+        // Host
+        waitFor { rule.onAllNodes(hasContentDescription("New host")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("New host").performClick()
+        field("Name").performTextInput("fixture")
+        field("Address").performTextInput("10.0.2.2")
+        field("Port").performTextInput("2222")
+        field("Username").performTextInput("opnterm")
+        field("Password (optional)").performTextInput("opnterm")
+        rule.onNodeWithText("Save").performClick()
+        waitForText("opnterm@10.0.2.2:2222")
+
+        // Connect, trust the key
+        rule.onNodeWithText("fixture").performClick()
+        waitForText("Trust and connect", 60_000)
+        rule.onNodeWithText("Trust and connect").performClick()
+        waitFor(60_000) { app.sessions.sessions.value.firstOrNull()?.status?.value == SessionStatus.Connected }
+
+        // Run a command and read it back from the emulator's screen.
+        val session = app.sessions.sessions.value.first().session!!
+        session.sendText("echo android-\$((6*7))\n")
+        waitFor {
+            session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("android-42") }
+        }
+
+        // The vault locks, the session keeps running.
+        app.core.lock()
+        assertTrue(session.isConnected())
+        app.sessions.closeAll()
+    }
+}

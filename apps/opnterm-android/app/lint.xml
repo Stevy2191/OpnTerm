@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<lint>
+    <!-- Dependency updates are handled on purpose, not by lint. -->
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <!-- The generated UniFFI bindings are not ours to edit. -->
+    <issue id="all">
+        <ignore path="build/generated/**" />
+    </issue>
+    <issue id="NewApi">
+        <ignore regexp="java.lang.ref.Cleaner" />
+    </issue>
+</lint>

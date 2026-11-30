@@ -75,10 +75,12 @@ jobs:
         with:
           command: check advisories licenses bans
 
-  # The Android core: the Rust bridge built for phones (arm64) and the
-  # emulator (x86_64), and its Kotlin bindings generated from it.
-  android-core:
+  # The Android app: the Rust core for phones (arm64) and the emulator
+  # (x86_64), lint, and the whole app on an emulator against the test SSH
+  # server (create a vault, add the host, connect, run a command).
+  android:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
@@ -86,17 +88,51 @@ jobs:
           toolchain: stable
           targets: aarch64-linux-android, x86_64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Android NDK and cargo-ndk
+      - name: Android NDK, emulator and cargo-ndk
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" --install "ndk;27.2.12479018" "emulator" "platform-tools" \
+            "system-images;android-34;google_apis;x86_64" >/dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked --version 4.1.2
-      - name: Build the library and the Kotlin bindings
+      - name: Test SSH server
+        run: docker compose -f tests/fixtures/compose.yml up -d --build --wait sshd-modern
+      - name: Build and lint
+        working-directory: apps/opnterm-android
+        run: ./gradlew --no-daemon lintDebug assembleDebug assembleDebugAndroidTest
+      - name: Start the emulator
         run: |
-          crates/opnterm-mobile/build-android.sh "$RUNNER_TEMP/jniLibs" "$RUNNER_TEMP/kotlin" debug
-          test -s "$RUNNER_TEMP/jniLibs/arm64-v8a/libopnterm_mobile.so"
-          test -s "$RUNNER_TEMP/jniLibs/x86_64/libopnterm_mobile.so"
-          grep -q "class Core" "$RUNNER_TEMP/kotlin/uniffi/opnterm_mobile/opnterm_mobile.kt"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ci \
+            -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" wait-for-device
+          for _ in $(seq 120); do
+            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            sleep 3
+          done
+          "$adb" shell getprop sys.boot_completed | grep -q 1
+          for s in window_animation_scale transition_animation_scale animator_duration_scale; do
+            "$adb" shell settings put global "$s" 0
+          done
+      - name: End-to-end test on the emulator
+        working-directory: apps/opnterm-android
+        run: ./gradlew --no-daemon connectedDebugAndroidTest
+      - name: Test reports and emulator log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-test-reports
+          path: |
+            apps/opnterm-android/app/build/reports
+            apps/opnterm-android/app/build/outputs/androidTest-results
+            ${{ runner.temp }}/emulator.log
+          if-no-files-found: ignore
 
   # The server's Docker image, compose file and installer, run for real:
   # build the image, install with deploy/install.sh, re-run it as an upgrade.

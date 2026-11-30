@@ -12,9 +12,11 @@ JNI="$1"
 KOTLIN="$2"
 PROFILE="${3:-release}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-MIN_SDK=26
+MIN_SDK=28
 
 cd "$ROOT"
+# Phones don't need Rust debug info; it makes the APK hundreds of MB.
+export CARGO_PROFILE_DEV_DEBUG=0
 flags=()
 [ "$PROFILE" = release ] && flags+=(--release)
 cargo ndk -t arm64-v8a -t x86_64 -P "$MIN_SDK" -o "$JNI" \
@@ -25,4 +27,9 @@ cargo ndk -t arm64-v8a -t x86_64 -P "$MIN_SDK" -o "$JNI" \
 cargo run --quiet -p opnterm-mobile --bin uniffi-bindgen -- generate \
   --library "$JNI/arm64-v8a/libopnterm_mobile.so" \
   --language kotlin --no-format --out-dir "$KOTLIN"
-echo "built: $(ls "$JNI"/*/libopnterm_mobile.so | tr '\n' ' ')"
+# Strip symbols only now: UniFFI reads its metadata from them.
+STRIP="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -1)"
+for so in "$JNI"/*/libopnterm_mobile.so; do
+  "$STRIP" --strip-unneeded "$so"
+done
+ls -la "$JNI"/*/libopnterm_mobile.so
