@@ -184,7 +184,7 @@ impl Element for TerminalElement {
         let mut lines = Vec::new();
         for (r, row) in rows.iter().enumerate() {
             let line = viewport_to_line(r as u16, offset);
-            let layout = layout_row(row, line, selection.as_ref(), matches, active);
+            let layout = layout_row(row, line, selection.as_ref(), matches, active, &[]);
             for b in &layout.bg {
                 rects.push((cell_bounds(r, b.col, b.cells), color(b.color, &theme)));
             }

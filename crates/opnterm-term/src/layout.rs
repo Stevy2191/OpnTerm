@@ -3,9 +3,75 @@
 //! background runs, and selection/search highlight runs. The GPUI element
 //! maps colours to the skin and paints these at `col × cell_width`.
 
-use crate::model::{CellSnapshot, DEFAULT_BG, DEFAULT_FG, Rgb, RowSnapshot};
+use std::ops::Range;
+
+use opnterm_highlight::{ColorRef, Highlighter};
+
+use crate::model::{CellSnapshot, DEFAULT_BG, DEFAULT_FG, Rgb, RowSnapshot, TermMode};
 use crate::search::Match;
 use crate::selection::SelRange;
+
+/// Output highlighting styles for a range of cells in one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleSpan {
+    pub cols: Range<u16>,
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+/// Highlighting is off on the alternate screen (vim, htop, less).
+pub fn highlights_enabled(mode: TermMode) -> bool {
+    !mode.contains(TermMode::ALT_SCREEN)
+}
+
+/// The row's text (wide spacers skipped, combining marks kept) and, for each
+/// byte of it, the column of the cell it came from.
+pub fn row_text_map(row: &RowSnapshot) -> (String, Vec<u16>) {
+    let mut text = String::new();
+    let mut cols = Vec::new();
+    for (x, c) in row.cells.iter().enumerate() {
+        if c.spacer {
+            continue;
+        }
+        text.push(c.ch);
+        text.extend(c.zerowidth.iter());
+        cols.resize(text.len(), x as u16);
+    }
+    (text, cols)
+}
+
+/// Matches a row against a profile and maps the byte spans to cell columns.
+/// `resolve` turns skin slots into colours.
+pub fn style_spans(
+    row: &RowSnapshot,
+    hl: &Highlighter,
+    resolve: &dyn Fn(&ColorRef) -> Rgb,
+) -> Vec<StyleSpan> {
+    let (text, cols) = row_text_map(row);
+    hl.spans(&text)
+        .into_iter()
+        .filter(|s| !s.range.is_empty())
+        .map(|s| {
+            let last = cols[s.range.end - 1];
+            let width = if row.cells.get(usize::from(last)).is_some_and(|c| c.wide) {
+                2
+            } else {
+                1
+            };
+            StyleSpan {
+                cols: cols[s.range.start]..last + width,
+                fg: s.fg.as_ref().map(resolve),
+                bg: s.bg.as_ref().map(resolve),
+                bold: s.bold,
+                italic: s.italic,
+                underline: s.underline,
+            }
+        })
+        .collect()
+}
 
 /// A cell colour before the skin is applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +199,7 @@ pub fn layout_row(
     selection: Option<&SelRange>,
     matches: &[Match],
     active: Option<usize>,
+    styles: &[StyleSpan],
 ) -> RowLayout {
     let mut out = RowLayout::default();
     let mut run: Option<TextRun> = None;
@@ -144,7 +211,25 @@ pub fn layout_row(
 
     for (x, cell) in row.cells.iter().enumerate() {
         let col = x as u16;
-        let (fg, bg) = cell_colors(cell);
+        let (mut fg, mut bg) = cell_colors(cell);
+        let (mut bold, mut italic, mut underline) = (cell.bold, cell.italic, cell.underline);
+        // Highlighting only restyles cells the program left in the default
+        // colours, so `ls --color` and coloured prompts are never changed.
+        if fg == TermColor::DefaultFg
+            && let Some(st) = styles.iter().find(|s| s.cols.contains(&col))
+        {
+            if let Some(c) = st.fg {
+                fg = TermColor::Rgb(c);
+            }
+            if let Some(c) = st.bg
+                && bg == TermColor::DefaultBg
+            {
+                bg = TermColor::Rgb(c);
+            }
+            bold |= st.bold;
+            italic |= st.italic;
+            underline |= st.underline;
+        }
         push_bg(&mut out.bg, col, bg);
 
         let hl = if selection.is_some_and(|s| s.contains(line, col)) {
@@ -173,9 +258,9 @@ pub fn layout_row(
             r.grid
                 && single
                 && r.fg == fg
-                && r.bold == cell.bold
-                && r.italic == cell.italic
-                && r.underline == cell.underline
+                && r.bold == bold
+                && r.italic == italic
+                && r.underline == underline
                 && r.col + r.cells == col
         };
         if let Some(r) = run.as_mut()
@@ -188,7 +273,7 @@ pub fn layout_row(
         if let Some(r) = run.take().and_then(trim_run) {
             out.text.push(r);
         }
-        if cell.ch == ' ' && single && !cell.underline {
+        if cell.ch == ' ' && single && !underline {
             continue;
         }
         let mut text = String::new();
@@ -199,9 +284,9 @@ pub fn layout_row(
             cells: if cell.wide { 2 } else { 1 },
             text,
             fg,
-            bold: cell.bold,
-            italic: cell.italic,
-            underline: cell.underline,
+            bold,
+            italic,
+            underline,
             grid: single,
         };
         if single {

@@ -4497,6 +4497,7 @@ dependencies = [
  "chrono",
  "nix 0.28.0",
  "opnterm-core",
+ "opnterm-highlight",
  "portable-pty",
  "tokio",
 ]

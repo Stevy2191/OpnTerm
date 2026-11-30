@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 opnterm-core = { path = "../opnterm-core" }
+opnterm-highlight = { path = "../opnterm-highlight" }
 bytes.workspace = true
 tokio.workspace = true
 alacritty_terminal.workspace = true

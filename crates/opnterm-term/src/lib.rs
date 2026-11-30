@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
 pub mod grid;
+pub mod highlight_cache;
 pub mod input;
 pub mod layout;
 pub mod log;
@@ -12,6 +13,7 @@ pub mod search;
 pub mod selection;
 pub mod urls;
 
+pub use highlight_cache::HighlightCache;
 pub use input::{Key, KeyInput, Modifiers, encode_key, encode_keystroke};
 pub use log::{LogWriter, SessionLog};
 pub use model::{CellSnapshot, Rgb, RowSnapshot, TermMode, TerminalModel};

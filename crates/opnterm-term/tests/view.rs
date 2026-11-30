@@ -163,7 +163,7 @@ fn layout_batches_styles_and_wide_chars() {
     let mut m = TerminalModel::new(size(20, 2), 10);
     m.feed("ab\x1b[31mcd\x1b[0m 日x\x1b[44m  \x1b[0m".as_bytes());
     let rows = m.rows();
-    let l = layout_row(&rows[0], 0, None, &[], None);
+    let l = layout_row(&rows[0], 0, None, &[], None, &[]);
     let texts: Vec<(&str, u16, u16, bool)> = l
         .text
         .iter()
@@ -190,7 +190,7 @@ fn layout_batches_styles_and_wide_chars() {
 fn layout_inverse_and_truecolor() {
     let mut m = TerminalModel::new(size(10, 1), 0);
     m.feed(b"\x1b[7mA\x1b[0m\x1b[38;2;1;2;3mB");
-    let l = layout_row(&m.rows()[0], 0, None, &[], None);
+    let l = layout_row(&m.rows()[0], 0, None, &[], None, &[]);
     assert_eq!(l.text[0].fg, TermColor::DefaultBg);
     assert_eq!(l.bg[0].color, TermColor::DefaultFg);
     assert!(matches!(l.text[1].fg, TermColor::Rgb(_)));
@@ -207,7 +207,7 @@ fn layout_highlights_selection_and_matches() {
         start: (0, 4),
         end: (0, 6),
     };
-    let l = layout_row(&rows[0], 0, Some(&sel), &matches, Some(1));
+    let l = layout_row(&rows[0], 0, Some(&sel), &matches, Some(1), &[]);
     let h: Vec<(u16, u16, HighlightKind)> = l
         .highlights
         .iter()
@@ -227,7 +227,7 @@ fn layout_highlights_selection_and_matches() {
         cols: 0..3,
     }];
     assert!(
-        layout_row(&rows[0], 0, None, &other, None)
+        layout_row(&rows[0], 0, None, &other, None, &[])
             .highlights
             .is_empty()
     );
