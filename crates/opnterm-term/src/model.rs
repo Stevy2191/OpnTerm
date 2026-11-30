@@ -433,6 +433,39 @@ impl TerminalModel {
         *self.term.mode()
     }
 
+    /// Everything in scrollback and on screen as plain text, oldest first:
+    /// wrapped lines are joined, trailing spaces and empty lines at the end
+    /// dropped ("Save scrollback", "Copy all").
+    pub fn all_text(&self) -> String {
+        let cols = self.term.grid().columns();
+        let mut out = String::new();
+        let mut line_buf = String::new();
+        for line in self.first_line()..=self.last_line() {
+            self.for_each_cell(line, |_, ch| line_buf.push(ch));
+            let wraps = cols > 0
+                && self.term.grid()[Point::new(Line(line), Column(cols - 1))]
+                    .flags
+                    .contains(Flags::WRAPLINE);
+            if !wraps {
+                out.push_str(line_buf.trim_end());
+                out.push('\n');
+                line_buf.clear();
+            }
+        }
+        out.push_str(line_buf.trim_end());
+        let end = out.trim_end().len();
+        out.truncate(end);
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Forgets the scrollback history (the screen stays).
+    pub fn clear_history(&mut self) {
+        self.term.grid_mut().clear_history();
+    }
+
     /// Number of lines currently held in scrollback history.
     pub fn history_size(&self) -> usize {
         self.term.grid().history_size()

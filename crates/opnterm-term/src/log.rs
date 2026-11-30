@@ -29,6 +29,9 @@ pub struct SessionLog {
     state: State,
     /// Bytes of a partially received UTF-8 char are passed straight through.
     buf: Vec<u8>,
+    /// Prefix each line with the local time it started.
+    timestamps: bool,
+    at_line_start: bool,
 }
 
 impl SessionLog {
@@ -44,8 +47,7 @@ impl SessionLog {
                 }
             })
             .collect();
-        let name = format!("{safe}-{}.log", now.format("%Y-%m-%d_%H%M%S"));
-        let path = dir.join(name);
+        let path = dir.join(log_file_name(&safe, now));
         let mut opts = OpenOptions::new();
         opts.create(true).append(true);
         #[cfg(unix)]
@@ -59,7 +61,29 @@ impl SessionLog {
             out: BufWriter::new(file),
             state: State::Text,
             buf: Vec::new(),
+            timestamps: false,
+            at_line_start: true,
         })
+    }
+
+    /// Starts each line with `[2026-11-30 14:02:11] `.
+    pub fn with_timestamps(mut self, on: bool) -> Self {
+        self.timestamps = on;
+        self
+    }
+
+    /// The text kept from one printable byte, with a timestamp before it
+    /// when it starts a line.
+    fn push_text(&mut self, b: u8) {
+        if self.timestamps && self.at_line_start && b != b'\n' {
+            let stamp = Local::now().format("[%Y-%m-%d %H:%M:%S] ").to_string();
+            self.buf.extend_from_slice(stamp.as_bytes());
+            self.at_line_start = false;
+        }
+        self.buf.push(b);
+        if b == b'\n' {
+            self.at_line_start = true;
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -75,7 +99,7 @@ impl SessionLog {
                     _ => {
                         // "\r" is dropped, so "\r\n" becomes "\n".
                         if b == b'\n' || b == b'\t' || b >= 0x20 && b != 0x7f {
-                            self.buf.push(b);
+                            self.push_text(b);
                         }
                         State::Text
                     }
@@ -121,6 +145,11 @@ impl SessionLog {
         let _ = self.out.write_all(&self.buf);
         let _ = self.out.flush();
     }
+}
+
+/// `<host>-2026-11-30_140211.log`.
+pub fn log_file_name(host: &str, now: DateTime<Local>) -> String {
+    format!("{host}-{}.log", now.format("%Y-%m-%d_%H%M%S"))
 }
 
 /// Chunks of output queued for the log writer thread.

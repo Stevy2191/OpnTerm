@@ -64,10 +64,7 @@ pub fn log_action(want: bool, has: bool) -> LogAction {
 
 /// `~/OpnTerm Logs`.
 pub fn log_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("OpnTerm Logs")
+    opnterm_state::log_dir()
 }
 
 #[cfg(test)]

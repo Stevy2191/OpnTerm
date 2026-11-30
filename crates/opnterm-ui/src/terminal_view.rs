@@ -66,7 +66,15 @@ pub enum TerminalEvent {
     OpenFilesHere,
     /// The highlighting profile changed (detected, or the setting changed).
     ProfileChanged,
+    /// An alert the user asked for fired ("New output", "Quiet for 30 s").
+    Attention(String),
 }
+
+/// How long a tab must be quiet before "Alert when quiet" fires.
+pub const QUIET_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a short note ("Log saved to …") stays in the corner.
+const NOTE_FOR: Duration = Duration::from_secs(5);
 
 /// Where the grid sits in the window, measured by the element each frame.
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +123,20 @@ pub struct TerminalView {
     /// A button whose press went to the program (mouse reporting), and the
     /// last cell reported while dragging it.
     mouse_held: Option<(TermButton, (u16, u16))>,
+    /// Names log files ("core-sw01", "This Mac").
+    log_name: String,
+    /// The user stopped logging, so a reconnect does not start it again.
+    log_stopped: bool,
+    /// A short note in the top-right corner, and when it was shown.
+    note: Option<(String, Instant)>,
+    _note_timer: Task<()>,
+    /// "Alert on new output" and "Alert when quiet".
+    alert_activity: bool,
+    alert_quiet: bool,
+    last_output: Instant,
+    /// The alert already fired; reset by typing or clicking in the tab.
+    alerted: bool,
+    _quiet_timer: Task<()>,
     /// Bytes in and out per second, for the gauge and heartbeat status bars.
     meter: RefCell<ThroughputMeter>,
 }
@@ -232,6 +254,15 @@ impl TerminalView {
             hl: HighlightState::new(),
             in_tmux: false,
             mouse_held: None,
+            log_name: "This Mac".into(),
+            log_stopped: false,
+            note: None,
+            _note_timer: Task::ready(()),
+            alert_activity: false,
+            alert_quiet: false,
+            last_output: Instant::now(),
+            alerted: false,
+            _quiet_timer: Task::ready(()),
             meter: RefCell::new(ThroughputMeter::new(Duration::from_secs(5))),
         }
     }
@@ -388,6 +419,173 @@ impl TerminalView {
         self.log = log;
     }
 
+    /// The name log files of this tab start with (the host's name).
+    pub fn set_log_name(&mut self, name: &str) {
+        self.log_name = name.to_string();
+    }
+
+    /// The user stopped logging in this tab; reconnecting keeps it off.
+    pub fn log_stopped_by_user(&self) -> bool {
+        self.log_stopped
+    }
+
+    /// Shows a short note in the corner.
+    fn show_note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.note = Some((text, Instant::now()));
+        self._note_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(NOTE_FOR).await;
+            let _ = this.update(cx, |v, cx| {
+                v.note = None;
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// Starts logging into `~/OpnTerm Logs` (moved where the user says when
+    /// it stops).
+    fn start_logging(&mut self, cx: &mut Context<Self>) {
+        if self.log.is_some() {
+            return;
+        }
+        let made = opnterm_term::SessionLog::create(
+            &opnterm_state::log_dir(),
+            &self.log_name,
+            chrono::Local::now(),
+        )
+        .map(|l| l.with_timestamps(self.prefs.log_timestamps))
+        .and_then(LogWriter::spawn);
+        match made {
+            Ok(w) => {
+                self.log = Some(w);
+                self.log_stopped = false;
+                self.show_note("Logging started".into(), cx);
+            }
+            Err(e) => self.show_note(format!("Could not start logging: {e}"), cx),
+        }
+    }
+
+    /// Stops logging and asks where to save the log.
+    fn stop_logging(&mut self, cx: &mut Context<Self>) {
+        let Some(log) = self.log.take() else {
+            return;
+        };
+        self.log_stopped = true;
+        let from = log.path().to_path_buf();
+        // Waits for queued output to reach the file.
+        log.close();
+        let name = from
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "session.log".into());
+        self.save_file_as(from, name, false, cx);
+    }
+
+    /// Asks where to save `file` and moves it there. Cancelled: it stays
+    /// where it is (`keep_on_cancel`) or is removed (a temporary file).
+    fn save_file_as(
+        &mut self,
+        file: std::path::PathBuf,
+        suggested: String,
+        temporary: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = cx
+            .try_global::<LastLogFolder>()
+            .and_then(|f| f.0.clone())
+            .unwrap_or_else(opnterm_state::log_dir);
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let chosen = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                let note = match chosen {
+                    Ok(Ok(Some(dest))) => match move_file(&file, &dest) {
+                        Ok(()) => {
+                            if let Some(parent) = dest.parent() {
+                                cx.set_global(LastLogFolder(Some(parent.to_path_buf())));
+                            }
+                            format!("Saved to {}", dest.display())
+                        }
+                        Err(e) => format!("Could not save: {e}"),
+                    },
+                    Ok(Ok(None)) | Err(_) if temporary => {
+                        let _ = std::fs::remove_file(&file);
+                        "Not saved".to_string()
+                    }
+                    Ok(Ok(None)) | Err(_) => format!("Log kept in {}", file.display()),
+                    Ok(Err(_)) => format!("No save panel here; kept in {}", file.display()),
+                };
+                v.show_note(note, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Writes everything in the scrollback and on screen to a file the user
+    /// picks.
+    fn save_scrollback(&mut self, cx: &mut Context<Self>) {
+        let text = self.model.all_text();
+        let name = opnterm_term::log::log_file_name(&self.log_name, chrono::Local::now())
+            .replace(".log", "-scrollback.txt");
+        let tmp = std::env::temp_dir().join(format!("opnterm-{}-{name}", std::process::id()));
+        match std::fs::write(&tmp, text) {
+            Ok(()) => self.save_file_as(tmp, name, true, cx),
+            Err(e) => self.show_note(format!("Could not save: {e}"), cx),
+        }
+    }
+
+    fn copy_all(&mut self, cx: &mut Context<Self>) {
+        let text = self.model.all_text();
+        let lines = text.lines().count();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_note(format!("Copied {lines} lines"), cx);
+    }
+
+    fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
+        self.model.clear_history();
+        self.selection = None;
+        self.search = None;
+        self.show_note("Scrollback cleared".into(), cx);
+    }
+
+    /// Toggles "Alert when quiet": checks once a second while on.
+    fn toggle_quiet_alert(&mut self, cx: &mut Context<Self>) {
+        self.alert_quiet = !self.alert_quiet;
+        self.alerted = false;
+        self.last_output = Instant::now();
+        self._quiet_timer = if self.alert_quiet {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let go = this.update(cx, |v, cx| {
+                        if !v.alert_quiet {
+                            return false;
+                        }
+                        if !v.alerted && v.last_output.elapsed() >= QUIET_AFTER {
+                            v.alerted = true;
+                            cx.emit(TerminalEvent::Attention(format!(
+                                "Quiet for {} s",
+                                QUIET_AFTER.as_secs()
+                            )));
+                        }
+                        true
+                    });
+                    if !go.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+        } else {
+            Task::ready(())
+        };
+        cx.notify();
+    }
+
+    /// The user is looking at the tab: alerts may fire again.
+    fn user_active(&mut self) {
+        self.alerted = false;
+    }
+
     /// Changes the scrollback limit (a host setting changed on reconnect).
     pub fn set_scrollback(&mut self, lines: u32) {
         self.model.set_scrollback(lines);
@@ -520,6 +718,14 @@ impl TerminalView {
     /// Feeds one coalesced batch of output (called at most once per frame).
     fn apply(&mut self, batch: Batch, cx: &mut Context<Self>) {
         if !batch.data.is_empty() {
+            self.last_output = Instant::now();
+            // Output re-arms "Alert when quiet". "New output" is reported
+            // every time; the window marks the tab only when it is not in
+            // front.
+            self.alerted = false;
+            if self.alert_activity {
+                cx.emit(TerminalEvent::Attention("New output".into()));
+            }
             let before = self.model.scrolled_total();
             self.meter
                 .borrow_mut()
@@ -617,6 +823,7 @@ impl TerminalView {
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
+        self.user_active();
         if std::mem::take(&mut self.overlay_click) {
             return;
         }
@@ -818,6 +1025,7 @@ impl TerminalView {
     // ----- keyboard -----
 
     fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.user_active();
         let k = &e.keystroke;
         let m = &k.modifiers;
         if self.pending_paste.is_some() {
@@ -1200,6 +1408,52 @@ impl Render for TerminalView {
         if let Some(at) = self.menu {
             root = root.child(self.render_menu(at, &theme, cx));
         }
+        // Status in the corner: logging, alerts, the last note.
+        let mut badges = Vec::new();
+        if self.log.is_some() {
+            badges.push("\u{25cf} Logging".to_string());
+        }
+        if self.alert_activity {
+            badges.push("Alert on output".to_string());
+        }
+        if self.alert_quiet {
+            badges.push("Alert when quiet".to_string());
+        }
+        if let Some((n, _)) = &self.note {
+            badges.push(n.clone());
+        }
+        if !badges.is_empty() {
+            let mut stack = div()
+                .absolute()
+                .top(px(8.0))
+                .right(px(14.0))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(4.0))
+                .font_family(theme.ui_font.clone())
+                .text_size(px(11.5));
+            for (i, b) in badges.into_iter().enumerate() {
+                let logging = i == 0 && self.log.is_some();
+                stack = stack.child(
+                    div()
+                        .max_w(px(420.0))
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(theme.bg_panel)
+                        .border_1()
+                        .border_color(if logging { theme.danger } else { theme.border })
+                        .text_color(if logging {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(b),
+                );
+            }
+            root = root.child(stack);
+        }
         root
     }
 }
@@ -1266,9 +1520,67 @@ impl TerminalView {
                     },
                 )),
             );
+        let sep = || div().my(px(4.0)).h(px(1.0)).bg(theme.border);
+        let act = |id: &'static str, label: &'static str, f: fn(&mut Self, &mut Context<Self>)| {
+            item(id, label, true).on_click(cx.listener(move |this, _, _, cx| {
+                this.menu = None;
+                f(this, cx);
+                cx.notify();
+            }))
+        };
+        let logging = self.log.is_some();
+        list = list
+            .child(sep())
+            .child(if logging {
+                act(
+                    "menu-log",
+                    "Stop logging and save\u{2026}",
+                    Self::stop_logging,
+                )
+            } else {
+                act("menu-log", "Start logging", Self::start_logging)
+            })
+            .child(act(
+                "menu-save-sb",
+                "Save scrollback\u{2026}",
+                Self::save_scrollback,
+            ))
+            .child(act("menu-copy-all", "Copy all", Self::copy_all))
+            .child(act(
+                "menu-clear-sb",
+                "Clear scrollback",
+                Self::clear_scrollback,
+            ))
+            .child(act("menu-logs-folder", "Show logs folder", |_, cx| {
+                let dir = opnterm_state::log_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                cx.open_with_system(&dir);
+            }))
+            .child(sep())
+            .child(act(
+                "menu-alert-output",
+                if self.alert_activity {
+                    "\u{2713} Alert on new output"
+                } else {
+                    "Alert on new output"
+                },
+                |this, _| {
+                    this.alert_activity = !this.alert_activity;
+                    this.alerted = false;
+                },
+            ))
+            .child(act(
+                "menu-alert-quiet",
+                if self.alert_quiet {
+                    "\u{2713} Alert when quiet for 30 s"
+                } else {
+                    "Alert when quiet for 30 s"
+                },
+                Self::toggle_quiet_alert,
+            ));
         if self.files_here {
             list = list
-                .child(div().my(px(4.0)).h(px(1.0)).bg(theme.border))
+                .child(sep())
                 .child(
                     item("menu-files", "Open files here", true).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -1283,4 +1595,20 @@ impl TerminalView {
             .with_priority(1)
             .into_any_element()
     }
+}
+
+/// The folder the user last saved a log or scrollback to (the next Save
+/// panel opens there).
+#[derive(Clone, Default)]
+pub struct LastLogFolder(pub Option<std::path::PathBuf>);
+
+impl gpui::Global for LastLogFolder {}
+
+/// Moves `from` to `to`, copying when they are on different disks.
+fn move_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)?;
+    std::fs::remove_file(from)
 }

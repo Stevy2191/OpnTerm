@@ -4526,6 +4526,7 @@ version = "0.2.2"
 dependencies = [
  "async-channel 2.5.0",
  "bytes",
+ "chrono",
  "gpui",
  "opnterm-core",
  "opnterm-highlight",

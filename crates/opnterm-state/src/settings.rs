@@ -131,6 +131,8 @@ pub struct Settings {
     pub files_grid: bool,
     /// The Snippets panel is open on the right.
     pub snippets_open: bool,
+    /// Session logs start each line with the time.
+    pub log_timestamps: bool,
     pub update_check: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
@@ -152,6 +154,7 @@ impl Default for Settings {
             files_show_mac: false,
             files_grid: true,
             snippets_open: false,
+            log_timestamps: false,
             update_check: true,
             last_update_check: None,
         }
@@ -171,6 +174,7 @@ impl Settings {
             scrollback: DEFAULT_SCROLLBACK,
             font_family: self.terminal_font.clone(),
             font_size: self.terminal_size,
+            log_timestamps: self.log_timestamps,
         }
     }
 
@@ -209,6 +213,7 @@ const KNOWN: &[&str] = &[
     "files_show_mac",
     "files_grid",
     "snippets_open",
+    "log_timestamps",
     "update_check",
     "last_update_check",
 ];
@@ -264,6 +269,7 @@ impl SettingsFile {
             files_show_mac: flag("files_show_mac", d.files_show_mac),
             files_grid: flag("files_grid", d.files_grid),
             snippets_open: flag("snippets_open", d.snippets_open),
+            log_timestamps: flag("log_timestamps", d.log_timestamps),
             update_check: flag("update_check", d.update_check),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
         };
@@ -309,6 +315,7 @@ impl SettingsFile {
             "files_show_mac": s.files_show_mac,
             "files_grid": s.files_grid,
             "snippets_open": s.snippets_open,
+            "log_timestamps": s.log_timestamps,
             "update_check": s.update_check,
             "last_update_check": s.last_update_check,
         });

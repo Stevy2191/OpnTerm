@@ -47,6 +47,7 @@ fn tab_element(
     tab: &Tab,
     active: bool,
     selected: bool,
+    attention: bool,
     workbench: &Entity<Workbench>,
     theme: &Theme,
 ) -> Div {
@@ -100,6 +101,16 @@ fn tab_element(
             .text_ellipsis()
             .child(SharedString::from(tab.title.clone())),
     );
+    // An alert fired while the tab was in the background.
+    if attention {
+        el = el.child(
+            div()
+                .flex_shrink_0()
+                .size(px(7.0))
+                .rounded_full()
+                .bg(theme.warning),
+        );
+    }
     let badge = match tab.kind {
         TabKind::Files(_) => Some("FILES"),
         TabKind::Tmux(_) => Some("TMUX"),
@@ -187,6 +198,7 @@ impl RenderOnce for TabStrip {
                     tab,
                     active == Some(id),
                     wb.is_selected(id),
+                    wb.needs_attention(id),
                     &self.workbench,
                     &theme,
                 )

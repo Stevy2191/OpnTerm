@@ -20,3 +20,4 @@ opnterm-scan = { path = "../opnterm-scan" }
 async-channel.workspace = true
 tokio.workspace = true
 bytes.workspace = true
+chrono.workspace = true

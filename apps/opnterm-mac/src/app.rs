@@ -284,8 +284,9 @@ fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
 }
 
 /// Opens `~/OpnTerm Logs/<host>-<time>.log`, written on its own thread.
-fn start_log(plan: &ConnectPlan) -> Option<LogWriter> {
+fn start_log(plan: &ConnectPlan, timestamps: bool) -> Option<LogWriter> {
     SessionLog::create(&log_dir(), &plan.host.name, chrono::Local::now())
+        .map(|l| l.with_timestamps(timestamps))
         .and_then(LogWriter::spawn)
         .map_err(|e| eprintln!("OpnTerm: cannot start the session log: {e}"))
         .ok()
@@ -1017,6 +1018,14 @@ impl Shell {
             TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
             // The status bar and Snippets panel show the device type.
             TerminalEvent::ProfileChanged => cx.notify(),
+            // Marks the tab until it is looked at (unless it is in front).
+            TerminalEvent::Attention(_) => {
+                self.update(cx, |w| {
+                    if w.active_tab() != Some(tab) {
+                        w.set_attention(tab, true);
+                    }
+                });
+            }
             TerminalEvent::Closed(reason) => {
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
@@ -1445,17 +1454,21 @@ impl Shell {
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
             // Reconnect (or first success after a failed attempt): apply
             // the host's current settings, including starting a log.
-            let action = log_action(plan.log_session, view.read(cx).has_log());
+            // A log the user stopped stays off; one they started stays on.
+            let (has, stopped) = {
+                let v = view.read(cx);
+                (v.has_log(), v.log_stopped_by_user())
+            };
+            let action = log_action(plan.log_session && !stopped, has);
             let log = match action {
-                LogAction::Start => start_log(&plan),
+                LogAction::Start => start_log(&plan, self.prefs.log_timestamps),
                 _ => None,
             };
             view.update(cx, |v, cx| {
-                match action {
-                    LogAction::Start => v.set_log(log),
-                    LogAction::Stop => v.set_log(None),
-                    LogAction::Keep => {}
+                if action == LogAction::Start {
+                    v.set_log(log);
                 }
+                v.set_log_name(&plan.host.name);
                 v.set_scrollback(plan.scrollback);
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
@@ -1465,13 +1478,14 @@ impl Shell {
             });
         } else {
             let log = if plan.log_session {
-                start_log(&plan)
+                start_log(&plan, self.prefs.log_timestamps)
             } else {
                 None
             };
             let view =
                 TerminalView::new(opened.session, plan.scrollback, log, self.prefs.clone(), cx);
             view.update(cx, |v, cx| {
+                v.set_log_name(&plan.host.name);
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);

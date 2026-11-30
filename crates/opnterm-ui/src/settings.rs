@@ -872,6 +872,30 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row(
+                "Timestamp log lines",
+                Some("Session logs start each line with the date and time."),
+                switch("log-timestamps", s.log_timestamps, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.log_timestamps = !s.log_timestamps),
+                )),
+                theme,
+            ))
+            .child(Self::row(
+                "Session logs",
+                Some(
+                    "Logs are written to ~/OpnTerm Logs; when you stop logging you choose where to save it. Right-click a terminal to start or stop logging.",
+                ),
+                div().flex().child(
+                    button("show-logs", "Show logs folder", ButtonKind::Secondary, theme)
+                        .h(px(30.0))
+                        .on_click(|_, _, cx| {
+                            let dir = opnterm_state::log_dir();
+                            let _ = std::fs::create_dir_all(&dir);
+                            cx.open_with_system(&dir);
+                        }),
+                ),
+                theme,
+            ))
+            .child(Self::row(
                 "Right-click pastes",
                 Some("Off: right-click opens a menu with Copy, Paste and Open files here."),
                 switch("right-click-paste", s.right_click_paste, true, theme).on_click(

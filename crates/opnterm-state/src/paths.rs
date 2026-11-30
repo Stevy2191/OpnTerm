@@ -84,3 +84,11 @@ pub fn restrict_db_files(db: &Path) -> std::io::Result<()> {
     let _ = db;
     Ok(())
 }
+
+/// Where session logs are written: `~/OpnTerm Logs`.
+pub fn log_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("OpnTerm Logs")
+}

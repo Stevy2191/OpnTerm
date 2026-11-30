@@ -20,6 +20,8 @@ pub struct TerminalPrefs {
     /// Terminal font size; `None` uses the skin's. A host's own font size
     /// wins over this.
     pub font_size: Option<f32>,
+    /// Session logs start each line with the time.
+    pub log_timestamps: bool,
 }
 
 impl TerminalPrefs {
@@ -27,6 +29,7 @@ impl TerminalPrefs {
         option_as_meta: true,
         copy_on_select: false,
         right_click_paste: false,
+        log_timestamps: false,
         scrollback: DEFAULT_SCROLLBACK,
         font_family: None,
         font_size: None,

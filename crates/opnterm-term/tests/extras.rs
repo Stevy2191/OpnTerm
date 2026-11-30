@@ -231,3 +231,51 @@ fn log_writer_writes_on_its_thread_in_order() {
     assert_eq!(got, expected);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn log_timestamps_start_each_line() {
+    let dir = std::env::temp_dir().join(format!("opnterm-logts-{}", std::process::id()));
+    let now = chrono::Local
+        .with_ymd_and_hms(2026, 11, 29, 14, 5, 9)
+        .unwrap();
+    let mut l = SessionLog::create(&dir, "sw", now)
+        .unwrap()
+        .with_timestamps(true);
+    let path = l.path().to_path_buf();
+    l.write(b"one\r\n\r\ntw");
+    l.write(b"o\r\n");
+    drop(l);
+    let got = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = got.lines().collect();
+    assert_eq!(lines.len(), 3);
+    // "[YYYY-MM-DD HH:MM:SS] " is 22 characters.
+    assert!(
+        lines[0].starts_with('[') && &lines[0][22..] == "one",
+        "{got}"
+    );
+    assert_eq!(lines[1], "", "empty lines stay empty");
+    assert_eq!(
+        &lines[2][22..],
+        "two",
+        "a line split across writes gets one stamp"
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn all_text_joins_wraps_and_includes_history() {
+    let mut m = TerminalModel::new(
+        TermSize {
+            cols: 10,
+            rows: 3,
+            px_width: 0,
+            px_height: 0,
+        },
+        100,
+    );
+    m.feed(b"first\r\nsecond\r\nabcdefghijklmno\r\nlast   \r\n");
+    assert_eq!(m.all_text(), "first\nsecond\nabcdefghijklmno\nlast\n");
+    m.clear_history();
+    assert_eq!(m.history_size(), 0);
+    assert!(!m.all_text().contains("first"));
+}

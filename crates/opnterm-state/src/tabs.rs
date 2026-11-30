@@ -61,6 +61,8 @@ pub struct Workbench {
     next_pane: u64,
     /// Tabs picked with ⌘-click, for sending a snippet to several.
     selected: Vec<TabId>,
+    /// Tabs whose alert fired while they were not in front.
+    attention: Vec<TabId>,
 }
 
 fn find_pane(l: &Layout, id: PaneId) -> bool {
@@ -162,6 +164,7 @@ impl Workbench {
             next_tab: 1,
             next_pane: 2,
             selected: Vec::new(),
+            attention: Vec::new(),
         }
     }
 
@@ -198,6 +201,7 @@ impl Workbench {
         };
         self.tabs.remove(&tab);
         self.selected.retain(|t| *t != tab);
+        self.attention.retain(|t| *t != tab);
         let (tabs, active) = pane_mut(&mut self.layout, pane).expect("pane exists");
         let idx = tabs.iter().position(|t| *t == tab).expect("tab in pane");
         tabs.remove(idx);
@@ -219,6 +223,7 @@ impl Workbench {
 
     /// Makes the tab active in its pane and focuses that pane.
     pub fn activate(&mut self, tab: TabId) {
+        self.attention.retain(|t| *t != tab);
         if let Some(pane) = pane_with_tab(&self.layout, tab) {
             if let Some((_, active)) = pane_mut(&mut self.layout, pane) {
                 *active = Some(tab);
@@ -339,6 +344,18 @@ impl Workbench {
         if let Some(t) = self.active_tab() {
             self.close(t);
         }
+    }
+
+    /// Marks a tab whose alert fired (cleared when it is activated).
+    pub fn set_attention(&mut self, tab: TabId, on: bool) {
+        self.attention.retain(|t| *t != tab);
+        if on && self.tabs.contains_key(&tab) {
+            self.attention.push(tab);
+        }
+    }
+
+    pub fn needs_attention(&self, tab: TabId) -> bool {
+        self.attention.contains(&tab)
     }
 
     /// Adds a tab to the selection, or removes it.
