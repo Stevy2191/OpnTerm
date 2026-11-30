@@ -81,6 +81,11 @@ jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # One place for the emulator's settings and AVDs, for avdmanager and
+      # the emulator alike.
+      ANDROID_USER_HOME: ${{ github.workspace }}/../.android
+      ANDROID_AVD_HOME: ${{ github.workspace }}/../.android/avd
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
@@ -136,7 +141,8 @@ jobs:
             if ! kill -0 "$pid" 2>/dev/null; then
               echo "The emulator exited:"; cat "$log"; exit 1
             fi
-            booted="$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            # No device yet is normal while it starts: don't stop the step.
+            booted="$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             [ "$booted" = 1 ] && break
             sleep 5
           done
