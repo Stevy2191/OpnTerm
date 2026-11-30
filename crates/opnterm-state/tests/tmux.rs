@@ -20,12 +20,14 @@ fn session_names() {
 fn command_attaches_or_falls_back() {
     let c = tmux_command("opnterm-nas");
     assert!(c.starts_with("sh -c '"));
-    assert!(c.contains("exec tmux new-session -A -s opnterm-nas;"));
+    assert!(c.contains(
+        "exec tmux new-session -A -s opnterm-nas \\; set-option -t opnterm-nas mouse on;"
+    ));
     assert!(c.contains(NO_TMUX_NOTE));
     assert!(c.contains("exec \"${SHELL:-/bin/sh}\" -l"));
     // Nothing in a name can break out of the quotes.
     let evil = tmux_command("x'; rm -rf ~; '");
-    assert!(evil.contains("-s xrm-rf;"));
+    assert!(evil.contains("-s xrm-rf \\;"));
     assert_eq!(evil.matches('\'').count(), 2);
 }
 

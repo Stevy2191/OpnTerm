@@ -34,7 +34,8 @@ pub const NO_TMUX_NOTE: &str =
     "OpnTerm: tmux is not installed on this server, so this is a plain shell.";
 
 /// The command run instead of the login shell: attach to `session` or
-/// create it. Without tmux on the server, prints [`NO_TMUX_NOTE`] and
+/// create it, with tmux's mouse mode on for that session (the wheel
+/// scrolls tmux's history, clicks pick panes, drags select and copy). Without tmux on the server, prints [`NO_TMUX_NOTE`] and
 /// starts the login shell. Runs under `sh` so it works whatever the user's
 /// shell is; Homebrew's folders are added for Macs used as servers.
 pub fn tmux_command(session: &str) -> String {
@@ -46,7 +47,7 @@ pub fn tmux_command(session: &str) -> String {
         .collect();
     format!(
         "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; \
-         if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {name}; \
+         if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s {name} \\; set-option -t {name} mouse on; \
          else printf \"%s\\r\\n\" \"{NO_TMUX_NOTE}\"; exec \"${{SHELL:-/bin/sh}}\" -l; fi'"
     )
 }

@@ -116,7 +116,7 @@ mod tests {
                 known_hosts,
                 command,
             } => {
-                assert!(command.unwrap().contains("-s opnterm-x;"));
+                assert!(command.unwrap().contains("-s opnterm-x \\;"));
                 assert_eq!(host, h);
                 assert!(settings.algorithms.value.legacy_enabled);
                 assert_eq!(known_hosts.len(), 1);

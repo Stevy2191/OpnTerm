@@ -6,6 +6,7 @@ pub mod input;
 pub mod layout;
 pub mod log;
 pub mod model;
+pub mod mouse;
 pub mod paste;
 pub mod pty;
 pub mod pump;

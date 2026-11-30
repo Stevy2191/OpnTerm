@@ -71,6 +71,8 @@ struct Shared {
     title: Option<String>,
     bell: bool,
     pty_write: Vec<u8>,
+    /// Text a program copied with OSC 52.
+    clipboard: Option<String>,
 }
 
 #[derive(Clone)]
@@ -83,6 +85,7 @@ impl EventListener for Listener {
             Event::Title(t) => s.title = Some(t),
             Event::ResetTitle => s.title = None,
             Event::Bell => s.bell = true,
+            Event::ClipboardStore(_, text) => s.clipboard = Some(text),
             Event::PtyWrite(t) => s.pty_write.extend_from_slice(t.as_bytes()),
             _ => {}
         }
@@ -295,6 +298,9 @@ impl TerminalModel {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let config = Config {
             scrolling_history: scrollback as usize,
+            // Programs may copy to the clipboard (OSC 52; tmux uses it) but
+            // never read it.
+            osc52: alacritty_terminal::term::Osc52::OnlyCopy,
             ..Config::default()
         };
         let term = Term::new(config, &dims(size), Listener(shared.clone()));
@@ -491,6 +497,11 @@ impl TerminalModel {
     pub(crate) fn line_wrapped(&self, line: i32) -> bool {
         let last = self.term.grid().columns() as u16 - 1;
         self.grid_cell(line, last).flags.contains(Flags::WRAPLINE)
+    }
+
+    /// Text a program copied to the clipboard (OSC 52) since the last call.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.shared.lock().ok().and_then(|mut s| s.clipboard.take())
     }
 
     /// Returns whether a bell rang since the last call.

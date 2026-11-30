@@ -25,6 +25,9 @@ use opnterm_term::grid::{
     wheel_action, zoom,
 };
 use opnterm_term::layout::{StyleSpan, highlights_enabled, style_spans};
+use opnterm_term::mouse::{
+    MouseAction, MouseButton as TermButton, MouseMods, mouse_report, mouse_reporting,
+};
 use opnterm_term::pump::{BATCH_BUDGET, Batch, FRAME_INTERVAL, channel_ended, close_reason_text};
 use opnterm_term::{HighlightCache, Rgb, RowSnapshot};
 use opnterm_term::{
@@ -109,6 +112,9 @@ pub struct TerminalView {
     /// The session runs inside tmux, which draws on the alternate screen,
     /// so highlighting stays on there.
     in_tmux: bool,
+    /// A button whose press went to the program (mouse reporting), and the
+    /// last cell reported while dragging it.
+    mouse_held: Option<(TermButton, (u16, u16))>,
     /// Bytes in and out per second, for the gauge and heartbeat status bars.
     meter: RefCell<ThroughputMeter>,
 }
@@ -225,6 +231,7 @@ impl TerminalView {
             autoscroll: None,
             hl: HighlightState::new(),
             in_tmux: false,
+            mouse_held: None,
             meter: RefCell::new(ThroughputMeter::new(Duration::from_secs(5))),
         }
     }
@@ -541,6 +548,10 @@ impl TerminalView {
             self.send_bytes(replies);
             // No audible bell yet; drain the flag so it does not pile up.
             self.model.take_bell();
+            // A program copied text (OSC 52), e.g. a tmux selection.
+            if let Some(text) = self.model.take_clipboard() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
         }
         if let Some(reason) = batch.closed {
             let text = close_reason_text(&reason);
@@ -568,9 +579,60 @@ impl TerminalView {
 
     // ----- mouse -----
 
+    /// The viewport cell under `position`, clamped to the grid.
+    fn viewport_cell(&self, position: Point<Pixels>) -> Option<(u16, u16)> {
+        let g = self.geometry?;
+        let x = f32::from(position.x - g.origin.x);
+        let y = f32::from(position.y - g.origin.y);
+        let (row, col) = cell_at(x, y, g.cell, self.size);
+        Some((col, row))
+    }
+
+    /// Sends a mouse event to the program when it asked for mouse events
+    /// and Shift is not held (Shift keeps OpnTerm's own selection, as in
+    /// other terminals). Returns whether it was sent.
+    fn report_mouse(
+        &mut self,
+        button: TermButton,
+        action: MouseAction,
+        position: Point<Pixels>,
+        m: &gpui::Modifiers,
+    ) -> bool {
+        if m.shift || self.closed.is_some() || !mouse_reporting(self.model.mode()) {
+            return false;
+        }
+        let Some((col, row)) = self.viewport_cell(position) else {
+            return false;
+        };
+        let mods = MouseMods {
+            shift: false,
+            alt: m.alt,
+            ctrl: m.control,
+        };
+        if let Some(bytes) = mouse_report(self.model.mode(), button, action, col, row, mods) {
+            self.send_bytes(bytes);
+        }
+        true
+    }
+
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
         if std::mem::take(&mut self.overlay_click) {
+            return;
+        }
+        if !e.modifiers.platform
+            && self.report_mouse(
+                TermButton::Left,
+                MouseAction::Press,
+                e.position,
+                &e.modifiers,
+            )
+        {
+            self.mouse_held = self
+                .viewport_cell(e.position)
+                .map(|c| (TermButton::Left, c));
+            self.selection = None;
+            cx.notify();
             return;
         }
         let Some(pos) = self.cell_under(e.position) else {
@@ -596,6 +658,16 @@ impl TerminalView {
 
     /// Mouse moved anywhere in the window (registered by the element).
     pub(crate) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((button, last)) = self.mouse_held {
+            if let Some(cell) = self.viewport_cell(position)
+                && cell != last
+            {
+                self.mouse_held = Some((button, cell));
+                let m = gpui::Modifiers::default();
+                self.report_mouse(button, MouseAction::Drag, position, &m);
+            }
+            return;
+        }
         if !self.selecting {
             return;
         }
@@ -660,6 +732,16 @@ impl TerminalView {
 
     /// The mouse button went up. With "Copy on select", a finished
     /// selection goes to the clipboard.
+    /// A mouse button went up anywhere in the window.
+    pub(crate) fn mouse_up(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((button, _)) = self.mouse_held.take() {
+            let m = gpui::Modifiers::default();
+            self.report_mouse(button, MouseAction::Release, position, &m);
+            return;
+        }
+        self.end_drag(cx);
+    }
+
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.selecting, false);
         self.drag_pos = None;
@@ -683,6 +765,19 @@ impl TerminalView {
     /// Right-click: pastes ("Right-click pastes") or opens the menu.
     fn right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
+        // Programs that read the mouse (tmux's menus) get the right button.
+        if self.report_mouse(
+            TermButton::Right,
+            MouseAction::Press,
+            e.position,
+            &e.modifiers,
+        ) {
+            self.mouse_held = self
+                .viewport_cell(e.position)
+                .map(|c| (TermButton::Right, c));
+            cx.stop_propagation();
+            return;
+        }
         if self.prefs.right_click_paste {
             self.paste_clipboard(cx);
         } else {
@@ -699,6 +794,17 @@ impl TerminalView {
             ScrollDelta::Pixels(p) => f32::from(p.y) / cell_h,
         };
         let lines = self.wheel.lines(delta);
+        if lines != 0 && mouse_reporting(self.model.mode()) && !e.modifiers.shift {
+            let button = if lines > 0 {
+                TermButton::WheelUp
+            } else {
+                TermButton::WheelDown
+            };
+            for _ in 0..lines.unsigned_abs().min(20) {
+                self.report_mouse(button, MouseAction::Press, e.position, &e.modifiers);
+            }
+            return;
+        }
         match wheel_action(lines, self.model.mode()) {
             WheelAction::Scrollback(n) => {
                 self.model.scroll(n);

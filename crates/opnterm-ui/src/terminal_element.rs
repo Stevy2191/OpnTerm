@@ -308,9 +308,9 @@ impl Element for TerminalElement {
             }
         });
         let view = self.view.clone();
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble {
-                view.update(cx, |v, cx| v.end_drag(cx));
+                view.update(cx, |v, cx| v.mouse_up(e.position, cx));
             }
         });
     }

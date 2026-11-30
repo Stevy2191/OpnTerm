@@ -57,6 +57,9 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
   right-click opens a menu with Copy, Paste and Open files here
 - Dragging a selection past the top or bottom edge scrolls the terminal (faster the
   further you go), so long output can be selected without the scroll wheel
+- Mouse support for programs that ask for it (tmux, vim, htop, mc): clicks, drags and
+  the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
+  may copy to the Mac clipboard (OSC 52) but can never read it.
 - Optional plain-text session logs in `~/OpnTerm Logs/`
 - Five built-in skins: Default Dark and Default Light (or follow macOS), Copper,
   Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
@@ -102,8 +105,9 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
   running if the connection drops or you close the tab, and Reconnect, or opening the
   host again, brings you back to the same session.
 - A server without tmux gets the normal shell and a one-line note. Highlighting keeps
-  working inside tmux. Scroll back with tmux's own keys (prefix, then `[`); mouse
-  scrolling inside tmux is not supported yet.
+  working inside tmux, and tmux's mouse mode is on for these sessions: the wheel
+  scrolls tmux's history, clicks pick panes, and a drag selects and copies to the Mac
+  clipboard. Hold Shift to select with OpnTerm instead.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

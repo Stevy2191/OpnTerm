@@ -489,6 +489,13 @@ async fn tmux_session_starts_and_survives_disconnect() {
         "ALIVE",
     )
     .await;
+    // OpnTerm turns tmux's mouse mode on for its sessions.
+    run_until(
+        &mut plain,
+        "tmux show-options -t opnterm-ci mouse | sed s/mouse/MO''USE=/\n",
+        "MOUSE= on",
+    )
+    .await;
     run_until(
         &mut plain,
         "tmux kill-session -t opnterm-ci; echo GO''NE\n",
