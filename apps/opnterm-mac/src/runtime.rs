@@ -53,6 +53,15 @@ impl Runtime {
         })
     }
 
+    /// A spawner for futures on this runtime (network calls from views),
+    /// for `opnterm_ui::AsyncRuntime`.
+    pub fn async_spawner(&self) -> opnterm_ui::offload::AsyncSpawner {
+        let handle = self.handle().clone();
+        Arc::new(move |fut| {
+            handle.spawn(fut);
+        })
+    }
+
     fn handle(&self) -> &tokio::runtime::Handle {
         self.rt
             .as_ref()

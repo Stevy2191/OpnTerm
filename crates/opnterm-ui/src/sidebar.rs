@@ -52,6 +52,8 @@ pub enum SidebarEvent {
     StartTunnels(WorkspaceId, HostId),
     /// Stop the host's tunnel.
     StopTunnels(HostId),
+    /// Add a workspace (local or a server account).
+    AddWorkspace,
 }
 
 /// What the sidebar shows about a host's tunnel.
@@ -760,6 +762,7 @@ impl SidebarView {
                 self.import(w, Some(f), cx)
             }
             (MenuItem::Credentials, MenuTarget::Workspace(w)) => self.credentials(w, cx),
+            (MenuItem::AddWorkspace, _) => cx.emit(SidebarEvent::AddWorkspace),
             _ => {}
         }
         cx.notify();
@@ -825,18 +828,39 @@ impl SidebarView {
                     .text_color(theme.text_muted)
                     .when(target, |d| d.bg(theme.accent_soft))
                     .child(crate::chrome::section_header(name, theme))
-                    .children(subtitle.clone().map(|s| {
+                    // The server's host and, unless all is well, its sign-in.
+                    .child({
+                        let status = self
+                            .data
+                            .read(cx)
+                            .server_status(id)
+                            .filter(|st| *st != opnterm_state::ServerStatus::SignedIn);
+                        let mut text = subtitle
+                            .clone()
+                            .map(|s| format!("\u{b7} {s}"))
+                            .unwrap_or_default();
+                        if let Some(st) = status {
+                            text.push_str(&format!(" \u{b7} {}", st.label()));
+                        }
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(theme.text_muted)
-                            .child(format!("\u{b7} {s}"))
-                    }))
+                            .text_color(if status == Some(opnterm_state::ServerStatus::SignedOut) {
+                                theme.warning
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(text)
+                    })
                     .when(self.data.read(cx).is_unlocked(id), |d| {
                         // New folder / host / scan / import, without a right-click.
                         d.child(
                             div()
                                 .id(("ws-add", index))
                                 .ml_auto()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1164,6 +1188,7 @@ impl SidebarView {
                     MenuItem::ImportSshConfig,
                     "Import SSH config\u{2026}".into(),
                 ),
+                (MenuItem::AddWorkspace, "Add workspace\u{2026}".into()),
             ],
             MenuTarget::Node(_, NodeRef::Folder(_)) => vec![
                 (MenuItem::NewFolder, s.get("new_folder", false).into()),
@@ -1283,6 +1308,7 @@ enum MenuItem {
     ScanNetwork,
     ImportSshConfig,
     Credentials,
+    AddWorkspace,
 }
 
 impl Render for SidebarView {

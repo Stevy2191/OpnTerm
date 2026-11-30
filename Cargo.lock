@@ -4747,7 +4747,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-sync"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "opnterm-core",
@@ -4805,16 +4805,20 @@ dependencies = [
  "async-channel",
  "bytes",
  "chrono",
+ "gethostname",
  "gpui",
  "opnterm-core",
  "opnterm-highlight",
+ "opnterm-proto",
  "opnterm-scan",
  "opnterm-skin",
  "opnterm-ssh",
  "opnterm-state",
+ "opnterm-sync",
  "opnterm-term",
  "opnterm-vault",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

@@ -18,6 +18,8 @@ pub mod offload;
 pub mod panes;
 pub mod profiles;
 pub mod scan;
+pub mod server_dialogs;
+pub mod server_sessions;
 pub mod settings;
 pub mod sidebar;
 pub mod snippet_dialogs;
@@ -44,10 +46,12 @@ pub use folder_panel::FolderPanel;
 pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
 pub use modal::{ModalLayer, ModalsClosed};
-pub use offload::{Offload, Spawner, offload};
+pub use offload::{AsyncRuntime, Offload, Spawner, offload, spawn_async};
 pub use panes::{PaneContent, PaneView};
 pub use profiles::Profiles;
 pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
+pub use server_dialogs::AddWorkspaceDialog;
+pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
     AppSettings, SettingsView, UpdateCheck, UpdateOffer, UserSkins, apply_appearance,
     load_user_fonts,
@@ -64,7 +68,7 @@ pub use titlebar::TitleBar;
 pub use tmux_view::{RemoteTmux, RunDone, TmuxEvent, TmuxView};
 pub use transfer::{ExportDialog, ImportDialog};
 pub use tunnels_dialog::{TunnelsDialog, TunnelsEvent};
-pub use vault_dialogs::{ChangePasswordDialog, SetupDialog, UnlockDialog};
+pub use vault_dialogs::{ChangePasswordDialog, ConnectInstead, SetupDialog, UnlockDialog};
 
 gpui::actions!(
     opnterm,
@@ -97,6 +101,8 @@ gpui::actions!(
         ImportHosts,
         /// Find hosts on a subnet and add them.
         ScanNetwork,
+        /// Add a workspace: local, or a server account.
+        AddWorkspace,
         /// Add hosts from `~/.ssh/config`.
         ImportSshConfig,
         /// Open the Files tab at the folder the active SSH tab's shell is in.

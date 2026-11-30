@@ -21,3 +21,8 @@ async-channel.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+opnterm-sync = { path = "../opnterm-sync" }
+opnterm-proto = { path = "../opnterm-proto" }
+# The device name sent with a sign-in.
+gethostname = "1"
+zeroize.workspace = true

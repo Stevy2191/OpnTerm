@@ -529,3 +529,19 @@ impl AddServerFlow {
         self.busy = busy;
     }
 }
+
+/// The name this computer gives the server for its session (shown in the
+/// device list): the host name without `.local`, else the platform.
+pub fn device_name(hostname: &str) -> String {
+    let h = hostname.trim();
+    let h = h.strip_suffix(".local").unwrap_or(h).trim();
+    if h.is_empty() {
+        if cfg!(target_os = "macos") {
+            "Mac".into()
+        } else {
+            "Computer".into()
+        }
+    } else {
+        h.chars().filter(|c| !c.is_control()).take(64).collect()
+    }
+}

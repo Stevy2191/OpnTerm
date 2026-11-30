@@ -34,14 +34,14 @@ use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
-    AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector, ConnectorHandle, FilesEvent,
-    FilesView, FocusHostSearch, ForwardsDialog, HostKeyChangedDialog, ImportHosts, LockVault,
-    ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenFilesHere,
-    OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
-    ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards,
-    ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight,
-    TerminalEvent, TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog,
-    UpdateCheck, apply_appearance, skinned_status_bar,
+    AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
+    ConnectorHandle, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog, HostKeyChangedDialog,
+    ImportHosts, LockVault, ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab,
+    Offload, OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog,
+    PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView,
+    SetupDialog, ShowForwards, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
+    SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
+    ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, skinned_status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
@@ -195,6 +195,7 @@ pub fn run() {
             }
         };
         cx.set_global(Offload(runtime.blocking_spawner()));
+        cx.set_global(opnterm_ui::AsyncRuntime(runtime.async_spawner()));
         cx.set_global(runtime);
         smoke_test_runtime(cx);
 
@@ -472,6 +473,9 @@ struct Shell {
     update_phase: UpdatePhase,
     /// The first-run setup dialog while it is open; locking waits for it.
     setup: Option<WeakEntity<SetupDialog>>,
+    /// The Add workspace dialog while it is open; locking waits while it
+    /// shows a recovery key or recovery codes.
+    add_workspace: Option<WeakEntity<AddWorkspaceDialog>>,
     /// The Snippets panel (shown when the setting is on).
     snippets: Entity<SnippetsPanel>,
     /// Redraws the gauge or heartbeat status bar 4 times a second.
@@ -547,8 +551,10 @@ impl Shell {
             cx.observe_global::<AppSettings>(|this: &mut Shell, cx| this.settings_changed(cx)),
             // "Match macOS" follows the system appearance.
             cx.observe_window_appearance(_window, |_, _, cx| apply_appearance(cx)),
-            // An unlock starts tunnels and wakes waiting ones.
-            cx.observe(&data, |this: &mut Shell, _, cx| {
+            // An unlock starts tunnels and wakes waiting ones, and resumes
+            // the session of a server workspace.
+            cx.observe(&data, |this: &mut Shell, data, cx| {
+                opnterm_ui::resume_sessions(&data, cx);
                 this.data_changed(cx);
                 cx.notify();
             }),
@@ -615,6 +621,7 @@ impl Shell {
             update: None,
             update_phase: UpdatePhase::Available,
             setup: None,
+            add_workspace: None,
             sidebar_w: AppSettings::get(cx).sidebar_width(),
             forward_runs: HashMap::new(),
             forwards_elsewhere: HashMap::new(),
@@ -651,6 +658,13 @@ impl Shell {
                     .to_string();
                 let data = self.data.clone();
                 let view = cx.new(|cx| SetupDialog::new(data, name, KdfParams::default(), cx));
+                cx.subscribe(
+                    &view,
+                    |this: &mut Shell, _, _: &opnterm_ui::ConnectInstead, cx| {
+                        this.show_add_workspace(true, cx)
+                    },
+                )
+                .detach();
                 self.setup = Some(view.downgrade());
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
@@ -667,14 +681,53 @@ impl Shell {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    /// Add workspace: local, or a server account (mockup 4).
+    /// `connect`: start at the server address. Closing it while there is
+    /// still no workspace (first run) goes back to the first-run setup.
+    fn show_add_workspace(&mut self, connect: bool, cx: &mut Context<Self>) {
+        if self
+            .add_workspace
+            .as_ref()
+            .is_some_and(|d| d.upgrade().is_some())
+        {
+            return;
+        }
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        let view = cx.new(|cx| {
+            let d = AddWorkspaceDialog::new(data, modals, cx);
+            if connect { d.connect() } else { d }
+        });
+        cx.subscribe(&view, |_: &mut Shell, _, _: &opnterm_ui::Dismissed, cx| {
+            // After the modal layer has closed it (and maybe opened the
+            // local setup instead).
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this: &mut Shell, cx| {
+                    if this.data.read(cx).needs_setup() && !this.modals.read(cx).is_open() {
+                        this.show_startup(cx);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
+        self.add_workspace = Some(view.downgrade());
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     /// Locks every vault: drops the keys and decrypted data and closes the
     /// dialogs that may hold them. Open sessions keep running; the sidebar
     /// shows "Vault locked" until the user unlocks.
     fn lock(&mut self, cx: &mut Context<Self>) {
-        let setup_open = self.setup.as_ref().is_some_and(|s| s.upgrade().is_some());
+        let setup_open = self.setup.as_ref().is_some_and(|s| s.upgrade().is_some())
+            || self
+                .add_workspace
+                .as_ref()
+                .and_then(|d| d.upgrade())
+                .is_some_and(|d| d.read(cx).shows_one_time_secret());
         if !lock_allowed(setup_open, self.data.read(cx).any_unlocked()) {
             return;
         }
+        opnterm_ui::ServerSessions::clear(cx);
         self.data.update(cx, |d, cx| {
             if d.lock_all() {
                 cx.notify();
@@ -1347,6 +1400,7 @@ impl Shell {
             SidebarEvent::Unlock(ws) => self.show_unlock(*ws, cx),
             SidebarEvent::StartTunnels(ws, host) => self.start_tunnel(*ws, *host, cx),
             SidebarEvent::StopTunnels(host) => self.stop_tunnel(*host, cx),
+            SidebarEvent::AddWorkspace => self.show_add_workspace(false, cx),
         }
     }
 
@@ -1949,6 +2003,9 @@ impl Render for Shell {
                 .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
                 .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
                 .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(cx)))
+                .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
+                    this.show_add_workspace(false, cx)
+                }))
                 .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
                 .on_action(
                     cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),

@@ -341,3 +341,13 @@ fn status_labels() {
     assert_eq!(ServerStatus::SignedOut.label(), "signed out");
     assert_eq!(ServerStatus::Offline.label(), "offline");
 }
+
+#[test]
+fn device_names() {
+    assert_eq!(
+        device_name("Steves-MacBook-Pro.local"),
+        "Steves-MacBook-Pro"
+    );
+    assert_eq!(device_name(" box \n"), "box");
+    assert!(!device_name("").is_empty());
+}

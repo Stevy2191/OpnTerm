@@ -34,3 +34,42 @@ pub fn offload<T: Send + 'static>(
     }
     rx
 }
+
+/// A future for the app's tokio runtime (network calls).
+pub type BoxFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Runs one future on tokio.
+pub type AsyncSpawner = Arc<dyn Fn(BoxFuture) + Send + Sync>;
+
+/// Where network futures run (the app's tokio runtime).
+#[derive(Clone)]
+pub struct AsyncRuntime(pub AsyncSpawner);
+
+impl Global for AsyncRuntime {}
+
+/// Runs `fut` on the app's tokio runtime; the receiver yields its output
+/// once (or closes if it panicked). Without an installed runtime (tests) a
+/// thread with its own small runtime is used.
+pub fn spawn_async<T: Send + 'static>(
+    cx: &App,
+    fut: impl std::future::Future<Output = T> + Send + 'static,
+) -> async_channel::Receiver<T> {
+    let (tx, rx) = async_channel::bounded(1);
+    let run: BoxFuture = Box::pin(async move {
+        let _ = tx.send(fut.await).await;
+    });
+    match cx.try_global::<AsyncRuntime>() {
+        Some(r) => (r.0)(run),
+        None => {
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(run);
+                }
+            });
+        }
+    }
+    rx
+}

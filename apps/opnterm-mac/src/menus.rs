@@ -8,9 +8,9 @@
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
-    CloseTab, Copy, Find, FocusHostSearch, ImportHosts, ImportSshConfig, LockVault, NewLocalTab,
-    NextTab, OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, ScanNetwork,
-    SplitDown, SplitRight, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
+    AddWorkspace, CloseTab, Copy, Find, FocusHostSearch, ImportHosts, ImportSshConfig, LockVault,
+    NewLocalTab, NextTab, OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit,
+    ScanNetwork, SplitDown, SplitRight, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -111,6 +111,8 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Open Files Here", OpenFilesHere),
                 MenuItem::action("tmux Sessions", OpenTmuxSessions),
+                MenuItem::separator(),
+                MenuItem::action("Add Workspace\u{2026}", AddWorkspace),
                 MenuItem::separator(),
                 MenuItem::action("Import Hosts\u{2026}", ImportHosts),
                 MenuItem::action("Scan Network for Hosts\u{2026}", ScanNetwork),

@@ -93,11 +93,20 @@ pub struct SetupDialog {
     /// quitting before that starts the setup again with a new key.
     pending: Option<(UnlockedVault, opnterm_vault::VaultHeader)>,
     note: Option<String>,
+    /// Title and text of the password step (first run by default).
+    intro: (String, String),
+    /// First run: offer "Connect to a server instead".
+    first_run: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<Dismissed> for SetupDialog {}
+
+/// First run: the user wants a server account instead of a local vault.
+pub struct ConnectInstead;
+
+impl EventEmitter<ConnectInstead> for SetupDialog {}
 
 impl Focusable for SetupDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -129,9 +138,28 @@ impl SetupDialog {
             recovery: None,
             pending: None,
             note: None,
+            intro: (
+                "Welcome to OpnTerm".into(),
+                "Choose a master password. It encrypts the hosts, passwords and keys you \
+                 save on this computer. OpnTerm cannot recover it for you."
+                    .into(),
+            ),
+            first_run: true,
             focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// For a further local workspace (Add workspace → Local only).
+    pub fn for_new_workspace(mut self) -> Self {
+        self.intro = (
+            format!("New workspace \u{201c}{}\u{201d}", self.workspace_name),
+            "Choose a master password for this workspace. It stays on this computer and \
+             OpnTerm cannot recover it for you."
+                .into(),
+        );
+        self.first_run = false;
+        self
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
@@ -261,11 +289,12 @@ impl Render for SetupDialog {
             SetupStep::Password | SetupStep::Creating => {
                 let busy = self.flow.step == SetupStep::Creating;
                 body = body
-                    .child(title("Welcome to OpnTerm"))
-                    .child(div().text_color(theme.text_muted).child(
-                        "Choose a master password. It encrypts the hosts, passwords and keys \
-                         you save on this computer. OpnTerm cannot recover it for you.",
-                    ))
+                    .child(title(self.intro.0.clone()))
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .child(self.intro.1.clone()),
+                    )
                     .child(field("Master password", self.password.clone(), &theme))
                     .child(field(
                         "Repeat master password",
@@ -283,6 +312,33 @@ impl Render for SetupDialog {
                     ButtonKind::Primary,
                     &theme,
                 );
+                if !self.first_run && !busy {
+                    footer = footer.child(
+                        button(
+                            "setup-cancel",
+                            theme.strings.get("cancel", false).to_string(),
+                            ButtonKind::Secondary,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
+                    );
+                }
+                if self.first_run && !busy {
+                    footer = footer.child(
+                        button(
+                            "setup-server",
+                            "Connect to a server instead",
+                            ButtonKind::Ghost,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            // The app opens the server dialog first; then
+                            // this one closes.
+                            cx.emit(ConnectInstead);
+                            cx.emit(Dismissed);
+                        })),
+                    );
+                }
                 footer = footer.child(div().flex_1()).child(if busy {
                     disabled(create)
                 } else {
