@@ -159,8 +159,11 @@ pub fn parse_join_token(input: &str, setup_needed: bool) -> Result<Option<JoinTo
     }))
 }
 
+/// Private, link-local, loopback, and shared address space 100.64.0.0/10
+/// (carrier-grade NAT, Tailscale).
 fn private_v4(a: Ipv4Addr) -> bool {
-    a.is_private() || a.is_link_local() || a.is_loopback()
+    let [x, y, ..] = a.octets();
+    a.is_private() || a.is_link_local() || a.is_loopback() || (x == 100 && (64..128).contains(&y))
 }
 
 fn private_v6(a: Ipv6Addr) -> bool {
@@ -194,9 +197,11 @@ pub fn url_security(url: &str) -> UrlSecurity {
         Some(url::Host::Domain(d)) => {
             let d = d.to_ascii_lowercase();
             let d = d.trim_end_matches('.');
-            if d == "localhost" || d.ends_with(".localhost") {
+            // Only `localhost` itself is surely this computer; a name under
+            // `.localhost` may be resolved elsewhere, so it is confirmed.
+            if d == "localhost" {
                 UrlSecurity::LocalHttp
-            } else if local_name(d) {
+            } else if local_name(d) || d.ends_with(".localhost") {
                 UrlSecurity::PlainHttp
             } else {
                 UrlSecurity::PublicHttp
@@ -307,6 +312,11 @@ mod tests {
             ("http://[fd00::1]", PlainHttp),
             ("http://nas.local", PlainHttp),
             ("http://nas", PlainHttp),
+            ("http://foo.localhost", PlainHttp),
+            ("http://100.64.0.1", PlainHttp),
+            ("http://100.127.255.254", PlainHttp),
+            ("http://100.128.0.1", PublicHttp),
+            ("http://100.63.255.255", PublicHttp),
             ("http://opnterm.example.net", PublicHttp),
             ("http://8.8.8.8", PublicHttp),
             ("http://[2001:db8::1]", PublicHttp),

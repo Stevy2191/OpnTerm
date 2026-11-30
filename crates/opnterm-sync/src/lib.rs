@@ -18,7 +18,7 @@ mod transport;
 
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;
-pub use error::SyncError;
+pub use error::{SyncError, server_text};
 pub use flows::{
     CreateOutcome, PendingSignIn, RefreshOutcome, Session, SignInOutcome, SignedIn, check_server,
     complete_totp, confirm_totp_setup, confirm_totp_setup_signed_in, create_account,

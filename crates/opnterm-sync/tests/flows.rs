@@ -14,7 +14,7 @@ use uuid::Uuid;
 const EMAIL: &str = "Me@Example.com";
 
 fn client() -> ServerClient<FakeServer> {
-    ServerClient::new(FakeServer::new())
+    ServerClient::new(FakeServer::new()).with_kdf_floor(kdf())
 }
 
 async fn admin(c: &ServerClient<FakeServer>) -> (SignedIn, opnterm_vault::RecoveryKey) {
@@ -59,6 +59,36 @@ async fn nothing_secret_leaves_the_client() {
     start_totp_setup_signed_in(&c, &s2.session, PASSWORD, &s2.header)
         .await
         .unwrap();
+    confirm_totp_setup_signed_in(&c, &s2.session, TOTP_CODE)
+        .await
+        .unwrap();
+    // Sign-in with a code.
+    let pending = match sign_in(&c, EMAIL, PASSWORD, "Laptop").await.unwrap() {
+        SignInOutcome::TotpRequired(p) => p,
+        other => panic!("{other:?}"),
+    };
+    complete_totp(&c, pending, TOTP_CODE).await.unwrap();
+    // A second account on a server that requires two-factor: setup through
+    // the sign-up challenge.
+    c.transport().set_require_2fa(true);
+    c.transport().add_invite(INVITE_TOKEN);
+    let out = create_account_with(
+        &c,
+        "two@example.com",
+        PASSWORD,
+        "M",
+        Some(JoinToken::Invite(INVITE_TOKEN.into())),
+        kdf(),
+    )
+    .await
+    .unwrap();
+    let recovery2 = out.recovery;
+    let pending = match out.next {
+        SignInOutcome::TotpSetupRequired(p) => p,
+        other => panic!("{other:?}"),
+    };
+    start_totp_setup(&c, &pending).await.unwrap();
+    let (two, _codes) = confirm_totp_setup(&c, pending, TOTP_CODE).await.unwrap();
 
     let master = derive_key(PASSWORD.as_bytes(), &header.salt, &header.kdf).unwrap();
     let keys = derive_server_keys(PASSWORD, &header.salt, &header.kdf).unwrap();
@@ -76,13 +106,36 @@ async fn nothing_secret_leaves_the_client() {
             "recovery key text (no dashes)",
             display.replace('-', "").into_bytes(),
         ),
+        ("second account key", account_key_bytes(&two.vault).to_vec()),
+        (
+            "second vault key",
+            derive_server_keys(PASSWORD, &two.header.salt, &two.header.kdf)
+                .unwrap()
+                .vault
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            "second recovery key",
+            recovery_key_bytes(&recovery2).to_vec(),
+        ),
     ];
     let reqs = c.transport().requests();
+    for path in [
+        opnterm_proto::paths::LOGIN_TOTP,
+        opnterm_proto::paths::TOTP_SETUP,
+        opnterm_proto::paths::TOTP_CONFIRM,
+    ] {
+        assert!(reqs.iter().any(|r| r.path == path), "{path} covered");
+    }
     assert_nothing_secret(&reqs, &secrets);
 
     // What is sent instead: the auth key, derived from the password.
-    let expected = derive_auth_key(PASSWORD, &header.salt, &header.kdf).unwrap();
-    let expected = text_forms(expected.as_bytes())[5].clone(); // URL-safe, no padding
+    let auth = |h: &opnterm_vault::VaultHeader| {
+        let k = derive_auth_key(PASSWORD, &h.salt, &h.kdf).unwrap();
+        text_forms(k.as_bytes())[5].clone() // URL-safe, no padding
+    };
+    let expected = [auth(&header), auth(&two.header)];
     let mut auth_fields = 0;
     for r in &reqs {
         if let Some(b) = &r.body
@@ -91,11 +144,14 @@ async fn nothing_secret_leaves_the_client() {
                 .or_else(|| b.get("current_auth_key"))
                 .and_then(|v| v.as_str())
         {
-            assert_eq!(k, expected, "{}", r.path);
+            assert!(expected.iter().any(|e| e == k), "{}", r.path);
             auth_fields += 1;
         }
     }
-    assert_eq!(auth_fields, 4, "register, 2 logins, totp setup");
+    assert_eq!(
+        auth_fields, 6,
+        "2 registers, 3 logins, signed-in totp setup"
+    );
 }
 
 #[tokio::test]
@@ -479,4 +535,144 @@ fn leak_check_catches_bearer() {
         bearer: Some(PASSWORD.into()),
     };
     assert_nothing_secret(&[r], &[("secret", PASSWORD.as_bytes().to_vec())]);
+}
+
+#[tokio::test]
+async fn weak_kdf_at_prelogin_sends_no_key() {
+    // Default floor (the app's): a server offering cheap hashing is refused
+    // before any derivation, so no auth key goes out.
+    let c = ServerClient::new(FakeServer::new());
+    c.transport().can(
+        paths::PRELOGIN,
+        200,
+        json!({"salt": "BwcHBwcHBwcHBwcHBwcHBw", "kdf": {"m_kib": 64, "t": 1, "p": 1}}),
+    );
+    let e = sign_in(&c, EMAIL, PASSWORD, "x").await.unwrap_err();
+    assert_eq!(e, SyncError::WeakKdf);
+    assert!(e.user_message().contains("weaker password protection"));
+    let paths_sent: Vec<String> = c
+        .transport()
+        .requests()
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(paths_sent, [paths::PRELOGIN], "no login request");
+    // Weaker on one parameter is enough to refuse.
+    c.transport().can(
+        paths::PRELOGIN,
+        200,
+        json!({"salt": "BwcHBwcHBwcHBwcHBwcHBw", "kdf": {"m_kib": 65536, "t": 2, "p": 1}}),
+    );
+    assert_eq!(
+        sign_in(&c, EMAIL, PASSWORD, "x").await.unwrap_err(),
+        SyncError::WeakKdf
+    );
+}
+
+#[tokio::test]
+async fn weak_kdf_for_a_new_account_is_refused_locally() {
+    let c = ServerClient::new(FakeServer::new());
+    let e = create_account_with(&c, EMAIL, PASSWORD, "x", None, kdf())
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::WeakKdf);
+    assert!(c.transport().requests().is_empty());
+}
+
+#[tokio::test]
+async fn weak_kdf_in_the_fetched_header_is_refused() {
+    use base64::Engine;
+    let c = ServerClient::new(FakeServer::new());
+    let (_v, header, _r, _a) = opnterm_vault::create_server_vault(PASSWORD, kdf()).unwrap();
+    let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    c.transport().can(
+        paths::PRELOGIN,
+        200,
+        json!({"salt": b64(&header.salt), "kdf": {"m_kib": 65536, "t": 3, "p": 1}}),
+    );
+    c.transport().can(
+        paths::LOGIN,
+        200,
+        json!({"status": "ok", "access_token": "a", "access_expires_in": 900,
+               "refresh_token": "r", "user": {"id": Uuid::new_v4(), "email": "me@example.com",
+               "is_admin": false, "totp_enabled": false}}),
+    );
+    c.transport().can(
+        paths::ACCOUNT_VAULT,
+        200,
+        json!({"vault_header": b64(&serde_json::to_vec(&header).unwrap()),
+               "salt": b64(&header.salt), "kdf": {"m_kib": 64, "t": 1, "p": 1}}),
+    );
+    let e = sign_in(&c, EMAIL, PASSWORD, "x").await.unwrap_err();
+    assert_eq!(e, SyncError::WeakKdf);
+    // The session that was started is ended again.
+    let reqs = c.transport().requests();
+    assert_eq!(reqs.last().unwrap().path, paths::LOGOUT);
+}
+
+#[tokio::test]
+async fn expired_challenge_means_start_over() {
+    let c = client();
+    admin(&c).await;
+    c.transport().enable_totp("me@example.com");
+    let pending = match sign_in(&c, EMAIL, PASSWORD, "Laptop").await.unwrap() {
+        SignInOutcome::TotpRequired(p) => p,
+        other => panic!("{other:?}"),
+    };
+    c.transport().can(
+        paths::LOGIN_TOTP,
+        401,
+        json!({"code": "unauthorized", "message": "challenge expired"}),
+    );
+    let (e, pending) = complete_totp(&c, pending, TOTP_CODE).await.unwrap_err();
+    assert!(e.is_signed_out());
+    assert!(pending.is_none(), "no retry with a dead challenge");
+
+    // The same for two-factor setup at sign-up.
+    let c = client();
+    c.transport().set_require_2fa(true);
+    let out = create_account_with(
+        &c,
+        EMAIL,
+        PASSWORD,
+        "M",
+        Some(JoinToken::Setup(SETUP_TOKEN.into())),
+        kdf(),
+    )
+    .await
+    .unwrap();
+    let pending = match out.next {
+        SignInOutcome::TotpSetupRequired(p) => p,
+        other => panic!("{other:?}"),
+    };
+    c.transport().can(
+        paths::TOTP_CONFIRM,
+        401,
+        json!({"code": "unauthorized", "message": "challenge expired"}),
+    );
+    let (_, pending) = confirm_totp_setup(&c, pending, TOTP_CODE)
+        .await
+        .unwrap_err();
+    assert!(pending.is_none());
+}
+
+#[test]
+fn server_text_is_cleaned_and_quoted() {
+    let msg = format!("bad\u{202e}evil\u{0007} input\n{}", "x".repeat(500));
+    let shown = api(ErrorCode::BadRequest, None);
+    let shown = match shown {
+        SyncError::Api(mut e) => {
+            e.message = msg;
+            SyncError::Api(e).user_message()
+        }
+        _ => unreachable!(),
+    };
+    assert!(
+        shown.contains("The server said: \u{201c}badevil input x"),
+        "{shown}"
+    );
+    assert!(!shown.contains('\u{202e}') && !shown.contains('\u{7}') && !shown.contains('\n'));
+    assert!(shown.chars().count() < 280, "{}", shown.chars().count());
+    assert!(shown.ends_with("\u{2026}\u{201d}"));
+    assert_eq!(server_text("  ok  "), "ok");
 }

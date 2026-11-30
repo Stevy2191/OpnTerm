@@ -20,6 +20,9 @@ pub enum SyncError {
     BadToken,
     /// Not an acceptable email address.
     BadEmail,
+    /// The server (or the account's vault header) asked for weaker
+    /// password hashing than this client allows. Nothing was derived or sent.
+    WeakKdf,
     /// The server's answer did not make sense.
     Protocol(String),
     Vault(VaultError),
@@ -94,6 +97,9 @@ impl SyncError {
                 "That is not a valid setup or invite link. Paste the whole link.".into()
             }
             Self::BadEmail => "Enter a valid email address.".into(),
+            Self::WeakKdf => "This server asked for weaker password protection than OpnTerm \
+                 allows, so nothing was sent. Ask the server\u{2019}s admin, or update OpnTerm."
+                .into(),
             Self::Protocol(_) => {
                 "The server sent an answer OpnTerm does not understand. Is this an OpnTerm \
                  server?"
@@ -105,6 +111,28 @@ impl SyncError {
             Self::Vault(_) => "The account\u{2019}s vault data is damaged.".into(),
             Self::Api(e) => api_text(e),
         }
+    }
+}
+
+/// Longest server-written text shown.
+const MAX_SERVER_TEXT: usize = 200;
+
+/// Text written by the server, made safe to show: no control or
+/// bidirectional-override characters, at most 200 characters.
+pub fn server_text(s: &str) -> String {
+    let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !bidi(*c))
+        .collect();
+    let clean = clean.trim();
+    if clean.chars().count() > MAX_SERVER_TEXT {
+        let mut t: String = clean.chars().take(MAX_SERVER_TEXT).collect();
+        t.push('\u{2026}');
+        t
+    } else {
+        clean.to_string()
     }
 }
 
@@ -136,11 +164,15 @@ fn api_text(e: &ApiError) -> String {
         ErrorCode::Unauthorized => "You are signed out. Sign in again.".into(),
         ErrorCode::Forbidden => "Your account is not allowed to do that.".into(),
         ErrorCode::NotFound => "The server does not offer this. Is it an OpnTerm server?".into(),
-        ErrorCode::BadRequest => format!("The server refused the request: {}", e.message),
+        ErrorCode::BadRequest => format!(
+            "The server refused the request. The server said: \u{201c}{}\u{201d}",
+            server_text(&e.message)
+        ),
         ErrorCode::Internal => "The server had an internal error. Try again later.".into(),
         ErrorCode::Unknown => format!(
-            "The server refused the request ({}). Updating OpnTerm may help.",
-            e.message
+            "The server refused the request. Updating OpnTerm may help. The server said: \
+             \u{201c}{}\u{201d}",
+            server_text(&e.message)
         ),
     }
 }

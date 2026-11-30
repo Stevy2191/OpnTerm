@@ -19,6 +19,9 @@ use crate::transport::{Method, Transport};
 /// authenticated call takes the access token.
 pub struct ServerClient<T> {
     transport: T,
+    /// The weakest password hashing the flows accept from a server or a
+    /// header: the client default (see `KdfParams::meets_client_minimum`).
+    kdf_floor: opnterm_vault::KdfParams,
 }
 
 fn to_value<B: Serialize>(b: &B) -> Result<Value, SyncError> {
@@ -40,7 +43,26 @@ fn error_of(status: u16, body: Value) -> SyncError {
 
 impl<T: Transport> ServerClient<T> {
     pub fn new(transport: T) -> Self {
-        ServerClient { transport }
+        ServerClient {
+            transport,
+            kdf_floor: opnterm_vault::KdfParams::default(),
+        }
+    }
+
+    /// Tests only (feature `test-util`): accept cheaper KDF parameters.
+    #[cfg(feature = "test-util")]
+    pub fn with_kdf_floor(mut self, floor: opnterm_vault::KdfParams) -> Self {
+        self.kdf_floor = floor;
+        self
+    }
+
+    /// `Err(WeakKdf)` unless `kdf` is at least the client's floor.
+    pub(crate) fn check_kdf(&self, kdf: &opnterm_vault::KdfParams) -> Result<(), SyncError> {
+        if kdf.at_least(&self.kdf_floor) {
+            Ok(())
+        } else {
+            Err(SyncError::WeakKdf)
+        }
     }
 
     pub fn transport(&self) -> &T {

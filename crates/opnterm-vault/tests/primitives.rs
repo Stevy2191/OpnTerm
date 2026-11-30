@@ -136,3 +136,33 @@ fn absurd_kdf_params_rejected() {
         ));
     }
 }
+
+#[test]
+fn client_minimum_is_the_default() {
+    use opnterm_vault::KdfParams;
+    let d = KdfParams::default();
+    assert!(d.meets_client_minimum());
+    assert!(
+        KdfParams {
+            m_kib: d.m_kib * 2,
+            t: d.t + 1,
+            p: 4
+        }
+        .meets_client_minimum()
+    );
+    assert!(
+        !KdfParams {
+            m_kib: d.m_kib - 1,
+            ..d
+        }
+        .meets_client_minimum()
+    );
+    assert!(!KdfParams { t: d.t - 1, ..d }.meets_client_minimum());
+    let cheap = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    assert!(!cheap.meets_client_minimum());
+    assert!(cheap.at_least(&cheap));
+}

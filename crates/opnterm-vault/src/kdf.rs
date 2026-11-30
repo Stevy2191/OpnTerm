@@ -27,6 +27,20 @@ impl KdfParams {
     pub(crate) const MAX_T: u32 = 20;
     pub(crate) const MAX_P: u32 = 16;
 
+    /// At least as strong as `floor` in every parameter (memory, passes,
+    /// lanes). Lanes only add parallelism, so `p` just has to be >= 1.
+    pub fn at_least(&self, floor: &KdfParams) -> bool {
+        self.m_kib >= floor.m_kib && self.t >= floor.t && self.p >= 1
+    }
+
+    /// At least as strong as this client's default: a server (or a
+    /// tampered header) must not talk the client into weaker password
+    /// hashing, which would make the auth key and the sealed vault key
+    /// cheaper to brute-force.
+    pub fn meets_client_minimum(&self) -> bool {
+        self.at_least(&KdfParams::default())
+    }
+
     /// True when the values are sane enough to run on untrusted input.
     pub(crate) fn is_sane(&self) -> bool {
         (1..=Self::MAX_P).contains(&self.p)

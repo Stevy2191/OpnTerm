@@ -224,6 +224,7 @@ pub async fn create_account_with<T: Transport>(
     kdf: KdfParams,
 ) -> Result<CreateOutcome, SyncError> {
     let email = normalize_email(email).ok_or(SyncError::BadEmail)?;
+    client.check_kdf(&kdf)?;
     let pw = Zeroizing::new(password.to_string());
     let (vault, header, recovery, auth) = blocking(move || create_server_vault(&pw, kdf)).await??;
     let header_bytes =
@@ -278,6 +279,9 @@ pub async fn sign_in<T: Transport>(
     let pre = client.prelogin(&email).await?;
     let salt = salt16(&pre.salt)?;
     let kdf = from_wire(&pre.kdf);
+    // Before any derivation: a server must not get an auth key made with
+    // weaker hashing than the client's own default.
+    client.check_kdf(&kdf)?;
     let pw = Zeroizing::new(password.to_string());
     let pw2 = pw.clone();
     let keys = blocking(move || derive_server_keys(&pw2, &salt, &kdf)).await??;
@@ -346,6 +350,7 @@ async fn finish<T: Transport>(
         } => {
             let v = client.vault(session.access_token.expose()).await?;
             let header = parse_header(&v)?;
+            client.check_kdf(&header.kdf)?;
             let vault = if header.salt == salt && header.kdf == kdf {
                 header.unlock_with_server_keys(&keys)?
             } else {
@@ -360,6 +365,16 @@ async fn finish<T: Transport>(
                 session,
             })
         }
+    }
+}
+
+/// A refused code can be retried; a challenge the server no longer knows
+/// (expired, used up) cannot: no pending sign-in, start over.
+fn retry_or_start_over(e: SyncError, pending: PendingSignIn) -> (SyncError, Option<PendingSignIn>) {
+    if e.is_signed_out() {
+        (e, None)
+    } else {
+        (e, Some(pending))
     }
 }
 
@@ -401,7 +416,7 @@ pub async fn complete_totp<T: Transport>(
                 Some(pending),
             ));
         }
-        Err(e) => return Err((e, Some(pending))),
+        Err(e) => return Err(retry_or_start_over(e, pending)),
     };
     let session = Session::from_tokens(tokens, unix_now());
     // The session exists now; a failure to unlock cannot be retried with
@@ -439,7 +454,7 @@ pub async fn confirm_totp_setup<T: Transport>(
     };
     let res = match client.totp_confirm(None, &req).await {
         Ok(r) => r,
-        Err(e) => return Err((e, Some(pending))),
+        Err(e) => return Err(retry_or_start_over(e, pending)),
     };
     let Some(tokens) = res.tokens else {
         return Err((
@@ -465,6 +480,7 @@ pub async fn start_totp_setup_signed_in<T: Transport>(
     password: &str,
     header: &VaultHeader,
 ) -> Result<TotpSetupResponse, SyncError> {
+    client.check_kdf(&header.kdf)?;
     let pw = Zeroizing::new(password.to_string());
     let h = header.clone();
     let key = blocking(move || auth_key_for(&pw, &h)).await??;

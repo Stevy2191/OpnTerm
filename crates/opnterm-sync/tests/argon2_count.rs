@@ -11,7 +11,7 @@ use opnterm_vault::test_util::derivations;
 
 #[tokio::test]
 async fn prelogin_then_one_argon2() {
-    let c = ServerClient::new(FakeServer::new());
+    let c = ServerClient::new(FakeServer::new()).with_kdf_floor(kdf());
     let before = derivations();
     create_account_with(
         &c,

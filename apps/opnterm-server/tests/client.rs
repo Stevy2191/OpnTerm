@@ -27,6 +27,7 @@ fn connect(s: &Server) -> Client {
     let addr = ServerAddress::parse(&s.base).unwrap();
     assert_eq!(addr.security(), UrlSecurity::LocalHttp);
     ServerClient::new(Recording::new(HttpTransport::new(&addr, false).unwrap()))
+        .with_kdf_floor(client_kdf())
 }
 
 fn signed_in(o: SignInOutcome) -> SignedIn {
@@ -266,6 +267,45 @@ async fn two_factor_setup_and_sign_in_with(s: &Server) {
             assert_eq!(r.body.unwrap()["current_auth_key"], serde_json::Value::Null);
         }
     }
+    // Nothing secret in any request of the two-factor flows either.
+    let mut secrets = Vec::new();
+    for (who, s) in [("admin", &admin), ("newbie", &newbie)] {
+        let h = &s.header;
+        secrets.push((
+            format!("{who} master key"),
+            derive_key(PW.as_bytes(), &h.salt, &h.kdf)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        ));
+        secrets.push((
+            format!("{who} vault key"),
+            derive_server_keys(PW, &h.salt, &h.kdf)
+                .unwrap()
+                .vault
+                .as_bytes()
+                .to_vec(),
+        ));
+        secrets.push((
+            format!("{who} account key"),
+            account_key_bytes(&s.vault).to_vec(),
+        ));
+    }
+    secrets.push(("password".into(), PW.as_bytes().to_vec()));
+    let secrets: Vec<(&str, Vec<u8>)> = secrets
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.clone()))
+        .collect();
+    let mut all = c.transport().requests();
+    all.extend(c2.transport().requests());
+    for path in [
+        opnterm_proto::paths::LOGIN_TOTP,
+        opnterm_proto::paths::TOTP_SETUP,
+        opnterm_proto::paths::TOTP_CONFIRM,
+    ] {
+        assert!(all.iter().any(|r| r.path == path), "{path} covered");
+    }
+    assert_nothing_secret(&all, &secrets);
 }
 
 #[test]
