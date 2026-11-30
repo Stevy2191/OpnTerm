@@ -22,7 +22,8 @@ pub struct GpuiPrompter {
     host_label: String,
     /// Prefill for the username when the connection does not give one.
     username_hint: Option<String>,
-    /// The unknown host key the user trusted, if any.
+    /// The unknown host key the user trusted, once the handshake has
+    /// verified it (see [`Prompter::host_key_verified`]).
     trusted: Arc<Mutex<Option<KnownHostEntry>>>,
 }
 
@@ -41,6 +42,8 @@ impl GpuiPrompter {
     }
 
     /// The host key the user trusted during this connection, for saving.
+    /// Set once the handshake has finished with it, so it is there even when
+    /// signing in failed afterwards, and never for a handshake that failed.
     pub fn trusted_key(&self) -> Option<KnownHostEntry> {
         self.trusted.lock().ok().and_then(|t| t.clone())
     }
@@ -90,12 +93,6 @@ impl Prompter for GpuiPrompter {
         else {
             return Box::pin(async { false });
         };
-        let entry = KnownHostEntry {
-            host: host.clone(),
-            port,
-            algorithm: algorithm.clone(),
-            fingerprint_sha256: fingerprint.clone(),
-        };
         let fut = self.ask(|reply| PromptRequest::HostKey {
             host,
             port,
@@ -104,14 +101,13 @@ impl Prompter for GpuiPrompter {
             other_key_types,
             reply,
         });
-        let trusted = self.trusted.clone();
-        Box::pin(async move {
-            let ok = fut.await.unwrap_or(false);
-            if ok && let Ok(mut t) = trusted.lock() {
-                *t = Some(entry);
-            }
-            ok
-        })
+        Box::pin(async move { fut.await.unwrap_or(false) })
+    }
+
+    fn host_key_verified(&self, entry: &KnownHostEntry) {
+        if let Ok(mut t) = self.trusted.lock() {
+            *t = Some(entry.clone());
+        }
     }
 }
 
@@ -246,6 +242,15 @@ mod tests {
             a
         });
         assert!(ok);
+        // Clicking Trust alone saves nothing: the handshake may still fail.
+        assert!(p.trusted_key().is_none());
+        // Once the handshake has verified the key, it is kept for saving.
+        p.host_key_verified(&KnownHostEntry {
+            host: "h".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:x".into(),
+        });
         assert_eq!(p.trusted_key().unwrap().fingerprint_sha256, "SHA256:x");
         // Window gone: cancel.
         let (tx, rx2) = async_channel::unbounded();
