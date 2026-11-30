@@ -416,12 +416,32 @@ redistribute, with their license.
 | **1e** | tmux: start sessions in tmux, session browser, mouse support | Done |
 | **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress |
-| **4** | Gateway: reach private networks through the server | Planned |
+| **4** | Gateway: reach home and private networks with no port forwarding (see below) | Planned |
 | **1c** | RDP | Later (the Windows app covers it for now) |
 | **1d** | Serial console (USB console cables) | Later |
 | **5** | VNC | Planned |
 | **6** | Organizations: shared folders and credentials | Planned |
 | **7** | Automation scripts | Planned |
+
+### Phase 4: the gateway
+
+The goal is to reach servers at home or behind NAT, from anywhere, with no port
+forwarding, Cloudflare tunnel or VPN setup:
+
+1. **A small connector** runs on any machine on that network (a Raspberry Pi, a NAS, a
+   VM) and dials *out* to a relay: the OpnTerm server or a cheap VPS. Outbound
+   connections get through home NAT and CGNAT, so nothing is opened on the router.
+2. **WireGuard built into OpnTerm**, in user space (no admin rights, no system VPN).
+   Only OpnTerm's own connections use the tunnel.
+3. **Direct when possible, relayed when not**: both sides try NAT hole-punching for a
+   peer-to-peer path, and fall back to the relay, which only ever sees encrypted
+   WireGuard packets.
+4. **SSH stays end to end** inside the tunnel, so even a compromised relay sees
+   nothing.
+
+Hosts get a "Route: via connector" choice next to today's "Route through a server"
+toggle, set per host or per folder. Until then, OpnTerm works over an existing
+Tailscale, Headscale or WireGuard network like any other connection.
 
 ## License
 
