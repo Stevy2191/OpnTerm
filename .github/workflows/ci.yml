@@ -97,8 +97,13 @@ jobs:
 
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdk" --licenses >/dev/null || true
-          "$sdk" --install "ndk;27.2.12479018" "emulator" "platform-tools" \
-            "system-images;android-34;google_apis;x86_64" >/dev/null
+          # Google's download server sometimes cuts a transfer short: retry.
+          for attempt in 1 2 3; do
+            "$sdk" --install "ndk;27.2.12479018" "emulator" "platform-tools" \
+              "system-images;android-34;google_apis;x86_64" >/dev/null && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "sdkmanager failed (attempt $attempt), retrying"; sleep 10
+          done
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked --version 4.1.2
       - name: Test SSH server
