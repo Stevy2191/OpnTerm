@@ -351,3 +351,23 @@ fn device_names() {
     assert_eq!(device_name(" box \n"), "box");
     assert!(!device_name("").is_empty());
 }
+
+#[test]
+fn server_version_is_shown_only_when_it_looks_like_one() {
+    assert_eq!(server_version_text("0.3.1"), "0.3.1");
+    assert_eq!(server_version_text("1.0.0-rc.1+abc"), "1.0.0-rc.1+abc");
+    assert_eq!(server_version_text(""), "unknown");
+    assert_eq!(server_version_text("1.0 \u{202e}evil"), "unknown");
+    assert_eq!(server_version_text(&"9".repeat(33)), "unknown");
+    let mut i = info(false, false);
+    i.server_version = "<b>hi</b>".into();
+    assert!(server_found_text(&i).starts_with("OpnTerm server unknown found"));
+}
+
+#[test]
+fn plain_http_warning_does_not_overpromise() {
+    let w = plain_http_warning("nas.local");
+    assert!(w.contains("change what is sent"));
+    assert!(w.contains("never sent"));
+    assert!(!w.contains("vault keys never leave"));
+}

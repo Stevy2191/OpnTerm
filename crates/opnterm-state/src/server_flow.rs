@@ -128,14 +128,28 @@ pub fn server_found_text(info: &InfoResponse) -> String {
     } else {
         "registration closed"
     };
-    format!("OpnTerm server {} found \u{b7} {reg}", info.server_version)
+    format!(
+        "OpnTerm server {} found \u{b7} {reg}",
+        server_version_text(&info.server_version)
+    )
+}
+
+/// The version the server reports, if it looks like one (at most 32 of
+/// `0-9 A-Z a-z . + -`), else "unknown": it is server-written text.
+pub fn server_version_text(v: &str) -> &str {
+    let ok = !v.is_empty()
+        && v.len() <= 32
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
+    if ok { v } else { "unknown" }
 }
 
 pub fn plain_http_warning(host: &str) -> String {
     format!(
-        "{host} does not use HTTPS. Your sign-in and session tokens would cross the network \
-         unencrypted, where anyone on it could read them. Your master password and vault \
-         keys never leave this computer either way. Continue only on a network you trust."
+        "{host} does not use HTTPS. Anyone on the network between you and it could read and \
+         change what is sent: they could sign in to your account as you, copy your encrypted \
+         vault and try to guess your master password, or pretend to be the server. Your master \
+         password itself is never sent. Continue only on a network you trust."
     )
 }
 
