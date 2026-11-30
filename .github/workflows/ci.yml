@@ -112,21 +112,33 @@ jobs:
         working-directory: apps/opnterm-android
         run: ./gradlew --no-daemon lintDebug assembleDebug assembleDebugAndroidTest
       - name: Start the emulator
+        timeout-minutes: 15
         run: |
+          set -uo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm || echo "no /dev/kvm on this runner"
+          "$ANDROID_HOME/emulator/emulator" -accel-check || true
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ci \
             -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          log="$RUNNER_TEMP/emulator.log"
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim \
-            -no-snapshot -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            -no-snapshot -no-metrics -gpu swiftshader_indirect -memory 4096 > "$log" 2>&1 &
+          pid=$!
           adb="$ANDROID_HOME/platform-tools/adb"
-          "$adb" wait-for-device
-          for _ in $(seq 120); do
-            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
-            sleep 3
+          booted=""
+          for _ in $(seq 160); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "The emulator exited:"; cat "$log"; exit 1
+            fi
+            booted="$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            [ "$booted" = 1 ] && break
+            sleep 5
           done
-          "$adb" shell getprop sys.boot_completed | grep -q 1
+          if [ "$booted" != 1 ]; then
+            echo "The emulator did not finish booting:"; tail -200 "$log"; exit 1
+          fi
           for s in window_animation_scale transition_animation_scale animator_duration_scale; do
             "$adb" shell settings put global "$s" 0
           done
