@@ -360,6 +360,7 @@ mod tests {
             url: String::new(),
             notes: String::new(),
             dmg: Some(file("OpnTerm_0.1.1_aarch64.dmg")),
+            apk: None,
             checksums: Some(file("SHA256SUMS")),
             checksums_sig: None,
         };
@@ -408,6 +409,7 @@ mod tests {
                 name: "OpnTerm_0.1.1_aarch64.dmg".into(),
                 url: format!("{base}/v0.1.1/OpnTerm_0.1.1_aarch64.dmg"),
             }),
+            apk: None,
             checksums: Some(ReleaseFile {
                 name: "SHA256SUMS".into(),
                 url: format!("{base}/v0.1.0/SHA256SUMS"),
@@ -446,6 +448,7 @@ mod tests {
             url: String::new(),
             notes: String::new(),
             dmg: Some(file("OpnTerm_9.9.9_aarch64.dmg")),
+            apk: None,
             checksums: Some(file("SHA256SUMS")),
             checksums_sig: None,
         };

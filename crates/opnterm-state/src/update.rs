@@ -65,6 +65,8 @@ pub struct UpdateInfo {
     pub notes: String,
     /// The release's Apple Silicon dmg, when it has one.
     pub dmg: Option<ReleaseFile>,
+    /// The release's Android app (`OpnTerm-<version>.apk`), when it has one.
+    pub apk: Option<ReleaseFile>,
     /// The release's `SHA256SUMS`, when it has one.
     pub checksums: Option<ReleaseFile>,
     /// The signature of `SHA256SUMS`, when the release has one.
@@ -113,6 +115,11 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         .iter()
         .find(|a| a.name.starts_with("OpnTerm_") && a.name.ends_with("_aarch64.dmg"))
         .map(file);
+    let apk = r
+        .assets
+        .iter()
+        .find(|a| a.name.starts_with("OpnTerm-") && a.name.ends_with(".apk"))
+        .map(file);
     let checksums = r.assets.iter().find(|a| a.name == CHECKSUMS_FILE).map(file);
     let checksums_sig = r
         .assets
@@ -124,6 +131,7 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         url: r.html_url,
         notes: r.body.unwrap_or_default(),
         dmg,
+        apk,
         checksums,
         checksums_sig,
     })

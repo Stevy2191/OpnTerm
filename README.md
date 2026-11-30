@@ -5,7 +5,8 @@ Keep all your SSH and Telnet hosts in one organised sidebar, with credentials in
 encrypted vault, and open them in tabs and split panes next to a local shell.
 
 Runs on Apple Silicon Macs and on x86-64 Linux: Debian, Ubuntu, Fedora and Arch
-([install on Mac](#install-the-mac-app), [install on Linux](#install-on-linux)).
+([install on Mac](#install-the-mac-app), [install on Linux](#install-on-linux)). An
+Android app is on the way ([Android](#android)).
 
 ![OpnTerm with the host sidebar, a local shell and a split pane](docs/screenshots/main.png)
 
@@ -298,6 +299,17 @@ you when one is out. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Sh
 search hosts, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
 in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
 
+## Android
+
+The Android app (Android 9+) uses the same Rust core as the desktop: a vault with
+fingerprint unlock, your hosts, and SSH and Telnet terminals with an extra-keys row
+(Esc, Ctrl, Alt, Tab, arrows) that stay connected in the background. It is installed
+from an APK on the Releases page (no Play Store) and updates itself, or through
+Obtainium. Syncing hosts from your computers, and pairing a phone to your server by
+scanning a QR code, come with the sync server. See
+[packaging/android/README.md](packaging/android/README.md) for installing, updates and
+the release signing key.
+
 ## Verify a download
 
 Every release's `SHA256SUMS` is signed with
@@ -496,6 +508,7 @@ redistribute, with their license.
 | **5** | VNC | Planned |
 | **6** | Organizations: shared folders and credentials | Planned |
 | **7** | Automation scripts | Planned |
+| **A** | Android app: vault with fingerprint unlock, hosts, SSH/Telnet terminal with an extra-keys row, background sessions, signed APK updates (Obtainium works too); host sync and QR pairing once the server is ready | In progress |
 
 ### Phase 4: the gateway
 

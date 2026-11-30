@@ -90,6 +90,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Android NDK, emulator and cargo-ndk
         run: |
+          # The Kotlin Gradle plugin needs JDK 17 or 21 (the image's default
+          # may be newer).
+          jdk="${JAVA_HOME_21_X64:-${JAVA_HOME_17_X64:-}}"
+          test -n "$jdk" && echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdk" --licenses >/dev/null || true
           "$sdk" --install "ndk;27.2.12479018" "emulator" "platform-tools" \
@@ -123,6 +128,28 @@ jobs:
       - name: End-to-end test on the emulator
         working-directory: apps/opnterm-android
         run: ./gradlew --no-daemon connectedDebugAndroidTest
+      # The release build is shrunk by R8, which can break JNA and the UniFFI
+      # bindings (reached by reflection). Install it, signed with a throwaway
+      # key, and check it starts without crashing.
+      - name: Release build starts on the emulator
+        working-directory: apps/opnterm-android
+        run: |
+          set -euo pipefail
+          ks="$RUNNER_TEMP/throwaway.jks"
+          keytool -genkeypair -keystore "$ks" -alias ci -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=CI throwaway" -storepass throwaway -keypass throwaway
+          ANDROID_KEYSTORE_FILE="$ks" ANDROID_KEYSTORE_PASSWORD=throwaway ANDROID_KEY_ALIAS=ci \
+            ANDROID_KEY_PASSWORD=throwaway ./gradlew --no-daemon assembleRelease
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" install -r app/build/outputs/apk/release/app-release.apk
+          "$adb" logcat -c
+          "$adb" shell am start -W -n io.github.stevy2191.opnterm/.MainActivity
+          sleep 8
+          "$adb" shell pidof io.github.stevy2191.opnterm
+          if "$adb" logcat -d | grep -E "FATAL EXCEPTION|UnsatisfiedLinkError|NoSuchMethodError"; then
+            "$adb" logcat -d | tail -200
+            exit 1
+          fi
       - name: Test reports and emulator log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

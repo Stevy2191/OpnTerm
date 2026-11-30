@@ -18,9 +18,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.BuildConfig
+import io.github.stevy2191.opnterm.update.UpdateState
 import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.session.SessionStatus
 import uniffi.opnterm_mobile.HostInfo
@@ -65,6 +71,9 @@ fun HostsScreen(state: AppState) {
     var editing by remember { mutableStateOf<HostInfo?>(null) }
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<HostInfo?>(null) }
+    var overflow by remember { mutableStateOf(false) }
+    val update by state.updater.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
 
     Scaffold(
         topBar = {
@@ -72,6 +81,21 @@ fun HostsScreen(state: AppState) {
                 title = { Text("OpnTerm") },
                 actions = {
                     IconButton(onClick = { state.lock() }) { Icon(Icons.Filled.Lock, "Lock") }
+                    Box {
+                        IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                        DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+                            if (state.updater.supported) {
+                                DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
+                                    overflow = false
+                                    state.checkForUpdates(force = true)
+                                })
+                            }
+                            DropdownMenuItem(
+                                text = { Text("OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "") },
+                                onClick = { overflow = false },
+                            )
+                        }
+                    }
                 },
             )
         },
@@ -91,6 +115,7 @@ fun HostsScreen(state: AppState) {
                 )
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
+            item { UpdateBanner(state, update) }
             if (open.isNotEmpty()) {
                 item { Section("Open sessions") }
                 items(open, key = { "s${it.id}" }) { s ->
@@ -278,4 +303,33 @@ private fun HostEditor(host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInpu
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun UpdateBanner(state: AppState, update: UpdateState) {
+    val (title, sub) = when (update) {
+        is UpdateState.Available -> "OpnTerm ${update.update.version} is available" to "Tap Update; Android asks you to confirm the install."
+        is UpdateState.Downloading -> "Downloading ${update.update.version}… ${update.percent}%" to null
+        is UpdateState.Failed -> update.message to null
+        UpdateState.UpToDate -> "OpnTerm is up to date" to null
+        UpdateState.Checking -> "Checking for updates…" to null
+        UpdateState.Idle -> return
+    }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (update is UpdateState.Downloading) {
+                LinearProgressIndicator(progress = { update.percent / 100f }, modifier = Modifier.fillMaxWidth())
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (update is UpdateState.Available) {
+                    TextButton(onClick = { state.installUpdate(update.update) }) { Text("Update") }
+                }
+                if (update !is UpdateState.Downloading && update !is UpdateState.Checking) {
+                    TextButton(onClick = { state.updater.dismiss() }) { Text("Dismiss") }
+                }
+            }
+        }
+    }
 }

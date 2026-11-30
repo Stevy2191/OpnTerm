@@ -27,7 +27,7 @@ val signing = Properties().apply {
 fun signingValue(key: String, env: String): String? =
     System.getenv(env)?.takeIf { it.isNotEmpty() } ?: signing.getProperty(key)
 
-val uniffiKotlin = layout.buildDirectory.dir("generated/uniffi")
+fun uniffiKotlin(profile: String) = layout.buildDirectory.dir("generated/uniffi/$profile")
 fun rustJniLibs(profile: String) = layout.buildDirectory.dir("rust/$profile/jniLibs")
 
 android {
@@ -71,7 +71,8 @@ android {
 
     sourceSets["debug"].jniLibs.srcDir(rustJniLibs("debug"))
     sourceSets["release"].jniLibs.srcDir(rustJniLibs("release"))
-    sourceSets["main"].java.srcDir(uniffiKotlin)
+    sourceSets["debug"].java.srcDir(uniffiKotlin("debug"))
+    sourceSets["release"].java.srcDir(uniffiKotlin("release"))
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -102,12 +103,12 @@ fun registerRustBuild(profile: String) = tasks.register<Exec>("buildRust${profil
     inputs.dir(repoRoot.resolve("crates"))
     inputs.file(repoRoot.resolve("Cargo.lock"))
     outputs.dir(rustJniLibs(profile))
-    outputs.dir(uniffiKotlin)
+    outputs.dir(uniffiKotlin(profile))
     workingDir = repoRoot
     commandLine(
         "bash", "crates/opnterm-mobile/build-android.sh",
         rustJniLibs(profile).get().asFile.absolutePath,
-        uniffiKotlin.get().asFile.absolutePath,
+        uniffiKotlin(profile).get().asFile.absolutePath,
         profile,
     )
 }

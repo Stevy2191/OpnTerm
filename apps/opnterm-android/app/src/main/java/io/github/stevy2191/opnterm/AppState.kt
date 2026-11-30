@@ -5,6 +5,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.stevy2191.opnterm.security.BiometricVault
+import io.github.stevy2191.opnterm.update.Updater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     val core = opn.core
     val sessions = opn.sessions
     val biometric = BiometricVault(app)
+    val updater = Updater(app)
 
     private val _screen = MutableStateFlow(startScreen())
     val screen: StateFlow<Screen> = _screen.asStateFlow()
@@ -133,6 +135,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             _error.value = e.message ?: e.toString()
         }
+    }
+
+    /** The daily check (or a forced one from the menu). */
+    fun checkForUpdates(force: Boolean) {
+        viewModelScope.launch { updater.check(force) }
+    }
+
+    fun installUpdate(update: uniffi.opnterm_mobile.AndroidUpdate) {
+        viewModelScope.launch { updater.install(update) }
     }
 
     fun showError(message: String) {

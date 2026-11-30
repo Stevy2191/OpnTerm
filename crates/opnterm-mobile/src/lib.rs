@@ -10,11 +10,13 @@ mod core;
 mod error;
 mod screen;
 mod session;
+mod update;
 
 pub use crate::core::{Core, HostInfo, HostInput};
 pub use error::MobileError;
 pub use screen::{Run, Screen, ScreenRow};
 pub use session::{KeyCode, Prompt, PromptField, Session, SessionListener};
+pub use update::{AndroidUpdate, android_update, verify_apk};
 
 uniffi::setup_scaffolding!();
 

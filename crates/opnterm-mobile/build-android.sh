@@ -30,6 +30,9 @@ cargo run --quiet -p opnterm-mobile --bin uniffi-bindgen -- generate \
 # Strip symbols only now: UniFFI reads its metadata from them.
 STRIP="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -1)"
 for so in "$JNI"/*/libopnterm_mobile.so; do
-  "$STRIP" --strip-unneeded "$so"
+  # Into a new file: cargo-ndk may hard-link the copy to Cargo's own build,
+  # which must keep its symbols for the next bindings run.
+  "$STRIP" --strip-unneeded "$so" -o "$so.stripped"
+  mv -f "$so.stripped" "$so"
 done
 ls -la "$JNI"/*/libopnterm_mobile.so
