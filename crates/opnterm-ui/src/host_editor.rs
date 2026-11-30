@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The host editor (mockups `HostEditor.dc.html` and `HostAdvanced.dc.html`):
-//! General, Terminal and Advanced tabs, "Test connection", Save. Form
-//! handling lives in `opnterm-state` (`HostForm`, `host_draft`).
+//! General, Terminal, Forwarding and Advanced tabs, "Test connection", Save.
+//! Form handling lives in `opnterm-state` (`HostForm`, `host_draft`,
+//! `forwards`).
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -17,10 +18,10 @@ use opnterm_core::model::{
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
 use opnterm_state::{
-    AppData, CredentialDraft, CredentialMode, FieldError, HostForm, SignInKind, connect_plan,
-    device_choices_in, device_label_in, effective, finalize_host, folder_choices, folder_path,
-    inheritable_text, inherited_credential_card, inherited_hint, new_folder, parse_font_size,
-    parse_scrollback, preview_host,
+    AppData, CredentialDraft, CredentialMode, FieldError, ForwardDraft, HostForm, SignInKind,
+    connect_plan, device_choices_in, device_label_in, effective, finalize_host, folder_choices,
+    folder_path, inheritable_text, inherited_credential_card, inherited_hint, new_folder,
+    parse_font_size, parse_forwards, parse_scrollback, preview_host,
 };
 
 use crate::connector::ConnectorHandle;
@@ -39,7 +40,29 @@ use crate::widgets::{
 enum EditorTab {
     General,
     Terminal,
+    Forwarding,
     Advanced,
+}
+
+/// One row of the Forwarding tab.
+struct ForwardFields {
+    socks: bool,
+    allow_others: bool,
+    local_port: Entity<TextField>,
+    host: Entity<TextField>,
+    port: Entity<TextField>,
+}
+
+impl ForwardFields {
+    fn draft(&self, cx: &App) -> ForwardDraft {
+        ForwardDraft {
+            socks: self.socks,
+            local_port: self.local_port.read(cx).text().to_string(),
+            host: self.host.read(cx).text().to_string(),
+            port: self.port.read(cx).text().to_string(),
+            allow_others: self.allow_others && !self.socks,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +91,7 @@ pub struct HostEditor {
     own_user: Entity<TextField>,
     own_password: Entity<TextField>,
     own_sign_in: SignInKind,
+    forwards: Vec<ForwardFields>,
     open_dropdown: Option<&'static str>,
     errors: Vec<String>,
     test: TestState,
@@ -178,6 +202,12 @@ impl HostEditor {
             }
         }));
         subs.push(cx.observe(&data, |_, _, cx| cx.notify()));
+        let forwards = form
+            .settings
+            .forwards
+            .iter()
+            .map(|f| Self::forward_fields(&ForwardDraft::from_forward(f), &mut subs, cx))
+            .collect();
         HostEditor {
             data,
             modals,
@@ -193,12 +223,48 @@ impl HostEditor {
             font_size,
             own_user,
             own_password,
+            forwards,
             open_dropdown: None,
             errors: Vec::new(),
             test: TestState::Idle,
             focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// The text fields of one forward row; their subscriptions go to `subs`.
+    fn forward_fields(
+        d: &ForwardDraft,
+        subs: &mut Vec<Subscription>,
+        cx: &mut Context<Self>,
+    ) -> ForwardFields {
+        let local_port = cx.new(|cx| TextField::new(&d.local_port, cx).mono().placeholder("5433"));
+        let host = cx.new(|cx| {
+            TextField::new(&d.host, cx)
+                .mono()
+                .placeholder("db.internal or 10.0.0.5")
+        });
+        let port = cx.new(|cx| TextField::new(&d.port, cx).mono().placeholder("5432"));
+        for f in [&local_port, &host, &port] {
+            subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Submit => this.save(cx),
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => cx.notify(),
+            }));
+        }
+        ForwardFields {
+            socks: d.socks,
+            allow_others: d.allow_others,
+            local_port,
+            host,
+            port,
+        }
+    }
+
+    fn add_forward(&mut self, cx: &mut Context<Self>) {
+        let row = Self::forward_fields(&ForwardDraft::default(), &mut self._subs, cx);
+        self.forwards.push(row);
+        cx.notify();
     }
 
     fn workspace<'a>(&self, cx: &'a App) -> Option<(&'a Workspace, &'a WorkspaceSnapshot)> {
@@ -241,6 +307,11 @@ impl HostEditor {
         match parse_font_size(self.font_size.read(cx).text()) {
             Ok(v) => self.form.settings.font_size = v,
             Err(_) => errs.push("Font size must be a number from 6 to 72.".into()),
+        }
+        let drafts: Vec<ForwardDraft> = self.forwards.iter().map(|f| f.draft(cx)).collect();
+        match parse_forwards(&drafts) {
+            Ok(list) => self.form.settings.forwards = list,
+            Err(e) => errs.extend(e),
         }
         if matches!(self.form.settings.credential, CredentialChoice::Own(_)) {
             match self.own_credential(cx) {
@@ -925,6 +996,161 @@ impl HostEditor {
             .into_any_element()
     }
 
+    fn forwarding(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.form.protocol != Protocol::Ssh && self.forwards.is_empty() {
+            return div()
+                .text_color(theme.text_muted)
+                .child("Port forwarding applies to SSH hosts.")
+                .into_any_element();
+        }
+        let mut col = div().flex().flex_col().gap(px(12.0)).child(caption(
+            "Forwards start when a terminal tab to this host connects and stop when it \
+             closes. They listen on this computer only (127.0.0.1) unless you allow other \
+             computers.",
+            theme,
+        ));
+        if self.form.protocol != Protocol::Ssh {
+            col = col.child(error_text(
+                "These forwards only run for SSH hosts. Change the protocol to SSH or remove them.",
+                theme,
+            ));
+        }
+        for (i, f) in self.forwards.iter().enumerate() {
+            let mut kind = segments(theme).w(px(190.0));
+            for (j, (label, socks)) in [("Local (-L)", false), ("SOCKS (-D)", true)]
+                .into_iter()
+                .enumerate()
+            {
+                kind = kind.child(
+                    segment(
+                        ("fwd-kind", i * 2 + j),
+                        label,
+                        f.socks == socks,
+                        true,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(f) = this.forwards.get_mut(i) {
+                            f.socks = socks;
+                            if socks {
+                                f.allow_others = false;
+                            }
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            let first = div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(caption("Type", theme))
+                        .child(kind),
+                )
+                .child(div().w(px(140.0)).child(field(
+                    "Port on this computer",
+                    f.local_port.clone(),
+                    theme,
+                )))
+                .child(div().flex_1())
+                .child(
+                    button(("fwd-remove", i), "Remove", ButtonKind::Ghost, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if i < this.forwards.len() {
+                                this.forwards.remove(i);
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            let mut card = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(9.0))
+                .bg(theme.bg_panel)
+                .border_1()
+                .border_color(if f.allow_others && !f.socks {
+                    theme.warning
+                } else {
+                    theme.border
+                })
+                .child(first);
+            if f.socks {
+                let port = f.local_port.read(cx).text().trim().to_string();
+                let port = if port.is_empty() {
+                    "PORT".to_string()
+                } else {
+                    port
+                };
+                card = card.child(caption(
+                    format!(
+                        "A SOCKS5 proxy at 127.0.0.1:{port}. Programs set to use it reach \
+                         whatever the server can reach, and the server looks up the names. It \
+                         only listens on this computer."
+                    ),
+                    theme,
+                ));
+            } else {
+                card = card
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(12.0))
+                            .child(div().flex_1().child(field(
+                                "Destination host (as the server sees it)",
+                                f.host.clone(),
+                                theme,
+                            )))
+                            .child(
+                                div()
+                                    .w(px(100.0))
+                                    .child(field("Port", f.port.clone(), theme)),
+                            ),
+                    )
+                    .child(
+                        checkbox(
+                            ("fwd-others", i),
+                            f.allow_others,
+                            true,
+                            div().child("Allow other computers to connect"),
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(f) = this.forwards.get_mut(i) {
+                                f.allow_others = !f.allow_others;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .when(f.allow_others, |d| {
+                        d.child(div().text_size(px(12.0)).text_color(theme.warning).child(
+                            "\u{26a0} Listens on every network this computer is on: \
+                                     anyone who can reach it can use this forward, with no \
+                                     sign-in (like OpenSSH\u{2019}s GatewayPorts).",
+                        ))
+                    });
+            }
+            col = col.child(card);
+        }
+        col.child(
+            div().flex().flex_row().child(
+                button("fwd-add", "Add forward", ButtonKind::Secondary, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.add_forward(cx))),
+            ),
+        )
+        .into_any_element()
+    }
+
     fn advanced(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         if self.form.protocol != Protocol::Ssh {
             return div()
@@ -1124,6 +1350,7 @@ impl Render for HostEditor {
         for (t, label) in [
             (EditorTab::General, "General"),
             (EditorTab::Terminal, "Terminal"),
+            (EditorTab::Forwarding, "Forwarding"),
             (EditorTab::Advanced, "Advanced"),
         ] {
             let active = self.tab == t;
@@ -1153,6 +1380,7 @@ impl Render for HostEditor {
         let body = match self.tab {
             EditorTab::General => self.general(&theme, cx),
             EditorTab::Terminal => self.terminal(&theme, cx),
+            EditorTab::Forwarding => self.forwarding(&theme, cx),
             EditorTab::Advanced => self.advanced(&theme, cx),
         };
         let test_result: Option<AnyElement> = match &self.test {

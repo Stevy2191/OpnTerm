@@ -48,6 +48,8 @@ pub struct StatusLine {
     pub encoding: &'static str,
     /// The highlighting profile: "Cisco IOS · auto-detected", "Cisco IOS".
     pub device: Option<String>,
+    /// The tab's port forwards, set by the window.
+    pub forwards: Option<crate::forwards::ForwardsLine>,
 }
 
 /// What the active tab is connected through.
@@ -82,5 +84,6 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
         size: format!("{cols}\u{d7}{rows}"),
         encoding: ENCODING,
         device: None,
+        forwards: None,
     }
 }

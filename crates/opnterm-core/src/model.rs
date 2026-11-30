@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::algorithms::AlgorithmPolicy;
+use crate::forward::PortForward;
 use crate::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use crate::order::OrderKey;
 use crate::secret::Secret;
@@ -121,6 +122,12 @@ pub struct HostSettings {
     /// in 0.2.3; older records inherit.
     #[serde(default = "inherit")]
     pub sudo_autofill: Inheritable<bool>,
+    /// SSH port forwards, started with the host's terminal tab. Only a
+    /// host's own list counts: folders and the workspace do not pass
+    /// forwards down (two hosts would want the same ports). Added after 0.2.3;
+    /// older records have none.
+    #[serde(default)]
+    pub forwards: Vec<PortForward>,
 }
 
 fn inherit<T>() -> Inheritable<T> {
@@ -140,6 +147,7 @@ impl Default for HostSettings {
             log_session: Inheritable::Inherit,
             tmux: Inheritable::Inherit,
             sudo_autofill: Inheritable::Inherit,
+            forwards: Vec::new(),
         }
     }
 }
@@ -167,6 +175,7 @@ impl HostSettings {
             log_session: Inheritable::Value(false),
             tmux: Inheritable::Value(false),
             sudo_autofill: Inheritable::Value(false),
+            forwards: Vec::new(),
         }
     }
 }

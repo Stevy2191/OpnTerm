@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use opnterm_skin::TabShape;
-use opnterm_state::{Tab, TabKind, TabStatus, Workbench};
+use opnterm_state::{ForwardMark, Tab, TabKind, TabStatus, Workbench};
 
 use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
@@ -101,6 +101,29 @@ fn tab_element(
             .text_ellipsis()
             .child(SharedString::from(tab.title.clone())),
     );
+    // Port forwards: running, or one could not start (the status bar and
+    // the forwards list say why).
+    match tab.forwards {
+        ForwardMark::None => {}
+        ForwardMark::Running => {
+            el = el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(theme.accent)
+                    .child("\u{21c4}"),
+            );
+        }
+        ForwardMark::Warning | ForwardMark::Failed => {
+            el = el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(theme.warning)
+                    .child("\u{26a0}"),
+            );
+        }
+    }
     // An alert fired while the tab was in the background.
     if attention {
         el = el.child(
@@ -143,8 +166,9 @@ fn tab_element(
             .child("\u{00d7}")
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
+                // A tab with running forwards asks first (see Workbench).
                 workbench.update(cx, |w, cx| {
-                    w.close(id);
+                    w.request_close(id);
                     cx.notify();
                 });
             })

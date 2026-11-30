@@ -163,3 +163,42 @@ fn tabs_lists_all_open_tabs_and_status_updates() {
     w.close(a);
     assert_eq!(w.tabs().count(), 1);
 }
+
+#[test]
+fn closing_a_tab_with_forwards_asks_first() {
+    let mut w = Workbench::new();
+    let plain = w.open(TabKind::Local, "plain".into());
+    let tunnel = w.open(TabKind::Local, "tunnel".into());
+    assert_eq!(w.tab(tunnel).unwrap().forwards, ForwardMark::None);
+    w.set_forwards(tunnel, ForwardMark::Running);
+
+    assert!(!w.request_close(tunnel));
+    assert!(w.tab(tunnel).is_some(), "not closed yet");
+    assert_eq!(w.take_close_request(), Some(tunnel));
+    assert_eq!(w.take_close_request(), None, "asked once");
+
+    // One forward failed, the others run: still asks.
+    w.set_forwards(tunnel, ForwardMark::Warning);
+    w.request_close_active();
+    assert_eq!(w.take_close_request(), Some(tunnel));
+    // None running (all failed): nothing to lose, so no question.
+    w.set_forwards(tunnel, ForwardMark::Failed);
+    assert!(w.request_close(tunnel));
+    assert_eq!(w.take_close_request(), None);
+    let tunnel = w.open(TabKind::Local, "tunnel".into());
+    w.set_forwards(tunnel, ForwardMark::Running);
+
+    // Confirmed: the window closes it directly.
+    w.request_close_active();
+    w.close(tunnel);
+    assert!(w.tab(tunnel).is_none());
+    assert_eq!(
+        w.take_close_request(),
+        None,
+        "a closed tab is not asked about"
+    );
+
+    assert!(w.request_close(plain));
+    assert!(w.tab(plain).is_none());
+    assert!(!w.request_close(plain), "already gone");
+}

@@ -22,12 +22,33 @@ pub enum TabStatus {
     Connected,
     Disconnected(String),
 }
+/// The port forwards mark on a tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ForwardMark {
+    #[default]
+    None,
+    /// Its forwards are running.
+    Running,
+    /// One of its forwards could not start; others are running.
+    Warning,
+    /// Its forwards could not start; none is running.
+    Failed,
+}
+
+impl ForwardMark {
+    /// Some of the tab's forwards are running.
+    pub fn running(self) -> bool {
+        matches!(self, ForwardMark::Running | ForwardMark::Warning)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub id: TabId,
     pub kind: TabKind,
     pub title: String,
     pub status: TabStatus,
+    pub forwards: ForwardMark,
 }
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = "zsh \u{2014} This Mac";
@@ -63,6 +84,9 @@ pub struct Workbench {
     selected: Vec<TabId>,
     /// Tabs whose alert fired while they were not in front.
     attention: Vec<TabId>,
+    /// A tab with running forwards the user asked to close; the window
+    /// asks first (see [`Workbench::request_close`]).
+    close_request: Option<TabId>,
 }
 
 fn find_pane(l: &Layout, id: PaneId) -> bool {
@@ -165,6 +189,7 @@ impl Workbench {
             next_pane: 2,
             selected: Vec::new(),
             attention: Vec::new(),
+            close_request: None,
         }
     }
 
@@ -178,6 +203,7 @@ impl Workbench {
                 kind,
                 title,
                 status: TabStatus::Connecting,
+                forwards: ForwardMark::None,
             },
         );
         id
@@ -200,6 +226,9 @@ impl Workbench {
             return;
         };
         self.tabs.remove(&tab);
+        if self.close_request == Some(tab) {
+            self.close_request = None;
+        }
         self.selected.retain(|t| *t != tab);
         self.attention.retain(|t| *t != tab);
         let (tabs, active) = pane_mut(&mut self.layout, pane).expect("pane exists");
@@ -343,6 +372,41 @@ impl Workbench {
     pub fn close_active(&mut self) {
         if let Some(t) = self.active_tab() {
             self.close(t);
+        }
+    }
+
+    /// What the user closing a tab does: a tab whose port forwards are
+    /// running is not closed but remembered, for the window to confirm
+    /// first (closing it stops the tunnels). Returns whether it closed.
+    pub fn request_close(&mut self, tab: TabId) -> bool {
+        match self.tabs.get(&tab) {
+            None => false,
+            Some(t) if t.forwards.running() => {
+                self.close_request = Some(tab);
+                false
+            }
+            Some(_) => {
+                self.close(tab);
+                true
+            }
+        }
+    }
+
+    /// [`Self::request_close`] for the active tab of the focused pane.
+    pub fn request_close_active(&mut self) {
+        if let Some(t) = self.active_tab() {
+            self.request_close(t);
+        }
+    }
+
+    /// The tab waiting for the user to confirm its close, once.
+    pub fn take_close_request(&mut self) -> Option<TabId> {
+        self.close_request.take()
+    }
+
+    pub fn set_forwards(&mut self, id: TabId, mark: ForwardMark) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.forwards = mark;
         }
     }
 

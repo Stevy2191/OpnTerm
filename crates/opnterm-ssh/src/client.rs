@@ -2,6 +2,7 @@
 //! SSH client: connect, host key check, authentication, interactive shell
 //! and keepalive, exposed as a transport-agnostic [`SessionHandle`].
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +21,7 @@ use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use crate::forward::{ChannelOpener, ForwardStream, OpenFailure};
 use crate::known_hosts::{HostKeyStatus, check, trusted_key_types};
 use crate::policy::{prefer_trusted_key_types, to_preferred};
 
@@ -425,12 +427,64 @@ impl SshClient {
         Ok(out)
     }
 
-    /// Disconnects politely. Open shells end with `Closed`.
-    pub async fn close(self) {
+    /// Opens a `direct-tcpip` channel: the server connects to `host:port`
+    /// (resolving the name itself) and the channel carries that connection.
+    pub async fn open_direct_tcpip(
+        &self,
+        host: &str,
+        port: u16,
+        origin: SocketAddr,
+    ) -> Result<russh::ChannelStream<client::Msg>, OpenFailure> {
+        let channel = self
+            .handle
+            .channel_open_direct_tcpip(
+                host,
+                u32::from(port),
+                origin.ip().to_string(),
+                u32::from(origin.port()),
+            )
+            .await
+            .map_err(open_failure)?;
+        Ok(channel.into_stream())
+    }
+
+    /// Disconnects politely. Open shells end with `Closed`. Takes `&self`
+    /// so a connection shared with port forwards can still be closed.
+    pub async fn close(&self) {
         let _ = self
             .handle
             .disconnect(Disconnect::ByApplication, "", "en")
             .await;
+    }
+}
+
+fn open_failure(e: russh::Error) -> OpenFailure {
+    match e {
+        russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ConnectFailed) => {
+            OpenFailure::ConnectFailed
+        }
+        russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited) => {
+            OpenFailure::Prohibited
+        }
+        russh::Error::Disconnect
+        | russh::Error::SendError
+        | russh::Error::RecvError
+        | russh::Error::HUP => OpenFailure::Disconnected,
+        other => OpenFailure::Other(other.to_string()),
+    }
+}
+
+impl ChannelOpener for SshClient {
+    fn open_direct(
+        self: Arc<Self>,
+        host: String,
+        port: u16,
+        origin: SocketAddr,
+    ) -> BoxFuture<'static, Result<ForwardStream, OpenFailure>> {
+        Box::pin(async move {
+            let stream = self.open_direct_tcpip(&host, port, origin).await?;
+            Ok(Box::new(stream) as ForwardStream)
+        })
     }
 }
 
