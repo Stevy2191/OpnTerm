@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `GET /v1/info`.
+
+use super::State;
+use crate::{db, error::AppError};
+use axum::Json;
+use axum::extract::State as S;
+use opnterm_proto::{API_VERSION, InfoResponse};
+
+pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
+    let (registration_open, require_2fa, users) = state
+        .db
+        .call(|c| {
+            Ok((
+                db::get_setting(c, "registration_open")?,
+                db::get_setting(c, "require_2fa")?,
+                db::user_count(c)?,
+            ))
+        })
+        .await?;
+    Ok(Json(InfoResponse {
+        server_version: env!("CARGO_PKG_VERSION").into(),
+        api_version: API_VERSION,
+        registration_open,
+        setup_needed: users == 0,
+        require_2fa,
+    }))
+}

@@ -1,0 +1,36 @@
+[package]
+name = "opnterm-server"
+description = "OpnTerm self-hosted sync server"
+version.workspace = true
+edition.workspace = true
+# The server is AGPL; the rest of the workspace is GPL. See LICENSE in this directory.
+license = "AGPL-3.0-or-later"
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "opnterm-server"
+path = "src/main.rs"
+
+[dependencies]
+opnterm-proto = { path = "../../crates/opnterm-proto" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+rusqlite.workspace = true
+argon2.workspace = true
+hkdf.workspace = true
+hmac = "0.13"
+sha2 = "0.11"
+getrandom = "0.3"
+base64 = "0.22"
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[dev-dependencies]
+opnterm-vault = { path = "../../crates/opnterm-vault" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+tempfile = "3"

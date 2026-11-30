@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/opnterm-mac"]
+members = ["crates/*", "apps/opnterm-mac", "apps/opnterm-server"]
 exclude = ["third_party"]
 
 [workspace.package]

@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! SQLite schema, migrations and access.
+
+use crate::error::AppError;
+use rusqlite::{Connection, OpenFlags};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Migrations, indexed by `PRAGMA user_version` (entry `n` upgrades n -> n+1).
+const MIGRATIONS: &[&str] = &["
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    auth_hash TEXT NOT NULL,
+    kdf_salt BLOB NOT NULL,
+    kdf_m INTEGER NOT NULL,
+    kdf_t INTEGER NOT NULL,
+    kdf_p INTEGER NOT NULL,
+    vault_header BLOB NOT NULL,
+    totp_secret BLOB,
+    totp_enabled INTEGER NOT NULL DEFAULT 0,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL,
+    disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE recovery_codes (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash BLOB NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX recovery_codes_user ON recovery_codes(user_id);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_name TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    last_used INTEGER NOT NULL
+);
+CREATE INDEX sessions_user ON sessions(user_id);
+CREATE TABLE refresh_tokens (
+    token_hash BLOB PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    used INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL
+);
+CREATE INDEX refresh_tokens_session ON refresh_tokens(session_id);
+CREATE TABLE invites (
+    token_hash BLOB PRIMARY KEY,
+    created_by TEXT,
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT INTO settings (key, value) VALUES ('registration_open', 'false'), ('require_2fa', 'false');
+CREATE TABLE setup (
+    token_hash BLOB NOT NULL
+);
+CREATE TABLE login_attempts (
+    key TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+CREATE INDEX login_attempts_key ON login_attempts(key, at);
+CREATE TABLE challenges (
+    token_hash BLOB PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    device_name TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
+"];
+
+#[derive(Debug)]
+pub enum DbError {
+    NewerFormat { found: u32, supported: u32 },
+    Io(std::io::Error),
+    Sqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NewerFormat { found, supported } => write!(
+                f,
+                "the database was written by a newer opnterm-server (schema version {found}, \
+                 this server supports up to {supported}); refusing to start. Upgrade the server."
+            ),
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Sqlite(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for DbError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+
+impl From<std::io::Error> for DbError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+fn check_version(version: u32) -> Result<(), DbError> {
+    let supported = MIGRATIONS.len() as u32;
+    if version > supported {
+        return Err(DbError::NewerFormat {
+            found: version,
+            supported,
+        });
+    }
+    Ok(())
+}
+
+/// Create the data dir (0700) and open or create the database (0600). A
+/// database from a newer server is refused before anything is written.
+pub fn open(data_dir: &Path, path: &Path) -> Result<Connection, DbError> {
+    std::fs::create_dir_all(data_dir)?;
+    restrict(data_dir, 0o700)?;
+    if path.exists() {
+        let ro = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let version: u32 = ro.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        check_version(version)?;
+    } else {
+        create_private_file(path)?;
+    }
+    restrict(path, 0o600)?;
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+    let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    check_version(version)?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i as u32 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_private_file(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map(drop)
+}
+
+#[cfg(not(unix))]
+fn create_private_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(drop)
+}
+
+#[cfg(unix)]
+fn restrict(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn restrict(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Shared connection; every call runs on the blocking pool.
+#[derive(Clone)]
+pub struct Db(Arc<Mutex<Connection>>);
+
+impl Db {
+    pub fn new(conn: Connection) -> Db {
+        Db(Arc::new(Mutex::new(conn)))
+    }
+
+    pub async fn call<R, F>(&self, f: F) -> Result<R, AppError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<R, AppError> + Send + 'static,
+    {
+        let db = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = db.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut conn)
+        })
+        .await
+        .map_err(AppError::internal)?
+    }
+
+    /// Fold the WAL into the main file (on shutdown).
+    pub fn checkpoint(&self) {
+        let conn = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
+            tracing::warn!("WAL checkpoint failed: {e}");
+        }
+    }
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> Result<bool, AppError> {
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            e => Err(e),
+        })?;
+    Ok(v.as_deref() == Some("true"))
+}
+
+pub fn user_count(conn: &Connection) -> Result<i64, AppError> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_db_has_schema_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        let c = open(dir.path(), &path).unwrap();
+        let v: u32 = c
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 1);
+        assert!(!get_setting(&c, "registration_open").unwrap());
+        assert!(!get_setting(&c, "require_2fa").unwrap());
+        assert!(!get_setting(&c, "missing").unwrap());
+        assert_eq!(user_count(&c).unwrap(), 0);
+        drop(c);
+        // Reopen is a no-op migration.
+        open(dir.path(), &path).unwrap();
+    }
+
+    #[test]
+    fn newer_version_refused_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.pragma_update(None, "user_version", 7).unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let e = open(dir.path(), &path).err().unwrap();
+        assert!(matches!(
+            e,
+            DbError::NewerFormat {
+                found: 7,
+                supported: 1
+            }
+        ));
+        assert!(e.to_string().contains("newer"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!dir.path().join("x.db-wal").exists());
+    }
+}

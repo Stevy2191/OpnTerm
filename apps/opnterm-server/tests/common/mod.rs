@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Test harness: runs the real `opnterm-server` binary on a temp data dir.
+#![allow(dead_code)]
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use opnterm_vault::{KdfParams, VaultHeader, create_server_vault, derive_auth_key};
+use reqwest::blocking::Client;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const PASSWORD: &str = "correct horse battery staple";
+
+/// Cheap client-side KDF params so tests stay fast (the server accepts m >= 8p).
+pub fn client_kdf() -> KdfParams {
+    KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    }
+}
+
+pub fn random_secret() -> String {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).unwrap();
+    URL_SAFE_NO_PAD.encode(b)
+}
+
+pub fn db_path(dir: &Path) -> PathBuf {
+    dir.join("opnterm-server.db")
+}
+
+pub struct Server {
+    child: Child,
+    pub base: String,
+    pub setup_token: Option<String>,
+    pub lines: Arc<Mutex<Vec<String>>>,
+    pub client: Client,
+}
+
+fn command(dir: &Path, secret: &str) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_opnterm-server"));
+    c.env_clear()
+        .env("OPNTERM_DATA", dir)
+        .env("OPNTERM_PORT", "0")
+        .env("OPNTERM_SECRET_KEY", secret)
+        .env("OPNTERM_PUBLIC_URL", "http://localhost/");
+    c
+}
+
+impl Server {
+    pub fn start(dir: &Path, secret: &str) -> Server {
+        let mut child = command(dir, secret)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn opnterm-server");
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut seen = Vec::new();
+        let mut setup_token = None;
+        let addr = loop {
+            let mut line = String::new();
+            if out.read_line(&mut line).unwrap() == 0 {
+                panic!("server exited before listening; output: {seen:#?}");
+            }
+            let line = line.trim_end().to_string();
+            if let Some(link) = line.strip_prefix("setup link: ") {
+                let tok = link
+                    .strip_prefix("http://localhost/setup/")
+                    .unwrap_or_else(|| panic!("unexpected setup link {link}"));
+                setup_token = Some(tok.to_string());
+            }
+            if let Some(a) = line.strip_prefix("listening on ") {
+                break a.to_string();
+            }
+            seen.push(line);
+        };
+        let lines = Arc::new(Mutex::new(seen));
+        let l2 = lines.clone();
+        std::thread::spawn(move || {
+            for line in out.lines() {
+                let Ok(line) = line else { break };
+                l2.lock().unwrap().push(line);
+            }
+        });
+        let port = addr.rsplit(':').next().unwrap();
+        Server {
+            child,
+            base: format!("http://127.0.0.1:{port}"),
+            setup_token,
+            lines,
+            client: Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap(),
+        }
+    }
+
+    pub fn get(&self, path: &str) -> (u16, Value) {
+        let r = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
+    pub fn get_auth(&self, path: &str, access: &str) -> (u16, Value) {
+        let r = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .bearer_auth(access)
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        let r = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .json(body)
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
+    /// SIGTERM, then wait for a clean exit.
+    pub fn stop(mut self) -> ExitStatus {
+        let pid = self.child.id().to_string();
+        Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                return st;
+            }
+            assert!(Instant::now() < deadline, "server did not stop on SIGTERM");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn output(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Run the binary expecting it to refuse to start; returns (status, stdout+stderr).
+pub fn run_expect_exit(dir: &Path, secret: &str) -> (ExitStatus, String) {
+    let out = command(dir, secret)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run opnterm-server");
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status, s)
+}
+
+fn parse(r: reqwest::blocking::Response) -> (u16, Value) {
+    let status = r.status().as_u16();
+    let text = r.text().unwrap();
+    let v = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    (status, v)
+}
+
+pub fn b64(b: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(b)
+}
+
+pub fn unb64(v: &Value) -> Vec<u8> {
+    URL_SAFE_NO_PAD.decode(v.as_str().unwrap()).unwrap()
+}
+
+/// A new account as the app would create it: header + auth key, never the password.
+pub struct Account {
+    pub email: String,
+    pub header: VaultHeader,
+    pub auth_key: [u8; 32],
+}
+
+impl Account {
+    pub fn new(email: &str) -> Account {
+        let (_vault, header, _recovery, auth) =
+            create_server_vault(PASSWORD, client_kdf()).unwrap();
+        Account {
+            email: email.into(),
+            header,
+            auth_key: *auth.as_bytes(),
+        }
+    }
+
+    pub fn register_body(&self, setup: Option<&str>, invite: Option<&str>) -> Value {
+        json!({
+            "email": self.email,
+            "auth_key": b64(&self.auth_key),
+            "salt": b64(&self.header.salt),
+            "kdf": {"m_kib": self.header.kdf.m_kib, "t": self.header.kdf.t, "p": self.header.kdf.p},
+            "vault_header": b64(&serde_json::to_vec(&self.header).unwrap()),
+            "setup_token": setup,
+            "invite_token": invite,
+            "device_name": "  Test Mac  ",
+        })
+    }
+
+    pub fn login_body(&self) -> Value {
+        login_body(&self.email, &self.auth_key)
+    }
+}
+
+pub fn login_body(email: &str, key: &[u8]) -> Value {
+    json!({"email": email, "auth_key": b64(key), "device_name": "Test Mac"})
+}
+
+/// Sign in like the app: prelogin, derive the auth key from the password, login.
+pub fn app_login(s: &Server, email: &str, password: &str) -> (u16, Value) {
+    let (st, pre) = s.post("/v1/prelogin", &json!({"email": email}));
+    assert_eq!(st, 200, "{pre}");
+    let salt: [u8; 16] = unb64(&pre["salt"]).try_into().unwrap();
+    let kdf = KdfParams {
+        m_kib: pre["kdf"]["m_kib"].as_u64().unwrap() as u32,
+        t: pre["kdf"]["t"].as_u64().unwrap() as u32,
+        p: pre["kdf"]["p"].as_u64().unwrap() as u32,
+    };
+    let key = derive_auth_key(password, &salt, &kdf).unwrap();
+    s.post("/v1/login", &login_body(email, key.as_bytes()))
+}
+
+/// Start a fresh server and create the admin through the setup token.
+pub fn with_admin(dir: &Path) -> (Server, Account, Value) {
+    let s = Server::start(dir, &random_secret());
+    let admin = Account::new("admin@example.com");
+    let tok = s.setup_token.clone().expect("setup link printed");
+    let (st, v) = s.post("/v1/register", &admin.register_body(Some(&tok), None));
+    assert_eq!(st, 200, "{v}");
+    (s, admin, v)
+}
+
+pub fn set_setting(dir: &Path, key: &str, value: &str) {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    c.execute(
+        "UPDATE settings SET value = ?2 WHERE key = ?1",
+        rusqlite::params![key, value],
+    )
+    .unwrap();
+}
+
+pub fn sha256(s: &str) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha256::digest(s.as_bytes()).to_vec()
+}
+
+/// Insert an invite the way the admin endpoint (step 4) will: only the hash is stored.
+pub fn insert_invite(dir: &Path, token: &str, expires: i64) {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    let now = now();
+    c.execute(
+        "INSERT INTO invites (token_hash, created_by, created, expires, used) VALUES (?1, NULL, ?2, ?3, 0)",
+        rusqlite::params![sha256(token), now, expires],
+    )
+    .unwrap();
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! API errors. Messages are fixed strings: never secrets, hashes or SQL text.
+
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use opnterm_proto::{ApiError, ErrorCode};
+
+#[derive(Debug)]
+pub enum AppError {
+    Api(ErrorCode, &'static str),
+    /// Logged server-side only; the client sees a generic message.
+    Internal(String),
+}
+
+impl AppError {
+    pub fn bad_request(msg: &'static str) -> Self {
+        Self::Api(ErrorCode::BadRequest, msg)
+    }
+
+    pub fn unauthorized() -> Self {
+        Self::Api(ErrorCode::Unauthorized, "sign in again")
+    }
+
+    pub fn internal(e: impl std::fmt::Display) -> Self {
+        Self::Internal(e.to_string())
+    }
+
+    pub fn code(code: ErrorCode) -> Self {
+        let msg = match code {
+            ErrorCode::InvalidCredentials => "wrong email or password",
+            ErrorCode::AccountDisabled => "this account is disabled",
+            ErrorCode::RegistrationClosed => "registration is closed; ask an admin for an invite",
+            ErrorCode::InviteInvalid => "the invite is not valid or has expired",
+            ErrorCode::SetupTokenInvalid => "the setup link is not valid",
+            ErrorCode::EmailTaken => "an account with this email already exists",
+            ErrorCode::UnsupportedApiVersion => "unsupported API version; update the app",
+            ErrorCode::NotFound => "not found",
+            ErrorCode::Unauthorized => "sign in again",
+            _ => "request failed",
+        };
+        Self::Api(code, msg)
+    }
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Api(code, msg) => write!(f, "{code:?}: {msg}"),
+            Self::Internal(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for AppError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::internal(e)
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (code, message) = match self {
+            Self::Api(code, msg) => (code, msg),
+            Self::Internal(e) => {
+                tracing::error!("internal error: {e}");
+                (ErrorCode::Internal, "internal server error")
+            }
+        };
+        let status =
+            StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let body = ApiError {
+            code,
+            message: message.into(),
+            retry_after: None,
+        };
+        (status, Json(body)).into_response()
+    }
+}
