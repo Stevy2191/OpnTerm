@@ -21,6 +21,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod snippet_dialogs;
 pub mod snippets_panel;
+pub mod ssh_config_dialog;
 pub mod status_bar;
 pub mod tabs;
 pub mod terminal_element;
@@ -50,6 +51,7 @@ pub use settings::{
 };
 pub use sidebar::{SidebarEvent, SidebarView};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
+pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
 pub use tabs::TabStrip;
 pub use terminal_view::{TerminalEvent, TerminalView, Throughput};
@@ -91,6 +93,8 @@ gpui::actions!(
         ImportHosts,
         /// Find hosts on a subnet and add them.
         ScanNetwork,
+        /// Add hosts from `~/.ssh/config`.
+        ImportSshConfig,
         /// Open the Files tab at the folder the active SSH tab's shell is in.
         OpenFilesHere,
         /// Show or hide the Snippets panel.

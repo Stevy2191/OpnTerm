@@ -166,6 +166,13 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
   suggests SSH or Telnet, and marks devices you already have. Right-click a folder,
   or Shell > Scan Network for Hosts.
+- **Import SSH config**: add the hosts from your `~/.ssh/config` (right-click a folder,
+  or Shell > Import SSH Config). It reads `HostName`, `Port`, `User` and
+  `IdentityFile`, follows `Include`, and applies `Host *` defaults the way `ssh` does.
+  A key without a passphrase is copied into the encrypted vault; a key with one is
+  used through the SSH agent (load it with `ssh-add`); hosts with no key ask for the
+  password. Hosts you already have start unticked. `Match` blocks are skipped, and
+  hosts behind `ProxyJump` are added as direct connections for now.
 
 RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 
