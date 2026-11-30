@@ -76,6 +76,8 @@ pub enum RecordKind {
     KnownHost,
     WorkspaceDefaults,
     Snippet,
+    /// The sign-in of a server workspace (its refresh token).
+    ServerSession,
 }
 
 impl RecordKind {
@@ -87,6 +89,7 @@ impl RecordKind {
             Self::KnownHost => "known_host",
             Self::WorkspaceDefaults => "workspace_defaults",
             Self::Snippet => "snippet",
+            Self::ServerSession => "server_session",
         }
     }
 }

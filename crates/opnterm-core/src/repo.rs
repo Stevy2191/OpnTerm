@@ -52,7 +52,12 @@ impl WorkspaceRepo<'_> {
         *self.workspace.0.as_bytes()
     }
 
-    fn save<T: Serialize>(&self, kind: RecordKind, id: Uuid, value: &T) -> Result<(), StoreError> {
+    pub(crate) fn save<T: Serialize>(
+        &self,
+        kind: RecordKind,
+        id: Uuid,
+        value: &T,
+    ) -> Result<(), StoreError> {
         let json = serde_json::to_vec(value).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let tx = self.store.tx()?;
         let existing: Option<(i64, String)> = tx
@@ -102,7 +107,7 @@ impl WorkspaceRepo<'_> {
             .collect())
     }
 
-    fn load_with_ids<T: DeserializeOwned>(
+    pub(crate) fn load_with_ids<T: DeserializeOwned>(
         &self,
         kind: RecordKind,
     ) -> Result<Vec<(Uuid, T)>, StoreError> {

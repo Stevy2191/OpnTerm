@@ -10,6 +10,7 @@ pub mod model;
 pub mod order;
 pub mod repo;
 pub mod secret;
+pub mod server_session;
 pub mod session;
 pub mod store;
 pub mod words;
