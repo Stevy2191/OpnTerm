@@ -9,6 +9,7 @@ mod install;
 mod menus;
 mod prompter;
 mod runtime;
+mod tmux;
 mod update;
 
 fn main() {

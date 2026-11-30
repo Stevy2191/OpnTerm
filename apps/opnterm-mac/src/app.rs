@@ -411,6 +411,8 @@ struct Shell {
     prompts: async_channel::Sender<PromptRequest>,
     host_tabs: HashMap<TabId, HostTab>,
     files_tabs: HashMap<TabId, FilesTab>,
+    /// tmux session browser tabs (same shape as Files tabs).
+    tmux_tabs: HashMap<TabId, FilesTab>,
     _prompt_loop: gpui::Task<()>,
     _subs: Vec<Subscription>,
     focus: FocusHandle,
@@ -511,6 +513,7 @@ impl Shell {
             prompts,
             host_tabs: HashMap::new(),
             files_tabs: HashMap::new(),
+            tmux_tabs: HashMap::new(),
             _prompt_loop: prompt_loop,
             _subs: subs,
             focus: cx.focus_handle(),
@@ -863,6 +866,10 @@ impl Shell {
             line.connection = "SFTP".into();
             line.size = String::new();
         }
+        if self.tmux_tabs.contains_key(&tab) {
+            line.connection = "tmux sessions".into();
+            line.size = String::new();
+        }
         if let Some(ht) = self.host_tabs.get(&tab) {
             match &ht.connection {
                 Some(c) => line.connection = c.clone(),
@@ -887,6 +894,13 @@ impl Shell {
                     && !self.starting.contains(id)
             })
             .collect();
+        let closed_tmux: Vec<Entity<opnterm_ui::TmuxView>> = self
+            .content
+            .tmux
+            .iter()
+            .filter(|(t, _)| !open.contains(t))
+            .map(|(_, v)| v.clone())
+            .collect();
         let closed_files: Vec<Entity<FilesView>> = self
             .content
             .files
@@ -897,12 +911,18 @@ impl Shell {
         if self.content.terminals.keys().any(|t| !open.contains(t))
             || self.content.messages.keys().any(|t| !open.contains(t))
             || !closed_files.is_empty()
+            || !closed_tmux.is_empty()
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
             content.messages.retain(|t, _| open.contains(t));
             content.files.retain(|t, _| open.contains(t));
+            content.tmux.retain(|t, _| open.contains(t));
         }
+        for v in closed_tmux {
+            v.update(cx, |v, cx| v.close(cx));
+        }
+        self.tmux_tabs.retain(|t, _| open.contains(t));
         // A closed Files tab signs out.
         for v in closed_files {
             v.update(cx, |v, cx| v.close(cx));
@@ -1007,6 +1027,7 @@ impl Shell {
             SidebarEvent::OpenFiles(workspace, host) => {
                 self.open_files(*workspace, *host, None, cx)
             }
+            SidebarEvent::OpenTmux(workspace, host) => self.open_tmux(*workspace, *host, cx),
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
@@ -1036,7 +1057,121 @@ impl Shell {
         Ok(connect_plan(host, snap, ws))
     }
 
+    /// Opens the tmux session browser for an SSH host.
+    fn open_tmux(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
+        let found = self
+            .data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map(|h| (h.name.clone(), h.protocol));
+        let Some((name, Protocol::Ssh)) = found else {
+            return;
+        };
+        let mut tab = None;
+        self.update(cx, |w| {
+            tab = Some(w.open(TabKind::Tmux(host), name.clone()))
+        });
+        let Some(tab) = tab else { return };
+        self.tmux_tabs.insert(tab, FilesTab { workspace, host });
+        let modals = self.modals.clone();
+        let view = cx.new(|cx| opnterm_ui::TmuxView::new(name, modals, cx));
+        let sub = cx.subscribe(
+            &view,
+            move |this: &mut Shell, _, ev: &opnterm_ui::TmuxEvent, cx| match ev {
+                opnterm_ui::TmuxEvent::Reconnect => this.start_tmux(tab, cx),
+                opnterm_ui::TmuxEvent::Attach(session) => {
+                    if let Some(t) = this.tmux_tabs.get(&tab).copied() {
+                        this.open_host_in_tmux(t.workspace, t.host, Some(session.clone()), cx);
+                    }
+                }
+            },
+        );
+        self.subscriptions.insert(tab, sub);
+        Rc::make_mut(&mut self.content).tmux.insert(tab, view);
+        self.start_tmux(tab, cx);
+    }
+
+    /// Signs the tmux tab in (again).
+    fn start_tmux(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let (Some(tt), Some(view)) = (
+            self.tmux_tabs.get(&tab).copied(),
+            self.content.tmux.get(&tab).cloned(),
+        ) else {
+            return;
+        };
+        self.set_status(tab, TabStatus::Connecting, cx);
+        let plan = match self.plan_for(tt.workspace, tt.host, cx) {
+            Ok(p) => p,
+            Err(e) => {
+                view.update(cx, |v, cx| v.failed(e.clone(), cx));
+                self.set_status(tab, TabStatus::Disconnected(e), cx);
+                return;
+            }
+        };
+        let prompter = Arc::new(GpuiPrompter::new(
+            self.prompts.clone(),
+            plan.host.name.clone(),
+            plan.username_hint.clone(),
+        ));
+        let target = target(&plan, None);
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move { opnterm_connect::open_client(&target, prompter).await },
+                move |result, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.workbench.read(cx).tab(tab).is_none() {
+                            if let Ok((client, _)) = result {
+                                cx.global::<Runtime>()
+                                    .spawn(async move { client.close().await });
+                            }
+                            return;
+                        }
+                        match result {
+                            Ok((client, key)) => {
+                                if let Some(k) = key {
+                                    let saved = shell.data.update(cx, |d, cx| {
+                                        let r = d.save_known_host(tt.workspace, &k);
+                                        cx.notify();
+                                        r
+                                    });
+                                    if let Err(e) = saved {
+                                        eprintln!("OpnTerm: could not save the host key: {e}");
+                                    }
+                                }
+                                let remote = Rc::new(crate::tmux::AppTmux {
+                                    client: Arc::new(tokio::sync::Mutex::new(Some(client))),
+                                });
+                                view.update(cx, |v, cx| v.connected(remote, cx));
+                                shell.set_status(tab, TabStatus::Connected, cx);
+                            }
+                            Err(e) => {
+                                let text = error_text(&e);
+                                view.update(cx, |v, cx| v.failed(text.clone(), cx));
+                                shell.set_status(tab, TabStatus::Disconnected(text), cx);
+                            }
+                        }
+                    });
+                },
+            )
+            .detach();
+    }
+
     fn open_host(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
+        self.open_host_in_tmux(workspace, host, None, cx);
+    }
+
+    /// Opens a terminal tab for the host; with `tmux`, attached to that tmux
+    /// session whatever the host's Start in tmux setting.
+    fn open_host_in_tmux(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        tmux: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let name = self
             .data
             .read(cx)
@@ -1055,7 +1190,7 @@ impl Shell {
                 workspace,
                 host,
                 connection: None,
-                tmux: None,
+                tmux,
             },
         );
         Rc::make_mut(&mut self.content)
@@ -1231,7 +1366,16 @@ impl Shell {
     /// The tmux session for a host tab when "Start in tmux" is on: the one
     /// it used before, else a new name no other open tab uses.
     fn tmux_session(&mut self, tab: TabId, plan: &ConnectPlan) -> Option<String> {
-        if !plan.tmux || plan.host.protocol != Protocol::Ssh {
+        if plan.host.protocol != Protocol::Ssh {
+            return None;
+        }
+        // A tab opened from the tmux browser keeps its session.
+        if let Some(s) = self.host_tabs.get(&tab).and_then(|h| h.tmux.clone())
+            && !plan.tmux
+        {
+            return Some(s);
+        }
+        if !plan.tmux {
             if let Some(ht) = self.host_tabs.get_mut(&tab) {
                 ht.tmux = None;
             }
@@ -1484,6 +1628,20 @@ impl Render for Shell {
                         this.open_files_here(tab, cx);
                     }
                 }))
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::OpenTmuxSessions, _, cx| {
+                        let tab = this.workbench.read(cx).active_tab();
+                        let host = tab.and_then(|t| {
+                            this.host_tabs
+                                .get(&t)
+                                .map(|h| (h.workspace, h.host))
+                                .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                        });
+                        if let Some((w, h)) = host {
+                            this.open_tmux(w, h, cx);
+                        }
+                    }),
+                )
                 .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
                     AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
                 }))

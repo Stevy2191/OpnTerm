@@ -89,11 +89,9 @@ fn tab_element(
                 .text_color(theme.text_muted)
                 .child(">_"),
         ),
-        TabKind::Host(_) | TabKind::Files(_) => el.child(crate::chrome::status_dot(
-            status_color(&tab.status, theme),
-            m::STATUS_DOT,
-            theme,
-        )),
+        TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => el.child(
+            crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme),
+        ),
     };
     el = el.child(
         div()
@@ -102,14 +100,19 @@ fn tab_element(
             .text_ellipsis()
             .child(SharedString::from(tab.title.clone())),
     );
-    if matches!(tab.kind, TabKind::Files(_)) {
+    let badge = match tab.kind {
+        TabKind::Files(_) => Some("FILES"),
+        TabKind::Tmux(_) => Some("TMUX"),
+        _ => None,
+    };
+    if let Some(badge) = badge {
         el = el.child(
             div()
                 .flex_shrink_0()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
-                .child("FILES"),
+                .child(badge),
         );
     }
 

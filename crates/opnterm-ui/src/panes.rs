@@ -20,6 +20,7 @@ use crate::theme::{Theme, metrics as m};
 pub struct PaneContent {
     pub terminals: HashMap<TabId, Entity<TerminalView>>,
     pub files: HashMap<TabId, Entity<FilesView>>,
+    pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
     pub messages: HashMap<TabId, String>,
 }
 
@@ -80,6 +81,7 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
             let focused = cx.wb.focused() == pane;
             let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
             let files = active.and_then(|t| cx.content.files.get(&t)).cloned();
+            let tmux = active.and_then(|t| cx.content.tmux.get(&t)).cloned();
             let title: SharedString = active
                 .and_then(|t| {
                     cx.content
@@ -137,7 +139,15 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                     .font_family(theme.ui_font.clone())
                     .text_size(theme.ui_size)
                     .child(view),
-                (None, None) => pane_div.child(title),
+                (None, None) => match tmux {
+                    Some(view) => pane_div
+                        .min_w_0()
+                        .min_h_0()
+                        .font_family(theme.ui_font.clone())
+                        .text_size(theme.ui_size)
+                        .child(view),
+                    None => pane_div.child(title),
+                },
             }
             .into_any_element()
         }

@@ -40,6 +40,8 @@ pub enum SidebarEvent {
     OpenHost(WorkspaceId, HostId),
     /// Open the host's Files tab (SFTP).
     OpenFiles(WorkspaceId, HostId),
+    /// Open the host's tmux session browser.
+    OpenTmux(WorkspaceId, HostId),
     /// Open a local terminal tab.
     OpenLocal,
     /// The user clicked a locked workspace.
@@ -664,6 +666,9 @@ impl SidebarView {
             (MenuItem::OpenFiles, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenFiles(w, h))
             }
+            (MenuItem::OpenTmux, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::OpenTmux(w, h))
+            }
             (MenuItem::Edit, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 self.edit_host(w, Some(h), None, cx)
             }
@@ -1111,6 +1116,7 @@ impl SidebarView {
                 let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
                 if ssh {
                     items.push((MenuItem::OpenFiles, "Open files".to_string()));
+                    items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
                 }
                 items.extend(host_menu_rest(s));
                 items
@@ -1169,6 +1175,7 @@ enum MenuItem {
     NewHost,
     Connect,
     OpenFiles,
+    OpenTmux,
     Edit,
     Rename,
     Delete,

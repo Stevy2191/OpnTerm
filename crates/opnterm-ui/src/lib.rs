@@ -28,6 +28,7 @@ pub mod terminal_view;
 pub mod text_field;
 pub mod theme;
 pub mod titlebar;
+pub mod tmux_view;
 pub mod transfer;
 pub mod vault_dialogs;
 pub mod widgets;
@@ -54,6 +55,7 @@ pub use terminal_view::{TerminalEvent, TerminalView, Throughput};
 pub use text_field::{TextField, TextFieldEvent};
 pub use theme::Theme;
 pub use titlebar::TitleBar;
+pub use tmux_view::{RemoteTmux, RunDone, TmuxEvent, TmuxView};
 pub use transfer::{ExportDialog, ImportDialog};
 pub use vault_dialogs::{ChangePasswordDialog, SetupDialog, UnlockDialog};
 
@@ -90,6 +92,8 @@ gpui::actions!(
         OpenFilesHere,
         /// Show or hide the Snippets panel.
         ToggleSnippets,
+        /// Open the tmux session browser for the active SSH tab's host.
+        OpenTmuxSessions,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

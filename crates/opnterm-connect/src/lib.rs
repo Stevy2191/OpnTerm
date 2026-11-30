@@ -15,6 +15,7 @@ use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_ssh::agent::detect_agent_sockets;
+pub use opnterm_ssh::client::{ExecOutput, SshClient as Client};
 use opnterm_ssh::client::{Prompter, SshAuth, SshClient, SshConnectOptions, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
@@ -131,6 +132,28 @@ pub async fn open(
             }
         },
     }
+}
+
+/// Signs in to an SSH host like [`open`] does and returns the connection,
+/// for running commands (the tmux browser). Also returns a host key the user
+/// just trusted.
+pub async fn open_client(
+    target: &Target,
+    prompter: Arc<dyn CredentialPrompter>,
+) -> Result<(SshClient, Option<KnownHostEntry>), ConnectError> {
+    let Target::Remote {
+        host,
+        settings,
+        known_hosts,
+        ..
+    } = target
+    else {
+        return Err(ConnectError::Io("this needs an SSH host".into()));
+    };
+    if host.protocol != Protocol::Ssh {
+        return Err(ConnectError::Io("this needs an SSH host".into()));
+    }
+    connect_ssh(host, settings, known_hosts, prompter).await
 }
 
 /// Signs in to an SSH host like [`open`] does (saved credential, agent or

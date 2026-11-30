@@ -55,3 +55,100 @@ fn command_runs_without_tmux() {
     assert!(text.contains(NO_TMUX_NOTE), "{text}");
     assert!(text.contains("SHELL_STARTED"), "{text}");
 }
+
+const SAMPLE: &str = "$0~|~work~|~1~|~@0~|~0~|~editor~|~1~|~%0~|~0~|~1~|~vim~|~120~|~40~|~/srv/app
+$0~|~work~|~1~|~@0~|~0~|~editor~|~1~|~%1~|~1~|~0~|~bash~|~60~|~40~|~/srv/a~|~b
+$0~|~work~|~1~|~@1~|~1~|~logs~|~0~|~%2~|~0~|~1~|~tail~|~120~|~40~|~/var/log
+$3~|~opnterm-nas~|~0~|~@4~|~0~|~bash~|~1~|~%5~|~0~|~1~|~bash~|~80~|~24~|~/home/me
+garbage line
+";
+
+#[test]
+fn parses_sessions_windows_panes() {
+    let s = parse_tmux_list(SAMPLE);
+    assert_eq!(s.len(), 2);
+    assert_eq!(s[0].name, "work");
+    assert_eq!(s[0].attached, 1);
+    assert_eq!(s[0].windows.len(), 2);
+    assert_eq!(s[0].windows[0].panes.len(), 2);
+    assert_eq!(s[0].windows[0].panes[0].command, "vim");
+    assert_eq!(s[0].windows[0].panes[1].path, "/srv/a~|~b");
+    assert_eq!(s[0].windows[0].panes[0].width, 120);
+    assert!(s[0].windows[0].active && !s[0].windows[1].active);
+    assert_eq!(s[1].windows[0].panes[0].id, "%5");
+    assert_eq!(tmux_session_summary(&s[0]), "2 windows \u{b7} attached");
+    assert_eq!(tmux_session_summary(&s[1]), "1 window");
+    assert!(parse_tmux_list("").is_empty());
+}
+
+#[test]
+fn names_and_quoting() {
+    assert_eq!(
+        clean_tmux_name("  my.session:1 "),
+        Some("my-session-1".into())
+    );
+    assert_eq!(clean_tmux_name("   "), None);
+    assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    // Ids start with `$`, which must not expand.
+    let c = tmux_op_command(&TmuxOp::KillSession("$3".into()));
+    assert!(c.contains("kill-session -t '\\''$3'\\''"), "{c}");
+}
+
+/// Runs the browser's commands against a real tmux, when one is installed.
+#[cfg(unix)]
+#[test]
+fn commands_work_with_real_tmux() {
+    if std::process::Command::new("tmux")
+        .arg("-V")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // A private tmux server for this test (TMUX_TMPDIR picks the socket dir).
+    // Output goes to a file, not a pipe: the tmux server a command starts
+    // would keep a pipe open and `output()` would never return.
+    let run = |cmd: &str| {
+        let out_path = dir.path().join("out");
+        let file = std::fs::File::create(&out_path).unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .env("TMUX_TMPDIR", dir.path())
+            .env_remove("TMUX")
+            .stdin(std::process::Stdio::null())
+            .stdout(file)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        (std::fs::read_to_string(&out_path).unwrap(), status.code())
+    };
+    // No server yet: an empty list, not an error.
+    let (text, code) = run(&tmux_list_command());
+    assert_eq!(code, Some(0));
+    assert!(parse_tmux_list(&text).is_empty());
+    run(&tmux_op_command(&TmuxOp::NewSession("it's mine".into())));
+    let s = parse_tmux_list(&run(&tmux_list_command()).0);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].name, "it's mine");
+    let sid = s[0].id.clone();
+    let pane = s[0].windows[0].panes[0].id.clone();
+    run(&tmux_op_command(&TmuxOp::Split {
+        pane: pane.clone(),
+        right: true,
+    }));
+    run(&tmux_op_command(&TmuxOp::NewWindow(sid.clone())));
+    run(&tmux_op_command(&TmuxOp::RenameSession {
+        id: sid.clone(),
+        name: "renamed".into(),
+    }));
+    let s = parse_tmux_list(&run(&tmux_list_command()).0);
+    assert_eq!(s[0].name, "renamed");
+    assert_eq!(s[0].windows.len(), 2);
+    assert_eq!(s[0].windows[0].panes.len(), 2);
+    let (cap, code) = run(&tmux_capture_command(&pane));
+    assert_eq!(code, Some(0), "{cap}");
+    run(&tmux_op_command(&TmuxOp::KillSession(sid)));
+    assert!(parse_tmux_list(&run(&tmux_list_command()).0).is_empty());
+}

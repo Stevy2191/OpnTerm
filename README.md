@@ -32,6 +32,12 @@ and open them in tabs and split panes next to a local shell.
     <td align="center">Cursed skin</td>
   </tr>
   <tr>
+    <td colspan="2"><img src="docs/screenshots/tmux.png" alt="The tmux session browser with a live pane preview"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">tmux session browser</td>
+  </tr>
+  <tr>
     <td colspan="2"><img src="docs/screenshots/highlighting.png" alt="The highlighting profile editor with a live preview"></td>
   </tr>
   <tr>
@@ -108,6 +114,12 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
   working inside tmux, and tmux's mouse mode is on for these sessions: the wheel
   scrolls tmux's history, clicks pick panes, and a drag selects and copies to the Mac
   clipboard. Hold Shift to select with OpnTerm instead.
+
+- **tmux sessions**: right-click an SSH host and choose tmux sessions (or Shell > tmux
+  Sessions) for a tab that lists every session, window and pane on the server, with a
+  live preview of the selected pane. Create, rename, split and kill sessions, windows
+  and panes, and **Attach** opens a terminal tab in that session at the window and pane
+  you picked.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

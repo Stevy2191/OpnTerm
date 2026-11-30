@@ -28,6 +28,20 @@ const INPUT_CAPACITY: usize = 64;
 const KEEPALIVE_MAX: usize = 2;
 /// Keyboard-interactive rounds tried when falling back from password auth.
 const KBD_PASSWORD_ROUNDS: usize = 3;
+/// Most output kept from one `exec_output` stream.
+const EXEC_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// How long `exec_output` waits for a command to finish.
+const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// What a command printed, and how it ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// `None` when the server did not say (the channel just closed).
+    pub status: Option<u32>,
+}
+
 /// How long a local close waits for the server to confirm the channel close.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// How long `open_shell` waits for the server to answer the shell request.
@@ -358,6 +372,41 @@ impl SshClient {
         russh_sftp::client::SftpSession::new(channel.into_stream())
             .await
             .map_err(|e| SshError::Io(format!("SFTP is not available: {e}")))
+    }
+
+    /// Runs `command` on a new channel (no PTY) and returns its output and
+    /// exit status. Output past `EXEC_MAX_BYTES` is dropped.
+    pub async fn exec_output(&self, command: &str) -> Result<ExecOutput, SshError> {
+        let mut channel = self.handle.channel_open_session().await?;
+        channel.exec(true, command.as_bytes()).await?;
+        let mut out = ExecOutput::default();
+        let collect = async {
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => {
+                        if out.stdout.len() < EXEC_MAX_BYTES {
+                            out.stdout.extend_from_slice(&data);
+                        }
+                    }
+                    ChannelMsg::ExtendedData { data, .. } => {
+                        if out.stderr.len() < EXEC_MAX_BYTES {
+                            out.stderr.extend_from_slice(&data);
+                        }
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => out.status = Some(exit_status),
+                    ChannelMsg::Failure => {
+                        return Err(SshError::Io("the server refused to run the command".into()));
+                    }
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        tokio::time::timeout(EXEC_TIMEOUT, collect)
+            .await
+            .map_err(|_| SshError::Io("the command did not finish".into()))??;
+        Ok(out)
     }
 
     /// Disconnects politely. Open shells end with `Closed`.

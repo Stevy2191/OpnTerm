@@ -13,6 +13,8 @@ pub enum TabKind {
     Host(HostId),
     /// The Files tab (SFTP) of an SSH host.
     Files(HostId),
+    /// The tmux session browser of an SSH host.
+    Tmux(HostId),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
