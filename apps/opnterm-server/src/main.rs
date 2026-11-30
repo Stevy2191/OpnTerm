@@ -9,6 +9,9 @@ fn main() {
     // Files we create (database, -wal/-shm, journals) are private to this user.
     #[cfg(unix)]
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        healthcheck();
+    }
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => fail(&e),
@@ -34,6 +37,21 @@ fn main() {
     });
     if let Err(e) = result {
         fail(&e);
+    }
+}
+
+/// `--healthcheck`: exit 0 when the server on OPNTERM_PORT answers /healthz.
+fn healthcheck() -> ! {
+    let port = match std::env::var("OPNTERM_PORT") {
+        Ok(s) if !s.trim().is_empty() => match s.trim().parse::<u16>() {
+            Ok(p) => p,
+            Err(_) => fail(&format!("OPNTERM_PORT must be a port number, got {s:?}")),
+        },
+        _ => opnterm_server::config::DEFAULT_PORT,
+    };
+    match opnterm_server::healthcheck(port) {
+        Ok(()) => std::process::exit(0),
+        Err(e) => fail(&format!("healthcheck failed: {e}")),
     }
 }
 

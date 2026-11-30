@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# OpnTerm server. install.sh writes this file and .env next to it; re-run
+# install.sh to upgrade. Settings live in .env (keep it private: it holds
+# OPNTERM_SECRET_KEY, which must never change once the server has users).
+services:
+  opnterm-server:
+    image: ${OPNTERM_IMAGE:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}
+    env_file: .env
+    environment:
+      # Inside the container the server always listens on 8740 and keeps its
+      # data in /data; OPNTERM_PORT in .env is the port published on the host.
+      OPNTERM_PORT: "8740"
+      OPNTERM_DATA: /data
+    ports:
+      - "${OPNTERM_PORT:-8740}:8740"
+    volumes:
+      # Must be writable by uid 10001 (install.sh sets this up).
+      - ./data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/opnterm-server", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

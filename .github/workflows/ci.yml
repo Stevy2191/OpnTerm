@@ -74,3 +74,65 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories licenses bans
+
+  # The server's Docker image, compose file and installer, run for real:
+  # build the image, install with deploy/install.sh, re-run it as an upgrade.
+  server-docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Lint and unit-test install.sh
+        run: |
+          echo "DIR=$RUNNER_TEMP/opnterm" >>"$GITHUB_ENV"
+          sudo apt-get update && sudo apt-get install -y shellcheck bats
+          bash -n deploy/install.sh
+          shellcheck deploy/install.sh
+          bats deploy/tests/install.bats
+      - name: Build the image
+        run: docker build -f deploy/Dockerfile -t opnterm-server:ci .
+      - name: First install
+        run: |
+          deploy/install.sh --yes --url http://localhost:18740 --port 18740 --dir "$DIR" \
+            --image opnterm-server:ci --no-pull 2>&1 | tee "$RUNNER_TEMP/install-1.log"
+          grep -E '^ *setup link: http://localhost:18740/setup/[A-Za-z0-9_-]{43}$' "$RUNNER_TEMP/install-1.log"
+          curl -fsS http://localhost:18740/healthz | grep -qx ok
+          curl -fsS http://localhost:18740/v1/info | jq -e '.setup_needed == true'
+          test "$(stat -c %a "$DIR/.env")" = 600
+          cmp "$DIR/compose.yml" deploy/compose.yml
+      - name: Docker's own health check and the container hardening
+        run: |
+          cid=$(docker compose --project-directory "$DIR" -f "$DIR/compose.yml" ps -q opnterm-server)
+          for _ in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' "$cid")" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' "$cid" | grep -qx healthy
+          docker inspect -f '{{.Config.User}}' "$cid" | grep -qx 10001:10001
+          docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid" | grep -qx true
+          docker inspect -f '{{.HostConfig.CapDrop}}' "$cid" | grep -q ALL
+          docker run --rm --entrypoint /usr/local/bin/opnterm-server opnterm-server:ci --healthcheck && exit 1
+          sudo test -s "$DIR/data/opnterm-server.db"
+      - name: Re-run as an upgrade (keeps the secret and the data)
+        run: |
+          secret=$(grep '^OPNTERM_SECRET_KEY=' "$DIR/.env" | sha256sum)
+          sudo touch "$DIR/data/marker"
+          # A new image tag makes compose recreate the container, as an upgrade would.
+          docker tag opnterm-server:ci opnterm-server:ci-upgrade
+          deploy/install.sh --yes --dir "$DIR" --image opnterm-server:ci-upgrade --no-pull 2>&1 \
+            | tee "$RUNNER_TEMP/install-2.log"
+          grep -q 'upgrading it' "$RUNNER_TEMP/install-2.log"
+          test "$(grep '^OPNTERM_SECRET_KEY=' "$DIR/.env" | sha256sum)" = "$secret"
+          grep -qx 'OPNTERM_PORT=18740' "$DIR/.env"
+          grep -qx 'OPNTERM_PUBLIC_URL=http://localhost:18740' "$DIR/.env"
+          sudo test -f "$DIR/data/marker"
+          sudo test -s "$DIR/data/opnterm-server.db"
+          docker compose --project-directory "$DIR" -f "$DIR/compose.yml" ps --format '{{.Image}}' \
+            | grep -qx opnterm-server:ci-upgrade
+          curl -fsS http://localhost:18740/healthz | grep -qx ok
+          curl -fsS http://localhost:18740/v1/info | jq -e '.setup_needed == true'
+      - name: Server logs
+        if: failure()
+        run: docker compose --project-directory "$DIR" -f "$DIR/compose.yml" logs --no-color || true
+      - name: Tear down
+        if: always()
+        run: docker compose --project-directory "$DIR" -f "$DIR/compose.yml" down || true

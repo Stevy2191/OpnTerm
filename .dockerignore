@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Docker build context for deploy/Dockerfile: only what cargo needs to build
+# opnterm-server inside the workspace (all member manifests and sources stay,
+# because cargo loads the whole workspace).
+target/
+.git/
+.github/
+.superpowers/
+.claude/
+docs/
+packaging/
+tests/
+deploy/
+dist/
+staging/
+**/*.dmg
+**/*.rs.bk
+**/.env
+**/.env.*
+apps/opnterm-mac/assets/

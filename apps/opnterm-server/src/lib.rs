@@ -67,6 +67,45 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     Ok(())
 }
 
+/// `opnterm-server --healthcheck`: GET `/healthz` on `127.0.0.1:<port>` and
+/// succeed only on a 200 answer. Used by the container HEALTHCHECK, so the
+/// image needs no curl or wget. Needs no configuration besides the port.
+pub fn healthcheck(port: u16) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let timeout = Duration::from_secs(3);
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("{addr}: {e}"))?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .map_err(|e| format!("{addr}: {e}"))?;
+    // The status line fits easily in the first 64 bytes.
+    let mut buf = [0u8; 64];
+    let mut n = 0;
+    while n < buf.len() {
+        match stream.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) => return Err(format!("{addr}: {e}")),
+        }
+        if buf[..n].contains(&b'\n') {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..n]);
+    let status_line = head.lines().next().unwrap_or("");
+    match status_line.split_whitespace().nth(1) {
+        Some("200") => Ok(()),
+        _ => Err(format!("unhealthy: {status_line:?}")),
+    }
+}
+
 /// With no users: replace any setup token with a new one and return it.
 /// With users: delete any leftover setup token.
 fn ensure_setup_token(conn: &rusqlite::Connection) -> Result<Option<String>, error::AppError> {

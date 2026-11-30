@@ -83,6 +83,10 @@ async fn log_request(req: Request, next: Next) -> Response {
         .map(|p| p.as_str().to_owned())
         .unwrap_or_else(|| "<unmatched>".into());
     let res = next.run(req).await;
+    // Container health checks hit /healthz every few seconds; log only failures.
+    if route == paths::HEALTHZ && res.status().is_success() {
+        return res;
+    }
     tracing::info!("{method} {route} {}", res.status().as_u16());
     res
 }

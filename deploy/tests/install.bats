@@ -1,0 +1,290 @@
+#!/usr/bin/env bats
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Tests for deploy/install.sh. Run from the repository root:
+#   bats deploy/tests/install.bats
+# Docker, ss, curl and sudo are replaced by stubs on PATH; nothing here needs
+# a Docker daemon (the CI job server-docker runs the real thing).
+
+setup() {
+    REPO=$(cd "$BATS_TEST_DIRNAME/../.." && pwd)
+    STUBS=$BATS_TEST_TMPDIR/stubs
+    mkdir -p "$STUBS"
+    export STUB_LOG=$BATS_TEST_TMPDIR/calls.log
+    : >"$STUB_LOG"
+    # Default stubs: nothing listens, no containers.
+    stub ss ''
+    stub docker 'exit 0'
+    stub lsof 'exit 1'
+    stub netstat 'exit 1'
+    ORIG_PATH=$PATH
+    PATH=$STUBS:$PATH
+    OPNTERM_INSTALL_SOURCE_ONLY=1 source "$REPO/deploy/install.sh"
+}
+
+teardown() {
+    PATH=$ORIG_PATH
+}
+
+# stub NAME BODY: an executable NAME on PATH running BODY (bash) with the args.
+stub() {
+    printf '#!/usr/bin/env bash\necho "%s $*" >>"$STUB_LOG"\n%s\n' "$1" "$2" >"$STUBS/$1"
+    chmod +x "$STUBS/$1"
+}
+
+# A fake `ss` listing these ports (ss -ltn) and owner processes (ss -ltnp).
+fake_ss() {
+    local body='cat <<OUT
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+'
+    local p
+    for p in "$@"; do
+        body+="LISTEN 0      4096   0.0.0.0:$p         0.0.0.0:*     users:((\"web$p\",pid=4$p,fd=3))
+"
+    done
+    body+='OUT'
+    stub ss "$body"
+}
+
+# ------------------------------------------------------------ arg parsing
+
+@test "parse_args reads every flag" {
+    parse_args --dir /srv/opnterm --url https://term.example.net/ --port 9000 \
+        --image opnterm-server:ci --no-pull --yes
+    [ "$OPT_DIR" = /srv/opnterm ]
+    [ "$OPT_URL" = https://term.example.net ]
+    [ "$OPT_PORT" = 9000 ]
+    [ "$OPT_IMAGE" = opnterm-server:ci ]
+    [ "$OPT_PULL" = 0 ]
+    [ "$OPT_YES" = 1 ]
+}
+
+@test "parse_args accepts --flag=value and makes the dir absolute" {
+    cd "$BATS_TEST_TMPDIR"
+    parse_args --dir=rel/dir --port=8741 --url=http://10.0.0.5:8740
+    [ "$OPT_DIR" = "$BATS_TEST_TMPDIR/rel/dir" ]
+    [ "$OPT_PORT" = 8741 ]
+    [ "$OPT_URL" = http://10.0.0.5:8740 ]
+    [ "$OPT_YES" = 0 ]
+    [ "$OPT_PULL" = 1 ]
+}
+
+@test "parse_args rejects bad input with exit 2" {
+    run parse_args --port 70000
+    [ "$status" -eq 2 ]
+    [[ $output == *"--port must be a number"* ]]
+    run parse_args --port abc
+    [ "$status" -eq 2 ]
+    run parse_args --port
+    [ "$status" -eq 2 ]
+    [[ $output == *"--port needs a value"* ]]
+    run parse_args --url ftp://x.example.net
+    [ "$status" -eq 2 ]
+    [[ $output == *"https:// or http://"* ]]
+    run parse_args --bogus
+    [ "$status" -eq 2 ]
+    [[ $output == *"unknown option: --bogus"* ]]
+}
+
+@test "--help prints usage and exits 0" {
+    run parse_args --help
+    [ "$status" -eq 0 ]
+    [[ $output == *"--port N"* && $output == *"--yes"* && $output == *"--no-pull"* ]]
+}
+
+@test "--yes without a URL on a first install is an error" {
+    stub docker 'case "$1" in info) exit 0 ;; compose) exit 0 ;; *) exit 0 ;; esac'
+    run main --yes --dir "$BATS_TEST_TMPDIR/inst"
+    [ "$status" -eq 2 ]
+    [[ $output == *"--yes needs --url"* ]]
+}
+
+# ------------------------------------------------------------ URL checks
+
+@test "normalize_url accepts http(s) URLs and strips trailing slashes" {
+    [ "$(normalize_url https://term.example.net/)" = https://term.example.net ]
+    [ "$(normalize_url https://term.example.net//)" = https://term.example.net ]
+    [ "$(normalize_url http://192.168.1.5:8740)" = http://192.168.1.5:8740 ]
+    [ "$(normalize_url 'http://[fd00::5]:8740/')" = 'http://[fd00::5]:8740' ]
+    [ "$(normalize_url https://example.net/opnterm/)" = https://example.net/opnterm ]
+}
+
+@test "normalize_url rejects anything else" {
+    local bad
+    for bad in "" term.example.net ftp://x.y https:// "https:///path" "https://a b" \
+        "https://u@host" 'https://x/<script>' 'https://x/$HOME' "https://x/a'b" \
+        "https://:8740" 'https://x/a"b' 'https://x/#frag' 'https://x/?q=1'; do
+        run normalize_url "$bad"
+        [ "$status" -ne 0 ] || { echo "accepted: $bad"; false; }
+    done
+}
+
+# ------------------------------------------------------------ port check
+
+@test "used_ports reads ss and ports published by containers" {
+    fake_ss 22 8740
+    stub docker '[ "$1" = ps ] && printf "%s\n" "0.0.0.0:9000->8740/tcp, [::]:9000->8740/tcp" "" "0.0.0.0:7000-7002->7000-7002/tcp"; exit 0'
+    run used_ports
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(printf '%s\n' 22 7000 7001 7002 8740 9000)" ]
+}
+
+@test "next_free_port skips every port in use" {
+    fake_ss 8740 8741 8743
+    [ "$(next_free_port 8740)" = 8742 ]
+    [ "$(next_free_port 8742)" = 8744 ]
+}
+
+@test "port_in_use names the process from ss" {
+    fake_ss 8740
+    run port_in_use 8740
+    [ "$status" -eq 0 ]
+    [ "$output" = "process web8740 (pid 48740)" ]
+    run port_in_use 8741
+    [ "$status" -eq 1 ]
+}
+
+@test "port_in_use names the container that publishes the port" {
+    stub docker '[ "$1" = ps ] || exit 0
+case "$*" in
+  *Names*) printf "other\t0.0.0.0:80->80/tcp\nopnterm-old\t0.0.0.0:8740->8740/tcp\n" ;;
+  *) printf "0.0.0.0:80->80/tcp\n0.0.0.0:8740->8740/tcp\n" ;;
+esac'
+    run port_in_use 8740
+    [ "$status" -eq 0 ]
+    [ "$output" = "container opnterm-old" ]
+}
+
+@test "port check falls back to lsof when ss is missing" {
+    rm "$STUBS/ss"
+    # Hide a real ss too.
+    local only=$BATS_TEST_TMPDIR/only
+    mkdir -p "$only"
+    local t
+    for t in awk sort grep sed tr tail head seq cat env bash; do
+        ln -sf "$(command -v "$t")" "$only/$t"
+    done
+    stub lsof 'cat <<OUT
+COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+nginx   77  root 6u IPv4 1234   0t0      TCP  *:8740 (LISTEN)
+OUT'
+    PATH=$STUBS:$only
+    [ "$(used_ports)" = 8740 ]
+    [ "$(next_free_port 8739)" = 8741 ]
+    run port_in_use 8740
+    [ "$output" = "process nginx (pid 77)" ]
+}
+
+@test "choose_port in --yes mode: a taken port exits 2 and suggests the next free one" {
+    fake_ss 8740 8741
+    OPT_YES=1
+    run choose_port 8740
+    [ "$status" -eq 2 ]
+    [[ $output == *"Port 8740 is already in use by process web8740 (pid 48740)."* ]]
+    [[ $output == *"re-run with --port 8742"* ]]
+}
+
+@test "choose_port keeps a free port, and the port our own server publishes" {
+    fake_ss 8740
+    OPT_YES=1
+    [ "$(choose_port 8750)" = 8750 ]
+    [ "$(choose_port 8740 8740)" = 8740 ]
+}
+
+# ------------------------------------------------------------ full run (stubbed docker)
+
+# Docker stub for a whole install: daemon up, compose works, container healthy,
+# logs hold a setup link.
+stub_docker_ok() {
+    stub docker 'case "$1" in
+  info) exit 0 ;;
+  inspect) echo healthy ;;
+  ps) exit 0 ;;
+  compose)
+    case "$*" in
+      *" version"*) echo "Docker Compose version v2.30.0" ;;
+      *" ps "*) echo cid123 ;;
+      *" logs "*) echo "opnterm  | 2026-11-30 INFO starting"; echo "setup link: https://term.example.net/setup/TOKEN123" ;;
+    esac ;;
+esac
+exit 0'
+    stub curl 'case "$*" in
+  */v1/info*) echo "{\"server_version\":\"0.2.3\",\"setup_needed\":${SETUP_NEEDED:-true}}" ;;
+  *) echo ok ;;
+esac'
+}
+
+@test "first install writes .env (0600) and compose.yml, starts and prints the setup link" {
+    stub_docker_ok
+    # Data-dir ownership needs root; record instead of running it.
+    as_root() { echo "as_root $*" >>"$STUB_LOG"; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --port 8740 --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"setup link: https://term.example.net/setup/TOKEN123"* ]]
+    [[ $output == *"Cloudflare Tunnel: point a public hostname at http://"*":8740"* ]]
+    [ "$(stat -c %a "$dir/.env")" = 600 ]
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'OPNTERM_PORT=8740' "$dir/.env"
+    grep -qx 'OPNTERM_VERSION=latest' "$dir/.env"
+    grep -qE '^OPNTERM_SECRET_KEY=[A-Za-z0-9+/]{43}=$' "$dir/.env"
+    run grep -q OPNTERM_IMAGE "$dir/.env"
+    [ "$status" -eq 1 ]
+    cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
+    [ "$(stat -c %a "$dir/data")" = 700 ]
+    grep -q "compose --project-directory $dir -f $dir/compose.yml pull opnterm-server" "$STUB_LOG"
+    grep -q "compose --project-directory $dir -f $dir/compose.yml up -d" "$STUB_LOG"
+    grep -q "as_root chown 10001:10001 $dir/data" "$STUB_LOG"
+}
+
+@test "re-run keeps the secret and extra settings, takes new flags, and says 'updated'" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --port 8740 --dir "$dir"
+    [ "$status" -eq 0 ]
+    local secret
+    secret=$(grep '^OPNTERM_SECRET_KEY=' "$dir/.env")
+    echo 'OPNTERM_TRUSTED_PROXIES=173.245.48.0/20' >>"$dir/.env"
+    export SETUP_NEEDED=false
+    run main --yes --dir "$dir" --image opnterm-server:ci --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"upgrading it"* ]]
+    [[ $output == *"Server updated — open OpnTerm and sign in"* ]]
+    [[ $output != *"setup link:"* ]]
+    [ "$(grep '^OPNTERM_SECRET_KEY=' "$dir/.env")" = "$secret" ]
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'OPNTERM_IMAGE=opnterm-server:ci' "$dir/.env"
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=173.245.48.0/20' "$dir/.env"
+    [ "$(grep -c '^OPNTERM_SECRET_KEY=' "$dir/.env")" = 1 ]
+    [ "$(stat -c %a "$dir/.env")" = 600 ]
+}
+
+@test "missing Docker: explains where to get it and exits 1" {
+    rm "$STUBS/docker"
+    local only=$BATS_TEST_TMPDIR/only
+    mkdir -p "$only"
+    local t
+    for t in cat env bash; do
+        ln -sf "$(command -v "$t")" "$only/$t"
+    done
+    PATH=$STUBS:$only
+    run check_docker
+    [ "$status" -eq 1 ]
+    [[ $output == *"https://docs.docker.com/engine/install/"* ]]
+}
+
+@test "the compose file in the script matches deploy/compose.yml" {
+    diff <(compose_yml) "$REPO/deploy/compose.yml"
+}
+
+@test "env_get reads the last value and strips quotes" {
+    local f=$BATS_TEST_TMPDIR/e
+    printf '%s\n' '# c' 'OPNTERM_PORT=1' 'OPNTERM_PORT="8741"' 'OPNTERM_SECRET_KEY=ab+/cd==' >"$f"
+    [ "$(env_get "$f" OPNTERM_PORT)" = 8741 ]
+    [ "$(env_get "$f" OPNTERM_SECRET_KEY)" = 'ab+/cd==' ]
+    [ -z "$(env_get "$f" OPNTERM_NONE)" ]
+    [ -z "$(env_get "$BATS_TEST_TMPDIR/missing" OPNTERM_PORT)" ]
+}
