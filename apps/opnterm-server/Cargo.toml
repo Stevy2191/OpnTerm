@@ -30,6 +30,10 @@ zeroize.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
+[target.'cfg(unix)'.dependencies]
+# umask(0o077): every file the server creates is private to its user.
+nix = { version = "0.31", default-features = false, features = ["fs"] }
+
 [dev-dependencies]
 opnterm-vault = { path = "../../crates/opnterm-vault" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }

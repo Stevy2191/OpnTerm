@@ -9,7 +9,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -108,11 +109,17 @@ pub struct AccessClaims {
     pub exp: i64,
 }
 
+/// Callers allowed to queue per Argon2 permit before `rate_limited`.
+const WAITERS_PER_PERMIT: usize = 8;
+
 /// Argon2id hashing of auth keys, off the async runtime and bounded by a
 /// semaphore so a flood of sign-ins can't starve it.
 #[derive(Clone)]
 pub struct AuthHasher {
     permits: Arc<Semaphore>,
+    /// Callers currently queued for a permit.
+    waiting: Arc<AtomicUsize>,
+    max_waiters: usize,
     params: Params,
     /// Verified against when the email is unknown, so timing doesn't reveal it.
     dummy: Arc<str>,
@@ -124,21 +131,40 @@ impl AuthHasher {
         let permits = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2);
+        Self::with_limits(params, permits, permits * WAITERS_PER_PERMIT)
+    }
+
+    fn with_limits(params: Params, permits: usize, max_waiters: usize) -> AuthHasher {
         let dummy = hash_blocking(&params, &random_bytes::<32>()).expect("argon2 works");
         AuthHasher {
             permits: Arc::new(Semaphore::new(permits)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+            max_waiters,
             params,
             dummy: dummy.into(),
         }
     }
 
+    #[cfg(test)]
+    fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn available_permits(&self) -> usize {
+        self.permits.available_permits()
+    }
+
     /// PHC string of Argon2id(auth key, random 16-byte salt).
     pub async fn hash(&self, auth_key: Zeroizing<Vec<u8>>) -> Result<String, AppError> {
-        let _permit = self.permits.acquire().await.map_err(AppError::internal)?;
+        let permit = self.permit().await?;
         let params = self.params.clone();
-        tokio::task::spawn_blocking(move || hash_blocking(&params, &auth_key))
-            .await
-            .map_err(AppError::internal)?
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hash_blocking(&params, &auth_key)
+        })
+        .await
+        .map_err(AppError::internal)?
     }
 
     /// True only if `phc` is `Some` and matches. With `None` a dummy hash is
@@ -148,12 +174,13 @@ impl AuthHasher {
         auth_key: Zeroizing<Vec<u8>>,
         phc: Option<String>,
     ) -> Result<bool, AppError> {
-        let _permit = self.permits.acquire().await.map_err(AppError::internal)?;
+        let permit = self.permit().await?;
         let (hash, real) = match phc {
             Some(h) => (h, true),
             None => (self.dummy.to_string(), false),
         };
         let ok = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             Argon2::default()
                 .verify_password(&auth_key, hash.as_str())
                 .is_ok()
@@ -161,6 +188,35 @@ impl AuthHasher {
         .await
         .map_err(AppError::internal)?;
         Ok(ok && real)
+    }
+
+    /// An owned permit, to be moved into the blocking task so it is held for
+    /// as long as Argon2 runs, even if the caller's future is dropped. Refuses
+    /// with `rate_limited` instead of queueing past `max_waiters`.
+    async fn permit(&self) -> Result<OwnedSemaphorePermit, AppError> {
+        if let Ok(p) = self.permits.clone().try_acquire_owned() {
+            return Ok(p);
+        }
+        let queued = self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiter = WaitGuard(&self.waiting);
+        if queued >= self.max_waiters {
+            return Err(AppError::RateLimited(1));
+        }
+        self.permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(AppError::internal)
+    }
+}
+
+/// Decrements the waiter count when the caller stops waiting (got a permit,
+/// was refused, or its future was dropped).
+struct WaitGuard<'a>(&'a AtomicUsize);
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -241,5 +297,56 @@ mod tests {
         );
         assert!(!h.verify(key(), None).await.unwrap());
         assert_ne!(h.hash(key()).await.unwrap(), h.hash(key()).await.unwrap());
+    }
+
+    /// Slow enough (a few hundred ms) to observe a verify mid-flight.
+    fn slow_hasher(permits: usize, waiters: usize) -> AuthHasher {
+        let params = Params::new(AUTH_M_KIB, 20, 1, Some(32)).unwrap();
+        AuthHasher::with_limits(params, permits, waiters)
+    }
+
+    async fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropped_verify_keeps_permit_until_work_ends() {
+        let h = slow_hasher(1, 8);
+        let h2 = h.clone();
+        let task = tokio::spawn(async move { h2.verify(Zeroizing::new(vec![1; 32]), None).await });
+        wait_until("permit taken", || h.available_permits() == 0).await;
+        // The client disconnects: the handler future is dropped mid-flight.
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert_eq!(
+            h.available_permits(),
+            0,
+            "the permit must stay held while Argon2 still runs"
+        );
+        wait_until("permit returned", || h.available_permits() == 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn too_many_waiters_rate_limited() {
+        let h = slow_hasher(1, 1);
+        let key = || Zeroizing::new(vec![1u8; 32]);
+        let (ha, hb) = (h.clone(), h.clone());
+        let a = tokio::spawn(async move { ha.verify(key(), None).await });
+        wait_until("first holds the permit", || h.available_permits() == 0).await;
+        let b = tokio::spawn(async move { hb.verify(key(), None).await });
+        wait_until("second is queued", || h.waiting() == 1).await;
+        match h.verify(key(), None).await {
+            Err(AppError::RateLimited(1)) => {}
+            other => panic!("expected rate_limited, got {other:?}"),
+        }
+        assert!(!a.await.unwrap().unwrap());
+        assert!(!b.await.unwrap().unwrap());
+        assert_eq!(h.waiting(), 0);
+        assert_eq!(h.available_permits(), 1);
     }
 }

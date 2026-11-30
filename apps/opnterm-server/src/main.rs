@@ -6,6 +6,9 @@ use opnterm_server::Config;
 use std::net::{Ipv4Addr, SocketAddr};
 
 fn main() {
+    // Files we create (database, -wal/-shm, journals) are private to this user.
+    #[cfg(unix)]
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => fail(&e),

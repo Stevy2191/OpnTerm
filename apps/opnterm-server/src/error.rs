@@ -9,6 +9,8 @@ use opnterm_proto::{ApiError, ErrorCode};
 #[derive(Debug)]
 pub enum AppError {
     Api(ErrorCode, &'static str),
+    /// Too busy; retry after this many seconds.
+    RateLimited(u64),
     /// Logged server-side only; the client sees a generic message.
     Internal(String),
 }
@@ -47,6 +49,7 @@ impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Api(code, msg) => write!(f, "{code:?}: {msg}"),
+            Self::RateLimited(s) => write!(f, "rate limited ({s} s)"),
             Self::Internal(e) => write!(f, "{e}"),
         }
     }
@@ -60,11 +63,16 @@ impl From<rusqlite::Error> for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let (code, message) = match self {
-            Self::Api(code, msg) => (code, msg),
+        let (code, message, retry_after) = match self {
+            Self::Api(code, msg) => (code, msg, None),
+            Self::RateLimited(secs) => (
+                ErrorCode::RateLimited,
+                "the server is busy; try again shortly",
+                Some(secs),
+            ),
             Self::Internal(e) => {
                 tracing::error!("internal error: {e}");
-                (ErrorCode::Internal, "internal server error")
+                (ErrorCode::Internal, "internal server error", None)
             }
         };
         let status =
@@ -72,8 +80,13 @@ impl IntoResponse for AppError {
         let body = ApiError {
             code,
             message: message.into(),
-            retry_after: None,
+            retry_after,
         };
-        (status, Json(body)).into_response()
+        let mut res = (status, Json(body)).into_response();
+        if let Some(secs) = retry_after {
+            res.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, secs.into());
+        }
+        res
     }
 }

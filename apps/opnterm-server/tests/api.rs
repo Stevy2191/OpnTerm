@@ -451,6 +451,32 @@ fn restart_keeps_data() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn data_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let (s, admin, _) = with_admin(&data);
+    // Keep the server busy writing so -wal/-shm exist.
+    assert_eq!(s.post("/v1/login", &admin.login_body()).0, 200);
+    let mode = |name: &str| {
+        std::fs::metadata(data.join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode(""), 0o700, "data dir");
+    for f in [
+        "opnterm-server.db",
+        "opnterm-server.db-wal",
+        "opnterm-server.db-shm",
+    ] {
+        assert_eq!(mode(f), 0o600, "{f}");
+    }
+}
+
 #[test]
 fn newer_db_refused() {
     let dir = tempfile::tempdir().unwrap();

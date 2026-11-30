@@ -2,7 +2,7 @@
 //! SQLite schema, migrations and access.
 
 use crate::error::AppError;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -119,18 +119,31 @@ fn check_version(version: u32) -> Result<(), DbError> {
     Ok(())
 }
 
+/// `PRAGMA user_version` read straight from the database file header (bytes
+/// 60..64, big-endian), so checking a newer database writes nothing: opening a
+/// WAL database through SQLite, even read-only, creates -wal/-shm files. A
+/// file shorter than the header (e.g. empty) counts as version 0. `migrate`
+/// checks the version again through SQLite before changing anything.
+pub(crate) fn file_user_version(path: &Path) -> std::io::Result<u32> {
+    use std::io::Read;
+    let mut header = [0u8; 100];
+    let mut f = std::fs::File::open(path)?;
+    match f.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(0),
+        Err(e) => return Err(e),
+    }
+    let version = u32::from_be_bytes(header[60..64].try_into().expect("4 bytes"));
+    Ok(version)
+}
+
 /// Create the data dir (0700) and open or create the database (0600). A
 /// database from a newer server is refused before anything is written.
 pub fn open(data_dir: &Path, path: &Path) -> Result<Connection, DbError> {
     std::fs::create_dir_all(data_dir)?;
     restrict(data_dir, 0o700)?;
     if path.exists() {
-        let ro = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let version: u32 = ro.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        check_version(version)?;
+        check_version(file_user_version(path)?)?;
     } else {
         create_private_file(path)?;
     }
@@ -277,5 +290,41 @@ mod tests {
         assert!(e.to_string().contains("newer"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!dir.path().join("x.db-wal").exists());
+    }
+
+    #[test]
+    fn newer_wal_db_refused_without_any_file_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.pragma_update(None, "journal_mode", "WAL").unwrap();
+            c.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+                .unwrap();
+            c.pragma_update(None, "user_version", 9).unwrap();
+        } // last connection closed: WAL checkpointed, -wal/-shm removed
+        let wal = dir.path().join("x.db-wal");
+        let shm = dir.path().join("x.db-shm");
+        assert!(!wal.exists() && !shm.exists());
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(before[18], 2, "file is in WAL mode");
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let e = open(dir.path(), &path).err().unwrap();
+        assert!(matches!(e, DbError::NewerFormat { found: 9, .. }), "{e}");
+        assert!(!wal.exists(), "-wal created");
+        assert!(!shm.exists(), "-shm created");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    }
+
+    #[test]
+    fn header_version_of_empty_or_short_file_is_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(file_user_version(&path).unwrap(), 0);
+        // A zero-length file (e.g. left by a crash right after creation) opens.
+        open(dir.path(), &path).unwrap();
     }
 }
