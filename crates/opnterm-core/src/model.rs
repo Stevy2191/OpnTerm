@@ -204,3 +204,16 @@ pub struct Workspace {
     pub kind: WorkspaceKind,
     pub defaults: HostSettings,
 }
+
+/// A saved command or block of commands sent to terminal tabs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snippet {
+    pub id: crate::ids::SnippetId,
+    pub workspace: WorkspaceId,
+    pub name: String,
+    pub body: String,
+    /// Shown only for tabs using this highlighting profile (`None`: all).
+    #[serde(default)]
+    pub profile: Option<String>,
+    pub order_key: OrderKey,
+}

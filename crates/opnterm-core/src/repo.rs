@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Workspace-scoped repository: JSON payloads encrypted per record.
 use crate::ids::WorkspaceId;
-use crate::model::{Credential, CredentialChoice, Folder, Host, HostSettings};
+use crate::model::{Credential, CredentialChoice, Folder, Host, HostSettings, Snippet};
 use crate::store::{RECORD_FORMAT, RecordKind, Store, StoreError, uuid_from_blob};
 use opnterm_vault::UnlockedVault;
 use rusqlite::{OptionalExtension, params};
@@ -31,6 +31,7 @@ pub struct WorkspaceSnapshot {
     pub hosts: Vec<Host>,
     pub credentials: Vec<Credential>,
     pub known_hosts: Vec<KnownHostEntry>,
+    pub snippets: Vec<Snippet>,
 }
 
 pub struct WorkspaceRepo<'a> {
@@ -174,6 +175,10 @@ impl WorkspaceRepo<'_> {
             .map_or_else(Uuid::new_v4, |(id, _)| id);
         self.save(RecordKind::KnownHost, id, k)
     }
+    pub fn save_snippet(&self, s: &Snippet) -> Result<(), StoreError> {
+        self.check_ws(s.workspace)?;
+        self.save(RecordKind::Snippet, s.id.0, s)
+    }
     /// Workspace-level defaults; the record id is the workspace id.
     pub fn save_workspace_defaults(&self, d: &HostSettings) -> Result<(), StoreError> {
         self.save(RecordKind::WorkspaceDefaults, self.workspace.0, d)
@@ -187,6 +192,11 @@ impl WorkspaceRepo<'_> {
     }
     pub fn credentials(&self) -> Result<Vec<Credential>, StoreError> {
         self.load(RecordKind::Credential)
+    }
+    pub fn snippets(&self) -> Result<Vec<Snippet>, StoreError> {
+        let mut v: Vec<Snippet> = self.load(RecordKind::Snippet)?;
+        v.sort_by(|a, b| a.order_key.cmp(&b.order_key));
+        Ok(v)
     }
     pub fn known_hosts(&self) -> Result<Vec<KnownHostEntry>, StoreError> {
         self.load(RecordKind::KnownHost)
@@ -230,6 +240,7 @@ impl WorkspaceRepo<'_> {
             hosts: self.hosts()?,
             credentials: self.credentials()?,
             known_hosts: self.known_hosts()?,
+            snippets: self.snippets()?,
         })
     }
 }

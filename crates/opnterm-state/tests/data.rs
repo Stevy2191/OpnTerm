@@ -109,6 +109,7 @@ fn library() -> (Workspace, WorkspaceSnapshot, Credential) {
     let mut direct = host(&w, None, "direct", 1);
     direct.settings.credential = CredentialChoice::Saved(c.id);
     let snap = WorkspaceSnapshot {
+        snippets: Vec::new(),
         folders: vec![net, leg],
         hosts: vec![a, b, own, l, direct],
         credentials: vec![c.clone(), other],

@@ -21,4 +21,4 @@ macro_rules! id_type {
     )*};
 }
 
-id_type!(WorkspaceId, FolderId, HostId, CredentialId);
+id_type!(WorkspaceId, FolderId, HostId, CredentialId, SnippetId);

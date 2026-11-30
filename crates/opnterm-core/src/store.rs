@@ -75,6 +75,7 @@ pub enum RecordKind {
     Credential,
     KnownHost,
     WorkspaceDefaults,
+    Snippet,
 }
 
 impl RecordKind {
@@ -85,6 +86,7 @@ impl RecordKind {
             Self::Credential => "credential",
             Self::KnownHost => "known_host",
             Self::WorkspaceDefaults => "workspace_defaults",
+            Self::Snippet => "snippet",
         }
     }
 }

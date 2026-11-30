@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `.opnterm` import/export. See `docs/export-format.md`.
-use crate::ids::{CredentialId, FolderId, HostId};
-use crate::model::{Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings};
+use crate::ids::{CredentialId, FolderId, HostId, SnippetId};
+use crate::model::{
+    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Snippet,
+};
 use crate::order::OrderKey;
 use crate::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
 use crate::secret::Secret;
@@ -37,6 +39,9 @@ pub struct ExportBundle {
     pub credentials: Vec<Credential>,
     pub known_hosts: Vec<KnownHostEntry>,
     pub needs_secret: Vec<CredentialId>,
+    /// Added in 0.2.0; files from older versions have none.
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +231,12 @@ pub fn export(
         credentials,
         known_hosts,
         needs_secret,
+        // Snippets belong to the workspace, not to a folder or host.
+        snippets: if whole {
+            snapshot.snippets.clone()
+        } else {
+            Vec::new()
+        },
     };
     let json = serde_json::to_vec(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
 
@@ -299,6 +310,9 @@ pub struct ImportPreview {
     /// Known-host entries in the bundle whose fingerprint differs from an
     /// already pinned one. These are never imported (a pin is not overwritten).
     pub known_host_mismatches_skipped: usize,
+    pub snippets: usize,
+    /// Snippets with the same name and body as an existing one (skipped).
+    pub snippet_duplicates: usize,
 }
 
 fn same_pin_key(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
@@ -333,7 +347,17 @@ pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> Im
                     .any(|e| same_pin_key(e, k) && e.fingerprint_sha256 != k.fingerprint_sha256)
             })
             .count(),
+        snippets: bundle.snippets.len(),
+        snippet_duplicates: bundle
+            .snippets
+            .iter()
+            .filter(|s| existing.snippets.iter().any(|e| same_snippet(e, s)))
+            .count(),
     }
+}
+
+fn same_snippet(a: &Snippet, b: &Snippet) -> bool {
+    a.name.to_lowercase() == b.name.to_lowercase() && a.body == b.body
 }
 
 pub fn apply_import(
@@ -471,6 +495,22 @@ pub fn apply_import(
             }
         }
         repo.save_host(&h)?;
+    }
+
+    let mut last_snippet_key: Option<OrderKey> =
+        existing.snippets.iter().map(|s| s.order_key.clone()).max();
+    let mut snippets = bundle.snippets;
+    snippets.sort_by(|a, b| a.order_key.cmp(&b.order_key));
+    for mut s in snippets {
+        if existing.snippets.iter().any(|e| same_snippet(e, &s)) {
+            continue;
+        }
+        s.id = SnippetId::new();
+        s.workspace = ws;
+        let k = OrderKey::between(last_snippet_key.as_ref(), None);
+        last_snippet_key = Some(k.clone());
+        s.order_key = k;
+        repo.save_snippet(&s)?;
     }
 
     // Never overwrite an existing pin: only entries with no match are added.

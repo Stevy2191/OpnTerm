@@ -57,6 +57,8 @@ pub struct Workbench {
     focused: PaneId,
     next_tab: u64,
     next_pane: u64,
+    /// Tabs picked with ⌘-click, for sending a snippet to several.
+    selected: Vec<TabId>,
 }
 
 fn find_pane(l: &Layout, id: PaneId) -> bool {
@@ -157,6 +159,7 @@ impl Workbench {
             focused: pane,
             next_tab: 1,
             next_pane: 2,
+            selected: Vec::new(),
         }
     }
 
@@ -192,6 +195,7 @@ impl Workbench {
             return;
         };
         self.tabs.remove(&tab);
+        self.selected.retain(|t| *t != tab);
         let (tabs, active) = pane_mut(&mut self.layout, pane).expect("pane exists");
         let idx = tabs.iter().position(|t| *t == tab).expect("tab in pane");
         tabs.remove(idx);
@@ -333,6 +337,28 @@ impl Workbench {
         if let Some(t) = self.active_tab() {
             self.close(t);
         }
+    }
+
+    /// Adds a tab to the selection, or removes it.
+    pub fn toggle_selected(&mut self, tab: TabId) {
+        if let Some(i) = self.selected.iter().position(|t| *t == tab) {
+            self.selected.remove(i);
+        } else if self.tabs.contains_key(&tab) {
+            self.selected.push(tab);
+        }
+    }
+
+    /// The selected tabs, in the order they were picked.
+    pub fn selected(&self) -> Vec<TabId> {
+        self.selected.clone()
+    }
+
+    pub fn is_selected(&self, tab: TabId) -> bool {
+        self.selected.contains(&tab)
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
     }
 
     pub fn set_status(&mut self, id: TabId, status: TabStatus) {

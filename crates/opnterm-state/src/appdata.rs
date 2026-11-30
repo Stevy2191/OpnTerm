@@ -11,8 +11,10 @@ use std::path::Path;
 use opnterm_core::export::{
     ConflictPolicy, ExportBundle, ExportError, ImportPreview, apply_import,
 };
-use opnterm_core::ids::{FolderId, WorkspaceId};
-use opnterm_core::model::{Credential, Folder, Host, HostSettings, Workspace, WorkspaceKind};
+use opnterm_core::ids::{FolderId, SnippetId, WorkspaceId};
+use opnterm_core::model::{
+    Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
+};
 use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
 use opnterm_core::store::{Store, StoreError};
 use opnterm_vault::{KdfParams, RecoveryKey, UnlockedVault, VaultError, VaultHeader, create_vault};
@@ -281,6 +283,19 @@ impl AppData {
 
     pub fn save_credential(&mut self, c: &Credential) -> Result<(), DataError> {
         self.write(c.workspace, |r| r.save_credential(c))
+    }
+
+    pub fn save_snippet(&mut self, sn: &Snippet) -> Result<(), DataError> {
+        self.write(sn.workspace, |r| r.save_snippet(sn))
+    }
+
+    pub fn delete_snippet(&mut self, ws: WorkspaceId, id: SnippetId) -> Result<(), DataError> {
+        self.write(ws, |r| r.delete(id.0))
+    }
+
+    /// The workspace's snippets in their saved order (empty while locked).
+    pub fn snippets(&self, ws: WorkspaceId) -> &[Snippet] {
+        self.snapshot(ws).map_or(&[], |s| s.snippets.as_slice())
     }
 
     pub fn save_known_host(

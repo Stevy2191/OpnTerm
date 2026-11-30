@@ -290,6 +290,8 @@ fn export_options_and_overwrite() {
 fn import_summary_counts_skipped() {
     use opnterm_core::ids::HostId;
     let p = opnterm_core::export::ImportPreview {
+        snippets: 0,
+        snippet_duplicates: 0,
         folders: 1,
         hosts: 3,
         credentials: 0,

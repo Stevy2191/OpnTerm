@@ -67,6 +67,7 @@ fn sample(ws: WorkspaceId, secret: &str) -> WorkspaceSnapshot {
     let mut h10 = host(ws, 10, None, "top", "10.0.0.10");
     h10.settings.credential = CredentialChoice::Own(Box::new(cred(ws, 21, secret)));
     WorkspaceSnapshot {
+        snippets: Vec::new(),
         folders: vec![folder(ws, 1, None, "F1"), folder(ws, 2, Some(1), "F2")],
         hosts: vec![h10, host(ws, 11, Some(1), "mid", "10.0.0.11"), h12],
         credentials: vec![cred(ws, 20, secret)],
@@ -261,6 +262,7 @@ fn bundle_with_conflict(ws: WorkspaceId) -> ExportBundle {
     let mut a = host(ws, 1, None, "SW01", "10.1.1.1");
     a.port = Some(2222);
     ExportBundle {
+        snippets: Vec::new(),
         format: 1,
         app_version: "t".into(),
         folders: vec![],
@@ -457,4 +459,58 @@ fn replace_from_plain_export_keeps_existing_secret() {
     assert_eq!(hosts[0].id, existing.id);
     assert_eq!(hosts[0].port, Some(2200));
     assert_eq!(hosts[0].settings.credential, existing.settings.credential);
+}
+
+fn snip(ws: WorkspaceId, id: u128, name: &str, body: &str) -> Snippet {
+    Snippet {
+        id: SnippetId(n(id)),
+        workspace: ws,
+        name: name.into(),
+        body: body.into(),
+        profile: None,
+        order_key: OrderKey::first(),
+    }
+}
+
+#[test]
+fn export_includes_snippets_whole_workspace_only() {
+    let ws = WorkspaceId(n(1000));
+    let mut snap = sample(ws, "s");
+    snap.snippets = vec![snip(ws, 50, "Status", "show ip int brief")];
+    let whole = read_export(
+        &export(&snap, &Selection::default(), &plain()).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(whole.snippets.len(), 1);
+    let sel = Selection {
+        folders: vec![FolderId(n(1))],
+        hosts: vec![],
+    };
+    let part = read_export(&export(&snap, &sel, &plain()).unwrap(), None).unwrap();
+    assert!(part.snippets.is_empty());
+
+    // Import remaps ids and skips a snippet that already exists.
+    let e = env();
+    e.repo()
+        .save_snippet(&snip(e.ws, 60, "status", "show ip int brief"))
+        .unwrap();
+    let mut bundle = whole.clone();
+    bundle
+        .snippets
+        .push(snip(ws, 51, "Bounce", "conf t\nint {port}\nshut\nno shut"));
+    let p = apply_import(bundle, &e.repo(), None, ConflictPolicy::KeepBoth).unwrap();
+    assert_eq!((p.snippets, p.snippet_duplicates), (2, 1));
+    let got = e.repo().snippets().unwrap();
+    assert_eq!(got.len(), 2);
+    let bounce = got.iter().find(|s| s.name == "Bounce").unwrap();
+    assert_eq!(bounce.workspace, e.ws);
+    assert_ne!(bounce.id.0, n(51));
+}
+
+#[test]
+fn old_export_without_snippets_imports() {
+    let bytes = std::fs::read(fixture_path()).unwrap();
+    let bundle = read_export(&bytes, None).unwrap();
+    assert!(bundle.snippets.is_empty());
 }

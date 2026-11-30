@@ -411,3 +411,57 @@ fn newer_database_is_refused_without_being_modified() {
         .unwrap();
     assert_eq!(mode, "delete", "journal mode untouched");
 }
+
+fn snippet(ws: WorkspaceId, name: &str, key: &OrderKey) -> Snippet {
+    Snippet {
+        id: SnippetId::new(),
+        workspace: ws,
+        name: name.into(),
+        body: "show ip int brief".into(),
+        profile: Some("cisco-ios".into()),
+        order_key: key.clone(),
+    }
+}
+
+#[test]
+fn save_and_load_snippet() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "W");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let k1 = OrderKey::first();
+    let k2 = OrderKey::between(Some(&k1), None);
+    let b = snippet(ws.id, "b", &k2);
+    let a = snippet(ws.id, "a", &k1);
+    repo.save_snippet(&b).unwrap();
+    repo.save_snippet(&a).unwrap();
+    assert_eq!(repo.snippets().unwrap(), [a.clone(), b]);
+    assert_eq!(repo.snapshot().unwrap().snippets.len(), 2);
+    repo.delete(a.id.0).unwrap();
+    assert_eq!(repo.snippets().unwrap().len(), 1);
+}
+
+#[test]
+fn snippets_workspace_isolated() {
+    let store = Store::open_in_memory().unwrap();
+    let (a, va, _) = setup(&store, "A");
+    let (b, vb, _) = setup(&store, "B");
+    let ra = WorkspaceRepo {
+        store: &store,
+        vault: &va,
+        workspace: a.id,
+    };
+    let rb = WorkspaceRepo {
+        store: &store,
+        vault: &vb,
+        workspace: b.id,
+    };
+    let s = snippet(a.id, "x", &OrderKey::first());
+    ra.save_snippet(&s).unwrap();
+    assert!(rb.snippets().unwrap().is_empty());
+    // A snippet for another workspace is refused.
+    assert!(matches!(rb.save_snippet(&s), Err(StoreError::Corrupt(_))));
+}
