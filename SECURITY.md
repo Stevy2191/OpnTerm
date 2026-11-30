@@ -82,6 +82,14 @@ Out of scope:
   clipboard (OSC 52) but never read it, and multi-line pastes ask first. Commands
   OpnTerm runs on a server (tmux session handling) are built from fixed templates
   with every user-supplied part shell-quoted.
+- **A jump host is checked like any other host.** Going through a jump host
+  ("Connect through"), OpnTerm signs in to each host on the way with that host's own
+  credential and checks each host key against the saved keys, asking about a new one
+  and refusing a changed one, before it asks the jump host to connect onward. The
+  final host's key is checked the same way, end to end: the jump host only carries
+  the encrypted SSH connection and cannot read it. A Telnet host behind a jump host
+  is reached through an SSH channel to the jump host, but Telnet itself is not
+  encrypted between the jump host and the device.
 - **Port forwards stay on this computer and only run when you start them.** A
   forward listens on 127.0.0.1 (and ::1) unless you allow other computers for that
   local forward, which shows a warning, like OpenSSH's `GatewayPorts`; SOCKS forwards

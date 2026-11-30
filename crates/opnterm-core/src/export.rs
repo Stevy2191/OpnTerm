@@ -2,7 +2,7 @@
 //! `.opnterm` import/export. See `docs/export-format.md`.
 use crate::ids::{CredentialId, FolderId, HostId, SnippetId};
 use crate::model::{
-    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Snippet,
+    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable, Snippet,
 };
 use crate::order::OrderKey;
 use crate::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
@@ -400,6 +400,21 @@ pub fn apply_import(
 ) -> Result<ImportPreview, ExportError> {
     let existing = repo.snapshot()?;
     let preview = preview_import(&bundle, &existing);
+    let conflict_of: HashMap<HostId, HostId> = preview.conflicts.iter().copied().collect();
+    // Where each imported host ends up: the host it replaces or is skipped
+    // for, else a new one. "Connect through" settings follow this map.
+    let host_map: HashMap<HostId, HostId> = bundle
+        .hosts
+        .iter()
+        .map(|h| {
+            let id = match (conflict_of.get(&h.id), policy) {
+                (Some(ex), ConflictPolicy::Skip | ConflictPolicy::Replace) => *ex,
+                _ => HostId::new(),
+            };
+            (h.id, id)
+        })
+        .collect();
+    let existing_hosts: HashSet<HostId> = existing.hosts.iter().map(|h| h.id).collect();
     let ws = repo.workspace;
 
     let cred_map: HashMap<CredentialId, CredentialId> = bundle
@@ -426,9 +441,21 @@ pub fn apply_import(
         }
         CredentialChoice::Inherit => {}
     };
+    // A jump host that is neither in the file nor already here is dropped
+    // (the host inherits again), like a credential that is not there.
+    let fix_jump = |s: &mut HostSettings| {
+        if let Inheritable::Value(Some(id)) = s.jump_host {
+            s.jump_host = match host_map.get(&id) {
+                Some(n) => Inheritable::Value(Some(*n)),
+                None if existing_hosts.contains(&id) => Inheritable::Value(Some(id)),
+                None => Inheritable::Inherit,
+            };
+        }
+    };
     let fix_settings = |s: &mut HostSettings| {
         // Importing never starts forwards.
         s.start_tunnels = false;
+        fix_jump(s);
         fix_credential(s)
     };
 
@@ -472,7 +499,6 @@ pub fn apply_import(
         repo.save_credential(&c)?;
     }
 
-    let conflict_of: HashMap<HostId, HostId> = preview.conflicts.iter().copied().collect();
     let stripped: HashSet<CredentialId> = bundle.needs_secret.iter().copied().collect();
     let mut hosts = bundle.hosts;
     hosts.sort_by(|a, b| a.order_key.cmp(&b.order_key));
@@ -488,7 +514,7 @@ pub fn apply_import(
             CredentialChoice::Saved(id) => stripped.contains(id),
             CredentialChoice::Inherit => false,
         };
-        h.id = HostId::new();
+        h.id = host_map[&old];
         h.workspace = ws;
         fix_settings(&mut h.settings);
         let top_level = match h.folder.and_then(|p| folder_map.get(&p)) {

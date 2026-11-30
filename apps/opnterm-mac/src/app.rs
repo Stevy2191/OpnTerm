@@ -322,19 +322,18 @@ fn spawn_login_shell(size: TermSize) -> Result<SessionHandle, String> {
 fn save_trusted_key(
     data: &Entity<AppData>,
     workspace: WorkspaceId,
-    key: Option<KnownHostEntry>,
+    keys: impl IntoIterator<Item = KnownHostEntry>,
     cx: &mut App,
 ) {
-    let Some(k) = key else {
-        return;
-    };
-    let saved = data.update(cx, |d, cx| {
-        let r = d.save_known_host(workspace, &k);
-        cx.notify();
-        r
-    });
-    if let Err(e) = saved {
-        eprintln!("OpnTerm: could not save the host key: {e}");
+    for k in keys {
+        let saved = data.update(cx, |d, cx| {
+            let r = d.save_known_host(workspace, &k);
+            cx.notify();
+            r
+        });
+        if let Err(e) = saved {
+            eprintln!("OpnTerm: could not save the host key: {e}");
+        }
     }
 }
 
@@ -361,7 +360,7 @@ impl Connector for AppConnector {
                     let r = opnterm_connect::test_connection(&target, prompter.clone()).await;
                     // A key trusted during the test is kept, even if signing
                     // in failed, so the next connect does not ask again.
-                    let key = prompter.trusted_key();
+                    let key = prompter.take_trusted_keys();
                     (r.map_err(|e| error_text(&e)), key)
                 },
                 move |(result, key), cx| {
@@ -1530,7 +1529,12 @@ impl Shell {
                 async move { opnterm_connect::open_client(&target, prompter).await },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
-                        save_trusted_key(&shell.data, tt.workspace, verified.trusted_key(), cx);
+                        save_trusted_key(
+                            &shell.data,
+                            tt.workspace,
+                            verified.take_trusted_keys(),
+                            cx,
+                        );
                         if shell.workbench.read(cx).tab(tab).is_none() {
                             if let Ok((client, _)) = result {
                                 cx.global::<Runtime>()
@@ -1683,7 +1687,12 @@ impl Shell {
                 async move { opnterm_connect::open_sftp(&target, prompter).await },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
-                        save_trusted_key(&shell.data, ft.workspace, verified.trusted_key(), cx);
+                        save_trusted_key(
+                            &shell.data,
+                            ft.workspace,
+                            verified.take_trusted_keys(),
+                            cx,
+                        );
                         if shell.workbench.read(cx).tab(tab).is_none() {
                             if let Ok((sftp, _)) = result {
                                 cx.global::<Runtime>()
@@ -1725,10 +1734,12 @@ impl Shell {
             }
         };
         if let Some(ht) = self.host_tabs.get_mut(&tab) {
+            let via = plan.via();
             let line = status_line(
                 StatusSource::Remote {
                     protocol: plan.host.protocol,
                     credential: &plan.settings.credential.value,
+                    via: &via,
                 },
                 0,
                 0,
@@ -1773,7 +1784,7 @@ impl Shell {
                 cx,
                 async move { opnterm_connect::open(&target, size, prompter).await },
                 move |result, cx| {
-                    let trusted = verified.trusted_key();
+                    let trusted = verified.take_trusted_keys();
                     let _ = this.update(cx, |shell, cx| {
                         shell.remote_ready(tab, plan, result, trusted, cx)
                     });
@@ -1821,7 +1832,7 @@ impl Shell {
         tab: TabId,
         plan: ConnectPlan,
         result: Result<Opened, ConnectError>,
-        trusted: Option<KnownHostEntry>,
+        trusted: Vec<KnownHostEntry>,
         cx: &mut Context<Self>,
     ) {
         self.starting.remove(&tab);

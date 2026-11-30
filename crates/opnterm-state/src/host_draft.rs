@@ -9,6 +9,7 @@ use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::inherit::{
     EffectiveSettings, ResolvedCredential, Source, folder_chain, resolve, source_label,
 };
+use opnterm_core::jump::{JumpError, JumpHop, jump_chain};
 use opnterm_core::model::{CredentialChoice, Host, Inheritable, Workspace};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
@@ -177,6 +178,54 @@ pub struct ConnectPlan {
     pub tmux: bool,
     /// Offer the SSH password at sudo prompts.
     pub sudo_autofill: bool,
+    /// The hosts to connect through, first hop first, or why not.
+    pub jumps: Result<Vec<JumpHop>, JumpError>,
+}
+
+impl ConnectPlan {
+    /// The jump hosts' names, first hop first ("SSH via bastion").
+    pub fn via(&self) -> Vec<String> {
+        self.jumps
+            .as_ref()
+            .map(|j| j.iter().map(|h| h.host.name.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// The jump hosts `host` would go through if saved as it is (its settings
+/// may be unsaved edits), by name, first hop first.
+pub fn jump_preview(
+    host: &Host,
+    snap: &WorkspaceSnapshot,
+    ws: &Workspace,
+) -> Result<Vec<String>, JumpError> {
+    let mut with = snap.clone();
+    match with.hosts.iter_mut().find(|h| h.id == host.id) {
+        Some(h) => *h = host.clone(),
+        None => with.hosts.push(host.clone()),
+    }
+    let chain = jump_chain(host, &with.hosts, |h| {
+        effective(h, &with, ws).jump_host.value
+    })?;
+    Ok(chain.into_iter().map(|h| h.name.clone()).collect())
+}
+
+/// The hosts to go through to reach `host`, each with its own settings.
+pub fn jump_hops(
+    host: &Host,
+    snap: &WorkspaceSnapshot,
+    ws: &Workspace,
+) -> Result<Vec<JumpHop>, JumpError> {
+    let chain = jump_chain(host, &snap.hosts, |h| {
+        effective(h, snap, ws).jump_host.value
+    })?;
+    Ok(chain
+        .into_iter()
+        .map(|h| JumpHop {
+            host: h.clone(),
+            settings: effective(h, snap, ws),
+        })
+        .collect())
 }
 
 pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> ConnectPlan {
@@ -190,6 +239,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         log_session: settings.log_session.value,
         tmux: settings.tmux.value,
         sudo_autofill: settings.sudo_autofill.value,
+        jumps: jump_hops(host, snap, ws),
         settings,
     }
 }

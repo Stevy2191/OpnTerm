@@ -134,6 +134,12 @@ pub struct HostSettings {
     /// it off.
     #[serde(default)]
     pub start_tunnels: bool,
+    /// Reach the host through another saved SSH host ("Connect through",
+    /// like ProxyJump). `Value(None)` is a direct connection. Folders can
+    /// set it for the hosts inside them. Added after 0.2.3; older records
+    /// inherit.
+    #[serde(default = "inherit")]
+    pub jump_host: Inheritable<Option<HostId>>,
 }
 
 fn inherit<T>() -> Inheritable<T> {
@@ -155,6 +161,7 @@ impl Default for HostSettings {
             sudo_autofill: Inheritable::Inherit,
             forwards: Vec::new(),
             start_tunnels: false,
+            jump_host: Inheritable::Inherit,
         }
     }
 }
@@ -184,6 +191,7 @@ impl HostSettings {
             sudo_autofill: Inheritable::Value(false),
             forwards: Vec::new(),
             start_tunnels: false,
+            jump_host: Inheritable::Value(None),
         }
     }
 }

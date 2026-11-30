@@ -76,23 +76,31 @@ pub enum StatusSource<'a> {
     Remote {
         protocol: Protocol,
         credential: &'a ResolvedCredential,
+        /// The jump hosts it goes through, first hop first.
+        via: &'a [String],
     },
 }
 
 pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine {
+    let via = |protocol: Protocol, through: &[String]| match through {
+        [] => protocol_label(protocol).to_string(),
+        hops => format!("{} via {}", protocol_label(protocol), hops.join(", ")),
+    };
     let connection = match source {
         StatusSource::Local => "Local shell".to_string(),
         // Telnet signs in inside the session; there is no credential.
         StatusSource::Remote {
             protocol: Protocol::Telnet,
+            via: through,
             ..
-        } => "Telnet".to_string(),
+        } => via(Protocol::Telnet, through),
         StatusSource::Remote {
             protocol,
             credential,
+            via: through,
         } => format!(
             "{} \u{b7} {}",
-            protocol_label(protocol),
+            via(protocol, through),
             auth_source_label(credential)
         ),
     };

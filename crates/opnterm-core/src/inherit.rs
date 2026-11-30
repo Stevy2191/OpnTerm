@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings inheritance: host -> folders (nearest first) -> workspace -> app defaults.
 use crate::algorithms::AlgorithmPolicy;
-use crate::ids::{CredentialId, FolderId};
+use crate::ids::{CredentialId, FolderId, HostId};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
     Inheritable, Route, Workspace,
@@ -41,6 +41,8 @@ pub struct EffectiveSettings {
     pub log_session: Sourced<bool>,
     pub tmux: Sourced<bool>,
     pub sudo_autofill: Sourced<bool>,
+    /// The host to connect through, if any (see [`crate::jump`]).
+    pub jump_host: Sourced<Option<HostId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +57,7 @@ pub enum InheritField {
     LogSession,
     Tmux,
     SudoAutofill,
+    JumpHost,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -140,6 +143,7 @@ pub fn resolve(
         log_session: pick(&layers, |s| &s.log_session),
         tmux: pick(&layers, |s| &s.tmux),
         sudo_autofill: pick(&layers, |s| &s.sudo_autofill),
+        jump_host: pick(&layers, |s| &s.jump_host),
     }
 }
 
@@ -168,5 +172,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::LogSession => s.log_session = Inheritable::Inherit,
         InheritField::Tmux => s.tmux = Inheritable::Inherit,
         InheritField::SudoAutofill => s.sudo_autofill = Inheritable::Inherit,
+        InheritField::JumpHost => s.jump_host = Inheritable::Inherit,
     }
 }

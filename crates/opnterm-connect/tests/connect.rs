@@ -125,6 +125,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         log_session: v(false),
         tmux: v(false),
         sudo_autofill: v(false),
+        jump_host: v(None),
     }
 }
 
@@ -135,6 +136,7 @@ fn remote(h: Host, c: ResolvedCredential) -> Target {
         known_hosts: Vec::new(),
         command: None,
         forwards: Vec::new(),
+        jumps: Ok(Vec::new()),
     }
 }
 
@@ -315,6 +317,7 @@ async fn changed_host_key_is_mismatch() {
         known_hosts: vec![entry],
         command: None,
         forwards: Vec::new(),
+        jumps: Ok(Vec::new()),
     };
     let p = FakePrompter::new(None);
     let e = open(&t, SIZE, p.clone()).await.err().unwrap();

@@ -35,7 +35,6 @@ struct TunnelRun {
     /// Asks the first sign-in's questions; holds a host key the user
     /// trusted then, saved once the handshake has verified it.
     prompter: Arc<GpuiPrompter>,
-    key_saved: bool,
     /// Follows the tunnel's reports.
     _watch: Task<()>,
 }
@@ -255,7 +254,6 @@ impl Shell {
                 handle,
                 report,
                 prompter,
-                key_saved: false,
                 _watch: follow,
             },
         );
@@ -305,11 +303,9 @@ impl Shell {
         }
         // The first sign-in may have trusted a new host key: save it, so
         // reconnects (which never ask) know it.
-        if !run.key_saved
-            && let Some(key) = run.prompter.trusted_key()
-        {
-            run.key_saved = true;
-            save_trusted_key(&data, run.workspace, Some(key), cx);
+        let keys = run.prompter.take_trusted_keys();
+        if !keys.is_empty() {
+            save_trusted_key(&data, run.workspace, keys, cx);
         }
         // Stopped by the user: nothing more to show.
         if run.report.phase == (TunnelPhase::Stopped { reason: None }) {

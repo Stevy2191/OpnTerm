@@ -200,6 +200,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::LogSession,
         InheritField::Tmux,
         InheritField::SudoAutofill,
+        InheritField::JumpHost,
     ] {
         clear_override(&mut h, field);
     }

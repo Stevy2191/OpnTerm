@@ -134,8 +134,17 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   would need a password or a host key check, or the server refuses, it stops and
   says why. The sidebar marks the host, and the status bar counts the tunnels
   whichever tab is open; click the count to stop, retry or restart them. Quitting
-  with forwards or tunnels running asks first. Remote forwards (`ssh -R`) and jump
-  hosts are planned.
+  with forwards or tunnels running asks first. Remote forwards (`ssh -R`) are
+  planned.
+- **Jump hosts**: reach a host through another saved SSH host (a bastion, like
+  `ProxyJump`): host editor > Advanced > Connect through. Set it on a folder and every
+  host inside goes through it (a bastion inside that folder connects directly). A jump
+  host can itself go through another, up to 3 hosts. Each host on the way signs in
+  with its own credential and host key check, and any question names the host it is
+  for. Terminal tabs, files, tmux sessions, port forwards, tunnels and "Test
+  connection" all go through it, and so do Telnet hosts, so older switches behind an
+  SSH bastion work. The status bar shows "SSH via bastion", and an error says which
+  host on the way failed.
 
 **tmux**
 - **Start in tmux**: turn it on for a host or a whole folder (host editor > Terminal, or
@@ -197,8 +206,10 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   `IdentityFile`, follows `Include`, and applies `Host *` defaults the way `ssh` does.
   A key without a passphrase is copied into the encrypted vault; a key with one is
   used through the SSH agent (load it with `ssh-add`); hosts with no key ask for the
-  password. Hosts you already have start unticked. `Match` blocks are skipped, and
-  hosts behind `ProxyJump` are added as direct connections for now.
+  password. Hosts you already have start unticked. `Match` blocks are skipped.
+  `ProxyJump` becomes "Connect through" when the jump host is in the same file or
+  already saved; a line with several jump hosts, or `ProxyCommand`, is added as a
+  direct connection with a note.
 
 RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 
