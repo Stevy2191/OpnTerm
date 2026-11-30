@@ -184,3 +184,20 @@ fn plain_http_needs_confirmation_and_never_to_the_internet() {
     // Not used by these tests, but the path is what the server serves.
     assert_eq!(paths::INFO, "/v1/info");
 }
+
+#[tokio::test]
+async fn https_to_a_plain_http_server_says_so() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = l.accept() {
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let c = ServerClient::new(transport(&format!("https://127.0.0.1:{port}")));
+    let e = check_server(&c).await.unwrap_err();
+    assert_eq!(
+        e,
+        SyncError::Network("the server does not answer over HTTPS at this address".into())
+    );
+}

@@ -106,6 +106,10 @@ fn network_text(e: reqwest::Error) -> String {
             s = format!("could not connect: {inner}");
             src = inner.source();
         }
+        // rustls reading a plain-HTTP answer.
+        if s.contains("InvalidContentType") {
+            return "the server does not answer over HTTPS at this address".into();
+        }
         s
     } else {
         e.to_string()

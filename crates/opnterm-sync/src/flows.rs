@@ -99,7 +99,7 @@ enum Unlock {
 /// Argon2 run; `Debug` shows nothing secret.
 pub struct PendingSignIn {
     challenge: Secret,
-    unlock: Unlock,
+    unlock: Box<Unlock>,
 }
 
 impl std::fmt::Debug for PendingSignIn {
@@ -253,7 +253,7 @@ pub async fn create_account_with<T: Transport>(
         LoginResponse::TotpSetupRequired { challenge } => {
             SignInOutcome::TotpSetupRequired(PendingSignIn {
                 challenge: Secret::from(challenge),
-                unlock: Unlock::Ready { vault, header },
+                unlock: Box::new(Unlock::Ready { vault, header }),
             })
         }
         LoginResponse::TotpRequired { .. } => {
@@ -303,13 +303,13 @@ pub async fn sign_in<T: Transport>(
         LoginResponse::TotpRequired { challenge } => {
             Ok(SignInOutcome::TotpRequired(PendingSignIn {
                 challenge: Secret::from(challenge),
-                unlock,
+                unlock: Box::new(unlock),
             }))
         }
         LoginResponse::TotpSetupRequired { challenge } => {
             Ok(SignInOutcome::TotpSetupRequired(PendingSignIn {
                 challenge: Secret::from(challenge),
-                unlock,
+                unlock: Box::new(unlock),
             }))
         }
     }
@@ -407,7 +407,7 @@ pub async fn complete_totp<T: Transport>(
     // The session exists now; a failure to unlock cannot be retried with
     // another code.
     let PendingSignIn { unlock, .. } = pending;
-    finish_or_sign_out(client, unlock, session)
+    finish_or_sign_out(client, *unlock, session)
         .await
         .map_err(|e| (e, None))
 }
@@ -449,7 +449,7 @@ pub async fn confirm_totp_setup<T: Transport>(
     };
     let session = Session::from_tokens(tokens, unix_now());
     let PendingSignIn { unlock, .. } = pending;
-    finish_or_sign_out(client, unlock, session)
+    finish_or_sign_out(client, *unlock, session)
         .await
         .map(|s| (s, res.recovery_codes))
         .map_err(|e| (e, None))
