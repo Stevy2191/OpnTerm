@@ -1,8 +1,11 @@
 # OpnTerm
 
-A fast, native terminal and connection manager for macOS, written in Rust. Keep all your
-SSH and Telnet hosts in one organised sidebar, with credentials in an encrypted vault,
-and open them in tabs and split panes next to a local shell.
+A fast, native terminal and connection manager for macOS and Linux, written in Rust.
+Keep all your SSH and Telnet hosts in one organised sidebar, with credentials in an
+encrypted vault, and open them in tabs and split panes next to a local shell.
+
+Runs on Apple Silicon Macs and on x86-64 Linux: Debian, Ubuntu, Fedora and Arch
+([install on Mac](#install-the-mac-app), [install on Linux](#install-on-linux)).
 
 ![OpnTerm with the host sidebar, a local shell and a split pane](docs/screenshots/main.png)
 
@@ -45,9 +48,8 @@ and open them in tabs and split panes next to a local shell.
   </tr>
 </table>
 
-<sub>Screenshots use sample hosts and were taken from a development build on Linux. On
-macOS the title bar shows the standard window buttons and shortcuts read ⌘ (for example
-⌘K to search hosts).</sub>
+<sub>Screenshots use sample hosts and were taken on Linux. On macOS the title bar shows
+the standard window buttons and shortcuts read ⌘ (for example ⌘K to search hosts).</sub>
 
 > **Status:** pre-release. Apple Silicon Macs and x86-64 Linux (Debian, Ubuntu, Fedora,
 > Arch). Terminals, SSH, Telnet, SFTP
