@@ -23,14 +23,28 @@ and open them in tabs and split panes next to a local shell.
     <td align="center">Settings</td>
     <td align="center">Default Light skin</td>
   </tr>
+  <tr>
+    <td><img src="docs/screenshots/steampunk.png" alt="The Steampunk skin with Cisco output highlighted and the gauge status bar"></td>
+    <td><img src="docs/screenshots/cursed.png" alt="The Cursed skin with the heartbeat status bar"></td>
+  </tr>
+  <tr>
+    <td align="center">Steampunk skin, Cisco IOS highlighting</td>
+    <td align="center">Cursed skin</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/highlighting.png" alt="The highlighting profile editor with a live preview"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">Highlighting profile editor</td>
+  </tr>
 </table>
 
 <sub>Screenshots use sample hosts and were taken from a development build on Linux. On
 macOS the title bar shows the standard window buttons and shortcuts read ⌘ (for example
 ⌘K to search hosts).</sub>
 
-> **Status:** pre-release (0.1.x). Apple Silicon Mac app only. Terminals, SSH, Telnet
-> and SFTP files work today; highlighting, snippets and the sync server are being built
+> **Status:** pre-release. Apple Silicon Mac app only. Terminals, SSH, Telnet, SFTP
+> files, highlighting, snippets and skins work today; the sync server is being built
 > next, and RDP, serial and VNC come later. See the [roadmap](#roadmap).
 
 ## Features
@@ -44,7 +58,33 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
 - Dragging a selection past the top or bottom edge scrolls the terminal (faster the
   further you go), so long output can be selected without the scroll wheel
 - Optional plain-text session logs in `~/OpnTerm Logs/`
-- Two built-in skins, Default Dark and Default Light (or follow macOS), plus font settings
+- Five built-in skins: Default Dark and Default Light (or follow macOS), Copper,
+  Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
+  Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
+  Skins can be shared as `.opnskin` files (see [Make a skin](#make-a-skin))
+
+**Highlighting**
+- Output is coloured by device type: interfaces, up/down, IP and MAC addresses, VLANs,
+  log messages, prompts, errors. Built-in profiles for Cisco IOS, Junos and Linux.
+- The profile is set per host or folder (Device type), or auto-detected from the first
+  lines of the session; the status bar shows it ("Cisco IOS · auto-detected")
+- Only text the device left uncoloured is changed, so `ls --color` and coloured prompts
+  stay as they are, and full-screen programs (vim, htop, less) are never recoloured.
+  Copied text, search and session logs are unchanged.
+- Settings > Appearance & highlighting has an editor with a live preview: rules,
+  patterns, colours, bold/italic/underline, whole-line rules, new profiles, import and
+  export (see [Highlighting profiles](#highlighting-profiles))
+
+**Snippets**
+- A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
+  often. Send to this tab, to tabs you picked with ⌘-click, or to all tabs; sending to
+  several tabs asks first, and disconnected tabs are skipped and reported
+  ("Sent to 2 of 3 tabs (1 disconnected)")
+- `{name}` in a snippet asks for a value before sending (`int {port}`). Other braces,
+  such as JSON, Junos `{ … }` blocks and `${VAR}`, are sent as written, and `{{port}}`
+  sends the text `{port}`
+- A snippet can be shown for one device type only; snippets are stored in the
+  encrypted vault and included in whole-workspace exports
 
 **SSH**
 - Password, private key, keyboard-interactive, and SSH agent sign-in
@@ -141,6 +181,8 @@ forget the master password.
 | Search hosts | ⌘K |
 | Find in terminal | ⌘F |
 | Open files here (SSH tab) | ⇧⌘O |
+| Snippets panel | ⌥⌘S |
+| Pick tabs for a snippet | ⌘-click a tab |
 | Copy / paste | ⌘C / ⌘V |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌘0 |
 | Lock the vault | ⌘L |
@@ -153,6 +195,8 @@ forget the master password.
 |---|---|
 | Hosts, folders, vault | `~/Library/Application Support/OpnTerm/opnterm.db` |
 | Settings | `~/Library/Application Support/OpnTerm/settings.json` |
+| Your highlighting profiles | `~/Library/Application Support/OpnTerm/highlight/<id>.toml` |
+| Imported skins | `~/Library/Application Support/OpnTerm/skins/<id>/` |
 | Session logs (if enabled) | `~/OpnTerm Logs/<host>-<date>_<time>.log` |
 
 The data directory is private to your user (mode 0700). Back it up by copying that folder.
@@ -247,13 +291,66 @@ Issues and pull requests are welcome. Please use conventional commit messages
 make sure the checks above pass. Every source file starts with an
 `SPDX-License-Identifier: GPL-3.0-or-later` line.
 
+## Highlighting profiles
+
+A profile is a TOML file. Export a built-in one from Settings to start from it.
+
+```toml
+version = 1
+id = "my-switch"        # 1-40 lowercase letters, digits or dashes
+name = "My switch"
+
+[[detect]]              # any pattern matching one of the first 50 lines picks it
+pattern = '^[\w.-]+#\s*$'
+
+[[rule]]                # rules apply in order; a later rule wins where they overlap
+name = "Interface"
+pattern = '\b(Gi|Te)\S*\d'
+fg = "slot:interface"   # or a fixed colour, "#79b8ff"
+bold = false            # also italic, underline
+scope = "match"         # or "line" for the whole line
+```
+
+Colour slots: `interface`, `up`, `down`, `ip`, `mac`, `vlan`, `log`, `prompt`,
+`error`, `warning`. Each skin gives every slot a colour, so slot rules fit any skin.
+Patterns use Rust's `regex` syntax (no look-around or back-references), which runs in
+linear time; very large patterns are refused, and only the first 4,096 bytes of a line
+are matched. A file from a newer OpnTerm is reported and left untouched.
+
+## Make a skin
+
+A skin is a folder with `skin.toml`, an optional `strings.toml`, and optional fonts
+in `fonts/`. Zip it as `name.opnskin` and import it in Settings > Appearance &
+highlighting. Export a built-in skin to get a working example. The format is in
+[crates/opnterm-skin/README.md](crates/opnterm-skin/README.md); in short:
+
+- `[colors]` sets the 15 required colours (`bg`, `text`, `accent`…) and may add
+  optional ones the decorations use: `brass`, `brass.light`, `brass.dark`, `leather`,
+  `ember`, `ember.dark`, `glow`, `patina`, `parchment`, `parchment.text`, `blood`,
+  `blood.dark`
+- `[tokens]` sets fonts and sizes, and `display_font` for headings
+- `[variants]` picks the decorations: `tab` (rect, arched, tag), `status_bar` (plain,
+  instruments, heartbeat), `button` (flat, pill, seal), `section_header` (label,
+  plaque, blackletter), `frame` (none, brass, drips), `title` (plain, nameplate,
+  blackletter), `status_dot` (dot, bulb, candle), `terminal_frame` (none, porthole,
+  mirror), `card` (card, index_card, slab)
+- `[highlight]` gives the highlighting slots their colours
+- `strings.toml` changes wording (`new_host`, `search_hosts`, `vault_locked`,
+  `snippets`, `send`…); Settings > General > Plain wording turns it off
+
+Skins are data only. An `.opnskin` may hold at most 32 files and 20 MB (10 MB per file),
+only `skin.toml`, `strings.toml`, `LICENSE*` and `fonts/*.ttf|otf` (plus font license
+texts). Anything else, a path that leaves the folder, a link, or a skin that needs a
+newer OpnTerm is refused and nothing is written. Bundle only fonts you may
+redistribute, with their license.
+
 ## Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
 | **1a** | Mac app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates | Done |
 | **1b** | SFTP Files tab: folder tree, grid and list views, transfers, Open files here, Edit on my Mac | Done (multi-select and drag and drop with Finder still to come) |
-| **2** | Highlighting profiles, snippets, more skins, skin import/export | In progress |
+| **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress |
 | **4** | Gateway: reach private networks through the server | Planned |
 | **1c** | RDP | Later (the Windows app covers it for now) |
