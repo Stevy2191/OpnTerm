@@ -108,6 +108,24 @@ where
     }
 }
 
+/// Pass `r` through; if it is an error without a verdict on the attempt
+/// (`limit::is_no_verdict`), first give the `reserved` attempts back.
+pub(crate) async fn settle<T>(
+    state: &State,
+    reserved: &[i64],
+    r: Result<T, AppError>,
+) -> Result<T, AppError> {
+    if let Err(e) = &r
+        && limit::is_no_verdict(e)
+    {
+        let ids = reserved.to_vec();
+        if let Err(re) = state.db.call(move |c| limit::release(c, &ids)).await {
+            tracing::warn!("could not release reserved attempts: {re}");
+        }
+    }
+    r
+}
+
 /// The client's address (see `limit::client_ip`).
 pub(crate) struct ClientIp(pub IpAddr);
 

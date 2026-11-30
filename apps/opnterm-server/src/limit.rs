@@ -14,7 +14,10 @@
 //! Checks run before any Argon2 work. Endpoints that run Argon2 *reserve* an
 //! attempt in the same database call as the check (the connection is shared
 //! and serialized, so concurrent requests can't all slip past the limit) and
-//! release it once the attempt turns out to be good.
+//! release it once the attempt turns out to be good, or once the request
+//! ends without a verdict (Argon2 queue full, internal error). A client that
+//! disconnects mid-request keeps its reservation: its handler future is
+//! dropped, and an abandoned attempt counts as a failure.
 
 use crate::config::Cidr;
 use crate::error::AppError;
@@ -187,6 +190,14 @@ fn parse_hop(s: &str) -> Option<IpAddr> {
     s.parse::<IpAddr>()
         .ok()
         .or_else(|| s.parse::<SocketAddr>().ok().map(|a| a.ip()))
+}
+
+/// True for errors that say nothing about whether an attempt was good: the
+/// Argon2 queue was full, or something failed inside the server. Reserved
+/// attempts are given back then (see `api::settle`), so a busy or broken
+/// server doesn't lock out legitimate users.
+pub fn is_no_verdict(e: &AppError) -> bool {
+    matches!(e, AppError::RateLimited(_) | AppError::Internal(_))
 }
 
 /// Refuse with `rate_limited` if any key is blocked (recording nothing);
@@ -511,6 +522,19 @@ mod tests {
         );
         assert_eq!(Key::Ip(ip("::ffff:1.2.3.4")).name(), "ip:1.2.3.4");
         assert_eq!(Key::Account("a@b.c".into()).name(), "acct:a@b.c");
+    }
+
+    #[test]
+    fn no_verdict_errors() {
+        assert!(is_no_verdict(&AppError::RateLimited(1)));
+        assert!(is_no_verdict(&AppError::internal("x")));
+        assert!(!is_no_verdict(&AppError::TooManyAttempts(5)));
+        assert!(!is_no_verdict(&AppError::code(
+            opnterm_proto::ErrorCode::InvalidCredentials
+        )));
+        assert!(!is_no_verdict(&AppError::code(
+            opnterm_proto::ErrorCode::TotpInvalid
+        )));
     }
 
     #[test]

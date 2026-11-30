@@ -11,7 +11,7 @@ use opnterm_proto::{
     AdminSettings, AdminUser as AdminUserInfo, AdminUsersResponse, CreateInviteResponse,
     DisableUserRequest, Empty, ErrorCode,
 };
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 /// How long an invite link stays valid.
 const INVITE_TTL: i64 = 7 * 24 * 60 * 60;
@@ -153,14 +153,22 @@ pub async fn set_disabled(
         .db
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let n = tx.execute(
+            let was: bool = tx
+                .query_row("SELECT disabled FROM users WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or(AppError::code(ErrorCode::NotFound))?;
+            if was == disabled {
+                // Nothing changes: an enabled user keeps their sessions.
+                return Ok(());
+            }
+            tx.execute(
                 "UPDATE users SET disabled = ?2 WHERE id = ?1",
                 params![id, disabled],
             )?;
-            if n != 1 {
-                return Err(AppError::code(ErrorCode::NotFound));
-            }
             if !disabled {
+                // Disabled -> enabled: tokens from before never come back.
                 revoke_sessions(&tx, &id, None)?;
             }
             tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&id])?;

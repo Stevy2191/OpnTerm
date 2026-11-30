@@ -5,7 +5,7 @@ use super::auth::{
     CHALLENGE_MAX_FAILURES, CHALLENGE_TOTP, CHALLENGE_TOTP_SETUP, Challenge, auth_key,
     consume_challenge, find_challenge, start_session, tokens, user_by_id,
 };
-use super::{ApiJson, AuthUser, ClientIp, State, bearer_user};
+use super::{ApiJson, AuthUser, ClientIp, State, bearer_user, settle};
 use crate::crypto::random_bytes;
 use crate::limit::{self, Key};
 use crate::{db, error::AppError, now, totp};
@@ -153,8 +153,8 @@ pub async fn login_totp(
             Ok((ch, user, ts, reserved))
         })
         .await?;
-    let factor = verify_factor(&state, &ch.uid, &ts, &code).await?;
-    let Some(factor) = factor else {
+    let factor = verify_factor(&state, &ch.uid, &ts, &code).await;
+    let Some(factor) = settle(&state, &reserved, factor).await? else {
         let hash = ch.hash;
         state
             .db
@@ -171,7 +171,8 @@ pub async fn login_totp(
         return Err(AppError::code(ErrorCode::TotpInvalid));
     };
     let email = user.info.email.clone();
-    let (sid, refresh) = state
+    let held = reserved.clone();
+    let session = state
         .db
         .call(move |c| {
             let now = now();
@@ -184,7 +185,8 @@ pub async fn login_totp(
             tx.commit()?;
             Ok(r)
         })
-        .await?;
+        .await;
+    let (sid, refresh) = settle(&state, &held, session).await?;
     Ok(Json(LoginResponse::Ok(tokens(
         &state, user.info, sid, refresh,
     ))))
@@ -236,24 +238,65 @@ async fn resolve(
 
 /// `POST /v1/account/totp/setup`: a new pending secret (replacing any earlier
 /// one), sealed at rest until confirmed.
+///
+/// With a bearer token the request must also carry the current auth key
+/// (checked with Argon2, counted toward the lockout like a password change),
+/// so a stolen access token alone can't enroll an attacker's secret. A setup
+/// challenge needs no key: it was issued for a fresh, correct one.
 pub async fn setup(
     S(state): S<State>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     ApiJson(req): ApiJson<TotpSetupRequest>,
 ) -> Result<Json<TotpSetupResponse>, AppError> {
+    let via_bearer = req.challenge.is_none();
     let who = resolve(&state, &headers, req.challenge).await?;
     let uid = who.user.id.to_string();
+    let mut reserved = Vec::new();
+    if via_bearer {
+        let key = req
+            .current_auth_key
+            .as_ref()
+            .ok_or(AppError::code(ErrorCode::InvalidCredentials))?;
+        let key = auth_key(key)?;
+        let keys = [Key::Ip(ip), Key::Account(who.user.email.clone())];
+        let lookup = uid.clone();
+        let (auth_hash, ids) = state
+            .db
+            .call(move |c| {
+                let ids = limit::reserve(c, &keys, now())?;
+                let hash: String = c.query_row(
+                    "SELECT auth_hash FROM users WHERE id = ?1",
+                    [&lookup],
+                    |r| r.get(0),
+                )?;
+                Ok((hash, ids))
+            })
+            .await?;
+        reserved = ids;
+        let verdict = state.hasher.verify(key, Some(auth_hash)).await;
+        if !settle(&state, &reserved, verdict).await? {
+            return Err(AppError::code(ErrorCode::InvalidCredentials));
+        }
+    }
     let secret = totp::new_secret();
     let sealed = totp::seal(&state.keys.totp_seal, &uid, secret.as_ref());
+    let held = reserved.clone();
     let n = state
         .db
         .call(move |c| {
-            Ok(c.execute(
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let n = tx.execute(
                 "UPDATE users SET totp_pending = ?2 WHERE id = ?1 AND totp_enabled = 0",
                 params![uid, sealed],
-            )?)
+            )?;
+            // A correct key is not a failure, whatever the outcome.
+            limit::release(&tx, &reserved)?;
+            tx.commit()?;
+            Ok(n)
         })
-        .await?;
+        .await;
+    let n = settle(&state, &held, n).await?;
     if n != 1 {
         return Err(AppError::bad_request("two-factor is already on"));
     }
@@ -382,14 +425,17 @@ pub async fn disable(
             Ok((hash, ts, reserved))
         })
         .await?;
-    if !state.hasher.verify(key, Some(auth_hash.clone())).await? {
+    let verdict = state.hasher.verify(key, Some(auth_hash.clone())).await;
+    if !settle(&state, &reserved, verdict).await? {
         return Err(AppError::code(ErrorCode::InvalidCredentials));
     }
-    let factor = verify_factor(&state, &user.uid, &ts, &code)
+    let factor = verify_factor(&state, &user.uid, &ts, &code).await;
+    let factor = settle(&state, &reserved, factor)
         .await?
         .ok_or(AppError::code(ErrorCode::TotpInvalid))?;
     let (uid, email) = (user.uid, user.email);
-    state
+    let held = reserved.clone();
+    let done = state
         .db
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -412,7 +458,8 @@ pub async fn disable(
             tx.commit()?;
             Ok(())
         })
-        .await?;
+        .await;
+    settle(&state, &held, done).await?;
     tracing::info!("two-factor disabled");
     Ok(Json(Empty {}))
 }

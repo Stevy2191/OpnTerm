@@ -2,7 +2,7 @@
 //! Account endpoints: `GET /v1/account/vault`, `POST /v1/account/password`.
 
 use super::auth::{auth_key, revoke_sessions, validate_vault_fields};
-use super::{ApiJson, AuthUser, ClientIp, State};
+use super::{ApiJson, AuthUser, ClientIp, State, settle};
 use crate::limit::{self, Key};
 use crate::{error::AppError, now};
 use axum::Json;
@@ -37,7 +37,8 @@ pub async fn vault(S(state): S<State>, user: AuthUser) -> Result<Json<VaultRespo
 
 /// New auth key, KDF salt/params and vault header in one transaction, after
 /// checking the current auth key (a wrong one counts toward the lockout). All
-/// other sessions of the user are revoked; this one stays.
+/// other sessions and all open sign-in challenges of the user are revoked;
+/// this session stays.
 pub async fn change_password(
     S(state): S<State>,
     ClientIp(ip): ClientIp,
@@ -60,12 +61,15 @@ pub async fn change_password(
             Ok((hash, reserved))
         })
         .await?;
-    if !state.hasher.verify(current, Some(old_hash.clone())).await? {
+    let verdict = state.hasher.verify(current, Some(old_hash.clone())).await;
+    if !settle(&state, &reserved, verdict).await? {
         return Err(AppError::code(ErrorCode::InvalidCredentials));
     }
-    let new_hash = state.hasher.hash(new_key).await?;
+    let new_hash = state.hasher.hash(new_key).await;
+    let new_hash = settle(&state, &reserved, new_hash).await?;
     let (uid, sid, email) = (user.uid, user.sid, user.email);
-    state
+    let held = reserved.clone();
+    let done = state
         .db
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -89,12 +93,16 @@ pub async fn change_password(
                 return Err(AppError::code(ErrorCode::InvalidCredentials));
             }
             revoke_sessions(&tx, &uid, Some(&sid))?;
+            // Challenges handed out under the old password (TOTP sign-in or
+            // setup) must not outlive it.
+            tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&uid])?;
             limit::release(&tx, &reserved)?;
             limit::clear_account(&tx, &email)?;
             tx.commit()?;
             Ok(())
         })
-        .await?;
+        .await;
+    settle(&state, &held, done).await?;
     tracing::info!("password changed; other sessions revoked");
     Ok(Json(Empty {}))
 }

@@ -182,7 +182,18 @@ fn roundtrip_every_type() {
         new_kdf: kdf(),
         new_vault_header: b(9),
     });
-    rt(TotpSetupRequest { challenge: None });
+    rt(TotpSetupRequest {
+        challenge: None,
+        current_auth_key: None,
+    });
+    rt(TotpSetupRequest {
+        challenge: None,
+        current_auth_key: Some(b(32)),
+    });
+    // Both fields are optional on the wire.
+    let empty: TotpSetupRequest = serde_json::from_str("{}").unwrap();
+    assert_eq!(empty.challenge, None);
+    assert_eq!(empty.current_auth_key, None);
     rt(TotpSetupResponse {
         secret_base32: "ABC".into(),
         otpauth_url: "otpauth://x".into(),

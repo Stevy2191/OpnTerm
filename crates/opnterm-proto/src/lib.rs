@@ -196,8 +196,13 @@ pub struct ChangePasswordRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TotpSetupRequest {
+    /// The setup challenge from sign-in (when the server requires 2FA).
     #[serde(default)]
     pub challenge: Option<String>,
+    /// Required with a bearer token: re-authentication, so an access token
+    /// alone can't enroll a second factor.
+    #[serde(default)]
+    pub current_auth_key: Option<B64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

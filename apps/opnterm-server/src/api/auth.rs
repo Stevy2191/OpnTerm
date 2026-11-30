@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Prelogin, register, login, token refresh and logout.
 
-use super::{ApiJson, ClientIp, State};
+use super::{ApiJson, ClientIp, State, settle};
 use crate::crypto::{ACCESS_TTL, AccessClaims, hash_token, new_token};
 use crate::limit::{self, Key};
 use crate::{AppState, db, error::AppError, now};
@@ -525,16 +525,18 @@ pub async fn login(
             Ok((row, reserved))
         })
         .await?;
-    let ok = state
+    let verdict = state
         .hasher
         .verify(key, row.as_ref().map(|r| r.auth_hash.clone()))
-        .await?;
+        .await;
+    let ok = settle(&state, &reserved, verdict).await?;
     // A wrong key keeps the reserved attempts: they are the failures.
     let row = match row {
         Some(r) if ok => r,
         _ => return Err(AppError::code(ErrorCode::InvalidCredentials)),
     };
     let device = device_name(&req.device_name);
+    let held = reserved.clone();
     let outcome = state
         .db
         .call(move |c| {
@@ -566,7 +568,8 @@ pub async fn login(
             tx.commit()?;
             Ok(outcome)
         })
-        .await?;
+        .await;
+    let outcome = settle(&state, &held, outcome).await?;
     Ok(Json(match outcome {
         LoginOutcome::Session(user, sid, refresh) => {
             LoginResponse::Ok(tokens(&state, user, sid, refresh))

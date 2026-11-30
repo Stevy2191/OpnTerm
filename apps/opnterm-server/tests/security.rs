@@ -20,8 +20,8 @@ fn db(dir: &std::path::Path) -> rusqlite::Connection {
 }
 
 /// Bearer setup + confirm; returns the authenticator and the recovery codes.
-fn enable_totp(s: &Server, access: &str) -> (Authenticator, Vec<String>) {
-    let (st, setup) = s.post_auth("/v1/account/totp/setup", access, &json!({}));
+fn enable_totp(s: &Server, access: &str, key: &[u8]) -> (Authenticator, Vec<String>) {
+    let (st, setup) = s.post_auth("/v1/account/totp/setup", access, &setup_body(key));
     assert_eq!(st, 200, "{setup}");
     let mut app = Authenticator::from_setup(&setup);
     let (st, v) = s.post_auth(
@@ -37,6 +37,11 @@ fn enable_totp(s: &Server, access: &str) -> (Authenticator, Vec<String>) {
         .map(|c| c.as_str().unwrap().to_string())
         .collect();
     (app, codes)
+}
+
+/// Bearer TOTP setup body: re-authenticates with the current auth key.
+fn setup_body(key: &[u8]) -> Value {
+    json!({"current_auth_key": b64(key)})
 }
 
 /// Login that must answer `totp_required`; returns the challenge.
@@ -70,7 +75,7 @@ fn totp_setup_confirm_login_flow() {
     let (st, v) = s.post("/v1/account/totp/setup", &json!({"challenge": "nope"}));
     assert_eq!((st, code(&v)), (401, "unauthorized"));
 
-    let (st, setup) = s.post_auth("/v1/account/totp/setup", &a, &json!({}));
+    let (st, setup) = s.post_auth("/v1/account/totp/setup", &a, &setup_body(&admin.auth_key));
     assert_eq!(st, 200, "{setup}");
     let b32 = setup["secret_base32"].as_str().unwrap();
     assert_eq!(b32.len(), 32, "20 bytes, base32 without padding");
@@ -86,7 +91,7 @@ fn totp_setup_confirm_login_flow() {
     assert_eq!(app.secret.len(), 20);
 
     // Setup again before confirming replaces the pending secret.
-    let (_, setup2) = s.post_auth("/v1/account/totp/setup", &a, &json!({}));
+    let (_, setup2) = s.post_auth("/v1/account/totp/setup", &a, &setup_body(&admin.auth_key));
     assert_ne!(setup2["secret_base32"], setup["secret_base32"]);
     let (st, v) = s.post_auth("/v1/account/totp/confirm", &a, &json!({"code": app.code()}));
     assert_eq!((st, code(&v)), (401, "totp_invalid"), "old pending secret");
@@ -129,7 +134,7 @@ fn totp_setup_confirm_login_flow() {
     );
     assert_eq!((st, code(&v)), (401, "unauthorized"));
     // TOTP already on: setup refused.
-    let (st, v) = s.post_auth("/v1/account/totp/setup", &a, &json!({}));
+    let (st, v) = s.post_auth("/v1/account/totp/setup", &a, &setup_body(&admin.auth_key));
     assert_eq!((st, code(&v)), (400, "bad_request"));
 }
 
@@ -137,7 +142,7 @@ fn totp_setup_confirm_login_flow() {
 fn totp_challenge_consumed_after_five_wrong_codes() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, reg) = with_admin(dir.path());
-    let (mut app, _) = enable_totp(&s, &access(&reg));
+    let (mut app, _) = enable_totp(&s, &access(&reg), &admin.auth_key);
     let ch = totp_challenge(&s, &admin);
     for _ in 0..5 {
         let (st, v) = s.post(
@@ -157,7 +162,7 @@ fn totp_challenge_consumed_after_five_wrong_codes() {
 fn totp_code_replay_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, reg) = with_admin(dir.path());
-    let (mut app, _) = enable_totp(&s, &access(&reg));
+    let (mut app, _) = enable_totp(&s, &access(&reg), &admin.auth_key);
     let confirm_step = app.last_step().unwrap();
 
     // The code used to confirm cannot sign in.
@@ -185,7 +190,7 @@ fn totp_code_replay_rejected() {
 fn recovery_code_single_use() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, reg) = with_admin(dir.path());
-    let (_app, codes) = enable_totp(&s, &access(&reg));
+    let (_app, codes) = enable_totp(&s, &access(&reg), &admin.auth_key);
 
     let ch = totp_challenge(&s, &admin);
     let (st, v) = s.post(
@@ -224,9 +229,9 @@ fn recovery_code_single_use() {
 #[test]
 fn ten_recovery_codes_returned_once() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _admin, reg) = with_admin(dir.path());
+    let (s, admin, reg) = with_admin(dir.path());
     let a = access(&reg);
-    let (_app, codes) = enable_totp(&s, &a);
+    let (_app, codes) = enable_totp(&s, &a, &admin.auth_key);
     assert_eq!(codes.len(), 10);
     let mut uniq = codes.clone();
     uniq.sort();
@@ -272,12 +277,12 @@ fn ten_recovery_codes_returned_once() {
 #[test]
 fn totp_secret_sealed_at_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _admin, reg) = with_admin(dir.path());
+    let (s, admin, reg) = with_admin(dir.path());
     let a = access(&reg);
     // A pending secret, then an enabled one.
-    let (_, pending) = s.post_auth("/v1/account/totp/setup", &a, &json!({}));
+    let (_, pending) = s.post_auth("/v1/account/totp/setup", &a, &setup_body(&admin.auth_key));
     let pending = Authenticator::from_setup(&pending);
-    let (app, _) = enable_totp(&s, &a);
+    let (app, _) = enable_totp(&s, &a, &admin.auth_key);
     assert_eq!(s.stop().code(), Some(0));
 
     let sealed: Vec<u8> = db(dir.path())
@@ -378,7 +383,7 @@ fn totp_disable_requires_key_and_code() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, reg) = with_admin(dir.path());
     let a = access(&reg);
-    let (mut app, codes) = enable_totp(&s, &a);
+    let (mut app, codes) = enable_totp(&s, &a, &admin.auth_key);
     let good = app.code();
 
     let (st, v) = s.post_auth(
@@ -426,7 +431,7 @@ fn totp_disable_requires_key_and_code() {
     assert_eq!(st, 400);
 
     // A recovery code also works as the second factor for disabling.
-    let (_app2, codes2) = enable_totp(&s, &a);
+    let (_app2, codes2) = enable_totp(&s, &a, &admin.auth_key);
     let (st, v) = s.post_auth(
         "/v1/account/totp/disable",
         &a,
@@ -440,7 +445,7 @@ fn totp_disable_refused_when_required() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, reg) = with_admin(dir.path());
     let a = access(&reg);
-    let (mut app, _) = enable_totp(&s, &a);
+    let (mut app, _) = enable_totp(&s, &a, &admin.auth_key);
     let (st, _) = s.put_auth(
         "/v1/admin/settings",
         &a,
@@ -751,6 +756,14 @@ fn disable_user_revokes_sessions() {
     let bid = breg["user"]["id"].as_str().unwrap().to_string();
     let path = format!("/v1/admin/users/{bid}/disable");
 
+    // "Enable" on an account that is already enabled changes nothing: its
+    // sessions keep working.
+    let (st, v) = s.post_auth(&path, &a, &json!({"disabled": false}));
+    assert_eq!((st, &v), (200, &json!({})));
+    for t in [&breg, &blog] {
+        assert_eq!(s.get_auth("/v1/account/vault", &access(t)).0, 200);
+    }
+
     let (st, v) = s.post_auth(&path, &a, &json!({"disabled": true}));
     assert_eq!((st, &v), (200, &json!({})));
     // Already-issued access and refresh tokens: account_disabled.
@@ -886,7 +899,7 @@ fn expired_access_token_rejected() {
 fn logs_never_contain_totp_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, reg) = with_admin(dir.path());
-    let (mut app, codes) = enable_totp(&s, &access(&reg));
+    let (mut app, codes) = enable_totp(&s, &access(&reg), &admin.auth_key);
     let ch = totp_challenge(&s, &admin);
     let c = app.code();
     s.post("/v1/login/totp", &json!({"challenge": ch, "code": c}));
@@ -902,4 +915,96 @@ fn logs_never_contain_totp_secrets() {
     for x in secrets {
         assert!(!out.contains(&x), "secret in log: {out}");
     }
+}
+
+#[test]
+fn totp_setup_with_bearer_requires_current_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, reg) = with_admin(dir.path());
+    let a = access(&reg);
+    let path = "/v1/account/totp/setup";
+    // A stolen access token alone can't enroll a secret.
+    let (st, v) = s.post_auth(path, &a, &json!({}));
+    assert_eq!((st, code(&v)), (401, "invalid_credentials"));
+    let (st, v) = s.post_auth(path, &a, &setup_body(&[9; 32]));
+    assert_eq!((st, code(&v)), (401, "invalid_credentials"));
+    let (st, v) = s.post_auth(path, &a, &json!({"current_auth_key": b64(&[1; 5])}));
+    assert_eq!((st, code(&v)), (400, "bad_request"));
+    let pending: Option<Vec<u8>> = db(dir.path())
+        .query_row("SELECT totp_pending FROM users", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pending, None, "nothing written");
+    // Wrong keys count toward the lockout (1 so far; a missing or malformed
+    // key is refused before any attempt is recorded).
+    for _ in 0..4 {
+        let (st, _) = s.post_auth(path, &a, &setup_body(&[9; 32]));
+        assert_eq!(st, 401);
+    }
+    let (st, v) = s.post_auth(path, &a, &setup_body(&admin.auth_key));
+    assert_eq!((st, code(&v)), (429, "rate_limited"));
+    db(dir.path())
+        .execute("UPDATE lockouts SET until = 0", [])
+        .unwrap();
+    // The right key works.
+    let (st, v) = s.post_auth(path, &a, &setup_body(&admin.auth_key));
+    assert_eq!(st, 200, "{v}");
+}
+
+#[test]
+fn password_change_invalidates_open_challenges() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, reg) = with_admin(dir.path());
+    let a = access(&reg);
+    let new_pw = "another new master password";
+    let (_vault, header, _rec, auth) = create_server_vault(new_pw, client_kdf()).unwrap();
+    let change = |current: &[u8], new: &[u8]| {
+        json!({
+            "current_auth_key": b64(current),
+            "new_auth_key": b64(new),
+            "new_salt": b64(&header.salt),
+            "new_kdf": {"m_kib": header.kdf.m_kib, "t": header.kdf.t, "p": header.kdf.p},
+            "new_vault_header": b64(&serde_json::to_vec(&header).unwrap()),
+        })
+    };
+
+    // A setup challenge from the old password (require_2fa, no TOTP yet).
+    set_setting(dir.path(), "require_2fa", "true");
+    let (_, v) = s.post("/v1/login", &admin.login_body());
+    assert_eq!(v["status"], "totp_setup_required", "{v}");
+    let ch = v["challenge"].as_str().unwrap().to_string();
+    let (st, setup) = s.post("/v1/account/totp/setup", &json!({"challenge": ch}));
+    assert_eq!(st, 200);
+    let mut app = Authenticator::from_setup(&setup);
+    let (st, v) = s.post_auth(
+        "/v1/account/password",
+        &a,
+        &change(&admin.auth_key, auth.as_bytes()),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = s.post(
+        "/v1/account/totp/confirm",
+        &json!({"challenge": ch, "code": app.code()}),
+    );
+    assert_eq!((st, code(&v)), (401, "unauthorized"));
+    let (st, _) = s.post("/v1/account/totp/setup", &json!({"challenge": ch}));
+    assert_eq!(st, 401);
+
+    // A login challenge from before a password change.
+    set_setting(dir.path(), "require_2fa", "false");
+    let new_key = *auth.as_bytes();
+    let (mut app, _) = enable_totp(&s, &a, &new_key);
+    let (_, v) = s.post("/v1/login", &login_body(&admin.email, &new_key));
+    assert_eq!(v["status"], "totp_required", "{v}");
+    let ch = v["challenge"].as_str().unwrap().to_string();
+    let (st, v) = s.post_auth(
+        "/v1/account/password",
+        &a,
+        &change(&new_key, &admin.auth_key),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = s.post(
+        "/v1/login/totp",
+        &json!({"challenge": ch, "code": app.code()}),
+    );
+    assert_eq!((st, code(&v)), (401, "unauthorized"));
 }
