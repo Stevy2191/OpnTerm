@@ -160,3 +160,21 @@ fn trusted_key_types_are_negotiated_first() {
         [rsa256, rsa1, Algorithm::Ed25519, Algorithm::Dsa]
     );
 }
+
+#[test]
+fn private_keys_are_told_apart() {
+    use opnterm_ssh::keys::key_needs_passphrase;
+    use russh::keys::ssh_key::LineEnding;
+    // The fixture key has the passphrase `opnterm`.
+    let locked = include_str!("../../../tests/fixtures/keys/id_ed25519");
+    assert_eq!(key_needs_passphrase(locked), Some(true));
+    // The same key without a passphrase, made in memory.
+    let plain = russh::keys::decode_secret_key(locked, Some("opnterm"))
+        .unwrap()
+        .to_openssh(LineEnding::LF)
+        .unwrap();
+    assert_eq!(key_needs_passphrase(&plain), Some(false));
+    // A public key, or anything else, is not a private key.
+    assert_eq!(key_needs_passphrase(PUB), None);
+    assert_eq!(key_needs_passphrase("Host example\n"), None);
+}
