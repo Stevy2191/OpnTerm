@@ -17,6 +17,7 @@ use gpui::{
 use opnterm_connect::{ConnectError, Opened};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
+use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SendTarget, SettingsFile,
@@ -300,6 +301,28 @@ fn spawn_login_shell(size: TermSize) -> Result<SessionHandle, String> {
     spawn_local(&shell, &["-l"], home.as_deref(), size).map_err(|e| e.to_string())
 }
 
+/// Saves a host key the user trusted while connecting (see
+/// `GpuiPrompter::trusted_key`). Called whether or not signing in worked, so
+/// a mistyped password does not mean being asked about the key again.
+fn save_trusted_key(
+    data: &Entity<AppData>,
+    workspace: WorkspaceId,
+    key: Option<KnownHostEntry>,
+    cx: &mut App,
+) {
+    let Some(k) = key else {
+        return;
+    };
+    let saved = data.update(cx, |d, cx| {
+        let r = d.save_known_host(workspace, &k);
+        cx.notify();
+        r
+    });
+    if let Err(e) = saved {
+        eprintln!("OpnTerm: could not save the host key: {e}");
+    }
+}
+
 /// Runs connection tests for the host editor on the tokio runtime.
 struct AppConnector {
     prompts: async_channel::Sender<PromptRequest>,
@@ -321,22 +344,13 @@ impl Connector for AppConnector {
                 cx,
                 async move {
                     let r = opnterm_connect::test_connection(&target, prompter.clone()).await;
-                    // A key trusted during a successful test is kept, so the
-                    // first real connect does not ask again.
-                    let key = r.as_ref().ok().and_then(|()| prompter.trusted_key());
+                    // A key trusted during the test is kept, even if signing
+                    // in failed, so the next connect does not ask again.
+                    let key = prompter.trusted_key();
                     (r.map_err(|e| error_text(&e)), key)
                 },
                 move |(result, key), cx| {
-                    if let Some(k) = key {
-                        let saved = data.update(cx, |d, cx| {
-                            let r = d.save_known_host(workspace, &k);
-                            cx.notify();
-                            r
-                        });
-                        if let Err(e) = saved {
-                            eprintln!("OpnTerm: could not save the host key: {e}");
-                        }
-                    }
+                    save_trusted_key(&data, workspace, key, cx);
                     done(result, cx)
                 },
             )
@@ -1176,12 +1190,14 @@ impl Shell {
         ));
         let target = target(&plan, None);
         let this = cx.weak_entity();
+        let verified = prompter.clone();
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
                 async move { opnterm_connect::open_client(&target, prompter).await },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
+                        save_trusted_key(&shell.data, tt.workspace, verified.trusted_key(), cx);
                         if shell.workbench.read(cx).tab(tab).is_none() {
                             if let Ok((client, _)) = result {
                                 cx.global::<Runtime>()
@@ -1190,17 +1206,7 @@ impl Shell {
                             return;
                         }
                         match result {
-                            Ok((client, key)) => {
-                                if let Some(k) = key {
-                                    let saved = shell.data.update(cx, |d, cx| {
-                                        let r = d.save_known_host(tt.workspace, &k);
-                                        cx.notify();
-                                        r
-                                    });
-                                    if let Err(e) = saved {
-                                        eprintln!("OpnTerm: could not save the host key: {e}");
-                                    }
-                                }
+                            Ok((client, _)) => {
                                 let remote = Rc::new(crate::tmux::AppTmux {
                                     client: Arc::new(tokio::sync::Mutex::new(Some(client))),
                                 });
@@ -1337,12 +1343,14 @@ impl Shell {
         ));
         let target = target(&plan, None);
         let this = cx.weak_entity();
+        let verified = prompter.clone();
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
                 async move { opnterm_connect::open_sftp(&target, prompter).await },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
+                        save_trusted_key(&shell.data, ft.workspace, verified.trusted_key(), cx);
                         if shell.workbench.read(cx).tab(tab).is_none() {
                             if let Ok((sftp, _)) = result {
                                 cx.global::<Runtime>()
@@ -1351,17 +1359,7 @@ impl Shell {
                             return;
                         }
                         match result {
-                            Ok((sftp, key)) => {
-                                if let Some(k) = key {
-                                    let saved = shell.data.update(cx, |d, cx| {
-                                        let r = d.save_known_host(ft.workspace, &k);
-                                        cx.notify();
-                                        r
-                                    });
-                                    if let Err(e) = saved {
-                                        eprintln!("OpnTerm: could not save the host key: {e}");
-                                    }
-                                }
+                            Ok((sftp, _)) => {
                                 let fs = Rc::new(crate::files::AppRemoteFs {
                                     sftp: Arc::new(sftp),
                                 });
@@ -1412,12 +1410,16 @@ impl Shell {
         ));
         let target = target(&plan, session.as_deref());
         let this = cx.weak_entity();
+        let verified = prompter.clone();
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
                 async move { opnterm_connect::open(&target, size, prompter).await },
                 move |result, cx| {
-                    let _ = this.update(cx, |shell, cx| shell.remote_ready(tab, plan, result, cx));
+                    let trusted = verified.trusted_key();
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.remote_ready(tab, plan, result, trusted, cx)
+                    });
                 },
             )
             .detach();
@@ -1462,9 +1464,13 @@ impl Shell {
         tab: TabId,
         plan: ConnectPlan,
         result: Result<Opened, ConnectError>,
+        trusted: Option<KnownHostEntry>,
         cx: &mut Context<Self>,
     ) {
         self.starting.remove(&tab);
+        // Saved whether or not signing in worked, and even if the tab was
+        // closed meanwhile: the handshake proved the server holds this key.
+        save_trusted_key(&self.data.clone(), plan.host.workspace, trusted, cx);
         if self.workbench.read(cx).tab(tab).is_none() {
             return; // closed meanwhile; dropping the session ends it
         }
@@ -1478,16 +1484,6 @@ impl Shell {
                 return;
             }
         };
-        if let (Some(k), Some(ht)) = (&opened.new_known_host, self.host_tabs.get(&tab).cloned()) {
-            let saved = self.data.update(cx, |d, cx| {
-                let r = d.save_known_host(ht.workspace, k);
-                cx.notify();
-                r
-            });
-            if let Err(e) = saved {
-                eprintln!("OpnTerm: could not save the host key: {e}");
-            }
-        }
         Rc::make_mut(&mut self.content).messages.remove(&tab);
         let in_tmux = self.host_tabs.get(&tab).is_some_and(|h| h.tmux.is_some());
         if let Some(view) = self.content.terminals.get(&tab).cloned() {

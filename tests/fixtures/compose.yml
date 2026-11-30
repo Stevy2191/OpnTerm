@@ -28,6 +28,19 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+  # Only for the test that pauses its server to simulate a dropped network
+  # (dropped_connection_times_out); other tests never use it, so the pause
+  # cannot cut off their connections.
+  sshd-pausable:
+    container_name: opnterm-sshd-pausable
+    build: { context: ., dockerfile: sshd-modern/Dockerfile }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2225"]
+    ports: ["2225:2225"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2225"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   telnetd:
     container_name: opnterm-telnetd
     build: { context: ., dockerfile: telnetd/Dockerfile }

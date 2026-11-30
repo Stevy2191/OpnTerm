@@ -94,6 +94,13 @@ pub trait Prompter: Send + Sync {
 
     /// Only called for [`HostKeyStatus::Unknown`].
     fn confirm_host_key(&self, status: HostKeyStatus) -> BoxFuture<'static, bool>;
+
+    /// The handshake finished with a key the user just trusted: the server
+    /// has proved it holds that key. Called before authentication, so the
+    /// key can be saved even if signing in then fails (the user is not asked
+    /// about the same key again). Not called for keys that were already
+    /// trusted, nor when the handshake fails.
+    fn host_key_verified(&self, _entry: &KnownHostEntry) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,6 +296,9 @@ impl SshClient {
             Some(HostKeyDecision::NewlyTrusted(e)) => Some(e),
             _ => None,
         };
+        if let Some(e) = &newly_trusted {
+            prompter.host_key_verified(e);
+        }
 
         let authed = authenticate(&mut handle, &opts.username, opts.auth, &*prompter).await;
         match authed {

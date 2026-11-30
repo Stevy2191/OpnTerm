@@ -347,6 +347,9 @@ impl Prompter for GuardedPrompter {
             fut.await
         })
     }
+    fn host_key_verified(&self, entry: &KnownHostEntry) {
+        self.inner.host_key_verified(entry);
+    }
 }
 
 /// Runs `fut` with a [`CONNECT_TIMEOUT`] that only ticks while no prompt is
