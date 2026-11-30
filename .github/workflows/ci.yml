@@ -120,8 +120,12 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm || echo "no /dev/kvm on this runner"
           "$ANDROID_HOME/emulator/emulator" -accel-check || true
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ci \
-            -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          avd="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          if ! echo no | "$avd" create avd --force -n ci \
+              -k "system-images;android-34;google_apis;x86_64" > "$RUNNER_TEMP/avd.log" 2>&1; then
+            echo "avdmanager failed:"; cat "$RUNNER_TEMP/avd.log"; "$avd" list avd; exit 1
+          fi
+          "$avd" list avd
           log="$RUNNER_TEMP/emulator.log"
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim \
             -no-snapshot -no-metrics -gpu swiftshader_indirect -memory 4096 > "$log" 2>&1 &
