@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! End-to-end: the bridge signs in to the test SSH server, runs a command
+//! and reads it back from the screen, the way the Android app does.
+//! Needs the fixtures: `docker compose -f tests/fixtures/compose.yml up -d`.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use opnterm_mobile::{Core, HostInput, Prompt, Screen, Session, SessionListener};
+
+#[derive(Debug)]
+enum Event {
+    Screen,
+    Prompt(Prompt),
+    Connected,
+    Closed(String),
+}
+
+struct Listener(std::sync::Mutex<Sender<Event>>);
+
+impl Listener {
+    fn new() -> (Arc<Self>, Receiver<Event>) {
+        let (tx, rx) = channel();
+        (Arc::new(Listener(std::sync::Mutex::new(tx))), rx)
+    }
+    fn push(&self, e: Event) {
+        let _ = self.0.lock().unwrap().send(e);
+    }
+}
+
+impl SessionListener for Listener {
+    fn on_screen_changed(&self) {
+        self.push(Event::Screen);
+    }
+    fn on_prompt(&self, prompt: Prompt) {
+        self.push(Event::Prompt(prompt));
+    }
+    fn on_connected(&self) {
+        self.push(Event::Connected);
+    }
+    fn on_closed(&self, reason: String) {
+        self.push(Event::Closed(reason));
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(20);
+
+fn text(screen: &Screen) -> String {
+    screen
+        .lines
+        .iter()
+        .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Answers questions the way `answers` says until the session connects.
+/// Returns the prompts seen.
+fn connect(session: &Session, events: &Receiver<Event>, password: Option<&str>) -> Vec<Prompt> {
+    let mut seen = Vec::new();
+    loop {
+        match events
+            .recv_timeout(WAIT)
+            .expect("no event from the session")
+        {
+            Event::Connected => return seen,
+            Event::Closed(r) => panic!("closed while connecting: {r}"),
+            Event::Screen => {}
+            Event::Prompt(p) => {
+                match &p {
+                    Prompt::HostKey { id, .. } => session.answer_host_key(*id, true),
+                    Prompt::Credentials { id, .. } => session.answer_credentials(
+                        *id,
+                        "opnterm".into(),
+                        password.expect("unexpected credentials prompt").into(),
+                    ),
+                    Prompt::KeyboardInteractive { id, fields, .. } => session
+                        .answer_keyboard_interactive(
+                            *id,
+                            fields.iter().map(|_| "opnterm".to_string()).collect(),
+                        ),
+                }
+                seen.push(p);
+            }
+        }
+    }
+}
+
+fn wait_for(session: &Session, events: &Receiver<Event>, needle: &str) -> Screen {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let screen = session.screen();
+        if text(&screen).contains(needle) {
+            return screen;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !left.is_zero(),
+            "never saw {needle:?}; screen:\n{}",
+            text(&screen)
+        );
+        if let Ok(Event::Closed(r)) = events.recv_timeout(left) {
+            panic!("closed: {r}");
+        }
+    }
+}
+
+fn host(core: &Core, password: Option<&str>) -> String {
+    core.save_host(HostInput {
+        id: None,
+        name: "test sshd".into(),
+        address: "127.0.0.1".into(),
+        port: Some(2222),
+        protocol: "ssh".into(),
+        username: "opnterm".into(),
+        password: password.map(str::to_string),
+    })
+    .unwrap()
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn signs_in_runs_a_command_and_remembers_the_host_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("opnterm"));
+
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(id.clone(), 80, 24, listener).unwrap();
+    let prompts = connect(&session, &events, None);
+    assert!(
+        matches!(prompts.as_slice(), [Prompt::HostKey { fingerprint, .. }] if fingerprint.starts_with("SHA256:")),
+        "{prompts:?}"
+    );
+    session.send_text("echo bridge-$((40+2))\n".into());
+    let screen = wait_for(&session, &events, "bridge-42");
+    assert_eq!((screen.cols, screen.rows), (80, 24));
+
+    session.resize(100, 30);
+    session.send_text("stty size\n".into());
+    wait_for(&session, &events, "30 100");
+
+    session.disconnect();
+    let closed = loop {
+        if let Event::Closed(r) = events.recv_timeout(WAIT).unwrap() {
+            break r;
+        }
+    };
+    assert!(!closed.is_empty());
+    assert!(!session.is_connected());
+
+    // The trusted key was saved: no question the second time.
+    let (listener, events) = Listener::new();
+    let again = core.clone().connect(id, 80, 24, listener).unwrap();
+    assert!(connect(&again, &events, None).is_empty());
+    again.disconnect();
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn asks_for_the_password_when_none_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, None);
+
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(id, 80, 24, listener).unwrap();
+    let prompts = connect(&session, &events, Some("opnterm"));
+    assert!(
+        prompts
+            .iter()
+            .any(|p| matches!(p, Prompt::Credentials { username: Some(u), .. } if u == "opnterm")),
+        "{prompts:?}"
+    );
+    session.send_text("echo asked-ok\n".into());
+    wait_for(&session, &events, "asked-ok");
+    session.disconnect();
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn a_wrong_password_closes_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("not-the-password"));
+
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(id, 80, 24, listener).unwrap();
+    let reason = loop {
+        match events.recv_timeout(WAIT).expect("no event") {
+            Event::Prompt(Prompt::HostKey { id, .. }) => session.answer_host_key(id, true),
+            Event::Prompt(other) => session.cancel_prompt(match other {
+                Prompt::Credentials { id, .. } | Prompt::KeyboardInteractive { id, .. } => id,
+                Prompt::HostKey { id, .. } => id,
+            }),
+            Event::Closed(r) => break r,
+            Event::Connected => panic!("signed in with a wrong password"),
+            Event::Screen => {}
+        }
+    };
+    assert!(!reason.is_empty());
+    assert!(!session.is_connected());
+}

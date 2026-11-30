@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Rust core of OpnTerm for Android, exposed to Kotlin through UniFFI.
+//!
+//! The API is deliberately narrow and coarse: the store and vault, hosts,
+//! and terminal sessions. Kotlin draws the screen snapshot that [`Session`]
+//! hands out and sends keys back; the terminal emulator, SSH, Telnet and the
+//! vault all stay in Rust, exactly as on the desktop.
+
+mod core;
+mod error;
+mod screen;
+mod session;
+
+pub use crate::core::{Core, HostInfo, HostInput};
+pub use error::MobileError;
+pub use screen::{Run, Screen, ScreenRow};
+pub use session::{KeyCode, Prompt, PromptField, Session, SessionListener};
+
+uniffi::setup_scaffolding!();
+
+/// The OpnTerm version this library was built from.
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}

@@ -1,0 +1,488 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The app's data: one database, its Local workspace and vault, and hosts.
+//! Server workspaces arrive with sync (Android step D).
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use opnterm_connect::Target;
+use opnterm_core::ids::{CredentialId, HostId, WorkspaceId};
+use opnterm_core::model::{
+    Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol, WorkspaceKind,
+};
+use opnterm_core::order::OrderKey;
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::secret::Secret;
+use opnterm_state::{AppData, connect_plan};
+use opnterm_vault::{KdfParams, RecoveryKey};
+use uuid::Uuid;
+
+use crate::error::MobileError;
+use crate::session::{Session, SessionListener};
+
+/// The database file inside the app's private data folder.
+const DB_FILE: &str = "opnterm.db";
+const LOCAL_NAME: &str = "Local workspace";
+
+/// A host as the host list shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostInfo {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    /// "ssh", "telnet", "serial", "rdp" or "vnc".
+    pub protocol: String,
+    /// The folder path ("Datacenter / Core"), `None` at the top level.
+    pub folder: Option<String>,
+    /// The username of the host's own credential, if it has one.
+    pub username: Option<String>,
+    /// Phones can open SSH and Telnet hosts.
+    pub can_connect: bool,
+}
+
+/// A new host, or changes to one (`id` set). Saved with its own credential:
+/// the password when given, otherwise "ask every time".
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub address: String,
+    pub port: Option<u16>,
+    /// "ssh" or "telnet".
+    pub protocol: String,
+    pub username: String,
+    /// `None` keeps the saved password when editing; `Some("")` removes it.
+    pub password: Option<String>,
+}
+
+#[derive(uniffi::Object)]
+pub struct Core {
+    data: Mutex<AppData>,
+    pub(crate) runtime: tokio::runtime::Runtime,
+}
+
+fn protocol_name(p: Protocol) -> &'static str {
+    match p {
+        Protocol::Ssh => "ssh",
+        Protocol::Telnet => "telnet",
+        Protocol::Serial => "serial",
+        Protocol::Rdp => "rdp",
+        Protocol::Vnc => "vnc",
+    }
+}
+
+fn parse_protocol(s: &str) -> Result<Protocol, MobileError> {
+    match s {
+        "ssh" => Ok(Protocol::Ssh),
+        "telnet" => Ok(Protocol::Telnet),
+        other => Err(MobileError::Invalid(format!(
+            "unsupported protocol: {other}"
+        ))),
+    }
+}
+
+fn parse_id(id: &str) -> Result<Uuid, MobileError> {
+    Uuid::parse_str(id).map_err(|_| MobileError::NotFound)
+}
+
+impl Core {
+    pub(crate) fn data(&self) -> MutexGuard<'_, AppData> {
+        // A panic while holding the lock leaves the data intact (every write
+        // is one transaction), so a poisoned lock is still usable.
+        self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The Local workspace (the only one on a phone until sync).
+    fn local(data: &AppData) -> Option<WorkspaceId> {
+        data.workspaces()
+            .iter()
+            .find(|w| w.kind == WorkspaceKind::Local)
+            .map(|w| w.id)
+    }
+
+    fn local_or_locked(data: &AppData) -> Result<WorkspaceId, MobileError> {
+        let ws = Self::local(data).ok_or(MobileError::Locked)?;
+        if data.is_unlocked(ws) {
+            Ok(ws)
+        } else {
+            Err(MobileError::Locked)
+        }
+    }
+
+    pub(crate) fn save_known_host(&self, entry: &KnownHostEntry) {
+        let mut data = self.data();
+        if let Some(ws) = Self::local(&data)
+            && let Err(e) = data.save_known_host(ws, entry)
+        {
+            eprintln!("OpnTerm: could not save the host key: {e}");
+        }
+    }
+}
+
+#[uniffi::export]
+impl Core {
+    /// Opens (or creates) the database in `data_dir`, the app's private
+    /// files folder. Every workspace starts locked.
+    #[uniffi::constructor]
+    pub fn open(data_dir: String) -> Result<Arc<Self>, MobileError> {
+        let path = PathBuf::from(data_dir).join(DB_FILE);
+        let data = AppData::open(&path)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("opnterm")
+            .enable_all()
+            .build()
+            .map_err(|e| MobileError::Storage(e.to_string()))?;
+        Ok(Arc::new(Self {
+            data: Mutex::new(data),
+            runtime,
+        }))
+    }
+
+    /// True until a vault has been created on this device.
+    pub fn needs_setup(&self) -> bool {
+        Self::local(&self.data()).is_none()
+    }
+
+    /// Creates the Local workspace and its vault, and leaves it unlocked.
+    /// Returns the recovery key, to show to the user once.
+    pub fn create_vault(&self, password: String) -> Result<String, MobileError> {
+        if password.chars().count() < 8 {
+            return Err(MobileError::Invalid(
+                "Use at least 8 characters for the master password".into(),
+            ));
+        }
+        let mut data = self.data();
+        if Self::local(&data).is_some() {
+            return Err(MobileError::Invalid("A vault already exists".into()));
+        }
+        let (_, recovery) = data.create_workspace(
+            LOCAL_NAME,
+            WorkspaceKind::Local,
+            &password,
+            KdfParams::default(),
+        )?;
+        Ok(recovery.to_display())
+    }
+
+    /// Unlocks the Local workspace with the master password.
+    pub fn unlock(&self, password: String) -> Result<(), MobileError> {
+        // Derive without holding the data lock: Argon2 takes a moment.
+        let (ws, header) = {
+            let data = self.data();
+            let ws = Self::local(&data).ok_or(MobileError::Locked)?;
+            (ws, data.header(ws).cloned().ok_or(MobileError::Locked)?)
+        };
+        let vault = header.unlock(&password)?;
+        self.data().unlock_with(ws, vault)?;
+        Ok(())
+    }
+
+    /// Unlocks with the recovery key (any spacing or case).
+    pub fn unlock_with_recovery(&self, recovery_key: String) -> Result<(), MobileError> {
+        let key = RecoveryKey::parse(&recovery_key).map_err(|_| MobileError::WrongPassword)?;
+        let (ws, header) = {
+            let data = self.data();
+            let ws = Self::local(&data).ok_or(MobileError::Locked)?;
+            (ws, data.header(ws).cloned().ok_or(MobileError::Locked)?)
+        };
+        let vault = header.unlock_with_recovery(&key)?;
+        self.data().unlock_with(ws, vault)?;
+        Ok(())
+    }
+
+    /// Locks every workspace. Open sessions keep running.
+    pub fn lock(&self) {
+        self.data().lock_all();
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.data().any_unlocked()
+    }
+
+    /// Every host of the Local workspace, sorted by folder path then name.
+    pub fn hosts(&self) -> Result<Vec<HostInfo>, MobileError> {
+        let data = self.data();
+        let ws = Self::local_or_locked(&data)?;
+        let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+        let path = |mut folder: Option<opnterm_core::ids::FolderId>| {
+            let mut names = Vec::new();
+            // Bounded: a broken tree with a cycle must not hang the UI.
+            while let Some(id) = folder {
+                if names.len() > 64 {
+                    break;
+                }
+                let Some(f) = snap.folders.iter().find(|f| f.id == id) else {
+                    break;
+                };
+                names.push(f.name.clone());
+                folder = f.parent;
+            }
+            names.reverse();
+            (!names.is_empty()).then(|| names.join(" / "))
+        };
+        let mut list: Vec<HostInfo> = snap
+            .hosts
+            .iter()
+            .map(|h| HostInfo {
+                id: h.id.0.to_string(),
+                name: h.name.clone(),
+                address: h.address.clone(),
+                port: h.effective_port().unwrap_or(0),
+                protocol: protocol_name(h.protocol).into(),
+                folder: path(h.folder),
+                username: match &h.settings.credential {
+                    CredentialChoice::Own(c) if !c.username.is_empty() => Some(c.username.clone()),
+                    CredentialChoice::Saved(id) => snap
+                        .credentials
+                        .iter()
+                        .find(|c| c.id == *id)
+                        .map(|c| c.username.clone())
+                        .filter(|u| !u.is_empty()),
+                    _ => None,
+                },
+                can_connect: matches!(h.protocol, Protocol::Ssh | Protocol::Telnet),
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            (a.folder.as_deref().unwrap_or(""), a.name.to_lowercase())
+                .cmp(&(b.folder.as_deref().unwrap_or(""), b.name.to_lowercase()))
+        });
+        Ok(list)
+    }
+
+    /// Saves a host; returns its id.
+    pub fn save_host(&self, input: HostInput) -> Result<String, MobileError> {
+        let name = input.name.trim().to_string();
+        let address = input.address.trim().to_string();
+        if address.is_empty() {
+            return Err(MobileError::Invalid("Enter an address".into()));
+        }
+        let protocol = parse_protocol(&input.protocol)?;
+        let mut data = self.data();
+        let ws = Self::local_or_locked(&data)?;
+        let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+        let existing = match &input.id {
+            Some(id) => {
+                let uuid = parse_id(id)?;
+                Some(
+                    snap.hosts
+                        .iter()
+                        .find(|h| h.id.0 == uuid)
+                        .cloned()
+                        .ok_or(MobileError::NotFound)?,
+                )
+            }
+            None => None,
+        };
+        let mut host = existing.clone().unwrap_or_else(|| Host {
+            id: HostId::new(),
+            workspace: ws,
+            folder: None,
+            name: String::new(),
+            protocol,
+            address: String::new(),
+            port: None,
+            order_key: OrderKey::between(snap.hosts.iter().map(|h| &h.order_key).max(), None),
+            settings: HostSettings::default(),
+        });
+        host.name = if name.is_empty() {
+            address.clone()
+        } else {
+            name
+        };
+        host.address = address;
+        host.protocol = protocol;
+        host.port = input.port.filter(|p| Some(*p) != protocol.default_port());
+        if protocol == Protocol::Ssh {
+            let old_password = match &host.settings.credential {
+                CredentialChoice::Own(c) => match &c.kind {
+                    CredentialKind::VaultPassword { password } => Some(password.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let password = match input.password {
+                Some(p) if p.is_empty() => None,
+                Some(p) => Some(Secret::from(p)),
+                None => old_password,
+            };
+            let id = match &host.settings.credential {
+                CredentialChoice::Own(c) => c.id,
+                _ => CredentialId::new(),
+            };
+            host.settings.credential = CredentialChoice::Own(Box::new(Credential {
+                id,
+                workspace: ws,
+                name: format!("{} login", host.name),
+                username: input.username.trim().to_string(),
+                domain: None,
+                kind: match password {
+                    Some(password) => CredentialKind::VaultPassword { password },
+                    None => CredentialKind::AskEveryTime,
+                },
+            }));
+        }
+        data.save_host(&host)?;
+        Ok(host.id.0.to_string())
+    }
+
+    pub fn delete_host(&self, id: String) -> Result<(), MobileError> {
+        let uuid = parse_id(&id)?;
+        let mut data = self.data();
+        let ws = Self::local_or_locked(&data)?;
+        data.delete(ws, uuid)?;
+        Ok(())
+    }
+
+    /// Opens a terminal session to a host. Returns at once; progress,
+    /// questions (host key, password) and output arrive through `listener`.
+    pub fn connect(
+        self: Arc<Self>,
+        host_id: String,
+        cols: u16,
+        rows: u16,
+        listener: Arc<dyn SessionListener>,
+    ) -> Result<Arc<Session>, MobileError> {
+        let uuid = parse_id(&host_id)?;
+        let target = {
+            let data = self.data();
+            let ws_id = Self::local_or_locked(&data)?;
+            let ws = data.workspace(ws_id).ok_or(MobileError::Locked)?;
+            let snap = data.snapshot(ws_id).ok_or(MobileError::Locked)?;
+            let host = snap
+                .hosts
+                .iter()
+                .find(|h| h.id.0 == uuid)
+                .ok_or(MobileError::NotFound)?;
+            if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
+                return Err(MobileError::Invalid(format!(
+                    "{} hosts can't be opened on Android yet",
+                    protocol_name(host.protocol)
+                )));
+            }
+            let plan = connect_plan(host, snap, ws);
+            (
+                Target::Remote {
+                    host: plan.host.clone(),
+                    settings: plan.settings.clone(),
+                    known_hosts: plan.known_hosts.clone(),
+                    command: None,
+                    forwards: Vec::new(),
+                },
+                plan.username_hint.clone(),
+                plan.scrollback,
+            )
+        };
+        let (target, username_hint, scrollback) = target;
+        Ok(Session::start(
+            self,
+            target,
+            username_hint,
+            scrollback,
+            cols,
+            rows,
+            listener,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core() -> (tempfile::TempDir, Arc<Core>) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        (dir, core)
+    }
+
+    fn input(name: &str) -> HostInput {
+        HostInput {
+            id: None,
+            name: name.into(),
+            address: "10.0.0.1".into(),
+            port: None,
+            protocol: "ssh".into(),
+            username: "admin".into(),
+            password: Some("pw".into()),
+        }
+    }
+
+    #[test]
+    fn create_lock_unlock() {
+        let (dir, core) = core();
+        assert!(core.needs_setup());
+        assert!(core.create_vault("short".into()).is_err());
+        let recovery = core.create_vault("correct horse".into()).unwrap();
+        assert!(!core.needs_setup());
+        assert!(core.is_unlocked());
+        core.lock();
+        assert!(!core.is_unlocked());
+        assert_eq!(core.hosts(), Err(MobileError::Locked));
+        assert_eq!(core.unlock("wrong".into()), Err(MobileError::WrongPassword));
+        core.unlock("correct horse".into()).unwrap();
+        core.lock();
+        core.unlock_with_recovery(recovery.to_lowercase()).unwrap();
+        assert!(core.is_unlocked());
+        drop(core);
+        // Reopened: still set up, starts locked.
+        let again = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        assert!(!again.needs_setup());
+        assert!(!again.is_unlocked());
+    }
+
+    #[test]
+    fn hosts_round_trip_and_keep_password() {
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let id = core.save_host(input("Core switch")).unwrap();
+        core.save_host(input("access-1")).unwrap();
+        let hosts = core.hosts().unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].name, "access-1");
+        let sw = hosts.iter().find(|h| h.id == id).unwrap();
+        assert_eq!((sw.port, sw.protocol.as_str()), (22, "ssh"));
+        assert_eq!(sw.username.as_deref(), Some("admin"));
+
+        // Editing without a password keeps the saved one.
+        let mut edit = input("Core switch 2");
+        edit.id = Some(id.clone());
+        edit.password = None;
+        edit.port = Some(2222);
+        core.save_host(edit).unwrap();
+        let data = core.data();
+        let ws = Core::local(&data).unwrap();
+        let host = data
+            .snapshot(ws)
+            .unwrap()
+            .hosts
+            .iter()
+            .find(|h| h.id.0.to_string() == id)
+            .cloned()
+            .unwrap();
+        drop(data);
+        assert_eq!(host.port, Some(2222));
+        assert!(matches!(
+            &host.settings.credential,
+            CredentialChoice::Own(c) if matches!(&c.kind, CredentialKind::VaultPassword { password } if password.expose() == "pw")
+        ));
+
+        core.delete_host(id).unwrap();
+        assert_eq!(core.hosts().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let mut bad = input("x");
+        bad.address = "  ".into();
+        assert!(matches!(core.save_host(bad), Err(MobileError::Invalid(_))));
+        let mut rdp = input("x");
+        rdp.protocol = "rdp".into();
+        assert!(matches!(core.save_host(rdp), Err(MobileError::Invalid(_))));
+        assert_eq!(core.delete_host("nope".into()), Err(MobileError::NotFound));
+    }
+}
