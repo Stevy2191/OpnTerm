@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Settings (mockup `Settings.dc.html`, without highlighting profiles,
-//! which come in phase 2): fonts and sizes, skin, wording, auto-lock,
-//! Option as Meta, update check and the master password.
+//! Settings (mockup `Settings.dc.html`): fonts and sizes, skin,
+//! highlighting profiles, wording, auto-lock, Option as Meta, update check
+//! and the master password.
 //!
 //! [`AppSettings`] is the GPUI global that holds the settings file; every
 //! change is saved at once and applied (theme, terminals, auto-lock).
@@ -24,6 +24,7 @@ use opnterm_state::{
 
 use crate::LockVault;
 use crate::dialogs::Dismissed;
+use crate::highlight_editor::HighlightEditor;
 use crate::modal::ModalLayer;
 use crate::theme::{Theme, ThemeOverrides};
 use crate::vault_dialogs::ChangePasswordDialog;
@@ -161,7 +162,7 @@ impl Section {
     fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Appearance => "Appearance & fonts",
+            Section::Appearance => "Appearance & highlighting",
             Section::Terminal => "Terminal",
             Section::Security => "Security",
         }
@@ -214,6 +215,7 @@ pub struct SettingsView {
     menu: Option<Menu>,
     fonts: FontLists,
     focus: FocusHandle,
+    highlight: Entity<HighlightEditor>,
 }
 
 impl EventEmitter<Dismissed> for SettingsView {}
@@ -235,6 +237,7 @@ impl SettingsView {
             menu: None,
             fonts,
             focus: cx.focus_handle(),
+            highlight: cx.new(HighlightEditor::new),
         }
     }
 
@@ -471,6 +474,7 @@ impl SettingsView {
                 ),
                 theme,
             ))
+            .child(self.highlight.clone())
     }
 
     fn terminal(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
@@ -619,7 +623,7 @@ impl Render for SettingsView {
         };
         let title: SharedString = theme.strings.get("settings", false).to_string().into();
         backdrop().child(
-            modal_panel(840.0, &theme)
+            modal_panel(980.0, &theme)
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                     if e.keystroke.key == "escape" {
@@ -641,7 +645,7 @@ impl Render for SettingsView {
                         .child(title),
                 )
                 .child(
-                    div().flex().flex_row().h(px(420.0)).child(nav).child(
+                    div().flex().flex_row().h(px(560.0)).child(nav).child(
                         div()
                             .id("settings-content")
                             .flex_1()

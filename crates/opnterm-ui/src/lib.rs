@@ -8,6 +8,7 @@ pub mod credentials;
 pub mod dialogs;
 pub mod files;
 pub mod folder_panel;
+pub mod highlight_editor;
 pub mod host_editor;
 pub mod modal;
 pub mod offload;
