@@ -14,17 +14,20 @@ use gpui::{
     Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div,
     prelude::FluentBuilder, px, size,
 };
-use opnterm_connect::{ConnectError, Opened};
+use opnterm_connect::{ConnectError, ForwardWatch, Opened};
+use opnterm_core::forward::ForwardStatus;
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
-    AppData, CheckStatus, ConnectPlan, DB_FILE, LOCAL_TAB_TITLE, SendTarget, SettingsFile,
-    SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind, TabStatus, TerminalPrefs,
-    UpdateInfo, UpdatePhase, Workbench, banner_text, connect_plan, data_dir, ensure_private_dir,
-    lock_allowed, mismatch_replacement, plan_send, send_summary, settings_path, should_check,
-    startup, startup_error_text, status_line, to_wire, update_confirm_text,
+    AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, SendTarget,
+    SettingsFile, SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind, TabStatus,
+    TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text, close_confirm_text,
+    connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row, forwards_elsewhere_line,
+    forwards_line, forwards_to_start, lock_allowed, mismatch_replacement, plan_send, send_summary,
+    settings_path, should_check, startup, startup_error_text, status_line, to_wire,
+    update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
@@ -32,17 +35,19 @@ use opnterm_ui::terminal_view::INITIAL_SIZE;
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector, ConnectorHandle, FilesEvent,
-    FilesView, FocusHostSearch, HostKeyChangedDialog, ImportHosts, LockVault, ModalLayer,
-    ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenFilesHere, OpenSettings,
-    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
-    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, SidebarEvent, SidebarView,
-    SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone,
-    Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance,
-    skinned_status_bar,
+    FilesView, FocusHostSearch, ForwardsDialog, HostKeyChangedDialog, ImportHosts, LockVault,
+    ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenFilesHere,
+    OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
+    ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards,
+    SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent,
+    TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck,
+    apply_appearance, skinned_status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
-use crate::connect::{LogAction, error_text, log_action, log_dir, mismatch_of, target};
+use crate::connect::{
+    LogAction, error_text, log_action, log_dir, mismatch_of, target, with_forwards,
+};
 use crate::install;
 use crate::menus;
 use crate::prompter::GpuiPrompter;
@@ -414,6 +419,14 @@ struct HostTab {
     tmux: Option<String>,
 }
 
+/// The port forwards running on a terminal tab's connection.
+struct ForwardRun {
+    host: HostId,
+    statuses: Vec<ForwardStatus>,
+    /// Follows the forwards; ends when they stop.
+    _watch: Task<()>,
+}
+
 /// How often the gauge and heartbeat status bars redraw.
 const GAUGE_REFRESH: Duration = Duration::from_millis(250);
 
@@ -458,6 +471,12 @@ struct Shell {
     _gauges: Task<()>,
     /// The sidebar's width while it is being dragged (saved on drop).
     sidebar_w: f32,
+    /// Port forwards by the tab whose connection runs them.
+    forward_runs: HashMap<TabId, ForwardRun>,
+    /// Tabs to a host whose forwards run in another tab: that tab.
+    forwards_elsewhere: HashMap<TabId, TabId>,
+    /// The open forwards list and the tab it shows.
+    forwards_dialog: Option<(TabId, WeakEntity<ForwardsDialog>)>,
 }
 
 /// Dragged by the sidebar's edge to resize it.
@@ -478,6 +497,7 @@ impl Shell {
         });
         let observe = cx.observe(&workbench, |this: &mut Shell, _, cx| {
             this.sync_terminals(cx);
+            this.confirm_close(cx);
             cx.notify();
         });
         let modals = cx.new(|_| ModalLayer::new());
@@ -582,6 +602,9 @@ impl Shell {
             update_phase: UpdatePhase::Available,
             setup: None,
             sidebar_w: AppSettings::get(cx).sidebar_width(),
+            forward_runs: HashMap::new(),
+            forwards_elsewhere: HashMap::new(),
+            forwards_dialog: None,
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -942,7 +965,178 @@ impl Shell {
                 None => line.connection = String::new(),
             }
         }
+        line.forwards = match (
+            self.forward_runs.get(&tab),
+            self.forwards_elsewhere.get(&tab),
+        ) {
+            (Some(run), _) => forwards_line(&run.statuses),
+            (None, Some(owner)) => {
+                let wb = self.workbench.read(cx);
+                wb.tab(*owner).map(|t| forwards_elsewhere_line(&t.title))
+            }
+            (None, None) => None,
+        };
         Some(line)
+    }
+
+    /// The tab that runs `host`'s forwards, other than `tab`.
+    fn forwards_owner(&self, host: HostId, tab: TabId) -> Option<TabId> {
+        self.forward_runs
+            .iter()
+            .find(|(t, r)| **t != tab && r.host == host)
+            .map(|(t, _)| *t)
+    }
+
+    /// Follows the forwards a tab's connection started until they stop.
+    fn watch_forwards(
+        &mut self,
+        tab: TabId,
+        host: HostId,
+        mut watch: ForwardWatch,
+        cx: &mut Context<Self>,
+    ) {
+        let statuses = watch.borrow_and_update().clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let next = match watch.changed().await {
+                    Ok(()) => Some(watch.borrow_and_update().clone()),
+                    Err(_) => None,
+                };
+                let done = next.is_none();
+                let alive = this.update(cx, |shell: &mut Shell, cx| {
+                    shell.forwards_changed(tab, next, cx)
+                });
+                if done || alive.is_err() {
+                    break;
+                }
+            }
+        });
+        self.forward_runs.insert(
+            tab,
+            ForwardRun {
+                host,
+                statuses: statuses.clone(),
+                _watch: task,
+            },
+        );
+        self.forwards_changed(tab, Some(statuses), cx);
+    }
+
+    /// New forward states for `tab`; `None` once they have stopped.
+    fn forwards_changed(
+        &mut self,
+        tab: TabId,
+        statuses: Option<Vec<ForwardStatus>>,
+        cx: &mut Context<Self>,
+    ) {
+        let statuses = match statuses {
+            Some(s) => {
+                if let Some(run) = self.forward_runs.get_mut(&tab) {
+                    run.statuses = s.clone();
+                }
+                s
+            }
+            None => {
+                // The task ends by itself; dropping it here is fine.
+                self.forward_runs.remove(&tab);
+                self.forwards_elsewhere.retain(|_, owner| *owner != tab);
+                Vec::new()
+            }
+        };
+        let mark = forward_mark(&statuses);
+        self.workbench.update(cx, |w, cx| {
+            if w.tab(tab).is_some_and(|t| t.forwards != mark) {
+                w.set_forwards(tab, mark);
+                cx.notify();
+            }
+        });
+        self.refresh_forwards_dialog(cx);
+        cx.notify();
+    }
+
+    /// The forwards list for the active tab.
+    fn show_forwards(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.workbench.read(cx).active_tab() else {
+            return;
+        };
+        let (title, note, rows) = self.forwards_dialog_content(tab, cx);
+        let view = cx.new(|cx| ForwardsDialog::new(title, note, rows, cx));
+        self.forwards_dialog = Some((tab, view.downgrade()));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn forwards_dialog_content(
+        &self,
+        tab: TabId,
+        cx: &App,
+    ) -> (String, Option<String>, Vec<ForwardRow>) {
+        let wb = self.workbench.read(cx);
+        let title_of = |t: TabId| wb.tab(t).map_or_else(String::new, |t| t.title.clone());
+        let owner = self.forwards_elsewhere.get(&tab).copied();
+        let note = owner.map(|o| {
+            format!(
+                "They run in the tab \u{201c}{}\u{201d}, which connected to this host first.",
+                title_of(o)
+            )
+        });
+        let rows = self
+            .forward_runs
+            .get(&owner.unwrap_or(tab))
+            .map(|r| r.statuses.iter().map(forward_row).collect())
+            .unwrap_or_default();
+        (
+            format!("Port forwards \u{b7} {}", title_of(tab)),
+            note,
+            rows,
+        )
+    }
+
+    fn refresh_forwards_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some((tab, weak)) = self.forwards_dialog.clone() else {
+            return;
+        };
+        let Some(view) = weak.upgrade() else {
+            self.forwards_dialog = None;
+            return;
+        };
+        let (_, _, rows) = self.forwards_dialog_content(tab, cx);
+        view.update(cx, |d, cx| d.set_rows(rows, cx));
+    }
+
+    /// A tab with running forwards asked to close: confirm first, since
+    /// closing it stops the tunnels.
+    fn confirm_close(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.workbench.update(cx, |w, _| w.take_close_request()) else {
+            return;
+        };
+        let title = self
+            .workbench
+            .read(cx)
+            .tab(tab)
+            .map_or_else(String::new, |t| t.title.clone());
+        let statuses = self
+            .forward_runs
+            .get(&tab)
+            .map(|r| r.statuses.clone())
+            .unwrap_or_default();
+        let (heading, body) = close_confirm_text(&title, &statuses);
+        let workbench = self.workbench.clone();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                heading,
+                body,
+                "Close tab",
+                move |cx| {
+                    workbench.update(cx, |w, cx| {
+                        w.close(tab);
+                        cx.notify();
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     /// Starts shells for new Local tabs and drops the views of closed tabs
@@ -997,6 +1191,11 @@ impl Shell {
         self.subscriptions.retain(|t, _| open.contains(t));
         self.starting.retain(|t| open.contains(t));
         self.host_tabs.retain(|t, _| open.contains(t));
+        // A closed tab's session ends, which stops its forwards; stop
+        // following them now.
+        self.forward_runs.retain(|t, _| open.contains(t));
+        self.forwards_elsewhere
+            .retain(|t, owner| open.contains(t) && open.contains(owner));
         for tab in new_local {
             self.start_local(tab, INITIAL_SIZE, cx);
         }
@@ -1408,7 +1607,24 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let target = target(&plan, session.as_deref());
+        // A host's forwards run in one tab: a second tab to it would find
+        // their ports taken, so it starts none and says where they run.
+        let owner = self.forwards_owner(plan.host.id, tab);
+        let configured = if plan.host.protocol == Protocol::Ssh {
+            plan.host.settings.forwards.as_slice()
+        } else {
+            &[]
+        };
+        match owner {
+            Some(o) if !configured.is_empty() => {
+                self.forwards_elsewhere.insert(tab, o);
+            }
+            _ => {
+                self.forwards_elsewhere.remove(&tab);
+            }
+        }
+        let forwards = forwards_to_start(configured, owner.is_some());
+        let target = with_forwards(target(&plan, session.as_deref()), forwards);
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -1485,6 +1701,9 @@ impl Shell {
             }
         };
         Rc::make_mut(&mut self.content).messages.remove(&tab);
+        if let Some(watch) = opened.forwards.clone() {
+            self.watch_forwards(tab, plan.host.id, watch, cx);
+        }
         let in_tmux = self.host_tabs.get(&tab).is_some_and(|h| h.tmux.is_some());
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
             // Reconnect (or first success after a failed attempt): apply
@@ -1730,7 +1949,11 @@ impl Render for Shell {
                     });
                 }))
                 .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                    this.update(cx, Workbench::close_active);
+                    // A tab with running forwards asks first.
+                    this.update(cx, Workbench::request_close_active);
+                }))
+                .on_action(cx.listener(|this, _: &ShowForwards, _, cx| {
+                    this.show_forwards(cx);
                 }))
                 .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
                     this.update(cx, |w| {

@@ -5,11 +5,13 @@
 use std::path::PathBuf;
 
 use opnterm_connect::{ConnectError, Target};
+use opnterm_core::forward::PortForward;
 use opnterm_ssh::client::SshError;
 use opnterm_state::ConnectPlan;
 
 /// The target for `plan`. `tmux_session`: start inside this tmux session
-/// (attach or create) instead of the login shell; SSH only.
+/// (attach or create) instead of the login shell; SSH only. Starts no port
+/// forwards: a terminal tab sets them with [`with_forwards`].
 pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>) -> Target {
     let command = match (plan.host.protocol, tmux_session) {
         (opnterm_core::model::Protocol::Ssh, Some(s)) => Some(opnterm_state::tmux_command(s)),
@@ -20,7 +22,16 @@ pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>) -> Target {
         settings: plan.settings.clone(),
         known_hosts: plan.known_hosts.clone(),
         command,
+        forwards: Vec::new(),
     }
+}
+
+/// `target` with these port forwards started once its shell is open.
+pub fn with_forwards(mut target: Target, list: Vec<PortForward>) -> Target {
+    if let Target::Remote { forwards, .. } = &mut target {
+        *forwards = list;
+    }
+    target
 }
 
 /// The text shown in a tab's banner (and the editor's test result).
@@ -112,7 +123,9 @@ mod tests {
                 settings,
                 known_hosts,
                 command,
+                forwards,
             } => {
+                assert!(forwards.is_empty());
                 let command = command.unwrap();
                 assert!(command.contains("new-session -A -s"));
                 assert!(command.contains("opnterm-x"));

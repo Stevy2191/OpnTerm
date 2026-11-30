@@ -3,10 +3,13 @@ RUN apk add --no-cache openssh openssh-server-pam openssh-sftp-server linux-pam 
  && adduser -D -s /bin/sh opnterm && echo 'opnterm:opnterm' | chpasswd \
  && ssh-keygen -A && mkdir -p /home/opnterm/.ssh
 COPY keys/id_ed25519.pub /home/opnterm/.ssh/authorized_keys
+# AllowTcpForwarding: Alpine's sshd_config turns it off; the port forwarding
+# tests need it (sshd uses the first value it reads, so edit that line).
 # MaxStartups: the tests open many connections at once, and sshd's default
 # (10:30:100) randomly drops new ones once 10 are still signing in, which
 # made tests fail with "disconnected" at random.
 RUN chown -R opnterm:opnterm /home/opnterm/.ssh && chmod 700 /home/opnterm/.ssh && chmod 600 /home/opnterm/.ssh/authorized_keys \
+ && sed -i 's/^AllowTcpForwarding no$/AllowTcpForwarding yes/' /etc/ssh/sshd_config \
  && printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\nPubkeyAuthentication yes\nUsePAM yes\nMaxStartups 200\n' >> /etc/ssh/sshd_config
 EXPOSE 2222
 CMD ["/usr/sbin/sshd.pam", "-D", "-e"]

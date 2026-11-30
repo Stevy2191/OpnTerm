@@ -4,8 +4,13 @@
 //! The text comes from [`opnterm_state::status_line`].
 
 use gpui::prelude::FluentBuilder;
-use gpui::{Div, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, div, px,
+};
 use opnterm_state::StatusLine;
+
+use crate::ShowForwards;
 
 use crate::theme::Theme;
 
@@ -32,9 +37,48 @@ pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
         .when_some(l.device.clone(), |b, d| {
             b.child(div().text_color(theme.accent).child(d))
         })
+        .children(forwards_chip(l, theme))
         .child(div().flex_1())
         .child(div().child(l.size.clone()))
         .child(div().child(l.encoding).into_any_element())
+}
+
+/// The tab's port forwards: "⇄ 2 forwards" (click to list them) and, in
+/// the warning color, why one could not start. Every status bar style
+/// shows it: running forwards are always visible.
+pub fn forwards_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
+    let f = line.forwards.as_ref()?;
+    Some(
+        div()
+            .id("status-forwards")
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_color(theme.accent)
+                    .hover(|s| s.text_color(theme.text))
+                    .child(format!("\u{21c4} {}", f.label)),
+            )
+            .when_some(f.warning.clone(), |d, w| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(theme.warning)
+                        .child(format!("\u{26a0} {w}")),
+                )
+            })
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(ShowForwards), cx);
+            })
+            .into_any_element(),
+    )
 }
 
 /// The status bar in the skin's style: plain, Steampunk's instruments or

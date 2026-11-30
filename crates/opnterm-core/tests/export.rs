@@ -557,3 +557,86 @@ fn old_export_without_snippets_imports() {
     let bundle = read_export(&bytes, None).unwrap();
     assert!(bundle.snippets.is_empty());
 }
+
+/// `HostSettings` as OpnTerm 0.2.3 (the last release before port forwards)
+/// declares it: same field types, no `forwards`, and like every model type
+/// no `deny_unknown_fields`.
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct HostSettingsV023 {
+    credential: CredentialChoice,
+    device_profile: Inheritable<DeviceProfile>,
+    route: Inheritable<Route>,
+    algorithms: Inheritable<opnterm_core::algorithms::AlgorithmPolicy>,
+    keepalive_secs: Inheritable<u32>,
+    scrollback: Inheritable<u32>,
+    font_size: Inheritable<f32>,
+    log_session: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    tmux: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    sudo_autofill: Inheritable<bool>,
+}
+
+fn inherit<T>() -> Inheritable<T> {
+    Inheritable::Inherit
+}
+
+fn sample_with_forwards(ws: WorkspaceId) -> WorkspaceSnapshot {
+    use opnterm_core::forward::PortForward;
+    let mut snap = sample(ws, "pw");
+    let mut open = PortForward::local(8080, "web.internal", 80);
+    open.allow_others = true;
+    snap.hosts[1].settings.forwards = vec![
+        PortForward::local(5433, "db.internal", 5432),
+        PortForward::socks(1080),
+        open,
+    ];
+    snap
+}
+
+#[test]
+fn forwards_survive_plain_export_and_import() {
+    let snap = sample_with_forwards(WorkspaceId(n(999)));
+    let want = snap.hosts[1].settings.forwards.clone();
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+    let bundle = read_export(&bytes, None).unwrap();
+    let mid = bundle.hosts.iter().find(|h| h.name == "mid").unwrap();
+    assert_eq!(mid.settings.forwards, want);
+
+    let e = env();
+    apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip, false).unwrap();
+    let hosts = e.repo().hosts().unwrap();
+    let mid = hosts.iter().find(|h| h.name == "mid").unwrap();
+    assert_eq!(mid.settings.forwards, want);
+    let top = hosts.iter().find(|h| h.name == "top").unwrap();
+    assert!(top.settings.forwards.is_empty());
+}
+
+#[test]
+fn older_versions_read_exports_with_forwards() {
+    let snap = sample_with_forwards(WorkspaceId(n(999)));
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+    // The header is unchanged, so 0.2.3 accepts the file...
+    assert_eq!(&bytes[8..10], &FORMAT_VERSION.to_be_bytes());
+    assert_eq!(FORMAT_VERSION, 1);
+    // ...and its settings type skips the field it does not know.
+    let json: serde_json::Value = serde_json::from_slice(&bytes[11..]).unwrap();
+    let hosts = json["hosts"].as_array().unwrap();
+    assert!(hosts.iter().any(|h| {
+        h["settings"]["forwards"]
+            .as_array()
+            .is_some_and(|f| f.len() == 3)
+    }));
+    for h in hosts {
+        serde_json::from_value::<HostSettingsV023>(h["settings"].clone()).unwrap();
+    }
+}
+
+#[test]
+fn records_without_forwards_load() {
+    let mut json = serde_json::to_value(HostSettings::default()).unwrap();
+    json.as_object_mut().unwrap().remove("forwards");
+    let s: HostSettings = serde_json::from_value(json).unwrap();
+    assert!(s.forwards.is_empty());
+}

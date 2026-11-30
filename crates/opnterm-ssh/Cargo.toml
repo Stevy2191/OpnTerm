@@ -16,7 +16,7 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time", "fs", "io-util"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "test-util"] }
 bytes.workspace = true
 futures = "0.3"
 tempfile = "3"

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use opnterm_core::forward::{ForwardStatus, PortForward};
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::model::{Credential, CredentialKind, Host, Protocol};
 use opnterm_core::repo::KnownHostEntry;
@@ -17,6 +18,7 @@ use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize}
 use opnterm_ssh::agent::detect_agent_sockets;
 pub use opnterm_ssh::client::{ExecOutput, SshClient as Client};
 use opnterm_ssh::client::{Prompter, SshAuth, SshClient, SshConnectOptions, SshError};
+use opnterm_ssh::forward::Forwards;
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
 use tokio::sync::mpsc;
@@ -39,8 +41,15 @@ pub enum Target {
         /// Run this instead of the login shell (SSH only), e.g. to attach
         /// to a tmux session.
         command: Option<String>,
+        /// Port forwards to start on the connection once the shell is open
+        /// (SSH only). Empty when another tab already runs them.
+        forwards: Vec<PortForward>,
     },
 }
+
+/// Follows the state of a tab's port forwards. It closes once they stop
+/// (the tab closed or the connection dropped).
+pub type ForwardWatch = tokio::sync::watch::Receiver<Vec<ForwardStatus>>;
 
 /// A [`Prompter`] that can also ask for a username and password.
 pub trait CredentialPrompter: Prompter {
@@ -59,6 +68,8 @@ pub struct Opened {
     /// The SSH password the session logged in with, kept only when the
     /// host's "Fill sudo password" setting is on.
     pub sudo_password: Option<Secret>,
+    /// The port forwards running on this session's connection, if any.
+    pub forwards: Option<ForwardWatch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,18 +118,32 @@ pub async fn open(
             settings,
             known_hosts,
             command,
+            forwards,
         } => match host.protocol {
             Protocol::Ssh => {
                 let (client, new_known_host, password) =
                     connect_ssh_keep_password(host, settings, known_hosts, prompter).await?;
                 let sudo_password = password.filter(|_| settings.sudo_autofill.value);
+                // Shared: forwarded connections open channels on it too.
+                let client = Arc::new(client);
                 let shell = client.open_shell(size, TERM, command.as_deref()).await;
                 match shell {
-                    Ok(inner) => Ok(Opened {
-                        session: keep_alive(client, inner),
-                        new_known_host,
-                        sudo_password,
-                    }),
+                    Ok(inner) => {
+                        // A forward that cannot start fails on its own; the
+                        // shell is open either way.
+                        let forwards = if forwards.is_empty() {
+                            None
+                        } else {
+                            Some(Forwards::start(client.clone(), forwards).await)
+                        };
+                        let watch = forwards.as_ref().map(Forwards::subscribe);
+                        Ok(Opened {
+                            session: keep_alive(client, inner, forwards),
+                            new_known_host,
+                            sudo_password,
+                            forwards: watch,
+                        })
+                    }
                     Err(e) => {
                         client.close().await;
                         Err(e.into())
@@ -131,6 +156,7 @@ pub async fn open(
                     session,
                     new_known_host: None,
                     sudo_password: None,
+                    forwards: None,
                 })
             }
             p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial) => {
@@ -238,6 +264,7 @@ fn open_local(size: TermSize) -> Result<Opened, ConnectError> {
         session,
         new_known_host: None,
         sudo_password: None,
+        forwards: None,
     })
 }
 
@@ -437,10 +464,15 @@ fn default_agent_socket() -> Result<PathBuf, ConnectError> {
         .ok_or_else(|| ConnectError::Io("no SSH agent found".into()))
 }
 
-/// The SSH connection must outlive the shell, so a task owns the client.
-/// Events and input are forwarded by separate tasks so that neither direction
-/// can stall the other.
-fn keep_alive(client: SshClient, inner: SessionHandle) -> SessionHandle {
+/// The SSH connection must outlive the shell, so a task owns the client
+/// (and the port forwards running on it) until the shell ends: closing the
+/// tab or losing the connection stops the forwards. Events and input are
+/// forwarded by separate tasks so that neither direction can stall the other.
+fn keep_alive(
+    client: Arc<SshClient>,
+    inner: SessionHandle,
+    forwards: Option<Forwards>,
+) -> SessionHandle {
     let SessionHandle {
         events: mut inner_events,
         input: inner_input,
@@ -461,6 +493,7 @@ fn keep_alive(client: SshClient, inner: SessionHandle) -> SessionHandle {
                 break;
             }
         }
+        drop(forwards);
         client.close().await;
     });
     tokio::spawn(async move {

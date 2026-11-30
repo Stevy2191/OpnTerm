@@ -49,8 +49,9 @@ phase 1 (hosts + SSH + RDP + SFTP), and updates never break their setup.
 - Windows and Linux desktop builds. The design must not block them, but they are
   not built or tested until after phase 7.
 - Mobile apps or a web client.
-- SSH port forwarding, jump hosts (ProxyJump), X11 forwarding. Serial through the server gateway (serial is local-only).
-  These are likely later additions; keep the SSH layer open to them.
+- SSH remote port forwarding (-R), jump hosts (ProxyJump), X11 forwarding. Serial through the server gateway
+  (serial is local-only). These are likely later additions; keep the SSH layer open to them. (Local and
+  SOCKS forwarding were brought forward and are built.)
 - Microsoft RD Gateway, RDP audio, drive redirection, multi-monitor RDP. Later
   phases may add them; v1 RDP covers display, input and text clipboard.
 - Silent auto-updates. The app notifies of new versions and installs one only

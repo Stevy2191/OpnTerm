@@ -82,6 +82,17 @@ Out of scope:
   clipboard (OSC 52) but never read it, and multi-line pastes ask first. Commands
   OpnTerm runs on a server (tmux session handling) are built from fixed templates
   with every user-supplied part shell-quoted.
+- **Port forwards stay on this computer and only run when you start them.** A
+  forward listens on 127.0.0.1 (and ::1) unless you allow other computers for that
+  local forward, which shows a warning, like OpenSSH's `GatewayPorts`; SOCKS forwards
+  can never listen for other computers, since anyone reaching an unauthenticated SOCKS
+  port could use the server's network. Forwards run only while their host's terminal
+  tab is open: importing a host or a workspace never starts one, and closing the tab
+  (after a confirmation) or losing the connection stops them and closes their
+  connections. They are channels on the tab's existing SSH connection, so they never
+  connect anywhere the host key check has not approved, and running forwards are
+  always shown in the status bar. Remote forwards (`ssh -R`), which would open a port
+  on the server, are not supported.
 - **Local files are private.** The data directory is mode `0700`, so nothing in it is
   readable by other users; the database (with its `-wal` and `-shm` files),
   highlighting profiles and session logs are also `0600` themselves.

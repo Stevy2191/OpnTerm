@@ -9,6 +9,7 @@ pub mod credentials;
 pub mod dialogs;
 pub mod files;
 pub mod folder_panel;
+pub mod forwards_dialog;
 pub mod gauges;
 pub mod highlight_editor;
 pub mod host_editor;
@@ -39,6 +40,7 @@ pub use credentials::{CredentialDialog, CredentialsView};
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
 pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
 pub use folder_panel::FolderPanel;
+pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
 pub use modal::{ModalLayer, ModalsClosed};
 pub use offload::{Offload, Spawner, offload};
@@ -103,6 +105,8 @@ gpui::actions!(
         ToggleSidebar,
         /// Open the tmux session browser for the active SSH tab's host.
         OpenTmuxSessions,
+        /// List the active tab's port forwards and their state.
+        ShowForwards,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

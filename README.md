@@ -110,6 +110,19 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   [legacy SSH support](docs/legacy-ssh-support.md)): `diffie-hellman-group14-sha1`,
   `diffie-hellman-group1-sha1`, `ssh-rsa` (SHA-1), `ssh-dss`, `aes128-cbc`,
   `aes256-cbc`, `3des-cbc`, `hmac-sha1`
+- **Port forwarding**: set forwards per host (host editor > Forwarding). A **local**
+  forward (like `ssh -L`) makes a port on your computer reach a host and port as the
+  server sees them, for example `localhost:5433` to `db.internal:5432`; a **SOCKS**
+  forward (like `ssh -D`) is a SOCKS5 proxy, so a browser set to `localhost:1080`
+  browses from the server's network, with names looked up by the server. Forwards
+  start when the host's terminal tab connects and stop when it closes (closing asks
+  first), riding the tab's own connection with no second sign-in. They listen on
+  this computer only unless you allow other computers for a local forward. The tab
+  shows a mark while they run, and the status bar shows how many are running (click
+  it for each forward's state and connections) and why one could not start, for
+  example "port 8080 is already in use". A second tab to the same host leaves them
+  to the first tab. Remote forwards (`ssh -R`), tunnels without a terminal tab and
+  jump hosts are planned.
 
 **tmux**
 - **Start in tmux**: turn it on for a host or a whole folder (host editor > Terminal, or
