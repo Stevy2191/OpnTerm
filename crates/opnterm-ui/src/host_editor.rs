@@ -882,6 +882,7 @@ impl HostEditor {
                     .gap(px(6.0))
                     .child(caption("Session logging", theme))
                     .child(log_seg)
+                    .child(caption("Logs go to ~/OpnTerm Logs, as plain text.", theme))
                     .child(div().h(px(10.0)))
                     .child(caption("Start in tmux (SSH)", theme))
                     .child(tmux_seg)
@@ -889,7 +890,6 @@ impl HostEditor {
                         "Each tab attaches to its own tmux session, or makes one, so programs keep running after a disconnect and Reconnect brings you back. Without tmux on the server you get the normal shell.",
                         theme,
                     ))
-                    .child(caption("Logs go to ~/OpnTerm Logs, as plain text.", theme)),
             )
             .into_any_element()
     }

@@ -95,6 +95,16 @@ macOS the title bar shows the standard window buttons and shortcuts read ⌘ (fo
   `diffie-hellman-group1-sha1`, `ssh-rsa` (SHA-1), `ssh-dss`, `aes128-cbc`,
   `aes256-cbc`, `3des-cbc`, `hmac-sha1`
 
+**tmux**
+- **Start in tmux**: turn it on for a host or a whole folder (host editor > Terminal, or
+  folder settings) and every SSH tab attaches to its own tmux session on the server, or
+  makes one (`opnterm-<host>`, then `opnterm-<host>-2` for a second tab). Programs keep
+  running if the connection drops or you close the tab, and Reconnect, or opening the
+  host again, brings you back to the same session.
+- A server without tmux gets the normal shell and a one-line note. Highlighting keeps
+  working inside tmux. Scroll back with tmux's own keys (prefix, then `[`); mouse
+  scrolling inside tmux is not supported yet.
+
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
 
