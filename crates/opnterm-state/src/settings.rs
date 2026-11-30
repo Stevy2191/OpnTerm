@@ -28,53 +28,81 @@ pub const AUTO_LOCK_MINUTES: std::ops::RangeInclusive<u32> = 1..=720;
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
 
 /// Which skin is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkinChoice {
     DefaultDark,
     DefaultLight,
     /// Follows the system appearance (light or dark).
     MatchSystem,
+    Copper,
+    Steampunk,
+    Cursed,
+    /// A skin imported into `<data>/skins/<id>/`.
+    User(String),
+    /// A value written by a newer OpnTerm: the default dark skin is used and
+    /// the value is saved back unchanged.
+    Unknown(String),
 }
 
 impl SkinChoice {
-    pub const ALL: [SkinChoice; 3] = [
+    /// The built-in choices, in the order Settings lists them.
+    pub const ALL: [SkinChoice; 6] = [
         SkinChoice::DefaultDark,
         SkinChoice::DefaultLight,
         SkinChoice::MatchSystem,
+        SkinChoice::Copper,
+        SkinChoice::Steampunk,
+        SkinChoice::Cursed,
     ];
 
-    fn key(self) -> &'static str {
+    pub fn key(&self) -> String {
         match self {
-            Self::DefaultDark => "default-dark",
-            Self::DefaultLight => "default-light",
-            Self::MatchSystem => "match-system",
+            Self::DefaultDark => "default-dark".into(),
+            Self::DefaultLight => "default-light".into(),
+            Self::MatchSystem => "match-system".into(),
+            Self::Copper => "copper".into(),
+            Self::Steampunk => "steampunk".into(),
+            Self::Cursed => "cursed".into(),
+            Self::User(id) => format!("user:{id}"),
+            Self::Unknown(k) => k.clone(),
         }
     }
 
-    fn from_key(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.key() == s)
+    pub fn from_key(s: &str) -> Self {
+        if let Some(c) = Self::ALL.into_iter().find(|c| c.key() == s) {
+            return c;
+        }
+        match s.strip_prefix("user:") {
+            Some(id) if !id.is_empty() => Self::User(id.to_string()),
+            _ => Self::Unknown(s.to_string()),
+        }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> String {
         match self {
-            Self::DefaultDark => "Default Dark",
-            Self::DefaultLight => "Default Light",
-            Self::MatchSystem => {
-                if cfg!(target_os = "macos") {
-                    "Match macOS"
-                } else {
-                    "Match system"
-                }
+            Self::DefaultDark => "Default Dark".into(),
+            Self::DefaultLight => "Default Light".into(),
+            Self::MatchSystem => if cfg!(target_os = "macos") {
+                "Match macOS"
+            } else {
+                "Match system"
             }
+            .into(),
+            Self::Copper => "Copper".into(),
+            Self::Steampunk => "Steampunk".into(),
+            Self::Cursed => "Cursed".into(),
+            Self::User(id) => id.clone(),
+            Self::Unknown(_) => "Default Dark".into(),
         }
     }
 
-    /// Whether the dark skin is used, given the system appearance.
-    pub fn is_dark(self, system_dark: bool) -> bool {
+    /// Whether the dark default skin is used, given the system appearance
+    /// (only meaningful for the default skins).
+    pub fn is_dark(&self, system_dark: bool) -> bool {
         match self {
-            Self::DefaultDark => true,
             Self::DefaultLight => false,
             Self::MatchSystem => system_dark,
+            _ => true,
         }
     }
 }
@@ -223,8 +251,7 @@ impl SettingsFile {
             terminal_size: font_size(get("terminal_size")),
             skin: get("skin")
                 .and_then(Value::as_str)
-                .and_then(SkinChoice::from_key)
-                .unwrap_or(d.skin),
+                .map_or(d.skin, SkinChoice::from_key),
             plain_wording: flag("plain_wording", d.plain_wording),
             auto_lock_minutes: get("auto_lock_minutes")
                 .and_then(Value::as_u64)

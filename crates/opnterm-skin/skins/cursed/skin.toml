@@ -1,0 +1,65 @@
+# OpnTerm Cursed: candlelight, blood and blackletter (mockup Cursed).
+ansi = [
+  "#140a0c", "#ff5a4f", "#8fd1c9", "#d8c08a", "#9ab4d8", "#b89ad8", "#8fd1c9", "#d6c3b2",
+  "#4a1a1e", "#ff6a5f", "#b0e4de", "#e6cf9a", "#b8cce8", "#d0b8ec", "#b0e4de", "#f3e9da",
+]
+
+[manifest]
+name = "Cursed"
+author = "OpnTerm"
+version = "1.0.0"
+min_app_version = "0.1.8"
+license = "GPL-3.0-or-later"
+
+[tokens]
+ui_font = "Cormorant Garamond"
+mono_font = "JetBrains Mono"
+display_font = "Grenze Gotisch"
+ui_size = 15.0
+mono_size = 13.0
+radius = 6.0
+
+[colors]
+"bg" = "#0b0607"
+"bg.sidebar" = "#060304"
+"bg.titlebar" = "#070304"
+"bg.panel" = "#140a0c"
+"bg.input" = "#060203"
+"border" = "#3a1418"
+"text" = "#e8dccb"
+"text.muted" = "#a8908a"
+"accent" = "#c41e2a"
+"accent.text" = "#fff1e8"
+"accent.soft" = "#c41e2a33"
+"success" = "#8fd1c9"
+"warning" = "#d8c08a"
+"danger" = "#ff5a4f"
+"danger.bg" = "#3a0a0f"
+# Optional colours the decorated variants use.
+"blood" = "#c41e2a"
+"blood.dark" = "#6a060e"
+"ember" = "#ff4a3d"
+"glow" = "#ff4a3d"
+
+[variants]
+tab = "arched"
+status_bar = "heartbeat"
+button = "seal"
+section_header = "blackletter"
+frame = "drips"
+title = "blackletter"
+status_dot = "candle"
+terminal_frame = "mirror"
+card = "slab"
+
+[highlight]
+interface = "#d8c08a"
+up = "#8fd1c9"
+down = "#ff5a4f"
+ip = "#b89ad8"
+mac = "#c9a9a0"
+vlan = "#e6cf9a"
+log = "#ffb0a8"
+prompt = "#ff4a3d"
+error = "#ff5a4f"
+warning = "#d8c08a"

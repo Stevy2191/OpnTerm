@@ -207,3 +207,18 @@ fn changed_host_key_replacement() {
     assert!(mismatch_replacement(&known, "switch.lan", 2222, "SHA256:old", "x").is_none());
     assert!(mismatch_replacement(&known, "switch.lan", 22, "SHA256:other", "x").is_none());
 }
+
+#[test]
+fn skin_choice_keys_roundtrip_and_unknown_kept() {
+    for c in SkinChoice::ALL {
+        assert_eq!(SkinChoice::from_key(&c.key()), c);
+    }
+    let user = SkinChoice::from_key("user:cursed-copy");
+    assert_eq!(user, SkinChoice::User("cursed-copy".into()));
+    assert_eq!(user.key(), "user:cursed-copy");
+    // A skin from a newer OpnTerm: the default is used, the value is kept.
+    let f = SettingsFile::parse(r#"{"version":1,"skin":"aurora"}"#);
+    assert_eq!(f.settings.skin, SkinChoice::Unknown("aurora".into()));
+    assert!(f.settings.skin.is_dark(false));
+    assert!(f.to_json().contains("\"aurora\""));
+}

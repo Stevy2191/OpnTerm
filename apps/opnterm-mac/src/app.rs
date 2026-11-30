@@ -131,9 +131,9 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     AppData::open(&dir.join(DB_FILE)).map_err(|e| startup_error_text(&e))
 }
 
-/// The fonts the default skins use, built into the app so text looks the
+/// The fonts the built-in skins use, built into the app so text looks the
 /// same on every Mac (JetBrains Mono for terminals, Inter for the
-/// interface). Licenses: `assets/fonts/*-LICENSE.txt`.
+/// interface, and the Steampunk and Cursed faces). Licenses: `assets/fonts/*-LICENSE.txt`.
 const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
@@ -143,6 +143,20 @@ const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Inter-Medium.otf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.otf"),
     include_bytes!("../assets/fonts/Inter-Bold.otf"),
+    // Steampunk.
+    include_bytes!("../assets/fonts/Cinzel-Regular.ttf"),
+    include_bytes!("../assets/fonts/Cinzel-Bold.ttf"),
+    include_bytes!("../assets/fonts/CrimsonPro-Regular.ttf"),
+    include_bytes!("../assets/fonts/CrimsonPro-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/CrimsonPro-Italic.ttf"),
+    include_bytes!("../assets/fonts/CourierPrime-Regular.ttf"),
+    include_bytes!("../assets/fonts/CourierPrime-Bold.ttf"),
+    // Cursed.
+    include_bytes!("../assets/fonts/GrenzeGotisch-Regular.ttf"),
+    include_bytes!("../assets/fonts/GrenzeGotisch-Bold.ttf"),
+    include_bytes!("../assets/fonts/CormorantGaramond-Medium.ttf"),
+    include_bytes!("../assets/fonts/CormorantGaramond-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/CormorantGaramond-Bold.ttf"),
 ];
 
 /// Registers [`BUNDLED_FONTS`] with the text system. Without them, a Mac

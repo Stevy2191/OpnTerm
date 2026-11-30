@@ -162,3 +162,58 @@ fn light_skin_highlight_contrast() {
     let l = parse_skin(&on_light, None).unwrap();
     assert!(l.warnings.iter().any(|w| w.fg.starts_with("highlight.")));
 }
+
+#[test]
+fn all_builtins_load_without_warnings() {
+    for b in builtins() {
+        let l = builtin(*b);
+        assert!(l.warnings.is_empty(), "{b:?}: {:?}", l.warnings);
+        assert_eq!(Builtin::from_key(b.key()), Some(*b));
+    }
+    let s = builtin(Builtin::Steampunk).skin;
+    assert_eq!(s.variants.tab, TabShape::Tag);
+    assert_eq!(s.variants.frame, FrameStyle::Brass);
+    assert_eq!(s.variants.card, CardStyle::IndexCard);
+    assert_eq!(s.tokens.display_font.as_deref(), Some("Cinzel"));
+    let c = builtin(Builtin::Cursed).skin;
+    assert_eq!(c.variants.status_bar, StatusBarStyle::Heartbeat);
+    assert_eq!(c.variants.terminal_frame, TerminalFrame::Mirror);
+    assert_eq!(
+        c.highlight_color(Slot::Down),
+        Rgba::parse("#ff5a4f").unwrap()
+    );
+}
+
+#[test]
+fn old_skin_without_new_slots_loads_with_defaults() {
+    let s = parse_skin(&doc("0.1.0", GOOD), None).unwrap().skin;
+    assert_eq!(s.variants.frame, FrameStyle::None);
+    assert_eq!(s.variants.title, TitleStyle::Plain);
+    assert_eq!(s.variants.status_dot, DotStyle::Dot);
+    assert_eq!(s.tokens.display_font, None);
+}
+
+#[test]
+fn cursed_wording_and_plain_toggle() {
+    let c = builtin(Builtin::Cursed).skin;
+    assert_eq!(c.strings.get("new_host", false), "+ Summon host");
+    assert_eq!(c.strings.get("new_host", true), "New host");
+    assert_eq!(c.strings.get("snippets", false), "Incantations");
+    assert_eq!(c.strings.get("send", true), "Send");
+    let s = builtin(Builtin::Steampunk).skin;
+    assert_eq!(
+        s.strings.get("vault_locked", false),
+        "Vault sealed \u{2014} turn the key"
+    );
+}
+
+#[test]
+fn extra_color_lookup_with_fallback() {
+    let s = builtin(Builtin::Steampunk).skin;
+    let fallback = Rgba::rgb(1, 2, 3);
+    assert_eq!(
+        s.color_or("brass", fallback),
+        Rgba::parse("#b8923f").unwrap()
+    );
+    assert_eq!(s.color_or("blood", fallback), fallback);
+}

@@ -30,7 +30,7 @@ use crate::theme::{Theme, ThemeOverrides};
 use crate::vault_dialogs::ChangePasswordDialog;
 use crate::widgets::{
     ButtonKind, DropdownItem, backdrop, button, caption, disabled, dropdown, modal_footer,
-    modal_panel, segment, segments, switch,
+    modal_panel, segment, switch,
 };
 
 /// The settings file, as a GPUI global.
@@ -87,10 +87,12 @@ pub fn system_is_dark(cx: &App) -> bool {
 
 /// The built-in skin the settings choose, given the system appearance.
 pub fn chosen_skin(s: &Settings, system_dark: bool) -> Builtin {
-    if s.skin.is_dark(system_dark) {
-        Builtin::DefaultDark
-    } else {
-        Builtin::DefaultLight
+    match s.skin {
+        SkinChoice::Copper => Builtin::Copper,
+        SkinChoice::Steampunk => Builtin::Steampunk,
+        SkinChoice::Cursed => Builtin::Cursed,
+        _ if s.skin.is_dark(system_dark) => Builtin::DefaultDark,
+        _ => Builtin::DefaultLight,
     }
 }
 
@@ -387,11 +389,18 @@ impl SettingsView {
     }
 
     fn appearance(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
-        let mut skins = segments(theme);
+        let mut skins = div().flex().flex_row().flex_wrap().gap(px(6.0));
         for (i, c) in SkinChoice::ALL.into_iter().enumerate() {
+            let on = s.skin == c;
             skins = skins.child(
-                segment(("skin", i), c.label(), s.skin == c, true, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.skin = c))),
+                segment(("skin", i), c.label(), on, true, theme)
+                    .flex_none()
+                    .border_1()
+                    .when(!on, |d| d.border_color(theme.border))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let c = c.clone();
+                        this.set(cx, |s| s.skin = c)
+                    })),
             );
         }
         let skin_theme = builtin(chosen_skin(s, system_is_dark(cx)));

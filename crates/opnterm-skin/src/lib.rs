@@ -9,7 +9,10 @@ pub mod variants;
 pub use contrast::{SkinWarning, contrast_ratio};
 pub use strings::{Strings, default_strings};
 pub use tokens::{Rgba, Tokens};
-pub use variants::{ButtonStyle, SectionHeaderStyle, StatusBarStyle, TabShape, Variants};
+pub use variants::{
+    ButtonStyle, CardStyle, DotStyle, FrameStyle, SectionHeaderStyle, StatusBarStyle, TabShape,
+    TerminalFrame, TitleStyle, Variants,
+};
 
 pub use opnterm_highlight::Slot;
 use serde::Deserialize;
@@ -57,6 +60,12 @@ pub fn default_highlight(slot: Slot) -> Rgba {
 }
 
 impl Skin {
+    /// An optional colour from `[colors]` ("brass", "blood"…), else
+    /// `fallback`.
+    pub fn color_or(&self, key: &str, fallback: Rgba) -> Rgba {
+        self.tokens.colors.get(key).copied().unwrap_or(fallback)
+    }
+
     /// The colour this skin gives a highlight slot.
     pub fn highlight_color(&self, slot: Slot) -> Rgba {
         self.highlight
@@ -96,6 +105,56 @@ impl std::error::Error for SkinError {}
 pub enum Builtin {
     DefaultDark,
     DefaultLight,
+    Copper,
+    Steampunk,
+    Cursed,
+}
+
+impl Builtin {
+    /// The id used in settings and `.opnskin` exports.
+    pub fn key(self) -> &'static str {
+        match self {
+            Builtin::DefaultDark => "default-dark",
+            Builtin::DefaultLight => "default-light",
+            Builtin::Copper => "copper",
+            Builtin::Steampunk => "steampunk",
+            Builtin::Cursed => "cursed",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Builtin> {
+        builtins().iter().copied().find(|b| b.key() == key)
+    }
+
+    pub(crate) fn sources(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Builtin::DefaultDark => (
+                include_str!("../skins/default-dark/skin.toml"),
+                Some(include_str!("../skins/default-dark/strings.toml")),
+            ),
+            Builtin::DefaultLight => (include_str!("../skins/default-light/skin.toml"), None),
+            Builtin::Copper => (include_str!("../skins/copper/skin.toml"), None),
+            Builtin::Steampunk => (
+                include_str!("../skins/steampunk/skin.toml"),
+                Some(include_str!("../skins/steampunk/strings.toml")),
+            ),
+            Builtin::Cursed => (
+                include_str!("../skins/cursed/skin.toml"),
+                Some(include_str!("../skins/cursed/strings.toml")),
+            ),
+        }
+    }
+}
+
+/// Every built-in skin, in the order Settings lists them.
+pub fn builtins() -> &'static [Builtin] {
+    &[
+        Builtin::DefaultDark,
+        Builtin::DefaultLight,
+        Builtin::Copper,
+        Builtin::Steampunk,
+        Builtin::Cursed,
+    ]
 }
 
 #[derive(Deserialize)]
@@ -105,6 +164,8 @@ struct RawTokens {
     ui_size: f32,
     mono_size: f32,
     radius: f32,
+    #[serde(default)]
+    display_font: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +238,7 @@ pub fn parse_skin(skin_toml: &str, strings_toml: Option<&str>) -> Result<LoadedS
             ui_size: raw.tokens.ui_size,
             mono_size: raw.tokens.mono_size,
             radius: raw.tokens.radius,
+            display_font: raw.tokens.display_font,
         },
         variants: raw.variants,
         strings,
@@ -203,12 +265,6 @@ pub fn load_skin_dir(dir: &Path) -> Result<LoadedSkin, SkinError> {
 }
 
 pub fn builtin(which: Builtin) -> LoadedSkin {
-    let (skin, strings) = match which {
-        Builtin::DefaultDark => (
-            include_str!("../skins/default-dark/skin.toml"),
-            Some(include_str!("../skins/default-dark/strings.toml")),
-        ),
-        Builtin::DefaultLight => (include_str!("../skins/default-light/skin.toml"), None),
-    };
+    let (skin, strings) = which.sources();
     parse_skin(skin, strings).expect("built-in skin must be valid")
 }

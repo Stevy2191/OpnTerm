@@ -1,0 +1,8 @@
+# Cursed wording (mockup Cursed). "Plain wording" in Settings turns it off.
+[strings]
+new_host = "+ Summon host"
+search_hosts = "Seek a host…"
+vault_locked = "Sealed in wax — speak the word"
+snippets = "Incantations"
+send = "Cast"
+script = "ritual"

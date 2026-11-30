@@ -1,0 +1,54 @@
+# OpnTerm Copper: warm dark browns with copper accents (mockup MainCopper).
+ansi = [
+  "#2a1f17", "#f08a4b", "#6cc0a8", "#d9b36c", "#9cb8d0", "#d89a9a", "#a5dccb", "#d4c2ad",
+  "#6b4a33", "#f2b48a", "#a5dccb", "#e6c98f", "#b8d0e2", "#e8b8b8", "#c4ece0", "#f3e6d4",
+]
+
+[manifest]
+name = "Copper"
+author = "OpnTerm"
+version = "1.0.0"
+min_app_version = "0.1.8"
+license = "GPL-3.0-or-later"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 6.0
+
+[colors]
+"bg" = "#1a1410"
+"bg.sidebar" = "#211913"
+"bg.titlebar" = "#140f0b"
+"bg.panel" = "#2a1f17"
+"bg.input" = "#140f0b"
+"border" = "#3d2c20"
+"text" = "#eadbc8"
+"text.muted" = "#b09a84"
+"accent" = "#e0925a"
+"accent.text" = "#1a0e06"
+"accent.soft" = "#e0925a26"
+"success" = "#6cc0a8"
+"warning" = "#d9b36c"
+"danger" = "#f2b48a"
+"danger.bg" = "#3a1f12"
+
+[variants]
+tab = "rect"
+status_bar = "plain"
+button = "flat"
+section_header = "label"
+
+[highlight]
+interface = "#d9b36c"
+up = "#6cc0a8"
+down = "#f08a4b"
+ip = "#9cb8d0"
+mac = "#d89a9a"
+vlan = "#e6c98f"
+log = "#f2b48a"
+prompt = "#e0925a"
+error = "#f08a4b"
+warning = "#d9b36c"

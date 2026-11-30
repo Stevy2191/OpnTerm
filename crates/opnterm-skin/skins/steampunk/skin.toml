@@ -1,0 +1,70 @@
+# OpnTerm Steampunk: brass, leather and Edison bulbs (mockup Steampunk).
+ansi = [
+  "#2e1e10", "#f08a4b", "#6cc0a8", "#e2c47a", "#a9c4d8", "#d8a8c0", "#9fd6c6", "#d8bf86",
+  "#6e5320", "#ffb347", "#9fd6c6", "#f0d898", "#c4dae8", "#ecc4d8", "#c4ece0", "#fff2c8",
+]
+
+[manifest]
+name = "Steampunk"
+author = "OpnTerm"
+version = "1.0.0"
+min_app_version = "0.1.8"
+license = "GPL-3.0-or-later"
+
+[tokens]
+ui_font = "Crimson Pro"
+mono_font = "Courier Prime"
+display_font = "Cinzel"
+ui_size = 14.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#1a110a"
+"bg.sidebar" = "#24170e"
+"bg.titlebar" = "#140c06"
+"bg.panel" = "#2e1e10"
+"bg.input" = "#150d07"
+"border" = "#4a3412"
+"text" = "#efe2c4"
+"text.muted" = "#bfa982"
+"accent" = "#e2c47a"
+"accent.text" = "#2e1d08"
+"accent.soft" = "#e2c47a24"
+"success" = "#6cc0a8"
+"warning" = "#ffb347"
+"danger" = "#f08a4b"
+"danger.bg" = "#3a1f0c"
+# Optional colours the decorated variants use.
+"brass" = "#b8923f"
+"brass.light" = "#f0d898"
+"brass.dark" = "#6e5320"
+"leather" = "#2e1e10"
+"ember" = "#ffb347"
+"glow" = "#ffb347"
+"patina" = "#5fa89a"
+"parchment" = "#ecdcb6"
+"parchment.text" = "#2a1a08"
+
+[variants]
+tab = "tag"
+status_bar = "instruments"
+button = "pill"
+section_header = "plaque"
+frame = "brass"
+title = "nameplate"
+status_dot = "bulb"
+terminal_frame = "porthole"
+card = "index_card"
+
+[highlight]
+interface = "#e2c47a"
+up = "#6cc0a8"
+down = "#f08a4b"
+ip = "#a9c4d8"
+mac = "#d8bf86"
+vlan = "#f0d898"
+log = "#f6bf8e"
+prompt = "#ffb347"
+error = "#f08a4b"
+warning = "#ffb347"

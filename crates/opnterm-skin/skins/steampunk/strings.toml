@@ -1,0 +1,5 @@
+# Steampunk wording (mockup Steampunk). "Plain wording" in Settings turns it off.
+[strings]
+search_hosts = "Search the ledger…"
+new_host = "+ New host"
+vault_locked = "Vault sealed — turn the key"

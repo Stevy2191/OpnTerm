@@ -58,4 +58,6 @@ pub struct Tokens {
     pub ui_size: f32,
     pub mono_size: f32,
     pub radius: f32,
+    /// Headings and the title in decorated skins (`None`: the UI font).
+    pub display_font: Option<String>,
 }
