@@ -16,7 +16,8 @@ use gpui::{
     prelude::*, px,
 };
 use opnterm_core::ids::WorkspaceId;
-use opnterm_skin::{Builtin, builtin};
+use opnterm_skin::package::{SkinSource, install, read_package, write_package};
+use opnterm_skin::{Builtin, LoadedSkin, builtin, load_skin_dir};
 use opnterm_state::{
     AppData, CheckStatus, Settings, SettingsFile, SkinChoice, check_status_text, font_choice_label,
     mono_families, sort_families,
@@ -77,6 +78,91 @@ impl AppSettings {
     }
 }
 
+/// Skins imported into `<data>/skins/<id>/`, loaded at start.
+#[derive(Clone, Default)]
+pub struct UserSkins {
+    /// `None`: no data folder (nothing can be imported).
+    pub dir: Option<PathBuf>,
+    pub skins: Vec<(String, LoadedSkin)>,
+    /// Folders that did not load, with the reason. They are left alone.
+    pub problems: Vec<(String, String)>,
+}
+
+impl Global for UserSkins {}
+
+impl UserSkins {
+    /// Reads every skin folder in `dir`.
+    pub fn load(dir: PathBuf) -> UserSkins {
+        let mut out = UserSkins {
+            dir: Some(dir.clone()),
+            ..UserSkins::default()
+        };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return out;
+        };
+        let mut entries: Vec<_> = rd
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        entries.sort();
+        for id in entries {
+            match load_skin_dir(&dir.join(&id)) {
+                Ok(s) => out.skins.push((id, s)),
+                Err(e) => {
+                    let e = e.to_string();
+                    let first = e.lines().next().unwrap_or_default().to_string();
+                    out.problems.push((id, first))
+                }
+            }
+        }
+        out
+    }
+
+    /// The font files of every user skin, for registering at start.
+    pub fn font_files(&self) -> Vec<Vec<u8>> {
+        let Some(dir) = &self.dir else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (id, _) in &self.skins {
+            let Ok(rd) = std::fs::read_dir(dir.join(id).join("fonts")) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if (n.ends_with(".ttf") || n.ends_with(".otf"))
+                    && let Ok(bytes) = std::fs::read(e.path())
+                {
+                    out.push(bytes);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn get(cx: &App) -> UserSkins {
+        cx.try_global::<UserSkins>().cloned().unwrap_or_default()
+    }
+
+    fn find(&self, id: &str) -> Option<&LoadedSkin> {
+        self.skins.iter().find(|s| s.0 == id).map(|s| &s.1)
+    }
+}
+
+/// Registers user skins' fonts with the text system.
+pub fn load_user_fonts(cx: &mut App) {
+    let fonts = UserSkins::get(cx).font_files();
+    if fonts.is_empty() {
+        return;
+    }
+    let fonts = fonts.into_iter().map(std::borrow::Cow::Owned).collect();
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        eprintln!("OpnTerm: could not load a skin's fonts: {e}");
+    }
+}
+
 /// Whether the system appearance is dark.
 pub fn system_is_dark(cx: &App) -> bool {
     matches!(
@@ -99,7 +185,14 @@ pub fn chosen_skin(s: &Settings, system_dark: bool) -> Builtin {
 /// Installs the theme for the current settings (skin, UI font, wording).
 pub fn apply_appearance(cx: &mut App) {
     let s = AppSettings::get(cx);
-    let skin = builtin(chosen_skin(&s, system_is_dark(cx)));
+    let skin = match &s.skin {
+        // A missing user skin falls back to the default; the setting stays.
+        SkinChoice::User(id) => UserSkins::get(cx)
+            .find(id)
+            .cloned()
+            .unwrap_or_else(|| builtin(Builtin::DefaultDark)),
+        _ => builtin(chosen_skin(&s, system_is_dark(cx))),
+    };
     let o = ThemeOverrides {
         ui_font: s.ui_font.clone(),
         ui_size: s.ui_size,
@@ -218,6 +311,8 @@ pub struct SettingsView {
     fonts: FontLists,
     focus: FocusHandle,
     highlight: Entity<HighlightEditor>,
+    /// The last skin import/export/delete result.
+    skin_note: Option<String>,
 }
 
 impl EventEmitter<Dismissed> for SettingsView {}
@@ -240,6 +335,7 @@ impl SettingsView {
             fonts,
             focus: cx.focus_handle(),
             highlight: cx.new(HighlightEditor::new),
+            skin_note: None,
         }
     }
 
@@ -258,6 +354,136 @@ impl SettingsView {
     fn password_workspace(&self, cx: &App) -> Option<WorkspaceId> {
         let d = self.data.read(cx);
         d.workspaces().first().map(|w| w.id)
+    }
+
+    fn import_skin(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let chosen = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                match chosen {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(p) = paths.into_iter().next() {
+                            v.import_skin_path(&p, cx);
+                        }
+                    }
+                    Ok(Ok(None)) | Err(_) => {}
+                    Ok(Err(e)) => v.skin_note = Some(format!("No file picker is available: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Installs a `.opnskin` file (replacing a skin of the same name) and
+    /// switches to it.
+    pub fn import_skin_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let users = UserSkins::get(cx);
+        let Some(dir) = users.dir.clone() else {
+            self.skin_note = Some("OpnTerm has no data folder to keep skins in.".into());
+            return;
+        };
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| read_package(&b).map_err(|e| e.to_string()))
+            .and_then(|p| {
+                install(&p, &dir, true)
+                    .map(|_| p)
+                    .map_err(|e| e.to_string())
+            });
+        match result {
+            Ok(p) => {
+                cx.set_global(UserSkins::load(dir));
+                load_user_fonts(cx);
+                let id = p.id.clone();
+                self.skin_note = Some(format!(
+                    "Imported \u{201c}{}\u{201d}.",
+                    p.skin.skin.manifest.name
+                ));
+                self.set(cx, |s| s.skin = SkinChoice::User(id));
+            }
+            Err(e) => self.skin_note = Some(e),
+        }
+        cx.notify();
+    }
+
+    fn export_skin(&mut self, cx: &mut Context<Self>) {
+        let s = AppSettings::get(cx);
+        let users = UserSkins::get(cx);
+        let (src, name) = match &s.skin {
+            SkinChoice::User(id) => match &users.dir {
+                Some(d) => (SkinSource::Dir(d.join(id)), id.clone()),
+                None => return,
+            },
+            _ => {
+                let b = chosen_skin(&s, system_is_dark(cx));
+                (SkinSource::Builtin(b), b.key().to_string())
+            }
+        };
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&home, Some(&format!("{name}.opnskin")));
+        cx.spawn(async move |this, cx| {
+            let chosen = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                v.skin_note = match chosen {
+                    Ok(Ok(Some(path))) => Some(
+                        match write_package(&src)
+                            .map_err(|e| e.to_string())
+                            .and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()))
+                        {
+                            Ok(()) => format!("Exported to {}", path.display()),
+                            Err(e) => format!("Could not export: {e}"),
+                        },
+                    ),
+                    Ok(Ok(None)) | Err(_) => return,
+                    Ok(Err(e)) => Some(format!("No save panel is available: {e}")),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_delete_skin(&mut self, id: String, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let label = id.clone();
+        let view = cx.new(|cx| {
+            crate::dialogs::ConfirmDialog::new(
+                format!("Delete the skin \u{201c}{label}\u{201d}?"),
+                "Its files are removed from this Mac. Export it first to keep a copy.",
+                "Delete",
+                move |cx| {
+                    this.update(cx, |v, cx| v.delete_skin(id.clone(), cx))
+                        .map_err(|_| "Settings closed.".to_string())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn delete_skin(&mut self, id: String, cx: &mut Context<Self>) {
+        let users = UserSkins::get(cx);
+        let Some(dir) = users.dir.clone() else { return };
+        match std::fs::remove_dir_all(dir.join(&id)) {
+            Ok(()) => {
+                cx.set_global(UserSkins::load(dir));
+                self.skin_note = Some(format!("Deleted \u{201c}{id}\u{201d}."));
+                if AppSettings::get(cx).skin == SkinChoice::User(id) {
+                    self.set(cx, |s| s.skin = SkinChoice::DefaultDark);
+                }
+            }
+            Err(e) => self.skin_note = Some(format!("Could not delete: {e}")),
+        }
+        cx.notify();
     }
 
     fn change_password(&mut self, cx: &mut Context<Self>) {
@@ -403,7 +629,75 @@ impl SettingsView {
                     })),
             );
         }
-        let skin_theme = builtin(chosen_skin(s, system_is_dark(cx)));
+        let users = UserSkins::get(cx);
+        for (i, (id, l)) in users.skins.iter().enumerate() {
+            let choice = SkinChoice::User(id.clone());
+            let on = s.skin == choice;
+            skins = skins.child(
+                segment(
+                    ("user-skin", i),
+                    l.skin.manifest.name.clone(),
+                    on,
+                    true,
+                    theme,
+                )
+                .flex_none()
+                .border_1()
+                .when(!on, |d| d.border_color(theme.border))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let c = choice.clone();
+                    this.set(cx, |s| s.skin = c)
+                })),
+            );
+        }
+        let mut skin_files = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(6.0))
+            .child(
+                button(
+                    "skin-import",
+                    "Import skin\u{2026}",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| this.import_skin(cx))),
+            )
+            .child(
+                button(
+                    "skin-export",
+                    "Export skin\u{2026}",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| this.export_skin(cx))),
+            );
+        if let SkinChoice::User(id) = &s.skin {
+            let id = id.clone();
+            skin_files = skin_files.child(
+                button("skin-delete", "Delete skin", ButtonKind::Secondary, theme)
+                    .h(px(30.0))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.confirm_delete_skin(id.clone(), cx)),
+                    ),
+            );
+        }
+        let mut skin_notes: Vec<String> = users
+            .problems
+            .iter()
+            .map(|(id, e)| format!("Skin \u{201c}{id}\u{201d} did not load: {e}"))
+            .collect();
+        skin_notes.extend(self.skin_note.clone());
+        let skin_theme = match &s.skin {
+            SkinChoice::User(id) => users
+                .find(id)
+                .cloned()
+                .unwrap_or_else(|| builtin(Builtin::DefaultDark)),
+            _ => builtin(chosen_skin(s, system_is_dark(cx))),
+        };
         let tokens = &skin_theme.skin.tokens;
         let font_options = |list: &Arc<Vec<String>>, default: &str| {
             let mut v = vec![(font_choice_label(None, default), None)];
@@ -423,6 +717,17 @@ impl SettingsView {
             .flex()
             .flex_col()
             .child(Self::row("Skin", None, skins, theme))
+            .child(Self::row(
+                "Skin files",
+                Some(".opnskin files hold a skin\u{2019}s colours, wording and fonts."),
+                skin_files,
+                theme,
+            ))
+            .children(
+                skin_notes
+                    .into_iter()
+                    .map(|n| caption(n, theme).pb(px(6.0))),
+            )
             .child(Self::row(
                 "Interface font",
                 None,

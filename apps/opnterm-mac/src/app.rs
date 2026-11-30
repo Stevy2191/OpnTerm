@@ -124,6 +124,8 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
         SettingsFile::load(&settings),
         Some(settings),
     ));
+    cx.set_global(opnterm_ui::UserSkins::load(dir.join("skins")));
+    opnterm_ui::load_user_fonts(cx);
     apply_appearance(cx);
     opnterm_ui::Profiles::install(
         opnterm_state::ProfileLibrary::load(&opnterm_state::data_highlight_dir(&dir)),

@@ -43,7 +43,9 @@ pub use offload::{Offload, Spawner, offload};
 pub use panes::{PaneContent, PaneView};
 pub use profiles::Profiles;
 pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
-pub use settings::{AppSettings, SettingsView, UpdateCheck, apply_appearance};
+pub use settings::{
+    AppSettings, SettingsView, UpdateCheck, UserSkins, apply_appearance, load_user_fonts,
+};
 pub use sidebar::{SidebarEvent, SidebarView};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use status_bar::{skinned_status_bar, status_bar};

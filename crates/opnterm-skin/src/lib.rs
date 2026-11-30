@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 //! Skin format: tokens, variants, strings, contrast validation, built-in skins.
 pub mod contrast;
+pub mod package;
 pub mod strings;
 pub mod tokens;
 pub mod variants;
