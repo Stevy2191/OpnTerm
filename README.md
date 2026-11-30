@@ -53,8 +53,9 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
 
 > **Status:** pre-release. Apple Silicon Macs and x86-64 Linux (Debian, Ubuntu, Fedora,
 > Arch). Terminals, SSH, Telnet, SFTP
-> files, highlighting, snippets and skins work today; the sync server is being built
-> next, and RDP, serial and VNC come later. See the [roadmap](#roadmap).
+> files, highlighting, snippets and skins work today. A self-hosted sync server is
+> planned next (not started yet), and RDP, serial and VNC come later. See the
+> [roadmap](#roadmap).
 
 ## Features
 
@@ -68,7 +69,7 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   further you go), so long output can be selected without the scroll wheel
 - Mouse support for programs that ask for it (tmux, vim, htop, mc): clicks, drags and
   the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
-  may copy to the Mac clipboard (OSC 52) but can never read it.
+  may copy to the clipboard (OSC 52) but can never read it.
 - Optional plain-text session logs in `~/OpnTerm Logs/`
 - **Fill sudo password** (per host or folder, SSH): when sudo asks for a password, the
   terminal offers the password the host signs in with. Press Enter to fill it, or Esc
@@ -118,7 +119,7 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   host again, brings you back to the same session, even if you renamed it in tmux.
 - A server without tmux gets the normal shell and a one-line note. Highlighting keeps
   working inside tmux, and tmux's mouse mode is on for these sessions: the wheel
-  scrolls tmux's history, clicks pick panes, and a drag selects and copies to the Mac
+  scrolls tmux's history, clicks pick panes, and a drag selects and copies to the
   clipboard. Hold Shift to select with OpnTerm instead.
 
 - **tmux sessions**: right-click an SSH host and choose tmux sessions (or Shell > tmux
@@ -348,7 +349,7 @@ you to approve sign-ins.
 - Updates are installed only when the release's `SHA256SUMS` carries a valid signature
   from the release key built into the app, for that exact release (see
   [Verify a download](#verify-a-download)).
-- Phase 1a has no server and does not sync. Everything stays on your Mac. The only
+- There is no OpnTerm server yet and nothing syncs: everything stays on your computer. The only
   network request OpnTerm makes by itself is a daily check for a newer GitHub release,
   which you can turn off in Settings.
 - Touch ID unlock is not in 1a; it arrives with the first signed release.
@@ -382,9 +383,14 @@ cargo test --workspace -- --include-ignored
 To build the dmg yourself, on a Mac: `cargo install cargo-packager --locked` and
 `cargo packager --release -p opnterm-mac --formats dmg`.
 
-The GPUI app builds on macOS. On Linux the library crates build and test, and the app
-needs `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libxcb1-dev
-libfontconfig-dev`.
+The app builds on macOS and Linux. The app crate is called `opnterm-mac` for historical
+reasons; it also builds the Linux app, which the Linux packages install as `opnterm`. On
+Linux it needs these development packages:
+
+- Debian/Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev
+  libxcb1-dev libfontconfig-dev`
+- Fedora: `libxkbcommon-devel libxkbcommon-x11-devel wayland-devel vulkan-loader-devel
+  libxcb-devel fontconfig-devel`
 
 ## Contributing
 
@@ -454,7 +460,7 @@ redistribute, with their license.
 | **1b** | SFTP Files tab: folder tree, grid and list views, multi-select, transfers, drag and drop from Finder, Open files here, Edit on my Mac | Done |
 | **1e** | tmux: start sessions in tmux, session browser, mouse support | Done |
 | **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
-| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress |
+| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | Next (not started) |
 | **4** | Gateway: reach home and private networks with no port forwarding (see below) | Planned |
 | **1c** | RDP | Later (the Windows app covers it for now) |
 | **1d** | Serial console (USB console cables) | Later |
