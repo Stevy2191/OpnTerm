@@ -13,6 +13,19 @@ Rust core as the desktop (SSH, Telnet, the vault, the terminal emulator). It nee
    install apps: allow it, go back and tap **Install**.
 3. Open OpnTerm, choose a master password and save the recovery key it shows.
 
+### Check an APK
+
+Every OpnTerm APK is signed with the release certificate whose SHA-256 fingerprint is:
+
+```
+2B:FA:48:BE:F6:96:2A:8E:59:7F:44:92:54:3C:AD:55:D8:CC:07:97:D6:19:2D:90:EA:73:CE:9F:F0:38:87:72
+```
+
+With the Android SDK's `apksigner verify --print-certs OpnTerm-<version>.apk` the
+"certificate SHA-256 digest" line shows it (lowercase, without colons). Android itself
+refuses an update signed with any other certificate. The release's `SHA256SUMS`
+(signed, see [Verify a download](../../README.md#verify-a-download)) lists the APK too.
+
 ## Updates
 
 Either way works:
