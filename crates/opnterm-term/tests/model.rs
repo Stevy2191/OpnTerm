@@ -80,3 +80,76 @@ fn scrollback_limit_respected() {
     m.scroll(3);
     assert_ne!(m.rows()[0].text(), "");
 }
+
+/// What a program in plain line mode (an installer prompt, `read`) echoes
+/// for each Backspace: back, space, back.
+fn erase(m: &mut TerminalModel, n: usize) {
+    for _ in 0..n {
+        m.feed(b"\x08 \x08");
+    }
+}
+
+fn line_text(m: &TerminalModel, row: usize) -> String {
+    m.rows()[row].text()
+}
+
+#[test]
+fn backspace_erases_back_across_a_wrapped_line() {
+    let mut m = TerminalModel::new(
+        TermSize {
+            cols: 10,
+            rows: 4,
+            px_width: 0,
+            px_height: 0,
+        },
+        100,
+    );
+    // "Name: " then typed text that wraps onto the next line.
+    m.feed(b"Name: abcdefgh");
+    assert_eq!(line_text(&m, 0), "Name: abcd");
+    assert_eq!(line_text(&m, 1), "efgh");
+    // Erase all 8 typed characters.
+    erase(&mut m, 8);
+    assert_eq!(line_text(&m, 0), "Name:");
+    assert_eq!(line_text(&m, 1), "");
+    assert_eq!(m.cursor(), (0, 6));
+    // Typing again continues from the prompt.
+    m.feed(b"xy");
+    assert_eq!(line_text(&m, 0), "Name: xy");
+}
+
+#[test]
+fn backspace_after_the_last_column_stays_on_it() {
+    let mut m = TerminalModel::new(
+        TermSize {
+            cols: 10,
+            rows: 3,
+            px_width: 0,
+            px_height: 0,
+        },
+        100,
+    );
+    m.feed(b"0123456789");
+    // A wrap is pending after the last column: one erase removes the '9'.
+    erase(&mut m, 1);
+    assert_eq!(line_text(&m, 0), "012345678");
+    erase(&mut m, 2);
+    assert_eq!(line_text(&m, 0), "0123456");
+    assert_eq!(m.cursor(), (0, 7));
+}
+
+#[test]
+fn backspace_at_column_zero_without_a_wrap_stays_put() {
+    let mut m = TerminalModel::new(
+        TermSize {
+            cols: 10,
+            rows: 3,
+            px_width: 0,
+            px_height: 0,
+        },
+        100,
+    );
+    // A hard newline, not a wrap: Backspace must not climb back up.
+    m.feed(b"first\r\nx\x08\x08");
+    assert_eq!(m.cursor(), (1, 0));
+}

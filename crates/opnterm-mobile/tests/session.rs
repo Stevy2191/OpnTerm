@@ -205,3 +205,35 @@ fn a_wrong_password_closes_with_a_reason() {
     assert!(!reason.is_empty());
     assert!(!session.is_connected());
 }
+
+/// The bug report: typing past the edge at an installer's prompt (plain line
+/// mode, the system echoes the erasing) and then erasing it all.
+#[test]
+#[ignore = "needs docker"]
+fn erasing_typed_text_works_across_a_wrapped_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("opnterm"));
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(id, 20, 10, listener).unwrap();
+    connect(&session, &events, None);
+    // Split strings, so the echoed command line doesn't match the waits.
+    session.send_text(
+        "clear; stty sane; printf 'Na''me: '; read -r x; echo \"go\"\"t [$x]\"\n".into(),
+    );
+    wait_for(&session, &events, "Name: ");
+    // 20 columns: "Name: " plus 20 characters wraps onto the next line.
+    session.send_text("abcdefghijklmnopqrst".into());
+    wait_for(&session, &events, "qrst");
+    for _ in 0..20 {
+        session.send_key(opnterm_mobile::KeyCode::Backspace, false, false, false);
+    }
+    session.send_text("ok\n".into());
+    let screen = wait_for(&session, &events, "got [");
+    let all = text(&screen);
+    assert!(all.contains("got [ok]"), "{all}");
+    // Nothing that was erased is left on screen.
+    assert!(!all.contains("abc") && !all.contains("qrst"), "{all}");
+    session.disconnect();
+}

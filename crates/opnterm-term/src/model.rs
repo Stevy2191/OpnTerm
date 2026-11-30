@@ -273,6 +273,8 @@ fn resolve(color: Color, default: Rgb) -> (Rgb, Option<u8>) {
     }
 }
 
+const BACKSPACE: u8 = 0x08;
+
 pub struct TerminalModel {
     term: Term<Listener>,
     parser: Processor,
@@ -339,7 +341,7 @@ impl TerminalModel {
             let limit = self.history_cap.saturating_add(headroom);
             self.term.grid_mut().update_history(limit);
         }
-        self.parser.advance(&mut self.term, chunk);
+        self.advance(chunk);
         // The alternate screen has no history. A slice that switches screens
         // is not counted (rare; selections may then be off by its lines).
         if !self.term.mode().contains(TermMode::ALT_SCREEN) {
@@ -349,6 +351,56 @@ impl TerminalModel {
             }
             let cap = self.history_cap;
             self.term.grid_mut().update_history(cap);
+        }
+    }
+
+    /// Runs `bytes` through the parser, with Backspace fixed up across a
+    /// soft wrap (see [`TerminalModel::backspace`]).
+    fn advance(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while let Some(i) = rest.iter().position(|&b| b == BACKSPACE) {
+            self.parser.advance(&mut self.term, &rest[..i]);
+            self.backspace();
+            rest = &rest[i + 1..];
+        }
+        self.parser.advance(&mut self.term, rest);
+    }
+
+    /// Backspace, as kitty and VTE do it, so erasing typed text works across
+    /// a wrapped line. A program in plain line mode (an installer's prompt,
+    /// `read`) erases each character with "BS space BS" and does not know
+    /// the line wrapped; alacritty alone stops at column 0, leaving erased
+    /// text on screen, and after a character in the last column it steps
+    /// back one cell too many.
+    ///
+    /// - At column 0, when the line above wrapped into this one, the cursor
+    ///   moves to the last cell of the line above.
+    /// - With a wrap pending (a character was just written in the last
+    ///   column) the cursor stays on that last cell.
+    fn backspace(&mut self) {
+        // While a synchronized update is buffered, the parser has not
+        // applied earlier bytes yet: let it handle this one in order.
+        if self.parser.sync_bytes_count() > 0 {
+            self.parser.advance(&mut self.term, &[BACKSPACE]);
+            return;
+        }
+        let before = self.term.grid().cursor.point;
+        let pending_wrap = self.term.grid().cursor.input_needs_wrap;
+        self.parser.advance(&mut self.term, &[BACKSPACE]);
+        let grid = self.term.grid_mut();
+        let after = grid.cursor.point;
+        let cols = grid.columns();
+        if pending_wrap && after.line == before.line && after.column + 1 == before.column {
+            grid.cursor.point = before;
+            grid.cursor.input_needs_wrap = false;
+        } else if after == before && before.column == Column(0) && before.line > Line(0) && cols > 0
+        {
+            let above = Line(before.line.0 - 1);
+            let last = Point::new(above, Column(cols - 1));
+            if grid[last].flags.contains(Flags::WRAPLINE) {
+                grid.cursor.point = Point::new(above, Column(cols - 1));
+                grid.cursor.input_needs_wrap = false;
+            }
         }
     }
 
