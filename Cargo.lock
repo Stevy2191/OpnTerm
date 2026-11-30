@@ -4449,6 +4449,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "opnterm-proto"
+version = "0.2.3"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "opnterm-scan"
 version = "0.2.3"
 dependencies = [

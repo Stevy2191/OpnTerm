@@ -1,0 +1,16 @@
+[package]
+name = "opnterm-proto"
+description = "OpnTerm shared server API types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+uuid.workspace = true
+base64 = "0.22"
+
+[dev-dependencies]
+serde_json.workspace = true

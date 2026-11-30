@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_proto::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::json;
+use uuid::Uuid;
+
+fn rt<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(v: T) {
+    let s = serde_json::to_string(&v).unwrap();
+    let back: T = serde_json::from_str(&s).unwrap();
+    assert_eq!(v, back, "{s}");
+}
+
+fn kdf() -> KdfParamsWire {
+    KdfParamsWire {
+        m_kib: 65536,
+        t: 3,
+        p: 1,
+    }
+}
+fn user() -> UserInfo {
+    UserInfo {
+        id: Uuid::nil(),
+        email: "a@b.c".into(),
+        is_admin: true,
+        totp_enabled: false,
+    }
+}
+fn tokens() -> Tokens {
+    Tokens {
+        access_token: "at".into(),
+        access_expires_in: 900,
+        refresh_token: "rt".into(),
+        user: user(),
+    }
+}
+fn admin_user() -> AdminUser {
+    AdminUser {
+        id: Uuid::nil(),
+        email: "a@b.c".into(),
+        is_admin: false,
+        totp_enabled: true,
+        disabled: false,
+        created_at: 1,
+    }
+}
+
+#[test]
+fn b64_roundtrip_and_no_padding() {
+    let b = B64::new(vec![0xff; 16]);
+    let s = serde_json::to_string(&b).unwrap();
+    assert_eq!(s, "\"_____________________w\"");
+    assert!(!s.contains('='));
+    let back: B64 = serde_json::from_str(&s).unwrap();
+    assert_eq!(back, b);
+    assert_eq!(back.as_bytes(), &[0xff; 16]);
+    assert_eq!(back.len(), 16);
+}
+
+#[test]
+fn b64_rejects_invalid() {
+    assert!(serde_json::from_str::<B64>("\"!!!\"").is_err());
+    assert!(serde_json::from_str::<B64>("\"AA==\"").is_err());
+    assert!(serde_json::from_str::<B64>("5").is_err());
+}
+
+#[test]
+fn login_response_tags() {
+    let v = serde_json::to_value(LoginResponse::TotpRequired {
+        challenge: "c".into(),
+    })
+    .unwrap();
+    assert_eq!(v, json!({"status":"totp_required","challenge":"c"}));
+    let v = serde_json::to_value(LoginResponse::TotpSetupRequired {
+        challenge: "c".into(),
+    })
+    .unwrap();
+    assert_eq!(v, json!({"status":"totp_setup_required","challenge":"c"}));
+    let v = serde_json::to_value(LoginResponse::Ok(tokens())).unwrap();
+    assert_eq!(
+        v,
+        json!({"status":"ok","access_token":"at","access_expires_in":900,"refresh_token":"rt",
+               "user":{"id":"00000000-0000-0000-0000-000000000000","email":"a@b.c","is_admin":true,"totp_enabled":false}})
+    );
+    rt(LoginResponse::Ok(tokens()));
+}
+
+#[test]
+fn error_code_json_and_status() {
+    let e = ApiError {
+        code: ErrorCode::RateLimited,
+        message: "slow".into(),
+        retry_after: Some(30),
+    };
+    assert_eq!(
+        serde_json::to_value(&e).unwrap(),
+        json!({"code":"rate_limited","message":"slow","retry_after":30})
+    );
+    rt(e);
+    use ErrorCode::*;
+    let table = [
+        (BadRequest, 400),
+        (Unauthorized, 401),
+        (InvalidCredentials, 401),
+        (TotpInvalid, 401),
+        (Forbidden, 403),
+        (NotFound, 404),
+        (RegistrationClosed, 403),
+        (InviteInvalid, 400),
+        (SetupTokenInvalid, 400),
+        (EmailTaken, 409),
+        (RateLimited, 429),
+        (AccountDisabled, 403),
+        (UnsupportedApiVersion, 400),
+        (TwoFactorRequired, 403),
+        (Internal, 500),
+    ];
+    for (c, s) in table {
+        assert_eq!(c.http_status(), s, "{c:?}");
+    }
+}
+
+#[test]
+fn roundtrip_every_type() {
+    let b = |n: usize| B64::new(vec![7; n]);
+    rt(kdf());
+    rt(InfoResponse {
+        server_version: "0.1".into(),
+        api_version: API_VERSION,
+        registration_open: true,
+        setup_needed: false,
+        require_2fa: true,
+    });
+    rt(PreloginRequest {
+        email: "a@b.c".into(),
+    });
+    rt(PreloginResponse {
+        salt: b(16),
+        kdf: kdf(),
+    });
+    rt(RegisterRequest {
+        email: "a@b.c".into(),
+        auth_key: b(32),
+        salt: b(16),
+        kdf: kdf(),
+        vault_header: b(50),
+        setup_token: Some("s".into()),
+        invite_token: None,
+        device_name: "mac".into(),
+    });
+    rt(LoginRequest {
+        email: "a@b.c".into(),
+        auth_key: b(32),
+        device_name: "mac".into(),
+    });
+    rt(LoginResponse::TotpRequired {
+        challenge: "c".into(),
+    });
+    rt(LoginResponse::TotpSetupRequired {
+        challenge: "c".into(),
+    });
+    rt(TotpLoginRequest {
+        challenge: "c".into(),
+        code: "123456".into(),
+    });
+    rt(tokens());
+    rt(user());
+    rt(RefreshRequest {
+        refresh_token: "r".into(),
+    });
+    rt(LogoutRequest {
+        refresh_token: "r".into(),
+    });
+    rt(VaultResponse {
+        vault_header: b(9),
+        salt: b(16),
+        kdf: kdf(),
+    });
+    rt(ChangePasswordRequest {
+        current_auth_key: b(32),
+        new_auth_key: b(32),
+        new_salt: b(16),
+        new_kdf: kdf(),
+        new_vault_header: b(9),
+    });
+    rt(TotpSetupRequest { challenge: None });
+    rt(TotpSetupResponse {
+        secret_base32: "ABC".into(),
+        otpauth_url: "otpauth://x".into(),
+    });
+    rt(TotpConfirmRequest {
+        code: "1".into(),
+        challenge: Some("c".into()),
+    });
+    rt(TotpConfirmResponse {
+        recovery_codes: vec!["a".into(); 10],
+        tokens: Some(tokens()),
+    });
+    rt(TotpDisableRequest {
+        current_auth_key: b(32),
+        code: "1".into(),
+    });
+    rt(AdminSettings {
+        registration_open: false,
+        require_2fa: true,
+    });
+    rt(CreateInviteResponse {
+        token: "t".into(),
+        url: "u".into(),
+        expires_at: 5,
+    });
+    rt(admin_user());
+    rt(AdminUsersResponse {
+        users: vec![admin_user()],
+    });
+    rt(DisableUserRequest { disabled: true });
+    rt(Empty {});
+    assert_eq!(serde_json::to_string(&Empty {}).unwrap(), "{}");
+    rt(ApiError {
+        code: ErrorCode::Internal,
+        message: "m".into(),
+        retry_after: None,
+    });
+}
+
+#[test]
+fn unknown_fields_ignored() {
+    let r: PreloginRequest = serde_json::from_str(r#"{"email":"a@b.c","future":1}"#).unwrap();
+    assert_eq!(r.email, "a@b.c");
+    let l: LoginResponse =
+        serde_json::from_str(r#"{"status":"totp_required","challenge":"c","x":[1]}"#).unwrap();
+    assert_eq!(
+        l,
+        LoginResponse::TotpRequired {
+            challenge: "c".into()
+        }
+    );
+    let _: Empty = serde_json::from_str(r#"{"a":1}"#).unwrap();
+}
+
+#[test]
+fn normalize_email_cases() {
+    assert_eq!(
+        normalize_email(" Bob@Example.COM ").as_deref(),
+        Some("bob@example.com")
+    );
+    for bad in ["", "a@b", "a@@b.c", "a b@c.d", "@x.y", "x@.", "x@y.", "x@"] {
+        assert_eq!(normalize_email(bad), None, "{bad:?}");
+    }
+    let long = format!("{}@b.c", "a".repeat(251));
+    assert_eq!(normalize_email(&long), None);
+}
+
+#[test]
+fn admin_user_disable_path() {
+    let id = Uuid::nil();
+    assert_eq!(
+        paths::admin_user_disable(id),
+        "/v1/admin/users/00000000-0000-0000-0000-000000000000/disable"
+    );
+    assert_eq!(API_VERSION, 1);
+    assert_eq!(API_VERSION_HEADER, "OpnTerm-Api");
+    assert_eq!(paths::SETUP_PAGE, "/setup/");
+}
