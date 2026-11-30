@@ -20,8 +20,8 @@ use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-use crate::known_hosts::{HostKeyStatus, check};
-use crate::policy::to_preferred;
+use crate::known_hosts::{HostKeyStatus, check, trusted_key_types};
+use crate::policy::{prefer_trusted_key_types, to_preferred};
 
 const EVENT_CAPACITY: usize = 256;
 const INPUT_CAPACITY: usize = 64;
@@ -199,6 +199,7 @@ impl client::Handler for ClientHandler {
                 port,
                 ref algorithm,
                 ref fingerprint,
+                ..
             } => {
                 let entry = KnownHostEntry {
                     host: host.clone(),
@@ -252,8 +253,13 @@ impl SshClient {
         opts: SshConnectOptions,
         prompter: Arc<dyn Prompter>,
     ) -> Result<(SshClient, Option<KnownHostEntry>), SshError> {
+        let mut preferred = to_preferred(&opts.policy);
+        prefer_trusted_key_types(
+            &mut preferred,
+            &trusted_key_types(&opts.known_hosts, &opts.host, opts.port),
+        );
         let config = client::Config {
-            preferred: to_preferred(&opts.policy),
+            preferred,
             keepalive_interval: (opts.keepalive_secs > 0)
                 .then(|| Duration::from_secs(u64::from(opts.keepalive_secs))),
             keepalive_max: KEEPALIVE_MAX,

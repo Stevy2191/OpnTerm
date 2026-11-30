@@ -6,7 +6,7 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     App, AppContext, Application, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable,
@@ -39,7 +39,7 @@ use opnterm_ui::{
     Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance,
     skinned_status_bar,
 };
-use opnterm_vault::{AutoLock, KdfParams};
+use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{LogAction, error_text, log_action, log_dir, mismatch_of, target};
 use crate::install;
@@ -428,6 +428,10 @@ struct Shell {
     prefs: TerminalPrefs,
     auto_lock: AutoLock,
     _lock_timer: Task<()>,
+    /// Sleep and screen-lock notifications from the system (none when the
+    /// system offers none; the lock timer still notices a sleep on wake).
+    _system_events: Option<opnterm_sysevents::Watcher>,
+    _system_event_loop: Task<()>,
     /// A newer release, shown as a banner.
     update: Option<UpdateInfo>,
     /// How far "Update now" has got.
@@ -503,12 +507,33 @@ impl Shell {
             cx.observe(&data, |_, _, cx| cx.notify()),
         ];
         let settings = AppSettings::get(cx);
-        // Locks the vaults once the auto-lock delay passes without input.
+        // Locks the vaults once the auto-lock delay passes without input,
+        // and right after a sleep (if Settings say so) in case the system's
+        // own sleep notification did not arrive.
         let lock_timer = cx.spawn(async move |this, cx| {
+            let mut sleep = SleepDetector::new(Instant::now(), SystemTime::now());
             loop {
                 cx.background_executor().timer(LOCK_POLL).await;
+                let slept = sleep.observe(Instant::now(), SystemTime::now());
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
-                    if shell.auto_lock.should_lock(Instant::now()) {
+                    let woke = slept && AppSettings::get(cx).lock_on_sleep;
+                    if woke || shell.auto_lock.should_lock(Instant::now()) {
+                        shell.lock(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        // Locks the vaults when the computer goes to sleep or its screen
+        // locks (Settings > Security, on by default).
+        let (event_tx, event_rx) = async_channel::bounded(8);
+        let system_events = opnterm_sysevents::watch(event_tx);
+        let system_event_loop = cx.spawn(async move |this, cx| {
+            while event_rx.recv().await.is_ok() {
+                let alive = this.update(cx, |shell: &mut Shell, cx| {
+                    if AppSettings::get(cx).lock_on_sleep {
                         shell.lock(cx);
                     }
                 });
@@ -537,6 +562,8 @@ impl Shell {
             prefs: settings.terminal_prefs(),
             auto_lock: AutoLock::new(settings.auto_lock()),
             _lock_timer: lock_timer,
+            _system_events: system_events,
+            _system_event_loop: system_event_loop,
             update: None,
             update_phase: UpdatePhase::Available,
             setup: None,

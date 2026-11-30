@@ -144,3 +144,21 @@ fn argon2_incompatible_params_are_malformed_and_do_not_panic() {
     let h2 = v.change_password(&bad, "new password");
     assert!(h2.unlock("new password").is_ok());
 }
+
+#[test]
+fn sleep_detector_sees_wall_clock_gaps() {
+    use opnterm_vault::SleepDetector;
+    use std::time::{Instant, SystemTime};
+    let (m0, w0) = (Instant::now(), SystemTime::now());
+    let s = Duration::from_secs;
+    let mut d = SleepDetector::new(m0, w0);
+    // Awake: both clocks move together (a little drift is fine).
+    assert!(!d.observe(m0 + s(5), w0 + s(6)));
+    assert!(!d.observe(m0 + s(10), w0 + s(11) + SleepDetector::GAP));
+    // Asleep for an hour: the monotonic clock barely moved.
+    assert!(d.observe(m0 + s(15), w0 + s(3600)));
+    // Awake again after that.
+    assert!(!d.observe(m0 + s(20), w0 + s(3605)));
+    // The wall clock set back: never a sleep.
+    assert!(!d.observe(m0 + s(25), w0));
+}

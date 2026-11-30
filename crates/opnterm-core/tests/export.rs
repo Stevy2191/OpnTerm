@@ -286,7 +286,7 @@ fn import_conflicts_skip_replace_keepboth() {
         repo.save_host(&existing).unwrap();
         repo.save_host(&host(e.ws, 101, None, "sw02", "10.2.2.2"))
             .unwrap();
-        let p = apply_import(bundle_with_conflict(ws0()), &repo, None, policy).unwrap();
+        let p = apply_import(bundle_with_conflict(ws0()), &repo, None, policy, false).unwrap();
         assert_eq!(p.conflicts.len(), 1);
         assert_eq!(p.conflicts[0].1, existing.id);
         let hosts = repo.hosts().unwrap();
@@ -330,7 +330,7 @@ fn import_remaps_ids_and_workspace() {
         Some(PASS),
     )
     .unwrap();
-    let p = apply_import(bundle, &repo, Some(target.id), ConflictPolicy::Skip).unwrap();
+    let p = apply_import(bundle, &repo, Some(target.id), ConflictPolicy::Skip, true).unwrap();
     assert_eq!((p.folders, p.hosts, p.credentials), (2, 3, 1));
 
     let snap = repo.snapshot().unwrap();
@@ -395,7 +395,7 @@ fn v1_fixture_still_imports() {
     assert_eq!(bundle.format, 1);
     assert_eq!((bundle.folders.len(), bundle.hosts.len()), (2, 3));
     let e = env();
-    let p = apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip).unwrap();
+    let p = apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip, false).unwrap();
     assert_eq!(p.hosts, 3);
     assert_eq!(p.needs_secret, 2);
     assert_eq!(e.repo().hosts().unwrap().len(), 3);
@@ -424,16 +424,59 @@ fn import_never_overwrites_pinned_host_key() {
             ..pin.clone()
         },
     ];
-    assert_eq!(
-        preview_import(&bundle, &repo.snapshot().unwrap()).known_host_mismatches_skipped,
-        1
-    );
-    let p = apply_import(bundle, &repo, None, ConflictPolicy::Skip).unwrap();
+    let preview = preview_import(&bundle, &repo.snapshot().unwrap());
+    assert_eq!(preview.known_host_mismatches_skipped, 1);
+    assert_eq!(preview.new_host_keys, 1);
+    let p = apply_import(bundle, &repo, None, ConflictPolicy::Skip, true).unwrap();
     assert_eq!(p.known_host_mismatches_skipped, 1);
     let known = repo.known_hosts().unwrap();
     assert_eq!(known.len(), 2);
     assert!(known.contains(&pin));
     assert!(known.iter().any(|k| k.host == "10.0.0.99"));
+}
+
+#[test]
+fn import_trusts_new_host_keys_only_when_asked() {
+    let pin = KnownHostEntry {
+        host: "10.0.0.99".into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "NEW".into(),
+    };
+    let mut bundle = bundle_with_conflict(ws0());
+    // The same entry twice is counted and saved once.
+    bundle.known_hosts = vec![pin.clone(), pin.clone()];
+
+    let e = env();
+    let p = apply_import(bundle.clone(), &e.repo(), None, ConflictPolicy::Skip, false).unwrap();
+    assert_eq!(p.new_host_keys, 1);
+    assert!(e.repo().known_hosts().unwrap().is_empty());
+
+    let e = env();
+    apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip, true).unwrap();
+    assert_eq!(e.repo().known_hosts().unwrap(), vec![pin]);
+}
+
+#[test]
+fn import_never_adds_a_new_key_type_for_a_pinned_host() {
+    let e = env();
+    let repo = e.repo();
+    let pin = KnownHostEntry {
+        host: "10.0.0.12".into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "GOOD".into(),
+    };
+    repo.save_known_host(&pin).unwrap();
+    let mut bundle = bundle_with_conflict(ws0());
+    bundle.known_hosts = vec![KnownHostEntry {
+        algorithm: "ssh-rsa".into(),
+        fingerprint_sha256: "EVIL".into(),
+        ..pin.clone()
+    }];
+    let p = apply_import(bundle, &repo, None, ConflictPolicy::Skip, true).unwrap();
+    assert_eq!((p.known_host_mismatches_skipped, p.new_host_keys), (1, 0));
+    assert_eq!(repo.known_hosts().unwrap(), vec![pin]);
 }
 
 #[test]
@@ -452,7 +495,7 @@ fn replace_from_plain_export_keeps_existing_secret() {
     .unwrap();
     bundle.hosts.retain(|h| h.id == HostId(n(10)));
     bundle.hosts[0].port = Some(2200);
-    apply_import(bundle, &repo, None, ConflictPolicy::Replace).unwrap();
+    apply_import(bundle, &repo, None, ConflictPolicy::Replace, false).unwrap();
 
     let hosts = repo.hosts().unwrap();
     assert_eq!(hosts.len(), 1);
@@ -499,7 +542,7 @@ fn export_includes_snippets_whole_workspace_only() {
     bundle
         .snippets
         .push(snip(ws, 51, "Bounce", "conf t\nint {port}\nshut\nno shut"));
-    let p = apply_import(bundle, &e.repo(), None, ConflictPolicy::KeepBoth).unwrap();
+    let p = apply_import(bundle, &e.repo(), None, ConflictPolicy::KeepBoth, false).unwrap();
     assert_eq!((p.snippets, p.snippet_duplicates), (2, 1));
     let got = e.repo().snippets().unwrap();
     assert_eq!(got.len(), 2);

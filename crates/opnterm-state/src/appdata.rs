@@ -315,14 +315,16 @@ impl AppData {
     }
 
     /// Imports `bundle` into `ws` (under `target`, or at the top level).
+    /// The file's host keys are trusted only with `trust_host_keys`.
     pub fn import(
         &mut self,
         ws: WorkspaceId,
         bundle: ExportBundle,
         target: Option<FolderId>,
         policy: ConflictPolicy,
+        trust_host_keys: bool,
     ) -> Result<ImportPreview, DataError> {
-        let result = apply_import(bundle, &self.repo(ws)?, target, policy);
+        let result = apply_import(bundle, &self.repo(ws)?, target, policy, trust_host_keys);
         // Reload even after a failure: part of the bundle may be saved. The
         // import's own error is the one to report.
         let reloaded = self.reload(ws);

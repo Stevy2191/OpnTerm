@@ -10,6 +10,54 @@ use std::time::{Duration, SystemTime};
 /// The checksum file every release carries next to the dmg.
 pub const CHECKSUMS_FILE: &str = "SHA256SUMS";
 
+/// The minisign signature of [`CHECKSUMS_FILE`], made by the release
+/// workflow with the release signing key.
+pub const CHECKSUMS_SIG_FILE: &str = "SHA256SUMS.minisig";
+
+/// The public half of the release signing key (minisign format). An update
+/// is installed only if its `SHA256SUMS` carries a valid signature from it,
+/// so a release published by anyone without the secret key (a stolen
+/// GitHub token, for example) cannot reach users through "Update now".
+pub const RELEASE_PUBLIC_KEY: &str = include_str!("../../../packaging/release-signing.pub");
+
+/// The trusted (signed) comment the release workflow puts on the signature
+/// of release `tag`. Checking it ties the signature to that release, so an
+/// older release's signed checksums cannot be served as a newer one.
+pub fn release_trusted_comment(tag: &str) -> String {
+    format!("opnterm-release v{}", tag.trim_start_matches('v'))
+}
+
+/// Checks that `sums` (a `SHA256SUMS` file) is signed by the release key for
+/// release `tag`. `sig` is the text of `SHA256SUMS.minisig`.
+pub fn verify_checksums(sums: &[u8], sig: &str, tag: &str) -> Result<(), String> {
+    verify_checksums_with(RELEASE_PUBLIC_KEY, sums, sig, tag)
+}
+
+/// [`verify_checksums`] with another public key (for tests).
+pub fn verify_checksums_with(
+    public_key: &str,
+    sums: &[u8],
+    sig: &str,
+    tag: &str,
+) -> Result<(), String> {
+    const NOT_SIGNED: &str = "the release is not signed with OpnTerm's release key";
+    let key = minisign_verify::PublicKey::decode(public_key.trim())
+        .map_err(|e| format!("the built-in release key is unreadable: {e}"))?;
+    let sig = minisign_verify::Signature::decode(sig.trim()).map_err(|_| NOT_SIGNED.to_string())?;
+    // Legacy (non-prehashed) signatures are refused: rsign and minisign
+    // always prehash.
+    key.verify(sums, &sig, false)
+        .map_err(|_| NOT_SIGNED.to_string())?;
+    // `verify` covers the trusted comment, so it can be relied on now.
+    if sig.trusted_comment() != release_trusted_comment(tag) {
+        return Err(format!(
+            "the signature is for another release (\u{201c}{}\u{201d})",
+            sig.trusted_comment()
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub version: String,
@@ -19,13 +67,16 @@ pub struct UpdateInfo {
     pub dmg: Option<ReleaseFile>,
     /// The release's `SHA256SUMS`, when it has one.
     pub checksums: Option<ReleaseFile>,
+    /// The signature of `SHA256SUMS`, when the release has one.
+    pub checksums_sig: Option<ReleaseFile>,
 }
 
 impl UpdateInfo {
-    /// Whether "Update now" can install this release (it has a dmg and a
-    /// checksum file); otherwise only "View release" is offered.
+    /// Whether "Update now" can install this release (it has a dmg, a
+    /// checksum file and its signature); otherwise only "View release" is
+    /// offered.
     pub fn installable(&self) -> bool {
-        self.dmg.is_some() && self.checksums.is_some()
+        self.dmg.is_some() && self.checksums.is_some() && self.checksums_sig.is_some()
     }
 }
 
@@ -63,12 +114,18 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         .find(|a| a.name.starts_with("OpnTerm_") && a.name.ends_with("_aarch64.dmg"))
         .map(file);
     let checksums = r.assets.iter().find(|a| a.name == CHECKSUMS_FILE).map(file);
+    let checksums_sig = r
+        .assets
+        .iter()
+        .find(|a| a.name == CHECKSUMS_SIG_FILE)
+        .map(file);
     Ok(UpdateInfo {
         version: r.tag_name,
         url: r.html_url,
         notes: r.body.unwrap_or_default(),
         dmg,
         checksums,
+        checksums_sig,
     })
 }
 

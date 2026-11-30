@@ -172,7 +172,8 @@ RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 
 1. Download `OpnTerm_<version>_aarch64.dmg` from the
    [Releases](https://github.com/Stevy2191/OpnTerm/releases) page (Apple Silicon Macs).
-   Optionally check it against `SHA256SUMS`: `shasum -a 256 -c SHA256SUMS`.
+   Optionally check it against `SHA256SUMS`: `shasum -a 256 -c SHA256SUMS` (and check
+   that file's signature, see [Verify a download](#verify-a-download)).
 2. Open the dmg and drag **OpnTerm** to **Applications**.
 3. **First open (while the app is unsigned):** in Applications, right-click (or
    Control-click) OpnTerm, choose **Open**, then **Open** again in the dialog. You only
@@ -197,7 +198,9 @@ switched on once an Apple Developer account is available.
 When a new release is out, OpnTerm shows a banner (it checks GitHub at most once a
 day; you can turn this off in Settings, or check right away with Settings > General >
 **Check now**). Click **Update now**: it downloads the new
-version, checks it against the release's `SHA256SUMS`, replaces the app and restarts.
+version, checks that the release's `SHA256SUMS` is signed with OpnTerm's release key
+and that the download matches it, replaces the app and restarts. A release without a
+valid signature is not installed.
 If sessions are open it asks first, because restarting closes them. Your hosts, vault
 and settings are kept. You can also update by hand: download the new dmg and drag
 OpnTerm to Applications, choosing **Replace**.
@@ -241,7 +244,8 @@ The data directory is private to your user (mode 0700). Back it up by copying th
 
 Download the package for your distribution from the
 [Releases](https://github.com/Stevy2191/OpnTerm/releases) page (x86-64), optionally
-check it with `sha256sum -c --ignore-missing SHA256SUMS`, and install it:
+check it with `sha256sum -c --ignore-missing SHA256SUMS` (see
+[Verify a download](#verify-a-download) for the signature), and install it:
 
 | Distribution | Package | Install |
 |---|---|---|
@@ -263,6 +267,28 @@ To update, install the new release's package the same way; the in-app banner tel
 you when one is out. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K
 search hosts, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
 in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
+
+## Verify a download
+
+Every release's `SHA256SUMS` is signed with
+[minisign](https://jedisct1.github.io/minisign/) using the release key in
+[packaging/release-signing.pub](packaging/release-signing.pub):
+
+```
+RWRdORos37zNKYy/rMUoLxTmta7NM6+vuFrjHL9KfKduzr0Szq30ZUE6
+```
+
+Download `SHA256SUMS` and `SHA256SUMS.minisig` next to the package, then:
+
+```sh
+minisign -Vm SHA256SUMS -P RWRdORos37zNKYy/rMUoLxTmta7NM6+vuFrjHL9KfKduzr0Szq30ZUE6
+shasum -a 256 -c --ignore-missing SHA256SUMS   # sha256sum on Linux
+```
+
+The first command must print `Signature and comment signature verified` and a trusted
+comment naming the release (`opnterm-release vX.Y.Z`). `rsign verify` from
+[rsign2](https://crates.io/crates/rsign2) works too. The in-app updater does the same
+checks with the key built into the app.
 
 ## Bitwarden SSH agent
 
@@ -293,6 +319,11 @@ you to approve sign-ins.
   XChaCha20-Poly1305. Without the passphrase the file is unreadable.
 - **Import** shows a preview of what will be added. If a host with the same name and
   address already exists, you choose to keep both, skip, or replace.
+- Host keys in the file are **not trusted unless you tick** "Trust the host keys in
+  this file" in the preview (only do that for a file from you or someone you trust).
+  Otherwise OpnTerm shows each host's fingerprint the first time you connect. A saved
+  key is never replaced by an import, and a key of a new type for a host you already
+  trust is never imported.
 - The file format is versioned and documented in [docs/export-format.md](docs/export-format.md),
   so other tools can read and write it. Newer versions of OpnTerm always import older files.
 
@@ -305,10 +336,18 @@ you to approve sign-ins.
   Each vault also has a **personal recovery key**, shown once at setup.
 - There is no way to reset a forgotten master password without the recovery key. That
   is deliberate.
-- The vault locks after 15 minutes of inactivity (changeable in Settings) and on
-  request. Locking forgets the keys; open sessions stay connected.
+- The vault locks after 15 minutes of inactivity (changeable in Settings), when the
+  Mac sleeps or its screen locks (on by default; switch it off in Settings >
+  Security), and on request. Locking forgets the keys; open sessions and local
+  terminals stay connected.
 - SSH host keys are remembered. If a server's key changes, OpnTerm stops and shows both
   fingerprints before you decide anything.
+  If a server you trust suddenly shows a key of a different type, OpnTerm warns that
+  the key type changed instead of asking as if it were a new host, and it always asks
+  servers for the key type you already trust first.
+- Updates are installed only when the release's `SHA256SUMS` carries a valid signature
+  from the release key built into the app, for that exact release (see
+  [Verify a download](#verify-a-download)).
 - Phase 1a has no server and does not sync. Everything stays on your Mac. The only
   network request OpnTerm makes by itself is a daily check for a newer GitHub release,
   which you can turn off in Settings.

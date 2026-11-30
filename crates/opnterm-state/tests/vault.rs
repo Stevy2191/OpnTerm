@@ -211,7 +211,7 @@ fn import_round_trip_restores_passwords() {
     assert!(preview_notes(&p).is_empty());
     let bundle = flow.take_bundle().unwrap();
     let r = data
-        .import(id, bundle, None, flow.policy)
+        .import(id, bundle, None, flow.policy, flow.trust_host_keys)
         .map_err(|e| e.to_string());
     flow.applied(r);
     assert_eq!(
@@ -298,6 +298,7 @@ fn import_summary_counts_skipped() {
         conflicts: vec![(HostId::new(), HostId::new())],
         needs_secret: 0,
         known_host_mismatches_skipped: 2,
+        new_host_keys: 3,
     };
     assert_eq!(
         import_summary(&p, ConflictPolicy::Skip),
@@ -309,6 +310,17 @@ fn import_summary_counts_skipped() {
     );
     let w = mismatch_warning(&p).unwrap();
     assert!(w.starts_with("2 host keys in the file differ"), "{w}");
+    assert_eq!(
+        trust_host_keys_label(&p).as_deref(),
+        Some("Trust the 3 host keys in this file")
+    );
+    let none = opnterm_core::export::ImportPreview {
+        new_host_keys: 0,
+        ..p.clone()
+    };
+    assert!(trust_host_keys_label(&none).is_none());
+    // Host keys are not trusted unless the user asks.
+    assert!(!ImportFlow::default().trust_host_keys);
     assert_eq!(policy_label(ConflictPolicy::KeepBoth), "Keep both");
 }
 

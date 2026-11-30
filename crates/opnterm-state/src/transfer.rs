@@ -141,6 +141,21 @@ pub fn mismatch_warning(p: &ImportPreview) -> Option<String> {
     })
 }
 
+/// The checkbox label for trusting the file's host keys, when it has any
+/// new ones: "Trust the 3 host keys in this file".
+pub fn trust_host_keys_label(p: &ImportPreview) -> Option<String> {
+    match p.new_host_keys {
+        0 => None,
+        1 => Some("Trust the host key in this file".into()),
+        n => Some(format!("Trust the {n} host keys in this file")),
+    }
+}
+
+/// Explains the host key checkbox.
+pub const TRUST_HOST_KEYS_NOTE: &str = "Only tick this if the file came from you or someone you \
+     trust: OpnTerm then connects to those hosts without asking. Otherwise it shows each \
+     host's fingerprint the first time you connect.";
+
 /// After applying: "Imported 3 hosts, 1 folder, 2 credentials."
 pub fn import_summary(p: &ImportPreview, policy: ConflictPolicy) -> String {
     let skipped = if policy == ConflictPolicy::Skip {
@@ -183,6 +198,8 @@ pub struct ImportFlow {
     pub error: Option<String>,
     pub busy: bool,
     pub policy: ConflictPolicy,
+    /// Save the file's host keys as trusted. Off unless the user ticks it.
+    pub trust_host_keys: bool,
     bytes: Vec<u8>,
     bundle: Option<ExportBundle>,
     preview: Option<ImportPreview>,
@@ -195,6 +212,7 @@ impl Default for ImportFlow {
             error: None,
             busy: false,
             policy: ConflictPolicy::KeepBoth,
+            trust_host_keys: false,
             bytes: Vec::new(),
             bundle: None,
             preview: None,
@@ -286,7 +304,16 @@ impl ImportFlow {
     pub fn applied(&mut self, result: Result<ImportPreview, String>) {
         self.busy = false;
         match result {
-            Ok(p) => self.step = ImportStep::Done(import_summary(&p, self.policy)),
+            Ok(p) => {
+                let mut summary = import_summary(&p, self.policy);
+                if self.trust_host_keys && p.new_host_keys > 0 {
+                    summary.push_str(&format!(
+                        " Trusted {}.",
+                        plural(p.new_host_keys, "host key", "host keys")
+                    ));
+                }
+                self.step = ImportStep::Done(summary);
+            }
             Err(e) => {
                 self.error = Some(format!("Could not import: {e}"));
                 self.step = ImportStep::PickFile;

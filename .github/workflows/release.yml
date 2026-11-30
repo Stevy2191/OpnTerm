@@ -14,9 +14,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Read-only by default; only the job that tags and publishes can write.
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 concurrency:
   group: release
@@ -31,8 +31,11 @@ jobs:
   dmg:
     needs: linux
     runs-on: macos-15
+    permissions:
+      contents: write
+      actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -58,9 +61,26 @@ jobs:
             echo "TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Releases are always signed. Check for the key before anything is
+      # tagged, so a missing secret never leaves a tag without a release.
+      # Setup (once): the secret key made by `rsign generate -W` (the public
+      # half is packaging/release-signing.pub) goes in the repository secret
+      # MINISIGN_SECRET_KEY.
+      - name: Check the release signing key is configured
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::The MINISIGN_SECRET_KEY secret is not set; refusing to make an unsigned release."
+            exit 1
+          fi
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+
+      # No build cache here: other workflows write to it, and a release must
+      # be built only from this commit's sources.
 
       - name: Check the tag matches the crate version
         run: |
@@ -182,7 +202,7 @@ jobs:
             --wait
           xcrun stapler staple "$DMG"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-packages
           path: dist
@@ -197,8 +217,25 @@ jobs:
           shasum -a 256 OpnTerm_*.dmg opnterm_*.deb opnterm-*.rpm opnterm-*.pkg.tar.zst opnterm-*-x86_64-linux.tar.gz > SHA256SUMS
           cat SHA256SUMS
 
+      # The app installs an update only if SHA256SUMS carries a signature from
+      # the release key whose trusted comment names this exact release.
+      - name: Sign the checksums
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          cargo install rsign2 --locked --version 0.6.7
+          KEY="$RUNNER_TEMP/release.key"
+          trap 'rm -f "$KEY"' EXIT
+          (umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY")
+          rsign sign -W -s "$KEY" -t "opnterm-release $TAG" -x dist/SHA256SUMS.minisig dist/SHA256SUMS
+          # Check it against the key the app ships with, not the secret.
+          rsign verify -P "$(sed -n 2p packaging/release-signing.pub)" \
+            -x dist/SHA256SUMS.minisig dist/SHA256SUMS
+          grep -qx "trusted comment: opnterm-release $TAG" dist/SHA256SUMS.minisig
+
       - name: Release notes (git-cliff)
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         id: cliff
         with:
           config: cliff.toml
@@ -210,7 +247,7 @@ jobs:
         run: test -s RELEASE_NOTES.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.TAG }}
           name: OpnTerm ${{ env.TAG }}
@@ -224,6 +261,7 @@ jobs:
             dist/opnterm-*.pkg.tar.zst
             dist/opnterm-*-x86_64-linux.tar.gz
             dist/SHA256SUMS
+            dist/SHA256SUMS.minisig
 
   # The AUR opnterm-bin package, once the release (and its tarball) is up.
   aur:

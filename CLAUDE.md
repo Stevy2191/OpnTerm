@@ -35,6 +35,10 @@ even when a session is started on one: switch to `main` first
 
 Cloud sessions cannot push tags themselves, so always release through the workflow.
 
+Releases are signed: the workflow refuses to run without the `MINISIGN_SECRET_KEY`
+repository secret (the secret half of `packaging/release-signing.pub`), and the app
+refuses updates whose `SHA256SUMS.minisig` does not verify against that key.
+
 ## Project checks
 
 Run these before pushing (CI runs the same):

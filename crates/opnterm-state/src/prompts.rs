@@ -55,3 +55,40 @@ pub fn mismatch_replacement(
             ..e.clone()
         })
 }
+
+/// What the unknown-host-key dialog says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostKeyPromptText {
+    pub title: &'static str,
+    /// Shown in muted text when there is no warning.
+    pub note: &'static str,
+    /// Shown in red instead of the note when the server switched key type.
+    pub warning: Option<String>,
+}
+
+/// The dialog text, given the key types already trusted for the host. A
+/// new key of another type is not a first connection: the server used to
+/// prove itself with a different key, and someone in the middle who lacks
+/// that key would offer a new type to get a plain "trust?" question.
+pub fn host_key_prompt_text(other_key_types: &[String]) -> HostKeyPromptText {
+    const NOTE: &str = "OpnTerm has not connected to this host before. Check the fingerprint \
+                        with the host's owner before trusting it.";
+    if other_key_types.is_empty() {
+        return HostKeyPromptText {
+            title: "Unknown host key",
+            note: NOTE,
+            warning: None,
+        };
+    }
+    HostKeyPromptText {
+        title: "Host key type changed",
+        note: NOTE,
+        warning: Some(format!(
+            "You trust a {} key for this host, but it now shows a key of another type. \
+             This happens after a server is reinstalled or reconfigured, but it can also \
+             mean someone is intercepting the connection. Only trust it if the host's \
+             owner confirms the new fingerprint.",
+            other_key_types.join(" / ")
+        )),
+    }
+}

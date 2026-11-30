@@ -11,7 +11,9 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use opnterm_core::secret::Secret;
-use opnterm_state::{HostKeyAnswer, TRUST_DELAY, host_key_keypress, trust_allowed};
+use opnterm_state::{
+    HostKeyAnswer, TRUST_DELAY, host_key_keypress, host_key_prompt_text, trust_allowed,
+};
 use tokio::sync::oneshot;
 
 use crate::text_field::{TextField, TextFieldEvent};
@@ -266,6 +268,9 @@ pub enum PromptRequest {
         port: u16,
         algorithm: String,
         fingerprint: String,
+        /// Key types already trusted for this host; not empty means the
+        /// server switched key type, shown as a warning.
+        other_key_types: Vec<String>,
         reply: oneshot::Sender<bool>,
     },
 }
@@ -287,6 +292,7 @@ enum PromptKind {
         port: u16,
         algorithm: String,
         fingerprint: String,
+        other_key_types: Vec<String>,
         reply: Option<oneshot::Sender<bool>>,
     },
 }
@@ -357,12 +363,14 @@ impl PromptDialog {
                 port,
                 algorithm,
                 fingerprint,
+                other_key_types,
                 reply,
             } => PromptKind::HostKey {
                 host,
                 port,
                 algorithm,
                 fingerprint,
+                other_key_types,
                 reply: Some(reply),
             },
         };
@@ -528,15 +536,27 @@ impl Render for PromptDialog {
                 port,
                 algorithm,
                 fingerprint,
+                other_key_types,
                 ..
             } => {
+                let text = host_key_prompt_text(other_key_types);
+                body = body.child(title_el(text.title.into()));
+                body = match text.warning {
+                    Some(w) => body.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(theme.danger_bg)
+                            .text_color(theme.danger)
+                            .child(w),
+                    ),
+                    None => body.child(div().text_color(theme.text_muted).child(text.note)),
+                };
+                body = body.child(mono_row("Host", format!("{host}:{port}"), &theme));
+                if !other_key_types.is_empty() {
+                    body = body.child(mono_row("Trusted type", other_key_types.join(", "), &theme));
+                }
                 body = body
-                    .child(title_el("Unknown host key".into()))
-                    .child(div().text_color(theme.text_muted).child(
-                        "OpnTerm has not connected to this host before. Check the fingerprint \
-                         with the host's owner before trusting it.",
-                    ))
-                    .child(mono_row("Host", format!("{host}:{port}"), &theme))
                     .child(mono_row("Algorithm", algorithm.clone(), &theme))
                     .child(mono_row("Fingerprint", fingerprint.clone(), &theme));
                 accept_label = "Trust".into();
