@@ -47,6 +47,21 @@ pub fn error_text(e: &ConnectError) -> String {
     }
 }
 
+/// Why an automatic reconnect failed, saying what to do when it stopped
+/// because it needs the user.
+pub fn auto_retry_text(e: &ConnectError) -> String {
+    match e {
+        ConnectError::Cancelled => {
+            "signing in again needs a password; choose Reconnect to enter it".into()
+        }
+        ConnectError::Ssh(SshError::HostKeyRejected) => {
+            "the host key needs checking; choose Reconnect to see it".into()
+        }
+        ConnectError::Jump { host, error } => format!("{} (at {host})", auto_retry_text(error)),
+        e => error_text(e),
+    }
+}
+
 /// The saved and the new fingerprint, when the host key changed.
 pub fn mismatch_of(e: &ConnectError) -> Option<(String, String)> {
     match e {
@@ -138,6 +153,25 @@ mod tests {
             }
             Target::Local => panic!("remote expected"),
         }
+    }
+
+    #[test]
+    fn auto_retry_texts() {
+        assert_eq!(
+            auto_retry_text(&ConnectError::Cancelled),
+            "signing in again needs a password; choose Reconnect to enter it"
+        );
+        assert_eq!(
+            auto_retry_text(&ConnectError::Jump {
+                host: "bastion".into(),
+                error: Box::new(ConnectError::Ssh(SshError::HostKeyRejected)),
+            }),
+            "the host key needs checking; choose Reconnect to see it (at bastion)"
+        );
+        assert_eq!(
+            auto_retry_text(&ConnectError::Io("timed out".into())),
+            "could not connect: timed out"
+        );
     }
 
     #[test]

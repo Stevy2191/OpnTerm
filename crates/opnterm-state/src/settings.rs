@@ -36,6 +36,8 @@ pub enum SkinChoice {
     DefaultLight,
     /// Follows the system appearance (light or dark).
     MatchSystem,
+    /// The original cyan Default Dark.
+    Classic,
     Copper,
     Steampunk,
     Cursed,
@@ -48,10 +50,11 @@ pub enum SkinChoice {
 
 impl SkinChoice {
     /// The built-in choices, in the order Settings lists them.
-    pub const ALL: [SkinChoice; 6] = [
+    pub const ALL: [SkinChoice; 7] = [
         SkinChoice::DefaultDark,
         SkinChoice::DefaultLight,
         SkinChoice::MatchSystem,
+        SkinChoice::Classic,
         SkinChoice::Copper,
         SkinChoice::Steampunk,
         SkinChoice::Cursed,
@@ -62,6 +65,7 @@ impl SkinChoice {
             Self::DefaultDark => "default-dark".into(),
             Self::DefaultLight => "default-light".into(),
             Self::MatchSystem => "match-system".into(),
+            Self::Classic => "classic".into(),
             Self::Copper => "copper".into(),
             Self::Steampunk => "steampunk".into(),
             Self::Cursed => "cursed".into(),
@@ -90,6 +94,7 @@ impl SkinChoice {
                 "Match system"
             }
             .into(),
+            Self::Classic => "Classic".into(),
             Self::Copper => "Copper".into(),
             Self::Steampunk => "Steampunk".into(),
             Self::Cursed => "Cursed".into(),

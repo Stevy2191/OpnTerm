@@ -20,7 +20,10 @@ use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
-use opnterm_state::{ProfileChoice, TerminalPrefs, ThroughputMeter, choose_profile, shell_folder};
+use opnterm_state::{
+    ProfileChoice, SessionEnd, TerminalPrefs, ThroughputMeter, choose_profile, reconnect_delay,
+    session_end, shell_folder,
+};
 use opnterm_term::grid::{
     CellMetrics, ScrollAccumulator, WheelAction, autoscroll_lines, cell_at, viewport_to_line,
     wheel_action, zoom,
@@ -43,6 +46,19 @@ use crate::terminal_element::TerminalElement;
 use crate::theme::Theme;
 use crate::{Copy, Find, Paste, ZoomIn, ZoomOut, ZoomReset};
 
+/// How the session ended, as the banner shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// It exited or was closed: Reconnect or Close. `error`: a non-zero
+    /// exit code.
+    Done { error: bool },
+    /// The connection was lost and is tried again: automatic try `attempt`
+    /// (0 is the first) is waiting or running.
+    Retrying { attempt: u32 },
+    /// Lost, or a reconnect failed, and nothing is tried by itself.
+    Stopped,
+}
+
 /// Grid size used until the first layout measures the real one.
 pub const INITIAL_SIZE: TermSize = TermSize {
     cols: 80,
@@ -61,9 +77,14 @@ pub enum TerminalEvent {
     Connected,
     /// The session ended; the text says why.
     Closed(String),
-    /// The user pressed Reconnect. The host spawns a new session and calls
-    /// [`TerminalView::attach`].
-    ReconnectRequested,
+    /// Reconnect: the user pressed it (`auto` false), or the view tries
+    /// again by itself after the connection was lost (`auto` true: nothing
+    /// may be asked). The host spawns a new session and calls
+    /// [`TerminalView::attach`], or reports a failed automatic try with
+    /// [`TerminalView::retry_failed`].
+    ReconnectRequested { auto: bool },
+    /// The user chose Close on the ended session's banner.
+    CloseRequested,
     /// "Open files here" from the terminal's menu (SSH tabs).
     OpenFilesHere,
     /// The highlighting profile changed (detected, or the setting changed).
@@ -105,6 +126,11 @@ pub struct TerminalView {
     pub(crate) search: Option<SearchState>,
     pending_paste: Option<String>,
     closed: Option<String>,
+    /// How the session ended, for the banner (`None` while connected).
+    ended: Option<Ended>,
+    /// A lost connection is tried again by itself (host tabs).
+    auto_reconnect: bool,
+    _retry_timer: Task<()>,
     prefs: TerminalPrefs,
     wheel: ScrollAccumulator,
     /// Set by a mouse-down on the search bar, banner or paste dialog.
@@ -227,6 +253,7 @@ impl TerminalView {
         cx.new(|cx| {
             let mut view = TerminalView::empty(scrollback, log, prefs, cx);
             view.closed = Some(reason);
+            view.ended = Some(Ended::Stopped);
             view
         })
     }
@@ -254,6 +281,9 @@ impl TerminalView {
             search: None,
             pending_paste: None,
             closed: None,
+            ended: None,
+            auto_reconnect: false,
+            _retry_timer: Task::ready(()),
             prefs,
             wheel: ScrollAccumulator::default(),
             overlay_click: false,
@@ -447,13 +477,77 @@ impl TerminalView {
     }
 
     /// Shows the disconnected banner with `reason` (a failed reconnect).
+    /// Nothing is tried again by itself.
     pub fn show_error(&mut self, reason: String, cx: &mut Context<Self>) {
         self.outbox = None;
         self._pump = Task::ready(());
         self._forward = Task::ready(());
+        self._retry_timer = Task::ready(());
         self.closed = Some(reason.clone());
+        self.ended = Some(Ended::Stopped);
         cx.emit(TerminalEvent::Closed(reason));
         cx.notify();
+    }
+
+    /// A lost connection is tried again by itself (for host tabs).
+    pub fn set_auto_reconnect(&mut self, on: bool) {
+        self.auto_reconnect = on;
+    }
+
+    /// An automatic reconnect failed with `reason`: try again later when
+    /// `keep_trying` (the network), else stop and say why.
+    pub fn retry_failed(&mut self, reason: String, keep_trying: bool, cx: &mut Context<Self>) {
+        let attempt = match self.ended {
+            Some(Ended::Retrying { attempt }) => attempt.saturating_add(1),
+            _ => 0,
+        };
+        self.closed = Some(reason.clone());
+        if keep_trying {
+            self.schedule_retry(attempt, cx);
+        } else {
+            self._retry_timer = Task::ready(());
+            self.ended = Some(Ended::Stopped);
+        }
+        cx.emit(TerminalEvent::Closed(reason));
+        cx.notify();
+    }
+
+    /// Waits before automatic try `attempt`, then asks for it.
+    fn schedule_retry(&mut self, attempt: u32, cx: &mut Context<Self>) {
+        self.ended = Some(Ended::Retrying { attempt });
+        let delay = reconnect_delay(attempt);
+        self._retry_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |v, cx| v.retry_now(cx));
+        });
+    }
+
+    /// Runs the waiting automatic try at once.
+    fn retry_now(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.ended, Some(Ended::Retrying { .. })) {
+            return;
+        }
+        self._retry_timer = Task::ready(());
+        cx.emit(TerminalEvent::ReconnectRequested { auto: true });
+        cx.notify();
+    }
+
+    /// "Stop trying": no more automatic tries.
+    fn stop_retrying(&mut self, cx: &mut Context<Self>) {
+        self._retry_timer = Task::ready(());
+        if matches!(self.ended, Some(Ended::Retrying { .. })) {
+            self.ended = Some(Ended::Stopped);
+        }
+        cx.notify();
+    }
+
+    /// The user's Reconnect: stops automatic tries and asks the host.
+    fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self._retry_timer = Task::ready(());
+        if matches!(self.ended, Some(Ended::Retrying { .. })) {
+            self.ended = Some(Ended::Stopped);
+        }
+        cx.emit(TerminalEvent::ReconnectRequested { auto: false });
     }
 
     /// Whether output is being logged.
@@ -668,6 +762,8 @@ impl TerminalView {
         self._pump = cx.spawn(async move |this, cx| pump(this, events, cx).await);
         self.outbox = Some(tx);
         self.sent_size = None;
+        self.ended = None;
+        self._retry_timer = Task::ready(());
         if self.closed.take().is_some() {
             // Start the new session's output on a fresh line.
             self.model.feed(b"\r\n");
@@ -813,6 +909,11 @@ impl TerminalView {
             self.outbox = None;
             self.selecting = false;
             self.sudo_offer = false;
+            match session_end(&reason) {
+                SessionEnd::Ended { error } => self.ended = Some(Ended::Done { error }),
+                SessionEnd::Lost if self.auto_reconnect => self.schedule_retry(0, cx),
+                SessionEnd::Lost => self.ended = Some(Ended::Stopped),
+            }
             cx.emit(TerminalEvent::Closed(text));
         }
         cx.notify();
@@ -1093,7 +1194,7 @@ impl TerminalView {
         }
         if self.closed.is_some() {
             if k.key == "enter" && !m.modified() {
-                cx.emit(TerminalEvent::ReconnectRequested);
+                self.reconnect(cx);
                 cx.stop_propagation();
             }
             return;
@@ -1383,6 +1484,45 @@ impl Render for TerminalView {
 
         if let Some(reason) = &self.closed {
             let reconnect = theme.strings.get("reconnect", false).to_string();
+            let retrying = match self.ended {
+                Some(Ended::Retrying { attempt }) => Some(attempt),
+                _ => None,
+            };
+            let headline = match (self.ended, retrying) {
+                (_, Some(attempt)) => format!(
+                    "Connection lost: {reason}. Reconnecting by itself (try {})",
+                    attempt + 1
+                ),
+                (Some(Ended::Done { .. }), _) => reason.clone(),
+                _ => format!("Disconnected: {reason}"),
+            };
+            // An exit with code 0 is not an error.
+            let calm = matches!(self.ended, Some(Ended::Done { error: false }));
+            let buttons = match retrying {
+                Some(_) => div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        button("retry-now", "Reconnect now".into(), true, &theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_now(cx))),
+                    )
+                    .child(
+                        button("stop-retry", "Stop trying".into(), false, &theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_retrying(cx))),
+                    ),
+                None => div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(
+                        button("reconnect", reconnect.into(), true, &theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))),
+                    )
+                    .child(button("close-tab", "Close".into(), false, &theme).on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::CloseRequested)),
+                    )),
+            };
             root = root.child(
                 div()
                     .absolute()
@@ -1395,9 +1535,13 @@ impl Render for TerminalView {
                     .gap(px(12.0))
                     .px(px(14.0))
                     .py(px(8.0))
-                    .bg(theme.danger_bg)
+                    .bg(if calm {
+                        theme.bg_panel
+                    } else {
+                        theme.danger_bg
+                    })
                     .border_t_1()
-                    .border_color(theme.danger)
+                    .border_color(if calm { theme.border } else { theme.danger })
                     .font_family(theme.ui_font.clone())
                     .text_size(theme.ui_size)
                     .text_color(theme.text)
@@ -1405,15 +1549,12 @@ impl Render for TerminalView {
                     .on_mouse_down(MouseButton::Left, stop())
                     .child(
                         div()
+                            .min_w_0()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Disconnected \u{2014} {reason}")),
+                            .child(headline),
                     )
                     .child(div().flex_1())
-                    .child(
-                        button("reconnect", reconnect.into(), true, &theme).on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::ReconnectRequested)),
-                        ),
-                    ),
+                    .child(buttons),
             );
         }
 

@@ -271,3 +271,10 @@ fn sidebar_width_saved_and_clamped() {
     let back = SettingsFile::parse(&f.to_json());
     assert_eq!(back.settings.sidebar_width(), 320.0);
 }
+
+#[test]
+fn classic_skin_choice_round_trips() {
+    assert_eq!(SkinChoice::from_key("classic"), SkinChoice::Classic);
+    assert_eq!(SkinChoice::Classic.label(), "Classic");
+    assert!(SkinChoice::ALL.contains(&SkinChoice::Classic));
+}

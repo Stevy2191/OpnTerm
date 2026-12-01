@@ -61,6 +61,9 @@ pub struct GpuiPrompter {
     trusted: Arc<Mutex<Vec<KnownHostEntry>>>,
     /// What was approved on this computer.
     approvals: Arc<Approvals>,
+    /// Asks nothing: every question is answered "no" at once (automatic
+    /// reconnects).
+    unattended: bool,
 }
 
 impl GpuiPrompter {
@@ -75,6 +78,21 @@ impl GpuiPrompter {
             username_hint,
             trusted: Arc::default(),
             approvals: approvals(),
+            unattended: false,
+        }
+    }
+
+    /// The same prompter, asking nothing: a password, a host key or any
+    /// other question is answered "no" at once, so the connection fails
+    /// instead (for automatic reconnects).
+    pub fn unattended(&self) -> GpuiPrompter {
+        GpuiPrompter {
+            requests: self.requests.clone(),
+            host_label: self.host_label.clone(),
+            username_hint: self.username_hint.clone(),
+            trusted: self.trusted.clone(),
+            approvals: self.approvals.clone(),
+            unattended: true,
         }
     }
 
@@ -93,6 +111,9 @@ impl GpuiPrompter {
         &self,
         make: impl FnOnce(oneshot::Sender<T>) -> PromptRequest,
     ) -> BoxFuture<'static, Option<T>> {
+        if self.unattended {
+            return Box::pin(async { None });
+        }
         let (reply, answer) = oneshot::channel();
         let req = make(reply);
         let tx = self.requests.clone();
@@ -177,6 +198,7 @@ impl CredentialPrompter for GpuiPrompter {
             username_hint: None,
             trusted: self.trusted.clone(),
             approvals: self.approvals.clone(),
+            unattended: self.unattended,
         }))
     }
 
@@ -480,5 +502,34 @@ mod tests {
         assert!(rx.is_empty(), "asked again");
         // Another host asks again.
         assert!(!p.forward_trusted(HostId::new(), &remote));
+    }
+
+    #[test]
+    fn unattended_asks_nothing() {
+        let (p, rx) = prompter();
+        let quiet = p.unattended();
+        assert!(!block(quiet.confirm_host_key(HostKeyStatus::Unknown {
+            host: "h".into(),
+            port: 22,
+            algorithm: "a".into(),
+            fingerprint: "f".into(),
+            other_key_types: Vec::new(),
+        })));
+        let host = opnterm_core::model::Host {
+            id: Default::default(),
+            workspace: Default::default(),
+            folder: None,
+            name: "sw1".into(),
+            protocol: opnterm_core::model::Protocol::Ssh,
+            address: "10.0.0.1".into(),
+            port: None,
+            order_key: opnterm_core::order::OrderKey::first(),
+            settings: Default::default(),
+        };
+        assert!(block(quiet.ask_credentials(&host, None)).is_none());
+        // A jump host's copy asks nothing either.
+        let hop = quiet.for_hop("bastion").unwrap();
+        assert!(block(hop.ask_credentials(&host, None)).is_none());
+        assert!(rx.is_empty(), "a question was sent");
     }
 }

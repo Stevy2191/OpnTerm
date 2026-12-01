@@ -106,6 +106,8 @@ impl std::error::Error for SkinError {}
 pub enum Builtin {
     DefaultDark,
     DefaultLight,
+    /// The original cyan Default Dark, kept for those who prefer it.
+    Classic,
     Copper,
     Steampunk,
     Cursed,
@@ -117,6 +119,7 @@ impl Builtin {
         match self {
             Builtin::DefaultDark => "default-dark",
             Builtin::DefaultLight => "default-light",
+            Builtin::Classic => "classic",
             Builtin::Copper => "copper",
             Builtin::Steampunk => "steampunk",
             Builtin::Cursed => "cursed",
@@ -134,6 +137,7 @@ impl Builtin {
                 Some(include_str!("../skins/default-dark/strings.toml")),
             ),
             Builtin::DefaultLight => (include_str!("../skins/default-light/skin.toml"), None),
+            Builtin::Classic => (include_str!("../skins/classic/skin.toml"), None),
             Builtin::Copper => (include_str!("../skins/copper/skin.toml"), None),
             Builtin::Steampunk => (
                 include_str!("../skins/steampunk/skin.toml"),
@@ -152,6 +156,7 @@ pub fn builtins() -> &'static [Builtin] {
     &[
         Builtin::DefaultDark,
         Builtin::DefaultLight,
+        Builtin::Classic,
         Builtin::Copper,
         Builtin::Steampunk,
         Builtin::Cursed,
