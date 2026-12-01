@@ -67,7 +67,14 @@ jobs:
           set -euo pipefail
           jdk="${JAVA_HOME_21_X64:-${JAVA_HOME_17_X64:-}}"
           test -n "$jdk" && echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # The runner image has accepted the licenses. Google's server
+          # sometimes cuts a download short: retry.
+          for attempt in 1 2 3; do
+            "$sdk" --install "ndk;27.2.12479018" >/dev/null && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "sdkmanager failed (attempt $attempt), retrying"; sleep 10
+          done
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
           cargo install cargo-ndk --locked --version 4.1.2
 
