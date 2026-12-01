@@ -404,3 +404,63 @@ pub fn invite_expiry_text(expires_at: i64) -> String {
 pub fn admin_forbidden(e: &SyncError) -> bool {
     e.code() == Some(ErrorCode::Forbidden)
 }
+
+/// A live server session as the lock sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionLockState {
+    /// A call (or refresh) with it is running.
+    pub busy: bool,
+    /// Its refresh token was rotated this many times…
+    pub rotation: u64,
+    /// …and the token of this rotation is stored.
+    pub saved_rotation: u64,
+}
+
+/// Whether locking must wait for server work: a call that may still rotate
+/// the refresh token, a rotated token not stored yet (locking would lose it
+/// and the next unlock would send the used one again, which revokes the
+/// session), or a session resume in flight.
+pub fn lock_must_wait(sessions: &[SessionLockState], resume_running: bool) -> bool {
+    resume_running
+        || sessions
+            .iter()
+            .any(|s| s.busy || s.rotation > s.saved_rotation)
+}
+
+/// An invite link as the admin sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteLinkView {
+    /// Safe to show and copy.
+    pub url: String,
+    /// The link points somewhere else than this workspace's server.
+    pub warning: Option<String>,
+}
+
+/// Checks the invite link the server returned: shown only if it is an
+/// http(s) link; a warning when its host is not the workspace's server
+/// (e.g. the server's public URL is set to another name).
+pub fn invite_link_view(url: &str, workspace_url: &str) -> Result<InviteLinkView, String> {
+    let bad = || "The server returned an invite link OpnTerm does not understand.".to_string();
+    let clean = opnterm_sync::server_text(url);
+    if clean != url.trim() || !(clean.starts_with("https://") || clean.starts_with("http://")) {
+        return Err(bad());
+    }
+    let link = opnterm_sync::ServerAddress::parse(&clean).map_err(|_| bad())?;
+    if !matches!(link.token, Some(opnterm_sync::JoinToken::Invite(_))) {
+        return Err(bad());
+    }
+    let ours = opnterm_sync::ServerAddress::parse(workspace_url).ok();
+    let warning = match ours {
+        Some(o) if o.display_host() != link.display_host() => Some(format!(
+            "This link points to {}, not {}. Check the server\u{2019}s public URL setting \
+             before sending it.",
+            link.display_host(),
+            o.display_host()
+        )),
+        _ => None,
+    };
+    Ok(InviteLinkView {
+        url: clean,
+        warning,
+    })
+}

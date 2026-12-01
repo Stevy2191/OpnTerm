@@ -46,7 +46,13 @@ async fn first_admin(s: &Server, c: &Client) -> (SignedIn, opnterm_vault::Recove
     (signed_in(out.next), out.recovery)
 }
 
-fn secrets_of(who: &str, pw: &str, h: &VaultHeader, s: &SignedIn) -> Vec<(String, Vec<u8>)> {
+fn secrets_of(
+    who: &str,
+    pw: &str,
+    h: &VaultHeader,
+    s: &SignedIn,
+    rk: &opnterm_vault::RecoveryKey,
+) -> Vec<(String, Vec<u8>)> {
     vec![
         (format!("{who} password"), pw.as_bytes().to_vec()),
         (
@@ -67,6 +73,18 @@ fn secrets_of(who: &str, pw: &str, h: &VaultHeader, s: &SignedIn) -> Vec<(String
         (
             format!("{who} account key"),
             account_key_bytes(&s.vault).to_vec(),
+        ),
+        (
+            format!("{who} recovery key"),
+            recovery_key_bytes(rk).to_vec(),
+        ),
+        (
+            format!("{who} recovery key text"),
+            rk.to_display().into_bytes(),
+        ),
+        (
+            format!("{who} recovery key text (no dashes)"),
+            rk.to_display().replace('-', "").into_bytes(),
         ),
     ]
 }
@@ -96,7 +114,7 @@ fn change_password_then_second_computer() {
 
 async fn change_password_with(s: &Server) {
     let c = connect(s);
-    let (me, recovery) = first_admin(s, &c).await;
+    let (me, rk) = first_admin(s, &c).await;
     let id = Uuid::new_v4();
     let sealed = me.vault.encrypt_item(id, 1, b"made before the change");
     // A second computer is signed in.
@@ -143,14 +161,10 @@ async fn change_password_with(s: &Server) {
         b"made before the change"
     );
     // The recovery key still opens it.
-    assert!(new_header.unlock_with_recovery(&recovery).is_ok());
+    assert!(new_header.unlock_with_recovery(&rk).is_ok());
 
-    let mut secrets = secrets_of("old", PW, &me.header, &me);
-    secrets.extend(secrets_of("new", NEW_PW, &new_header, &again));
-    secrets.push((
-        "recovery key".into(),
-        recovery_key_bytes(&recovery).to_vec(),
-    ));
+    let mut secrets = secrets_of("old", PW, &me.header, &me, &rk);
+    secrets.extend(secrets_of("new", NEW_PW, &new_header, &again, &rk));
     let mut all = c.transport().requests();
     all.extend(c2.transport().requests());
     assert!(all.iter().any(|r| r.path == paths::ACCOUNT_PASSWORD));
@@ -166,7 +180,7 @@ fn two_factor_on_then_off() {
 
 async fn two_factor_on_then_off_with(s: &Server) {
     let c = connect(s);
-    let (me, _) = first_admin(s, &c).await;
+    let (me, rk) = first_admin(s, &c).await;
     let shared = SharedSession::new(me.session.clone());
     assert!(!shared.user().totp_enabled);
 
@@ -211,6 +225,11 @@ async fn two_factor_on_then_off_with(s: &Server) {
         .await
         .unwrap();
     assert!(!shared.user().totp_enabled);
+    // Again (as if turned off on another computer meanwhile): already off.
+    let e = disable_two_factor(&c, &shared, &me.header, PW, &codes[1])
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::TwoFactorAlreadyOff);
     signed_in(
         sign_in(&c, "admin@example.com", PW, "Laptop")
             .await
@@ -241,7 +260,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
     for p in [paths::TOTP_SETUP, paths::TOTP_CONFIRM, paths::TOTP_DISABLE] {
         assert!(all.iter().any(|r| r.path == p), "{p} covered");
     }
-    check(&all, &secrets_of("me", PW, &me.header, &me));
+    check(&all, &secrets_of("me", PW, &me.header, &me, &rk));
 }
 
 #[test]
@@ -253,7 +272,7 @@ fn admin_invites_and_disables_a_user() {
 
 async fn admin_with(s: &Server) {
     let c = connect(s);
-    let (me, _) = first_admin(s, &c).await;
+    let (me, rk) = first_admin(s, &c).await;
     let shared = SharedSession::new(me.session.clone());
     assert!(shared.user().is_admin);
 
@@ -282,6 +301,7 @@ async fn admin_with(s: &Server) {
     let out = create_account_with(&c2, "coworker@example.com", PW, "PC", token, client_kdf())
         .await
         .unwrap();
+    let worker_rk = out.recovery;
     let worker = signed_in(out.next);
     let theirs = SharedSession::new(worker.session.clone());
     assert!(!theirs.user().is_admin);
@@ -332,8 +352,14 @@ async fn admin_with(s: &Server) {
     ] {
         assert!(all.iter().any(|r| r.path == p), "{p} covered");
     }
-    let mut secrets = secrets_of("admin", PW, &me.header, &me);
-    secrets.extend(secrets_of("coworker", PW, &worker.header, &worker));
+    let mut secrets = secrets_of("admin", PW, &me.header, &me, &rk);
+    secrets.extend(secrets_of(
+        "coworker",
+        PW,
+        &worker.header,
+        &worker,
+        &worker_rk,
+    ));
     check(&all, &secrets);
 }
 
@@ -343,7 +369,7 @@ fn sign_out_revokes_this_device() {
     let s = Server::start(dir.path(), &random_secret());
     runtime().block_on(async {
         let c = connect(&s);
-        let (me, _) = first_admin(&s, &c).await;
+        let (me, rk) = first_admin(&s, &c).await;
         let shared = SharedSession::new(me.session.clone());
         sign_out(&c, &shared).await.unwrap();
         assert!(shared.is_signed_out());
@@ -359,7 +385,74 @@ fn sign_out_revokes_this_device() {
         assert!(opnterm_state::same_account(&me.header, &again.header));
         check(
             &c.transport().requests(),
-            &secrets_of("me", PW, &me.header, &me),
+            &secrets_of("me", PW, &me.header, &me, &rk),
         );
+    });
+}
+
+/// The app's lock rule keeps every refresh token single-use: the vault does
+/// not lock while a call runs or a rotated token is not stored, so the
+/// next unlock resumes with the newest token (an old one would revoke the
+/// session).
+#[test]
+fn no_refresh_token_is_sent_twice_across_lock_and_unlock() {
+    use opnterm_state::{SessionLockState, lock_must_wait};
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let c = connect(&s);
+        let (me, _) = first_admin(&s, &c).await;
+        // The rotation whose refresh token the vault holds.
+        let mut saved = 0;
+        let shared = expired(&me.session);
+        let gate = |shared: &SharedSession, saved: u64| {
+            lock_must_wait(
+                &[SessionLockState {
+                    busy: shared.is_busy(),
+                    rotation: shared.rotation(),
+                    saved_rotation: saved,
+                }],
+                false,
+            )
+        };
+        assert!(!gate(&shared, saved));
+        // A Settings action starts (the app takes the guard before spawning).
+        let busy = shared.begin();
+        assert!(gate(&shared, saved), "lock waits while it runs");
+        admin_users(&c, &shared).await.unwrap(); // refreshes: rotation 1
+        drop(busy);
+        assert!(
+            gate(&shared, saved),
+            "lock waits until the new token is stored"
+        );
+        saved = shared.rotation();
+        let stored = shared.refresh_token();
+        assert!(!gate(&shared, saved), "now it may lock");
+        // Lock (the session is dropped), unlock: resume with the stored token.
+        drop(shared);
+        let resumed = resume_session(&c, &stored)
+            .await
+            .unwrap()
+            .expect("the stored token is the newest: not revoked");
+        let again = SharedSession::new(resumed);
+        admin_users(&c, &again).await.unwrap();
+        // Every refresh token went to the server at most once.
+        let sent: Vec<String> = c
+            .transport()
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == paths::TOKEN_REFRESH)
+            .map(|r| {
+                r.body.unwrap()["refresh_token"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        let mut unique = sent.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(unique.len(), sent.len(), "no refresh token sent twice");
     });
 }

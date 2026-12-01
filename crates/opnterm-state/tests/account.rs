@@ -355,3 +355,39 @@ fn resume_verdicts() {
     );
     assert_eq!(resume_start(None, false, false), ResumeStart::Nothing);
 }
+
+#[test]
+fn lock_waits_for_server_work() {
+    let idle = SessionLockState {
+        busy: false,
+        rotation: 2,
+        saved_rotation: 2,
+    };
+    assert!(!lock_must_wait(&[idle], false));
+    assert!(lock_must_wait(&[idle], true), "a resume is running");
+    let busy = SessionLockState { busy: true, ..idle };
+    assert!(lock_must_wait(&[idle, busy], false), "a call is running");
+    let unsaved = SessionLockState {
+        rotation: 3,
+        ..idle
+    };
+    assert!(
+        lock_must_wait(&[unsaved], false),
+        "a new token is not stored"
+    );
+    assert!(!lock_must_wait(&[], false));
+}
+
+#[test]
+fn invite_links_are_checked() {
+    let tok = "AbCdEfGhIjKlMnOpQrStUvWxYz012345";
+    let ok = invite_link_view(&format!("{URL}/invite/{tok}"), URL).unwrap();
+    assert_eq!(ok.url, format!("{URL}/invite/{tok}"));
+    assert_eq!(ok.warning, None);
+    let other = invite_link_view(&format!("https://evil.example.com/invite/{tok}"), URL).unwrap();
+    assert!(other.warning.unwrap().contains("evil.example.com"));
+    assert!(invite_link_view(&format!("javascript:alert(1)//{tok}"), URL).is_err());
+    assert!(invite_link_view(&format!("{URL}/setup/{tok}"), URL).is_err());
+    assert!(invite_link_view(&format!("{URL}/invite/{tok}\u{202e}x"), URL).is_err());
+    assert!(invite_link_view(&format!("ftp://x.example.com/invite/{tok}"), URL).is_err());
+}

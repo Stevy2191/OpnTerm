@@ -693,6 +693,11 @@ impl ResumeTracker {
         self.in_flight.contains_key(&ws)
     }
 
+    /// Any resume in flight (locking waits for it).
+    pub fn any_running(&self) -> bool {
+        !self.in_flight.is_empty()
+    }
+
     /// The resume of `ws` ended; `current` is the workspace's unlock
     /// generation now (`None` while locked).
     pub fn finish(&mut self, ws: WorkspaceId, current: Option<u64>) -> ResumeVerdict {
