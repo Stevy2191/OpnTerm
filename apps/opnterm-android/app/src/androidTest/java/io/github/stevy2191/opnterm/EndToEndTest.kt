@@ -3,7 +3,6 @@ package io.github.stevy2191.opnterm
 
 import android.Manifest
 import android.os.Build
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -70,8 +69,10 @@ class EndToEndTest {
         rule.onNodeWithText("Continue").performClick()
 
         // Host
-        waitFor { rule.onAllNodes(hasContentDescription("New host")).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithContentDescription("New host").performClick()
+        // An empty vault shows the first-host screen with its New host button.
+        waitForText("Add your first host")
+        shot("0-empty")
+        rule.onNodeWithText("New host").performClick()
         field("Name").performTextInput("fixture")
         field("Address").performTextInput("10.0.2.2")
         field("Port").performTextInput("2222")
