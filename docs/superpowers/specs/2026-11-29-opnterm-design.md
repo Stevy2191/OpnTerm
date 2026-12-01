@@ -254,11 +254,28 @@ defaults → app defaults.
   - The master key unwraps a random 256-bit *account key*.
   - The account key encrypts items with XChaCha20-Poly1305, with a random nonce
     per item and the item id + version as associated data.
-- **Server sign-in is separate from vault unlock.** The server receives only
-  `HKDF(master key, "auth")`, which it stores as an Argon2id hash. It never sees the
-  master key or account key. A passkey or TOTP proves identity to the server only;
-  the vault is still unlocked with the master password. (Unlocking with a passkey
-  via WebAuthn PRF is a possible later addition.)
+- **Server sign-in is separate from vault unlock (built in 3.1).** A server
+  workspace uses vault header **format 2** (Local vaults keep format 1):
+  - One Argon2id run gives the master key, which never leaves `opnterm-vault`.
+    `vault key = HKDF-SHA256(master, info "opnterm vault")` unwraps the account key
+    (`by_password`); `auth key = HKDF-SHA256(master, info "opnterm auth")` is the
+    only key material sent to the server.
+  - The server stores `Argon2id(auth key, server salt)` (m 19456 KiB, t 2, p 1, PHC
+    string), never the auth key. The header (salt, KDF params, `by_password`,
+    `by_recovery`) is stored on the server as an opaque blob and cached on each
+    device, so a workspace unlocks offline.
+  - **Client KDF floor:** the app refuses a server's prelogin params, a fetched
+    header or new-account params weaker than its default (m 65536, t 3, p 1),
+    before deriving or sending anything, so a hostile server can't downgrade the
+    password hashing.
+  - Changing the master password re-derives both keys with a new salt, re-seals the
+    account key and uploads the new header and auth key in one request
+    authenticated with the old auth key. Items are not re-encrypted.
+  - A passkey or TOTP proves identity to the server only; the vault is still
+    unlocked with the master password. (Unlocking with a passkey via WebAuthn PRF is
+    a possible later addition.) In 3.1 the recovery key is not offered for unlocking
+    a server workspace (its password change needs the current auth key); account
+    recovery comes in 3.4.
 - **Touch ID unlock: deferred (owner decision).** Biometric-protected Keychain
   items need a signed app with an Apple Developer team, and unsigned builds would
   re-prompt for Keychain access after every update. So phase 1a ships with
@@ -310,6 +327,46 @@ defaults → app defaults.
 ### 6.5 Server (apps/opnterm-server)
 - **Stack:** axum, SQLite in the data volume, one static binary. Postgres support
   is a possible later addition and is not needed now.
+- **As built in 3.1** (the 3.1 plan, `docs/superpowers/plans/2026-11-30-phase-3.1.md`,
+  wins over the bullets below where they differ; passkeys and the device list are
+  3.4):
+  - **Config (env):** `OPNTERM_PUBLIC_URL` (required), `OPNTERM_SECRET_KEY` (required,
+    ≥ 32 bytes base64; never rotated), `OPNTERM_PORT` (8740), `OPNTERM_DATA`
+    (`/data`), `OPNTERM_TRUSTED_PROXIES` (default: the private ranges, loopback,
+    fc00::/7; an empty value trusts none). Subkeys are HKDF of the secret key:
+    "opnterm totp seal", "opnterm prelogin", "opnterm access token".
+  - **Prelogin** returns the account's salt and KDF params; an unknown email gets
+    `HMAC(prelogin key, normalized email)[..16]` and the default params, same shape,
+    so it reveals nothing. Login for an unknown email verifies a dummy hash and
+    gets the same `invalid_credentials` as a wrong key.
+  - **Tokens:** all random tokens are 256-bit, stored as SHA-256 and looked up by
+    hash. Access token `v1.<b64 {sid, uid, exp}>.<b64 HMAC-SHA256>`, valid 15 min,
+    checked against the session and the user's disabled flag on every request.
+    Refresh tokens rotate on every use; reuse of an old one deletes that session.
+  - **Rate limits** (checked before any Argon2 work, pending attempts reserved in
+    the same call): 20 failures per address per 10 min (IPv6 by /64); 60 prelogins
+    per address per minute; 5 failures per account (unknown emails too) lock it for
+    1, 5, 15, then 60 min (starting over a day after a lock ends). Argon2 runs behind a
+    semaphore (one per CPU) with a capped queue. The client address is
+    `CF-Connecting-IP` or the right-most untrusted `X-Forwarded-For` hop, only from
+    a trusted peer.
+  - **TOTP:** RFC 6238 (SHA-1, 6 digits, 30 s, ±1 step), secret sealed with
+    XChaCha20-Poly1305 (AAD = user id); a code's step must be newer than the last
+    one used (no replay). Confirming shows 10 one-time recovery codes (Crockford
+    base32, Argon2id-hashed). Sign-in with TOTP on returns a `totp` challenge
+    (5 min, used up after 5 wrong codes); with require-2FA on and TOTP off it
+    returns a `totp_setup` challenge (15 min) and no session until setup is
+    confirmed. Setup with a bearer token also needs `current_auth_key`, so a stolen
+    access token can't enroll a secret. Turning TOTP off needs the auth key and a
+    code, and is refused while require-2FA is on.
+  - **Password change** revokes the account's other sessions and open challenges.
+    **Disabling a user** sets a flag checked on every request; enabling deletes
+    their old sessions.
+  - **First admin:** a one-time setup token, printed as `setup link: <url>/setup/<token>`
+    while there are no users; `/setup/` and `/invite/` pages only explain what to
+    paste into the app. Invites are single use, 7 days.
+  - `opnterm-server --healthcheck` probes `/healthz` on localhost (the image has
+    no shell or curl); successful health probes are not logged.
 - **Accounts:**
   - Email plus the master-password-derived auth hash.
   - **The first user to register becomes admin**, through a one-time setup link
@@ -351,6 +408,10 @@ defaults → app defaults.
   write wins, and the losing version is kept as a "conflicted copy" notice the user
   can restore.
 - **Offline:** the app works fully offline, queues changes, and syncs when back.
+- **The sign-in is device-local (3.1).** A server workspace's refresh token is kept
+  in a `ServerSession` record sealed by the workspace's account key (so it is usable
+  only while unlocked). It is never in snapshots, exports or sync uploads: 3.2 sync
+  uploads records by explicit kinds and excludes it.
 
 ### 6.7 Gateway (phase 4)
 - **One WebSocket** (`wss://<server>/v1/gateway`), authenticated with the access
@@ -659,7 +720,10 @@ both in the sign-in sheet and with the browser fallback.
   2. Bundle it as `.app` and package a `.dmg` (`cargo-packager` or equivalent), with
      a drag-to-Applications background.
   3. Build multi-arch (amd64/arm64) Docker images, pushed to GHCR as `:X.Y.Z` and
-     `:latest`.
+     `:latest`. As built: after the GitHub Release is published, from the tag's
+     commit, on native amd64 and arm64 runners pushing by digest, then merged into
+     one multi-arch tag. A pre-release does not move `:latest`. The first push
+     creates a private package, which the owner makes public once.
   4. Generate the changelog (git-cliff, from conventional commits).
   5. Create the GitHub Release with the dmg, checksums and notes.
 - **Signing:** unsigned at first (users right-click → Open once). The pipeline has
@@ -706,6 +770,15 @@ curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/insta
 6. Print the URL and the one-time admin setup link.
 7. Offer a non-interactive mode (`--port`, `--url`, `--dir`, `--yes`), and be safe
    to re-run (it upgrades in place and keeps data).
+
+As built in 3.1: also `--image REF` (saved in `.env` as `OPNTERM_IMAGE`) and
+`--no-pull`; prompts read `/dev/tty` so `curl | bash` works. It writes `.env` (0600:
+`OPNTERM_PUBLIC_URL`, `OPNTERM_SECRET_KEY`, `OPNTERM_PORT`, `OPNTERM_VERSION`, plus
+any other lines already there, e.g. `OPNTERM_TRUSTED_PROXIES`), `compose.yml` and
+`data/` (0700, owned by the image's uid 10001). A re-run never rotates the secret
+key (it seals TOTP secrets). In `.env`, `OPNTERM_PORT` is the *host* port; the
+compose file's `environment:` pins `OPNTERM_PORT=8740` and `OPNTERM_DATA=/data`
+inside the container, and same-named shell variables are ignored so `.env` decides.
 
 It also documents the Cloudflare Tunnel setup: point the tunnel at
 `http://<host>:<port>`, with WebSockets enabled by default.
