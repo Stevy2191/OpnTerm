@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.stevy2191.opnterm.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.painterResource
+import io.github.stevy2191.opnterm.R
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,13 +90,12 @@ fun ProtocolPill(protocol: String) {
     )
 }
 
-/** Stand-in mark for the top bar until the logo is chosen: >_ on rust. */
+/** The OpnTerm logo (the "Torn" mark), from packaging/logo/generate.py. */
 @Composable
 fun AppMark(size: Dp = 30.dp) {
-    Box(
-        Modifier.size(size).background(Color(0xFFC2491D), RoundedCornerShape(size * 0.28f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(">_", color = Color.White, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.42f).sp)
-    }
+    Image(
+        painterResource(R.drawable.ic_logo),
+        contentDescription = null,
+        modifier = Modifier.size(size),
+    )
 }

@@ -1,3 +1,5 @@
+<p><img src="packaging/logo/opnterm-icon.svg" alt="OpnTerm logo" width="96" height="96"></p>
+
 # OpnTerm
 
 A fast, native terminal and connection manager for macOS and Linux, written in Rust.
