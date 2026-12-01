@@ -29,6 +29,8 @@ pub mod paths {
     pub const HEALTHZ: &str = "/healthz";
     pub const SETUP_PAGE: &str = "/setup/";
     pub const INVITE_PAGE: &str = "/invite/";
+    /// `GET` pulls items (`?since=&limit=`, see `PullQuery`), `POST` pushes them.
+    pub const SYNC_ITEMS: &str = "/v1/sync/items";
 
     pub fn admin_user_disable(id: impl std::fmt::Display) -> String {
         format!("/v1/admin/users/{id}/disable")
@@ -287,6 +289,10 @@ pub enum ErrorCode {
     UnsupportedApiVersion,
     TwoFactorRequired,
     Internal,
+    /// The account is over its item or storage quota on the server.
+    QuotaExceeded,
+    /// An item or a request is larger than the server accepts.
+    PayloadTooLarge,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -310,9 +316,137 @@ impl ErrorCode {
             Self::UnsupportedApiVersion => 400,
             Self::TwoFactorRequired => 403,
             Self::Internal => 500,
+            Self::QuotaExceeded => 413,
+            Self::PayloadTooLarge => 413,
             Self::Unknown => 500,
         }
     }
+}
+
+/// Size limits of encrypted item sync, shared by the server and the app.
+pub mod sync_limits {
+    /// Largest ciphertext of one item.
+    pub const MAX_ITEM_BYTES: usize = 256 * 1024;
+    /// Most items in one pull page or one push request.
+    pub const PAGE_MAX_ITEMS: usize = 500;
+    /// A pull page stops at this much raw ciphertext (always at least one
+    /// item); the app splits its pushes the same way.
+    pub const PAGE_MAX_BYTES: usize = 3 * 1024 * 1024;
+    /// Largest push request body the server reads (base64 and JSON grow
+    /// `PAGE_MAX_BYTES` by about 4/3).
+    pub const PUSH_BODY_LIMIT: usize = 6 * 1024 * 1024;
+    /// Pull page size when the query gives none.
+    pub const DEFAULT_PULL_LIMIT: u32 = 500;
+}
+
+/// One encrypted item as the server stores it. The server never sees what is
+/// inside: kind, names and payload are all in `ciphertext`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncItem {
+    pub id: Uuid,
+    pub version: u64,
+    /// Assigned by the server: the account's revision counter when this
+    /// version was stored.
+    pub revision: u64,
+    pub ciphertext: B64,
+}
+
+/// `GET /v1/sync/items?since=<revision>&limit=<n>`: items stored after
+/// `since`. `limit` defaults to `DEFAULT_PULL_LIMIT`; the server caps it at
+/// `PAGE_MAX_ITEMS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullQuery {
+    pub since: u64,
+    pub limit: u32,
+}
+
+impl Default for PullQuery {
+    fn default() -> Self {
+        Self {
+            since: 0,
+            limit: sync_limits::DEFAULT_PULL_LIMIT,
+        }
+    }
+}
+
+impl PullQuery {
+    /// The query string, without the leading `?`.
+    pub fn to_query(&self) -> String {
+        format!("since={}&limit={}", self.since, self.limit)
+    }
+
+    /// Parse a query string (without `?`). Missing keys take their defaults,
+    /// unknown keys are ignored; a value that is not a number is an error.
+    pub fn parse(query: &str) -> Option<PullQuery> {
+        let mut q = PullQuery::default();
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            match k {
+                "since" => q.since = v.parse().ok()?,
+                "limit" => q.limit = v.parse().ok()?,
+                _ => {}
+            }
+        }
+        Some(q)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullResponse {
+    /// Ordered by `revision`, ascending.
+    pub items: Vec<SyncItem>,
+    /// The account's revision counter when this page was read.
+    pub server_revision: u64,
+    /// More items follow: pull again with `since` = the last item's revision.
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushItem {
+    pub id: Uuid,
+    /// The version this change was made on; 0 for a new item.
+    pub base_version: u64,
+    /// Must be greater than `base_version`.
+    pub version: u64,
+    /// The item is a deletion marker. Used by the server only to count the
+    /// account's live items against its quota; the app trusts only what is
+    /// inside the ciphertext.
+    pub deleted: bool,
+    pub ciphertext: B64,
+}
+
+/// `POST /v1/sync/items`: at most `PAGE_MAX_ITEMS` items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRequest {
+    pub items: Vec<PushItem>,
+}
+
+/// The outcome for one pushed item, in request order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum PushResult {
+    Accepted {
+        id: Uuid,
+        revision: u64,
+    },
+    /// The server holds a different version than `base_version`; nothing
+    /// was written. `current` is what the server holds.
+    Conflict {
+        current: SyncItem,
+    },
+    /// Not stored (`payload_too_large`, `quota_exceeded`, `bad_request`, or
+    /// `not_found` for a change based on an item the server does not hold).
+    Rejected {
+        id: Uuid,
+        code: ErrorCode,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushResponse {
+    pub results: Vec<PushResult>,
+    /// The account's revision counter after this push.
+    pub server_revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

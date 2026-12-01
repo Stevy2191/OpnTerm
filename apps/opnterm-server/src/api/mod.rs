@@ -5,6 +5,7 @@ mod account;
 mod admin;
 mod auth;
 mod info;
+mod sync;
 mod totp;
 
 use crate::{AppState, error::AppError, limit, pages};
@@ -16,7 +17,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use opnterm_proto::{API_VERSION, API_VERSION_HEADER, ErrorCode, paths};
+use opnterm_proto::{API_VERSION, API_VERSION_HEADER, ErrorCode, paths, sync_limits};
 use serde::de::DeserializeOwned;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -46,6 +47,12 @@ pub fn router(state: State) -> Router {
         .route(paths::ADMIN_INVITES, post(admin::create_invite))
         .route(paths::ADMIN_USERS, get(admin::list_users))
         .route("/v1/admin/users/{id}/disable", post(admin::set_disabled))
+        .route(
+            paths::SYNC_ITEMS,
+            get(sync::pull)
+                .post(sync::push)
+                .layer(DefaultBodyLimit::max(sync_limits::PUSH_BODY_LIMIT)),
+        )
         .route(paths::HEALTHZ, get(|| async { "ok" }))
         .route("/setup/{token}", get(pages::setup))
         .route("/invite/{token}", get(pages::invite))
@@ -106,6 +113,28 @@ where
             Ok(Json(v)) => Ok(ApiJson(v)),
             Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
                 Err(AppError::bad_request("request body too large"))
+            }
+            Err(_) => Err(AppError::bad_request("invalid request body")),
+        }
+    }
+}
+
+/// `ApiJson` for the large sync bodies: a body over the route's limit is
+/// `payload_too_large` (413), so the app knows to send smaller requests.
+pub(crate) struct SyncJson<T>(pub T);
+
+impl<T, S> FromRequest<S> for SyncJson<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(v)) => Ok(SyncJson(v)),
+            Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(AppError::code(ErrorCode::PayloadTooLarge))
             }
             Err(_) => Err(AppError::bad_request("invalid request body")),
         }

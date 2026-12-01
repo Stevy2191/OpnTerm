@@ -192,6 +192,10 @@ fn api_text(e: &ApiError) -> String {
             server_text(&e.message)
         ),
         ErrorCode::Internal => "The server had an internal error. Try again later.".into(),
+        ErrorCode::QuotaExceeded => "Your account on this server is full. Delete items you no \
+             longer need, or ask the server\u{2019}s admin."
+            .into(),
+        ErrorCode::PayloadTooLarge => "This is too large for the server to store.".into(),
         ErrorCode::Unknown => format!(
             "The server refused the request. Updating OpnTerm may help. The server said: \
              \u{201c}{}\u{201d}",
