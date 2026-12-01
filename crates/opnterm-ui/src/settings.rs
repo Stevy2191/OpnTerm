@@ -175,6 +175,7 @@ pub fn system_is_dark(cx: &App) -> bool {
 /// The built-in skin the settings choose, given the system appearance.
 pub fn chosen_skin(s: &Settings, system_dark: bool) -> Builtin {
     match s.skin {
+        SkinChoice::Classic => Builtin::Classic,
         SkinChoice::Copper => Builtin::Copper,
         SkinChoice::Steampunk => Builtin::Steampunk,
         SkinChoice::Cursed => Builtin::Cursed,

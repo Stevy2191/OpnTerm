@@ -47,7 +47,9 @@ fn builtins_load_without_warnings() {
         assert!(l.warnings.is_empty(), "{b:?}: {:?}", l.warnings);
     }
     let d = builtin(Builtin::DefaultDark).skin;
-    assert_eq!(d.tokens.colors["bg"], Rgba::parse("#16181d").unwrap());
+    // The Torn logo's colours: iron background, copper accent.
+    assert_eq!(d.tokens.colors["bg"], Rgba::parse("#1c2026").unwrap());
+    assert_eq!(d.tokens.colors["accent"], Rgba::parse("#e8823f").unwrap());
     assert_eq!(d.tokens.colors["accent.soft"].a, 0x26);
     assert_eq!(d.variants.tab, TabShape::Rect);
 }
@@ -216,4 +218,17 @@ fn extra_color_lookup_with_fallback() {
         Rgba::parse("#b8923f").unwrap()
     );
     assert_eq!(s.color_or("blood", fallback), fallback);
+}
+
+#[test]
+fn classic_keeps_the_original_cyan_look() {
+    let c = builtin(Builtin::Classic);
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    assert_eq!(c.skin.manifest.name, "Classic");
+    assert_eq!(c.skin.tokens.colors["bg"], Rgba::parse("#16181d").unwrap());
+    assert_eq!(
+        c.skin.tokens.colors["accent"],
+        Rgba::parse("#4fb3c8").unwrap()
+    );
+    assert_eq!(Builtin::from_key("classic"), Some(Builtin::Classic));
 }

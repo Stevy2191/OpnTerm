@@ -1,4 +1,4 @@
-# OpnTerm default dark skin. See crates/opnterm-skin/README.md for the format.
+# OpnTerm default dark skin, in the Torn logo's colours (iron, copper, patina). See crates/opnterm-skin/README.md for the format.
 ansi = [
   "#1b1e24", "#ff6b6b", "#5fd08a", "#e5c07b", "#79b8ff", "#c3a6ff", "#7fd3e3", "#d7dae0",
   "#4a515c", "#ff8f8f", "#82e0a6", "#f0d28f", "#9ccbff", "#d6c2ff", "#a3e3ee", "#ffffff",
@@ -7,7 +7,7 @@ ansi = [
 [manifest]
 name = "Default Dark"
 author = "OpnTerm"
-version = "1.0.0"
+version = "2.0.0"
 min_app_version = "0.1.0"
 license = "GPL-3.0-or-later"
 
@@ -19,20 +19,20 @@ mono_size = 13.0
 radius = 8.0
 
 [colors]
-"bg" = "#16181d"
-"bg.sidebar" = "#1b1e24"
-"bg.titlebar" = "#121419"
-"bg.panel" = "#20242b"
-"bg.input" = "#121419"
-"border" = "#2c313a"
-"text" = "#e6e8eb"
-"text.muted" = "#9aa3ae"
-"accent" = "#4fb3c8"
-"accent.text" = "#0c1a1d"
-"accent.soft" = "#4fb3c826"
-"success" = "#5fd08a"
-"warning" = "#f0a35e"
-"danger" = "#f3b4b4"
+"bg" = "#1c2026"
+"bg.sidebar" = "#20252c"
+"bg.titlebar" = "#16191e"
+"bg.panel" = "#262c34"
+"bg.input" = "#16191e"
+"border" = "#323943"
+"text" = "#f1f3f5"
+"text.muted" = "#9aa4b0"
+"accent" = "#e8823f"
+"accent.text" = "#1a1009"
+"accent.soft" = "#e8823f26"
+"success" = "#6fd0bf"
+"warning" = "#e8c25a"
+"danger" = "#f3a5a0"
 "danger.bg" = "#3a2424"
 
 [variants]
@@ -49,6 +49,6 @@ ip = "#c3a6ff"
 mac = "#e5a3c8"
 vlan = "#e5c07b"
 log = "#f7c48f"
-prompt = "#7fd3e3"
+prompt = "#e8823f"
 error = "#ff6b6b"
 warning = "#e5c07b"

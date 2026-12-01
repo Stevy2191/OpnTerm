@@ -7,7 +7,7 @@ ansi = [
 [manifest]
 name = "Default Light"
 author = "OpnTerm"
-version = "1.0.0"
+version = "2.0.0"
 min_app_version = "0.1.0"
 license = "GPL-3.0-or-later"
 
@@ -19,19 +19,19 @@ mono_size = 13.0
 radius = 8.0
 
 [colors]
-"bg" = "#f6f7f9"
-"bg.sidebar" = "#eceef2"
-"bg.titlebar" = "#e3e6eb"
+"bg" = "#f5f6f7"
+"bg.sidebar" = "#eceef1"
+"bg.titlebar" = "#e3e6ea"
 "bg.panel" = "#ffffff"
 "bg.input" = "#ffffff"
-"border" = "#d0d5dc"
+"border" = "#d3d8de"
 "text" = "#1c2026"
 "text.muted" = "#566070"
-"accent" = "#1f7a90"
+"accent" = "#b9532a"
 "accent.text" = "#ffffff"
-"accent.soft" = "#1f7a9026"
-"success" = "#1e7a45"
-"warning" = "#a55a10"
+"accent.soft" = "#b9532a22"
+"success" = "#2a7b70"
+"warning" = "#8a6200"
 "danger" = "#8a1f1f"
 "danger.bg" = "#fbe3e3"
 

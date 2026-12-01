@@ -31,7 +31,7 @@ Contrast: pairs (text,bg), (text.muted,bg), (text,bg.sidebar), (text.muted,bg.si
 (accent.text,accent), (text,bg.panel) below 4.5:1 (WCAG 2.1) produce warnings. Alpha is
 ignored in contrast calculations.
 
-Built-ins: Default Dark, Default Light, Copper, Steampunk, Cursed (`skins/`).
+Built-ins: Default Dark and Default Light (the Torn logo's iron, copper and patina), Classic (the original cyan Default Dark), Copper, Steampunk, Cursed (`skins/`).
 
 `.opnskin` packages (`package.rs`): a zip of the skin folder. `read_package` checks
 every entry before decompressing it (at most 32 files, 20 MB in all, 10 MB each; only

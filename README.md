@@ -78,7 +78,8 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
 - **Fill sudo password** (per host or folder, SSH): when sudo asks for a password, the
   terminal offers the password the host signs in with. Press Enter to fill it, or Esc
   (or just start typing) to enter it yourself. Off by default; works inside tmux too.
-- Five built-in skins: Default Dark and Default Light (or follow macOS), Copper,
+- Six built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
+  iron, copper and patina, Classic (the original cyan look), Copper,
   Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
   Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
   Skins can be shared as `.opnskin` files (see [Make a skin](#make-a-skin))

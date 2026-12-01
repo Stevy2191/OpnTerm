@@ -1,0 +1,54 @@
+# OpnTerm Classic: the original cyan Default Dark (before the Torn logo). See crates/opnterm-skin/README.md for the format.
+ansi = [
+  "#1b1e24", "#ff6b6b", "#5fd08a", "#e5c07b", "#79b8ff", "#c3a6ff", "#7fd3e3", "#d7dae0",
+  "#4a515c", "#ff8f8f", "#82e0a6", "#f0d28f", "#9ccbff", "#d6c2ff", "#a3e3ee", "#ffffff",
+]
+
+[manifest]
+name = "Classic"
+author = "OpnTerm"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "GPL-3.0-or-later"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#16181d"
+"bg.sidebar" = "#1b1e24"
+"bg.titlebar" = "#121419"
+"bg.panel" = "#20242b"
+"bg.input" = "#121419"
+"border" = "#2c313a"
+"text" = "#e6e8eb"
+"text.muted" = "#9aa3ae"
+"accent" = "#4fb3c8"
+"accent.text" = "#0c1a1d"
+"accent.soft" = "#4fb3c826"
+"success" = "#5fd08a"
+"warning" = "#f0a35e"
+"danger" = "#f3b4b4"
+"danger.bg" = "#3a2424"
+
+[variants]
+tab = "rect"
+status_bar = "plain"
+button = "flat"
+section_header = "label"
+
+[highlight]
+interface = "#79b8ff"
+up = "#5fd08a"
+down = "#f0a35e"
+ip = "#c3a6ff"
+mac = "#e5a3c8"
+vlan = "#e5c07b"
+log = "#f7c48f"
+prompt = "#7fd3e3"
+error = "#ff6b6b"
+warning = "#e5c07b"
