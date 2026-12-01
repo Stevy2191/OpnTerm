@@ -144,8 +144,9 @@
   - `Summary { online: usize, total: usize, attention: usize, sync: Vec<(String, SyncBadge)> /* empty before 3.2 */ }`.
   - `HostRow { host: HostId, name, address, status: HostStatus, cpu: Option<f32>, mem: Option<(u64,u64)>, disk_worst: Option<(String, u8)>, docker: Option<(usize, usize) /* healthy, total */>, uptime, load, age: Option<Duration> /* None when fresh (< 2 intervals) */ }`.
   - `enum HostSort { Default /* sidebar order */, Name, Status, Cpu, Memory, Disk }`; down hosts first within `Status`.
+  - Scaling to many hosts: `enum Grouping { Folder /* default */, Workspace, None }`; `struct Filter { text: String /* matches name or address, case-insensitive */, attention_only: bool }`; `build` returns `groups: Vec<HostGroup>` with `HostGroup { title, online, total, attention, collapsed, rows: Vec<HostRow> }` (folder groups follow sidebar order, nested folders flattened as "Parent / Child"; collapsed state remembered per device). Summary cards always count every host in scope, not just the filtered ones.
   - Text helpers: `fn age_text(Duration) -> String` ("just now", "3 min ago", "2 h ago", "yesterday"), `fn bytes_text(kib) -> String` (GiB/TiB, one decimal).
-- [ ] **Step 1: Write failing tests:** `counts_online_of_total`, `scope_filters`, `sort_orders`, `stale_values_show_age`, `attention_rows_sorted_critical_first`, `no_samples_shows_unknown`, `age_and_bytes_text`.
+- [ ] **Step 1: Write failing tests:** `counts_online_of_total`, `scope_filters`, `sort_orders`, `stale_values_show_age`, `attention_rows_sorted_critical_first`, `groups_by_folder_with_counts`, `filter_by_text_and_attention`, `summary_ignores_filter`, `five_hundred_hosts_build_under_10ms` (release build), `no_samples_shows_unknown`, `age_and_bytes_text`.
 - [ ] **Step 2: Run** `cargo test -p opnterm-state --test dashboard` → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** → PASS.
@@ -165,6 +166,7 @@
   - Summary cards: **Hosts online** `14 / 14`; **Needs attention** count (red when > 0); **Sync** per account (after 3.2); **Last update** age.
   - Two columns: **Needs attention** (icon, host, text e.g. "Disk / 93 %", "container nginx unhealthy"; click → selects the host row) and **Recent activity** (time, text).
   - **Host status** list: status dot, name, address, CPU bar + %, Memory bar + "3.1 / 8 GiB", Disk (worst mount) bar + %, Docker "17/18 healthy", uptime, an age chip when stale; sort menu (Task 4 sorts); virtualised for large lists. Double-click → open a terminal; context menu: Open terminal, Open files, Turn metrics off for this host, Copy address.
+  - Many hosts: the list scrolls inside its own panel (cards and Needs attention stay put), folder groups have sticky headers ("Docker Machines · 9/10 online · 1 needs attention", click to collapse), a filter box (⌘F while the Dashboard is focused), chips for All / Needs attention, Group by and Sort menus, and a Compact density (one-line rows, about twice as many on screen) remembered per device. Only visible rows are drawn (GPUI `uniform_list`), checked with 500 fake hosts in the smoke.
   - Empty states: no hosts ("Add a host to see it here"); all metrics off.
 - [ ] **Step 1:** Build the tab and settings; `cargo build -p opnterm-mac`, clippy.
 - [ ] **Step 2: xvfb smoke** (as in phase 3.1): a local `sshd` in the session (key auth) and two fake hosts (one closed port, one password-only): app starts on the Dashboard; the sshd host shows CPU/RAM/Disk within ~60 s; the closed port shows Down after two checks; the password host shows "Needs sign-in once" with no dialog; lock → polling stops; restart offline (no network namespace) → last values with ages; "On start, open: Local shell" restores the old behaviour. Screenshots to the scratchpad.
