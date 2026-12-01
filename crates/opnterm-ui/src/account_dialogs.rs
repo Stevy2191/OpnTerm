@@ -278,6 +278,7 @@ pub struct TwoFactorDialog {
     setup: Option<Setup>,
     codes: Option<Zeroizing<Vec<String>>>,
     note: Option<String>,
+    focused_step: TotpSetupStep,
     _subs: Vec<Subscription>,
 }
 
@@ -308,6 +309,7 @@ impl TwoFactorDialog {
             setup: None,
             codes: None,
             note: None,
+            focused_step: TotpSetupStep::Password,
             _subs: subs,
         }
     }
@@ -436,7 +438,13 @@ impl TwoFactorDialog {
 }
 
 impl Render for TwoFactorDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focused_step != self.flow.step {
+            self.focused_step = self.flow.step;
+            if self.flow.step == TotpSetupStep::Scan {
+                window.focus(&self.code.focus_handle(cx), cx);
+            }
+        }
         let theme = Theme::get(cx).clone();
         HeldSecrets::set(cx.entity_id(), self.flow.shows_one_time_secret(), cx);
         let (host, _) = account_label(&self.data, self.ws, cx);

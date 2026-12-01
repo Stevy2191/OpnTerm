@@ -44,6 +44,8 @@ struct AdminView {
     error: Option<String>,
     /// The server said this account is not an admin.
     hidden: bool,
+    /// Your two-factor state when last shown.
+    totp_seen: Option<bool>,
 }
 
 pub struct WorkspacesPane {
@@ -690,7 +692,11 @@ impl WorkspacesPane {
         if !me.is_admin {
             return None;
         }
-        self.load_admin(ws, false, cx);
+        // Your two-factor changed since the list was loaded: reload once.
+        let a = self.admin.entry(ws).or_default();
+        let stale = a.totp_seen.is_some_and(|t| t != me.totp_enabled);
+        a.totp_seen = Some(me.totp_enabled);
+        self.load_admin(ws, stale, cx);
         let a = self.admin.get(&ws)?;
         if a.hidden {
             return None;

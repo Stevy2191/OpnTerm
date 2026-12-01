@@ -70,6 +70,8 @@ pub struct AddWorkspaceDialog {
     saved: bool,
     /// Signing in again to this existing workspace.
     reauth: Option<WorkspaceId>,
+    /// The step whose field last got the keyboard.
+    focused_step: Option<ServerStep>,
     /// Signed in, but saving the workspace failed.
     save_error: Option<String>,
     note: Option<String>,
@@ -83,6 +85,7 @@ impl Focusable for AddWorkspaceDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.flow.step {
             ServerStep::Address => self.url.focus_handle(cx),
+            ServerStep::Account if self.reauth.is_some() => self.password.focus_handle(cx),
             ServerStep::Account => self.email.focus_handle(cx),
             ServerStep::TotpCode { .. } | ServerStep::TotpSetup => self.code.focus_handle(cx),
             _ => self.focus.clone(),
@@ -158,6 +161,7 @@ impl AddWorkspaceDialog {
             recovery_codes: None,
             saved: false,
             reauth: None,
+            focused_step: None,
             save_error: None,
             note: None,
             focus: cx.focus_handle(),
@@ -1043,7 +1047,15 @@ impl AddWorkspaceDialog {
 }
 
 impl Render for AddWorkspaceDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A new step: its field gets the keyboard (the code after the
+        // password, and so on).
+        if self.focused_step != Some(self.flow.step) {
+            if self.focused_step.is_some() {
+                window.focus(&self.focus_handle(cx), cx);
+            }
+            self.focused_step = Some(self.flow.step);
+        }
         let theme = Theme::get(cx).clone();
         let (heading, sub) = self.heading();
         let label = if self.reauth.is_some() {
