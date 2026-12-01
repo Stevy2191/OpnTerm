@@ -585,22 +585,38 @@ async fn sign_in(
         Some(s) => with_deadline(SshClient::connect(s, opts, guarded), &in_prompt).await,
         None => with_deadline(SshClient::connect_tcp(opts, guarded), &in_prompt).await,
     };
-    let explain = |e: ConnectError| {
-        // A proxy command that failed usually says why.
-        let tail = proxy_errors.as_ref().map(proxy::ProxyErrors::tail);
-        match (e, tail) {
-            (
-                e @ (ConnectError::Ssh(SshError::Disconnected | SshError::Io(_))
-                | ConnectError::Io(_)),
-                Some(t),
-            ) if !t.is_empty() => ConnectError::Io(format!("{e} (the proxy command said: {t})")),
-            (e, _) => e,
-        }
+    let error = match connected {
+        Ok(Ok((client, new_known_host))) => return Ok((client, new_known_host, password)),
+        Ok(Err(e)) => ConnectError::Ssh(e),
+        Err(()) => timed_out(),
     };
-    let (client, new_known_host) = connected
-        .map_err(|()| explain(timed_out()))?
-        .map_err(|e| explain(ConnectError::Ssh(e)))?;
-    Ok((client, new_known_host, password))
+    Err(explain_proxy_failure(error, proxy_errors.as_ref()).await)
+}
+
+/// How long a failed connection waits for its proxy command's last words.
+const PROXY_SETTLE: Duration = Duration::from_secs(1);
+
+/// Adds what a proxy command printed to a connection failure that it
+/// probably caused (the connection broke or timed out).
+async fn explain_proxy_failure(
+    error: ConnectError,
+    errors: Option<&proxy::ProxyErrors>,
+) -> ConnectError {
+    let Some(errors) = errors else {
+        return error;
+    };
+    if !matches!(
+        error,
+        ConnectError::Ssh(SshError::Disconnected | SshError::Io(_)) | ConnectError::Io(_)
+    ) {
+        return error;
+    }
+    // The command may still be printing why it stopped.
+    errors.settle(PROXY_SETTLE).await;
+    match errors.tail() {
+        t if t.is_empty() => error,
+        t => ConnectError::Io(format!("{error} (the proxy command said: {t})")),
+    }
 }
 
 /// Counts the prompts the user is currently looking at.

@@ -166,7 +166,9 @@ pub struct HostSettingsRecord {
     pub sudo_autofill: Inheritable<bool>,
     #[serde(default)]
     pub forwards: Vec<PortForward>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Always written (empty when there are none): a missing key only
+    /// ever means an app version that does not know the field.
+    #[serde(default)]
     pub remote_forwards: Vec<RemoteForwardRecord>,
     #[serde(default)]
     pub start_tunnels: bool,
@@ -409,8 +411,15 @@ mod tests {
     fn records_without_new_keys_still_load() {
         let mut json = serde_json::to_value(HostSettings::default()).unwrap();
         let obj = json.as_object_mut().unwrap();
-        assert!(!obj.contains_key("remote_forwards"));
-        for key in ["proxy_command", "jump_host", "forwards", "start_tunnels"] {
+        // Every field is written, empty or not.
+        assert_eq!(obj["remote_forwards"], serde_json::json!([]));
+        for key in [
+            "proxy_command",
+            "jump_host",
+            "forwards",
+            "remote_forwards",
+            "start_tunnels",
+        ] {
             obj.remove(key);
         }
         let s: HostSettings = serde_json::from_value(json).unwrap();

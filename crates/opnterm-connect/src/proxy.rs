@@ -29,13 +29,26 @@ pub struct ProxyStream {
 }
 
 /// The end of what the command printed on its error output.
-#[derive(Clone, Default)]
-pub struct ProxyErrors(Arc<Mutex<Vec<u8>>>);
+#[derive(Clone)]
+pub struct ProxyErrors {
+    text: Arc<Mutex<Vec<u8>>>,
+    /// Set once the error output has ended (the command closed it, usually
+    /// by exiting).
+    done: tokio::sync::watch::Receiver<bool>,
+}
 
 impl ProxyErrors {
+    /// Waits until the error output has ended, at most `max`: a command that
+    /// failed has usually printed why and exited by the time the connection
+    /// over it fails, but its last words may still be on the way.
+    pub async fn settle(&self, max: std::time::Duration) {
+        let mut done = self.done.clone();
+        let _ = tokio::time::timeout(max, done.wait_for(|d| *d)).await;
+    }
+
     /// The last line or two, trimmed; empty when it printed nothing.
     pub fn tail(&self) -> String {
-        let bytes = self.0.lock().map(|b| b.clone()).unwrap_or_default();
+        let bytes = self.text.lock().map(|b| b.clone()).unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text
             .lines()
@@ -81,20 +94,25 @@ pub fn spawn(command: &str) -> io::Result<(ProxyStream, ProxyErrors)> {
             "the command's input and output are missing",
         ));
     };
-    let errors = ProxyErrors::default();
-    let keep = errors.clone();
+    let (done_tx, done) = tokio::sync::watch::channel(false);
+    let errors = ProxyErrors {
+        text: Arc::default(),
+        done,
+    };
+    let keep = errors.text.clone();
     tokio::spawn(async move {
         let mut buf = [0u8; 512];
         while let Ok(n) = stderr.read(&mut buf).await {
             if n == 0 {
                 break;
             }
-            if let Ok(mut k) = keep.0.lock() {
+            if let Ok(mut k) = keep.lock() {
                 k.extend_from_slice(&buf[..n]);
                 let extra = k.len().saturating_sub(STDERR_KEEP);
                 k.drain(..extra);
             }
         }
+        let _ = done_tx.send(true);
     });
     Ok((
         ProxyStream {
@@ -166,12 +184,7 @@ mod tests {
         let mut rest = Vec::new();
         s.read_to_end(&mut rest).await.unwrap();
         // The error output is read by its own task.
-        for _ in 0..50 {
-            if !errors.tail().is_empty() && errors.tail().contains("route") {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        errors.settle(std::time::Duration::from_secs(5)).await;
         assert_eq!(errors.tail(), "first no route to host");
     }
 }
