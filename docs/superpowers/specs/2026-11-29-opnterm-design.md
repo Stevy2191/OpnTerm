@@ -432,6 +432,15 @@ defaults → app defaults.
   bytes. It is visible to admins and never contains payload.
 - **Clients:** protocol crates take a generic async byte stream. A "direct TCP" or a
   "gateway stream" is just a different transport underneath.
+- **Owner requirements recorded 2026-12-01 (for the phase 4 plan):**
+  - Each workspace, folder or host chooses its route: Direct, a Gateway (through a
+    Cloudflare Tunnel), or WireGuard; different workspaces may use different gateways
+    (e.g. Home through the home server, Work through a gateway at work).
+  - **Built-in WireGuard:** the server runs a userspace WireGuard endpoint on one UDP
+    port (no extra container capabilities); the app connects with a userspace
+    WireGuard client and TCP/IP stack, so no system VPN or admin rights are needed
+    and only OpnTerm's connections use it. Per-device peer keys are exchanged over
+    the authenticated API. Use a well-reviewed implementation (e.g. `boringtun`).
 
 ### 6.8 Terminal (opnterm-term)
 - **Emulation:** `alacritty_terminal` for VT parsing and the grid. Rendering is a
