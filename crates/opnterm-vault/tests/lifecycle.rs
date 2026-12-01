@@ -117,6 +117,15 @@ fn autolock_after_timeout() {
 }
 
 #[test]
+fn autolock_zero_timeout_never_locks() {
+    let t0 = Instant::now();
+    let mut a = AutoLock::new(Duration::ZERO);
+    a.touch(t0);
+    assert!(!a.should_lock(t0));
+    assert!(!a.should_lock(t0 + Duration::from_secs(365 * 24 * 3600)));
+}
+
+#[test]
 fn header_json_roundtrip() {
     let (_v, h, _r) = create_vault("pw", KDF).unwrap();
     let json = serde_json::to_string(&h).unwrap();

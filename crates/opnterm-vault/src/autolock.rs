@@ -27,8 +27,9 @@ impl AutoLock {
     }
 
     /// True once `timeout` has elapsed since the last activity (inclusive).
+    /// A zero timeout means auto-lock is off: never true.
     pub fn should_lock(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.last_activity) >= self.timeout
+        !self.timeout.is_zero() && now.saturating_duration_since(self.last_activity) >= self.timeout
     }
 }
 

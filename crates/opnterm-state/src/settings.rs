@@ -24,6 +24,8 @@ pub const SETTINGS_FILE: &str = "settings.json";
 pub const DEFAULT_AUTO_LOCK_MINUTES: u32 = 15;
 /// Auto-lock range offered in Settings.
 pub const AUTO_LOCK_MINUTES: std::ops::RangeInclusive<u32> = 1..=720;
+/// `auto_lock_minutes` value that turns auto-lock off.
+pub const AUTO_LOCK_NEVER: u32 = 0;
 /// Font sizes accepted from the file and offered in Settings.
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
 
@@ -171,6 +173,8 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Idle time before the vault locks; zero means never (see
+    /// [`AUTO_LOCK_NEVER`]).
     pub fn auto_lock(&self) -> Duration {
         Duration::from_secs(u64::from(self.auto_lock_minutes) * 60)
     }
@@ -273,7 +277,7 @@ impl SettingsFile {
             auto_lock_minutes: get("auto_lock_minutes")
                 .and_then(Value::as_u64)
                 .and_then(|m| u32::try_from(m).ok())
-                .filter(|m| AUTO_LOCK_MINUTES.contains(m))
+                .filter(|m| *m == AUTO_LOCK_NEVER || AUTO_LOCK_MINUTES.contains(m))
                 .unwrap_or(d.auto_lock_minutes),
             lock_on_sleep: flag("lock_on_sleep", d.lock_on_sleep),
             option_as_meta: flag("option_as_meta", d.option_as_meta),

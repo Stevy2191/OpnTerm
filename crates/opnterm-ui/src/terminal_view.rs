@@ -1627,6 +1627,24 @@ impl TerminalView {
                 )),
             );
         let sep = || div().my(px(4.0)).h(px(1.0)).bg(theme.border);
+        // The snippets panel (also the tab bar's Snippets button, ⌥⌘S).
+        let snippets_open = crate::settings::AppSettings::get(cx).snippets_open;
+        list = list.child(sep()).child(
+            item(
+                "menu-snippets",
+                if snippets_open {
+                    "Hide snippets"
+                } else {
+                    "Snippets\u{2026}"
+                },
+                true,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.menu = None;
+                window.dispatch_action(Box::new(crate::ToggleSnippets), cx);
+                cx.notify();
+            })),
+        );
         let act = |id: &'static str, label: &'static str, f: fn(&mut Self, &mut Context<Self>)| {
             item(id, label, true).on_click(cx.listener(move |this, _, _, cx| {
                 this.menu = None;

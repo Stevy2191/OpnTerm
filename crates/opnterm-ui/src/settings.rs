@@ -278,10 +278,12 @@ enum Menu {
 }
 
 const SIZES: [f32; 10] = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0];
-const AUTO_LOCK: [u32; 8] = [1, 5, 10, 15, 30, 60, 120, 240];
+/// The auto-lock choices in minutes; 0 (last) is Never.
+const AUTO_LOCK: [u32; 9] = [1, 5, 10, 15, 30, 60, 120, 240, 0];
 
 fn minutes_label(m: u32) -> String {
     match m {
+        0 => "Never".into(),
         1 => "1 minute".into(),
         m if m % 60 == 0 => match m / 60 {
             1 => "1 hour".into(),
@@ -943,7 +945,13 @@ impl SettingsView {
             .flex_col()
             .child(Self::row(
                 "Lock the vault after",
-                Some("of no keyboard or mouse input. Open sessions keep running."),
+                Some(if s.auto_lock_minutes == 0 && cfg!(target_os = "macos") {
+                    "Auto-lock is off: the vault stays unlocked until you lock it (\u{2318}L) or quit."
+                } else if s.auto_lock_minutes == 0 {
+                    "Auto-lock is off: the vault stays unlocked until you lock it (Ctrl+Shift+L) or quit."
+                } else {
+                    "of no keyboard or mouse input. Open sessions keep running."
+                }),
                 self.select(
                     "auto-lock",
                     Menu::AutoLock,

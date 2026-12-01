@@ -50,13 +50,17 @@ fn settings_parse_is_lenient_and_keeps_unknown_fields() {
     );
     assert_eq!(SettingsFile::parse("[1,2]").settings, Settings::default());
     let f = SettingsFile::parse(
-        r#"{"version": 7, "skin": "default-light", "auto_lock_minutes": 0,
+        r#"{"version": 7, "skin": "default-light", "auto_lock_minutes": 9999,
             "ui_size": 400, "terminal_size": 15, "plain_wording": "yes",
             "update_check": false, "future_thing": {"a": 1}}"#,
     );
     assert!(f.is_newer());
     assert_eq!(f.settings.skin, SkinChoice::DefaultLight);
     assert_eq!(f.settings.auto_lock_minutes, 15, "out of range → default");
+    // 0 is "Never": kept, and the timeout is zero (the timer ignores it).
+    let never = SettingsFile::parse(r#"{"auto_lock_minutes": 0}"#).settings;
+    assert_eq!(never.auto_lock_minutes, 0);
+    assert!(never.auto_lock().is_zero());
     assert_eq!(f.settings.ui_size, None, "out of range → default");
     assert_eq!(f.settings.terminal_size, Some(15.0));
     assert!(!f.settings.plain_wording, "wrong type → default");

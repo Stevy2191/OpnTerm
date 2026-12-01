@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The tab strip: the focused pane's tabs, drawn in the title bar.
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -242,22 +243,57 @@ impl RenderOnce for TabStrip {
                 }),
             );
         }
-        strip.child(
-            div()
-                .id("new-tab")
-                .size(px(m::TAB_HEIGHT))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .text_size(px(16.0))
-                .text_color(theme.text_muted)
-                .hover(|s| s.text_color(theme.text))
-                .child("+")
-                .on_click(|_, window, cx| {
-                    cx.stop_propagation();
-                    window.dispatch_action(Box::new(NewLocalTab), cx);
-                }),
-        )
+        // Opens the snippets panel on the right (also View › Snippets,
+        // ⌥⌘S / Ctrl+Alt+S).
+        let open = crate::settings::AppSettings::get(cx).snippets_open;
+        let shortcut = if cfg!(target_os = "macos") {
+            "\u{2325}\u{2318}S"
+        } else {
+            "Ctrl+Alt+S"
+        };
+        let snippets = div()
+            .id("snippets-toggle")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(m::TAB_HEIGHT - 6.0))
+            .mb(px(3.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .text_size(px(12.5))
+            .text_color(if open { theme.accent } else { theme.text_muted })
+            .when(open, |d| d.bg(theme.bg_panel))
+            .hover(|s| s.text_color(theme.text))
+            .child(div().font_family(theme.mono_font.clone()).child("</>"))
+            .child("Snippets")
+            .tooltip(crate::widgets::tooltip(format!(
+                "{} the snippets panel ({shortcut})",
+                if open { "Hide" } else { "Show" }
+            )))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(crate::ToggleSnippets), cx);
+            });
+        strip
+            .child(
+                div()
+                    .id("new-tab")
+                    .size(px(m::TAB_HEIGHT))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(16.0))
+                    .text_color(theme.text_muted)
+                    .hover(|s| s.text_color(theme.text))
+                    .child("+")
+                    .on_click(|_, window, cx| {
+                        cx.stop_propagation();
+                        window.dispatch_action(Box::new(NewLocalTab), cx);
+                    }),
+            )
+            .child(div().flex_1())
+            .child(snippets)
     }
 }
