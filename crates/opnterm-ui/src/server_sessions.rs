@@ -119,7 +119,7 @@ pub fn resume_sessions(data: &Entity<AppData>, cx: &mut App) {
                 .recv()
                 .await
                 .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 let current = data.read(cx).unlock_generation(ws);
                 let verdict = cx
                     .default_global::<ServerSessions>()

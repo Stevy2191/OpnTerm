@@ -667,7 +667,7 @@ impl AddWorkspaceDialog {
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.flow.choose_server();
-                                    this.url.read(cx).focus(window);
+                                    this.url.update(cx, |f, cx| f.focus(window, cx));
                                     cx.notify();
                                 },
                             )),
@@ -841,7 +841,7 @@ impl AddWorkspaceDialog {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.flow.use_recovery_code(!recovery_code);
                             this.code.update(cx, |f, cx| f.set_text("", cx));
-                            this.code.read(cx).focus(window);
+                            this.code.update(cx, |f, cx| f.focus(window, cx));
                             cx.notify();
                         })),
                 );
