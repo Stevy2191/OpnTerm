@@ -216,6 +216,24 @@ class TerminalView(context: Context) : View(context) {
 
     override fun onCheckIsTextEditor() = true
 
+    /**
+     * The cursor's cell, not the whole view. When the keyboard opens,
+     * Android pans the window to keep the focused rectangle visible; with
+     * the whole (tall) terminal as that rectangle it pushed the title bar
+     * (Back, Snippets, menu) off the top of the screen.
+     */
+    override fun getFocusedRect(r: android.graphics.Rect) {
+        val s = screen
+        val row = s?.cursorRow
+        if (s == null || row == null) {
+            r.set(0, height - cellH.toInt(), width, height)
+            return
+        }
+        val x = (s.cursorCol.toFloat() * cellW).toInt()
+        val y = (row.toFloat() * cellH).toInt()
+        r.set(x, y, x + cellW.toInt().coerceAtLeast(1), y + cellH.toInt().coerceAtLeast(1))
+    }
+
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         // No suggestions, no autocorrect, no fullscreen editor: a terminal
         // wants every key as it is typed.

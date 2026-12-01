@@ -10,6 +10,11 @@ import androidx.compose.ui.graphics.Color
 private val colors = darkColorScheme(
     primary = Color(0xFF4FB3BF),
     onPrimary = Color(0xFF0B1316),
+    primaryContainer = Color(0xFF1E4B52),
+    onPrimaryContainer = Color(0xFFC3EEF3),
+    secondaryContainer = Color(0xFF283A4A),
+    onSecondaryContainer = Color(0xFFD3E4F4),
+    tertiary = Color(0xFFD6A96B),
     secondary = Color(0xFF7FA6C9),
     background = Color(0xFF15171C),
     onBackground = Color(0xFFE3E6EB),
