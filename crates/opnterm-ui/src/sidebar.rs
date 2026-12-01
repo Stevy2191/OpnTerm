@@ -54,6 +54,8 @@ pub enum SidebarEvent {
     StopTunnels(HostId),
     /// Add a workspace (local or a server account).
     AddWorkspace,
+    /// Sign in again to a signed-out server workspace.
+    SignInAgain(WorkspaceId),
 }
 
 /// What the sidebar shows about a host's tunnel.
@@ -827,33 +829,56 @@ impl SidebarView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.text_muted)
                     .when(target, |d| d.bg(theme.accent_soft))
+                    // A server workspace's sign-in state as a dot (tooltip:
+                    // the text), only while unlocked.
+                    .children(self.data.read(cx).server_status(id).map(|st| {
+                        let color = match st.tone() {
+                            opnterm_state::StatusTone::Good => theme.success,
+                            opnterm_state::StatusTone::Neutral => theme.text_muted,
+                            opnterm_state::StatusTone::Busy => theme.warning,
+                            opnterm_state::StatusTone::Bad => theme.danger,
+                        };
+                        div()
+                            .id(("ws-status", index))
+                            .flex_shrink_0()
+                            .child(crate::chrome::status_dot(color, 7.0, theme))
+                            .tooltip(tooltip(st.tooltip()))
+                    }))
                     .child(crate::chrome::section_header(name, theme))
-                    // The server's host and, unless all is well, its sign-in.
-                    .child({
-                        let status = self
-                            .data
-                            .read(cx)
-                            .server_status(id)
-                            .filter(|st| *st != opnterm_state::ServerStatus::SignedIn);
-                        // The status first: the host is what gets cut off.
-                        let mut text = status
-                            .map(|st| format!("\u{b7} {} ", st.label()))
-                            .unwrap_or_default();
-                        if let Some(s) = subtitle {
-                            text.push_str(&format!("\u{b7} {s}"));
-                        }
+                    // The server's host.
+                    .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_weight(gpui::FontWeight::NORMAL)
-                            .text_color(if status == Some(opnterm_state::ServerStatus::SignedOut) {
-                                theme.warning
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(text)
-                    })
+                            .child(
+                                subtitle
+                                    .as_ref()
+                                    .map(|s| format!("\u{b7} {s}"))
+                                    .unwrap_or_default(),
+                            ),
+                    )
+                    // Signed out: sign in again from here.
+                    .when(
+                        self.data.read(cx).server_status(id)
+                            == Some(opnterm_state::ServerStatus::SignedOut),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id(("ws-sign-in", index))
+                                    .flex_shrink_0()
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_color(theme.accent)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .child("Sign in")
+                                    .tooltip(tooltip("Signed out \u{2014} sign in again"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SidebarEvent::SignInAgain(id))
+                                    })),
+                            )
+                        },
+                    )
                     .when(self.data.read(cx).is_unlocked(id), |d| {
                         // New folder / host / scan / import, without a right-click.
                         d.child(
@@ -1407,8 +1432,15 @@ impl Render for SidebarView {
                         .text_size(px(12.0))
                         .text_color(theme.text_muted)
                         .child(
-                            "No hosts yet. Click + above (or right-click here) to add a folder \
-                             or host, or to scan your network.",
+                            if matches!(
+                                self.data.read(cx).workspace(*w).map(|w| &w.kind),
+                                Some(opnterm_core::model::WorkspaceKind::Server { .. })
+                            ) {
+                                "Nothing synced yet \u{2014} sync arrives in a later update."
+                            } else {
+                                "No hosts yet. Click + above (or right-click here) to add a \
+                                 folder or host, or to scan your network."
+                            },
                         ),
                 );
             }

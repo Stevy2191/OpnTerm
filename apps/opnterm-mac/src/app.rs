@@ -723,7 +723,9 @@ impl Shell {
                 .add_workspace
                 .as_ref()
                 .and_then(|d| d.upgrade())
-                .is_some_and(|d| d.read(cx).shows_one_time_secret());
+                .is_some_and(|d| d.read(cx).shows_one_time_secret())
+            // Recovery codes from Settings → Workspaces, or a sign-in again.
+            || opnterm_ui::server_sessions::HeldSecrets::any(cx);
         if !lock_allowed(setup_open, self.data.read(cx).any_unlocked()) {
             return;
         }
@@ -1401,6 +1403,12 @@ impl Shell {
             SidebarEvent::StartTunnels(ws, host) => self.start_tunnel(*ws, *host, cx),
             SidebarEvent::StopTunnels(host) => self.stop_tunnel(*host, cx),
             SidebarEvent::AddWorkspace => self.show_add_workspace(false, cx),
+            SidebarEvent::SignInAgain(ws) => {
+                let (data, modals) = (self.data.clone(), self.modals.clone());
+                if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals, *ws, cx) {
+                    self.modals.update(cx, |m, cx| m.show(view, cx));
+                }
+            }
         }
     }
 
