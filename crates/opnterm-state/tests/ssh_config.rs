@@ -3,6 +3,7 @@
 //! folder, then the rows and the credentials and hosts they turn into.
 mod common;
 use common::*;
+use opnterm_core::forward::PortForward;
 use opnterm_core::model::{CredentialChoice, CredentialKind, Inheritable};
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_core::secret::Secret;
@@ -152,7 +153,8 @@ fn config_host(alias: &str, identity_files: Vec<PathBuf>) -> SshConfigHost {
         user: None,
         identity_files,
         proxy_jump: None,
-        proxy_command: false,
+        proxy_command: None,
+        forwards: Vec::new(),
     }
 }
 
@@ -187,7 +189,7 @@ fn rows_pick_the_sign_in_ssh_would_use() {
             SshConfigHost {
                 port: Some(2222),
                 user: Some("root".into()),
-                proxy_command: true,
+                proxy_command: Some("connect %C".into()),
                 ..config_host("e", vec![])
             },
         ],
@@ -224,7 +226,7 @@ fn rows_pick_the_sign_in_ssh_would_use() {
     assert!(
         rows[4]
             .sign_in_text()
-            .ends_with("Uses ProxyCommand, which OpnTerm does not support: connects directly")
+            .ends_with("Its ProxyCommand uses %C, which OpnTerm cannot fill in: connects directly")
     );
     assert_eq!(config_found_text(&rows), "Found 5 hosts (1 already saved).");
     assert_eq!(config_add_label(&rows), "Add 4 hosts");
@@ -321,7 +323,8 @@ fn proxy_jump_becomes_connect_through() {
          Host db\n  ProxyJump gw.example:22\n\
          Host far\n  ProxyJump edge,bastion\n\
          Host lost\n  ProxyJump nowhere\n\
-         Host old\n  ProxyCommand ssh -W %h:%p gw\n",
+         Host old\n  ProxyCommand ssh -W %h:%p gw\n\
+         Host named\n  ProxyCommand \"cloudflared\" access ssh --hostname %n -l %u # 100%%\n",
     );
     let config = read(home.path());
     let w = ws();
@@ -360,7 +363,17 @@ fn proxy_jump_becomes_connect_through() {
             .sign_in_text()
             .contains("neither saved nor in this file")
     );
-    assert_eq!(row("old").jump, RowJump::Command);
+    assert_eq!(row("old").jump, RowJump::Command("ssh -W %h:%p gw".into()));
+    // Written as is (quotes kept); %n and %u filled in now.
+    assert_eq!(
+        row("named").jump,
+        RowJump::Command("\"cloudflared\" access ssh --hostname named -l me # 100%%".into())
+    );
+    assert!(
+        row("old")
+            .sign_in_text()
+            .ends_with("Connects through its ProxyCommand (asks before running it the first time)")
+    );
     assert_eq!(row("bastion").jump, RowJump::None);
 
     // Imported together, app points at the new bastion; db at the saved gw.
@@ -377,6 +390,11 @@ fn proxy_jump_becomes_connect_through() {
     for a in ["far", "lost", "old", "bastion"] {
         assert_eq!(new(a).settings.jump_host, Inheritable::Inherit, "{a}");
     }
+    assert_eq!(
+        new("old").settings.proxy_command,
+        Inheritable::Value(Some("ssh -W %h:%p gw".into()))
+    );
+    assert_eq!(new("app").settings.proxy_command, Inheritable::Inherit);
 
     // Without importing bastion, but with it saved already: the saved one.
     let mut snap2 = snap.clone();
@@ -393,4 +411,52 @@ fn proxy_jump_becomes_connect_through() {
         hosts[0].settings.jump_host,
         Inheritable::Value(Some(saved_bastion.id))
     );
+}
+
+#[test]
+fn forward_lines_come_along_and_never_start() {
+    let home = home_with(
+        "Host *\n  LocalForward 9000 shared:9000\n\
+         Host db\n  LocalForward 5433 db.internal:5432\n  DynamicForward 1080\n\
+         \x20 RemoteForward 8080 localhost:3000\n  RemoteForward 2222\n\
+         \x20 LocalForward 5433 other:1\n  DynamicForward *:1081\n",
+    );
+    let config = read(home.path());
+    let db = get(&config, "db");
+    assert_eq!(
+        db.forwards,
+        [
+            PortForward::local(9000, "shared", 9000),
+            PortForward::local(5433, "db.internal", 5432),
+            PortForward::socks(1080),
+            PortForward::remote(8080, "localhost", 3000),
+            PortForward::socks(1081),
+        ]
+    );
+    assert!(config.notes.contains(
+        &"db: RemoteForward 2222 was left out: a remote SOCKS forward is not supported.".into()
+    ));
+    assert!(
+        config.notes.contains(
+            &"db: Local 5433 -> other:1 was left out: Port 5433 is used by more than one forward."
+                .into()
+        )
+    );
+    assert!(config.notes.contains(
+        &"db: SOCKS 1081 listens on this computer only (OpnTerm never opens a SOCKS port to other computers)."
+            .to_string()
+    ));
+    let w = ws();
+    let snap = WorkspaceSnapshot::default();
+    let rows = config_rows(&config, &snap, home.path(), "me", |_| None);
+    let row = rows.iter().find(|r| r.host.alias == "db").unwrap();
+    assert!(
+        row.sign_in_text().ends_with(". 5 forwards"),
+        "{}",
+        row.sign_in_text()
+    );
+    let (_, hosts) = ssh_config_plan(&rows, w.id, None, &snap, |_| Ok(String::new())).unwrap();
+    let h = hosts.iter().find(|h| h.name == "db").unwrap();
+    assert_eq!(h.settings.forwards, db.forwards);
+    assert!(!h.settings.start_tunnels);
 }

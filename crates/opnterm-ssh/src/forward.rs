@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port forwarding over an SSH connection (like `ssh -L` and `ssh -D`):
-//! listeners on this computer whose connections become `direct-tcpip`
-//! channels on a connection that is already signed in.
+//! Port forwarding over an SSH connection (like `ssh -L`, `ssh -D` and
+//! `ssh -R`) that is already signed in: listeners on this computer whose
+//! connections become `direct-tcpip` channels, and ports opened on the
+//! server whose connections come back as channels and are passed on from
+//! this computer.
 //!
 //! [`Forwards`] runs until it is dropped (or [`Forwards::stop`] is called),
 //! and reports each forward's state through a watch channel.
@@ -10,10 +12,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use opnterm_core::forward::{ForwardKind, ForwardState, ForwardStatus, PortForward};
+use opnterm_core::forward::{ForwardKind, ForwardState, ForwardStatus, NOT_APPROVED, PortForward};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::socks;
 
@@ -57,16 +59,45 @@ impl OpenFailure {
     }
 }
 
-/// Opens a channel to `host:port` as seen from the server. `origin` is
-/// the local client, reported to the server as the originator.
+/// What a connection needs from the SSH connection under it.
 pub trait ChannelOpener: Send + Sync + 'static {
+    /// Opens a channel to `host:port` as seen from the server. `origin` is
+    /// the local client, reported to the server as the originator.
     fn open_direct(
         self: Arc<Self>,
         host: String,
         port: u16,
         origin: SocketAddr,
     ) -> BoxFuture<'static, Result<ForwardStream, OpenFailure>>;
+
+    /// Asks the server to listen on `port` (on every address when
+    /// `for_others`, else its loopback) and passes on each connection made
+    /// there. The error says why, in words.
+    fn listen_remote(
+        self: Arc<Self>,
+        port: u16,
+        for_others: bool,
+    ) -> BoxFuture<'static, Result<RemoteListener, String>>;
 }
+
+/// A port the server listens on for a remote forward. Dropping it closes
+/// the port on the server.
+pub struct RemoteListener {
+    /// Each connection made to the port. Ends when the SSH connection does.
+    pub incoming: mpsc::Receiver<ForwardStream>,
+    /// Closes the port on the server when dropped.
+    pub guard: Box<dyn Send>,
+}
+
+/// Why the server would not open a port for a remote forward.
+pub fn remote_refused(port: u16) -> String {
+    format!(
+        "the server refused to open port {port} (it is in use there, needs administrator rights, or remote forwarding is turned off)"
+    )
+}
+
+/// How long a remote forward waits to reach its destination.
+const REMOTE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The running forwards of one connection. Dropping it stops them and
 /// closes their connections.
@@ -80,6 +111,16 @@ impl Forwards {
     /// use, not allowed, invalid) is reported as failed; the others still
     /// start.
     pub async fn start(opener: Arc<dyn ChannelOpener>, forwards: &[PortForward]) -> Forwards {
+        Self::start_except(opener, forwards, &[]).await
+    }
+
+    /// [`Self::start`], except that the forwards whose index is `true` in
+    /// `refused` (they were not approved) fail without opening anything.
+    pub async fn start_except(
+        opener: Arc<dyn ChannelOpener>,
+        forwards: &[PortForward],
+        refused: &[bool],
+    ) -> Forwards {
         let (status, _) = watch::channel(
             forwards
                 .iter()
@@ -90,18 +131,35 @@ impl Forwards {
         let status = Arc::new(status);
         let (stop, stop_rx) = watch::channel(false);
         for (i, f) in forwards.iter().enumerate() {
+            let slot = Slot {
+                index: i,
+                forward: f.clone(),
+                status: status.clone(),
+            };
             let state = match f.validate() {
+                _ if refused.get(i).copied().unwrap_or(false) => {
+                    ForwardState::Failed(NOT_APPROVED.to_string())
+                }
                 Err(e) => ForwardState::Failed(e.to_string()),
+                Ok(()) if f.is_remote() => {
+                    match opener
+                        .clone()
+                        .listen_remote(f.listen_port, f.listens_for_others())
+                        .await
+                    {
+                        Err(msg) => ForwardState::Failed(msg),
+                        Ok(listener) => {
+                            tokio::spawn(remote_accept_loop(slot, listener, stop_rx.clone()));
+                            ForwardState::Listening
+                        }
+                    }
+                }
                 Ok(()) => match bind(f).await {
                     Err(msg) => ForwardState::Failed(msg),
                     Ok(listeners) => {
                         for l in listeners {
                             tokio::spawn(accept_loop(
-                                Slot {
-                                    index: i,
-                                    forward: f.clone(),
-                                    status: status.clone(),
-                                },
+                                slot.clone(),
                                 l,
                                 opener.clone(),
                                 stop_rx.clone(),
@@ -180,7 +238,7 @@ impl Slot {
 /// Binds the forward's port: 127.0.0.1 (and ::1 when it is free too), or
 /// every IPv4 address when the user allowed other computers.
 async fn bind(f: &PortForward) -> Result<Vec<TcpListener>, String> {
-    let port = f.local_port;
+    let port = f.listen_port;
     if f.listens_for_others() {
         let l = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
             .await
@@ -245,6 +303,63 @@ async fn accept_loop(
             },
             () = stopping(&mut stop) => return,
         }
+    }
+}
+
+/// Takes the connections the server passes on for a remote forward.
+async fn remote_accept_loop(
+    slot: Slot,
+    mut listener: RemoteListener,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            conn = listener.incoming.recv() => match conn {
+                Some(channel) => {
+                    tokio::spawn(serve_remote(slot.clone(), channel, stop.clone()));
+                }
+                // The SSH connection is gone.
+                None => return,
+            },
+            () = stopping(&mut stop) => return,
+        }
+    }
+}
+
+/// Passes one connection made on the server to the forward's destination,
+/// as this computer reaches it.
+async fn serve_remote(slot: Slot, mut channel: ForwardStream, mut stop: watch::Receiver<bool>) {
+    let _open = Open::new(&slot);
+    let ForwardKind::Remote { host, port } = &slot.forward.kind else {
+        return;
+    };
+    let run = async {
+        let connect = TcpStream::connect((host.as_str(), *port));
+        let mut conn = match tokio::time::timeout(REMOTE_CONNECT_TIMEOUT, connect).await {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => {
+                return Err(format!(
+                    "this computer could not connect to {host}:{port}: {e}"
+                ));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "this computer could not connect to {host}:{port}: timed out"
+                ));
+            }
+        };
+        let _ = conn.set_nodelay(true);
+        let _ = tokio::io::copy_bidirectional(&mut conn, &mut channel).await;
+        Ok(())
+    };
+    let result = tokio::select! {
+        r = run => r,
+        () = stopping(&mut stop) => Ok(()),
+    };
+    if let Err(e) = result
+        && !slot.stopped()
+    {
+        slot.update(|s| s.last_error = Some(e));
     }
 }
 
@@ -315,6 +430,8 @@ async fn forward_one(
                 }
             }
         }
+        // Remote forwards never get here: the server listens for them.
+        ForwardKind::Remote { .. } => return Ok(()),
     };
     // Either side closing ends the connection; errors after the start
     // (a reset, say) are normal endings, not worth reporting.
@@ -347,6 +464,39 @@ mod tests {
                     .map(|s| Box::new(s) as ForwardStream)
                     .map_err(|_| OpenFailure::ConnectFailed)
             })
+        }
+
+        /// The "server" listens on this computer's loopback.
+        fn listen_remote(
+            self: Arc<Self>,
+            port: u16,
+            _for_others: bool,
+        ) -> BoxFuture<'static, Result<RemoteListener, String>> {
+            Box::pin(async move {
+                let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .map_err(|_| remote_refused(port))?;
+                let (tx, rx) = mpsc::channel(8);
+                let task = tokio::spawn(async move {
+                    while let Ok((c, _)) = l.accept().await {
+                        if tx.send(Box::new(c) as ForwardStream).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                Ok(RemoteListener {
+                    incoming: rx,
+                    guard: Box::new(AbortOnDrop(task)),
+                })
+            })
+        }
+    }
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
         }
     }
 
@@ -531,6 +681,84 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(rebound.is_some(), "port {port} still taken");
+    }
+
+    #[tokio::test]
+    async fn remote_forward_reaches_the_destination_from_here() {
+        let echo = echo_server().await;
+        let server_port = free_port();
+        let closed = free_port();
+        let taken = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let taken_port = taken.local_addr().unwrap().port();
+        let fw = Forwards::start(
+            Arc::new(DirectOpener),
+            &[
+                PortForward::remote(server_port, "127.0.0.1", echo),
+                PortForward::remote(taken_port, "127.0.0.1", echo),
+                PortForward::remote(free_port(), "127.0.0.1", closed),
+            ],
+        )
+        .await;
+        let s = fw.snapshot();
+        assert_eq!(s[0].state, ForwardState::Listening);
+        assert_eq!(s[1].state, ForwardState::Failed(remote_refused(taken_port)));
+        assert_eq!(s[2].state, ForwardState::Listening);
+        let mut rx = fw.subscribe();
+
+        let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, server_port))
+            .await
+            .unwrap();
+        wait_until(&mut rx, |s| s[0].connections == 1).await;
+        c.write_all(b"back home").await.unwrap();
+        let mut buf = [0u8; 9];
+        c.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"back home");
+
+        // A destination that refuses is reported on that forward.
+        let third = fw.snapshot()[2].forward.listen_port;
+        let _c = TcpStream::connect((Ipv4Addr::LOCALHOST, third))
+            .await
+            .unwrap();
+        wait_until(&mut rx, |s| {
+            s[2].last_error.as_deref().is_some_and(|e| {
+                e.starts_with(&format!(
+                    "this computer could not connect to 127.0.0.1:{closed}"
+                ))
+            })
+        })
+        .await;
+
+        // Stopping closes the port on the "server".
+        drop(fw);
+        let mut rebound = false;
+        for _ in 0..50 {
+            if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, server_port)).is_ok() {
+                rebound = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(rebound, "server port {server_port} still taken");
+    }
+
+    #[tokio::test]
+    async fn refused_forwards_open_nothing() {
+        let echo = echo_server().await;
+        let (refused, allowed) = (free_port(), free_port());
+        let fw = Forwards::start_except(
+            Arc::new(DirectOpener),
+            &[
+                PortForward::remote(refused, "127.0.0.1", echo),
+                PortForward::local(allowed, "127.0.0.1", echo),
+            ],
+            &[true, false],
+        )
+        .await;
+        let s = fw.snapshot();
+        assert_eq!(s[0].state, ForwardState::Failed(NOT_APPROVED.into()));
+        assert_eq!(s[1].state, ForwardState::Listening);
+        // Nothing listens on the refused one's port.
+        assert!(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, refused)).is_ok());
     }
 
     #[test]

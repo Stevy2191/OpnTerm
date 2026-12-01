@@ -18,10 +18,11 @@ use opnterm_core::model::{
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
 use opnterm_state::{
-    AppData, CredentialDraft, CredentialMode, FieldError, ForwardDraft, HostForm, SignInKind,
-    connect_plan, device_choices_in, device_label_in, effective, finalize_host, folder_choices,
-    folder_path, inheritable_text, inherited_credential_card, inherited_hint, jump_preview,
-    new_folder, parse_font_size, parse_forwards, parse_scrollback, preview_host,
+    AppData, CredentialDraft, CredentialMode, DraftKind, FieldError, ForwardDraft, HostForm,
+    ProxyMode, SignInKind, connect_plan, device_choices_in, device_label_in, effective,
+    finalize_host, folder_choices, folder_path, inheritable_text, inherited_credential_card,
+    inherited_hint, jump_preview, new_folder, parse_font_size, parse_forwards, parse_proxy_command,
+    parse_scrollback, preview_host,
 };
 
 use crate::connector::ConnectorHandle;
@@ -46,9 +47,9 @@ enum EditorTab {
 
 /// One row of the Forwarding tab.
 struct ForwardFields {
-    socks: bool,
+    kind: DraftKind,
     allow_others: bool,
-    local_port: Entity<TextField>,
+    listen_port: Entity<TextField>,
     host: Entity<TextField>,
     port: Entity<TextField>,
 }
@@ -56,11 +57,11 @@ struct ForwardFields {
 impl ForwardFields {
     fn draft(&self, cx: &App) -> ForwardDraft {
         ForwardDraft {
-            socks: self.socks,
-            local_port: self.local_port.read(cx).text().to_string(),
+            kind: self.kind,
+            listen_port: self.listen_port.read(cx).text().to_string(),
             host: self.host.read(cx).text().to_string(),
             port: self.port.read(cx).text().to_string(),
-            allow_others: self.allow_others && !self.socks,
+            allow_others: self.allow_others && self.kind != DraftKind::Socks,
         }
     }
 }
@@ -92,6 +93,8 @@ pub struct HostEditor {
     own_password: Entity<TextField>,
     own_sign_in: SignInKind,
     forwards: Vec<ForwardFields>,
+    proxy_mode: ProxyMode,
+    proxy_command: Entity<TextField>,
     open_dropdown: Option<&'static str>,
     errors: Vec<String>,
     test: TestState,
@@ -177,6 +180,16 @@ impl HostEditor {
                 f.placeholder("Password")
             }
         });
+        let proxy_mode = ProxyMode::of(&form.settings.proxy_command);
+        let proxy_text = match &form.settings.proxy_command {
+            Inheritable::Value(Some(c)) => c.clone(),
+            _ => String::new(),
+        };
+        let proxy_command = cx.new(|cx| {
+            TextField::new(&proxy_text, cx)
+                .mono()
+                .placeholder("cloudflared access ssh --hostname %h")
+        });
         let mut subs = Vec::new();
         for f in [
             &name,
@@ -186,6 +199,7 @@ impl HostEditor {
             &font_size,
             &own_user,
             &own_password,
+            &proxy_command,
         ] {
             subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.save(cx),
@@ -224,6 +238,8 @@ impl HostEditor {
             own_user,
             own_password,
             forwards,
+            proxy_mode,
+            proxy_command,
             open_dropdown: None,
             errors: Vec::new(),
             test: TestState::Idle,
@@ -238,14 +254,18 @@ impl HostEditor {
         subs: &mut Vec<Subscription>,
         cx: &mut Context<Self>,
     ) -> ForwardFields {
-        let local_port = cx.new(|cx| TextField::new(&d.local_port, cx).mono().placeholder("5433"));
+        let listen_port = cx.new(|cx| {
+            TextField::new(&d.listen_port, cx)
+                .mono()
+                .placeholder("5433")
+        });
         let host = cx.new(|cx| {
             TextField::new(&d.host, cx)
                 .mono()
                 .placeholder("db.internal or 10.0.0.5")
         });
         let port = cx.new(|cx| TextField::new(&d.port, cx).mono().placeholder("5432"));
-        for f in [&local_port, &host, &port] {
+        for f in [&listen_port, &host, &port] {
             subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.save(cx),
                 TextFieldEvent::Cancel => cx.emit(Dismissed),
@@ -253,9 +273,9 @@ impl HostEditor {
             }));
         }
         ForwardFields {
-            socks: d.socks,
+            kind: d.kind,
             allow_others: d.allow_others,
-            local_port,
+            listen_port,
             host,
             port,
         }
@@ -307,6 +327,10 @@ impl HostEditor {
         match parse_font_size(self.font_size.read(cx).text()) {
             Ok(v) => self.form.settings.font_size = v,
             Err(_) => errs.push("Font size must be a number from 6 to 72.".into()),
+        }
+        match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
+            Ok(v) => self.form.settings.proxy_command = v,
+            Err(e) => errs.push(e),
         }
         let drafts: Vec<ForwardDraft> = self.forwards.iter().map(|f| f.draft(cx)).collect();
         match parse_forwards(&drafts) {
@@ -1023,8 +1047,9 @@ impl HostEditor {
         let mut col = div().flex().flex_col().gap(px(12.0)).child(caption(
             "Forwards start when a terminal tab to this host connects and stop when it \
              closes, or run as a tunnel without a tab (the host\u{2019}s menu in the sidebar: \
-             Start tunnels). They listen on this computer only (127.0.0.1) unless you allow \
-             other computers.",
+             Start tunnels). Local and SOCKS forwards listen on this computer only \
+             (127.0.0.1), and remote forwards on the server only, unless you allow other \
+             computers.",
             theme,
         ));
         if self.form.protocol != Protocol::Ssh {
@@ -1034,30 +1059,30 @@ impl HostEditor {
             ));
         }
         for (i, f) in self.forwards.iter().enumerate() {
-            let mut kind = segments(theme).w(px(190.0));
-            for (j, (label, socks)) in [("Local (-L)", false), ("SOCKS (-D)", true)]
-                .into_iter()
-                .enumerate()
+            let mut kind = segments(theme).w(px(285.0));
+            for (j, (label, k)) in [
+                ("Local (-L)", DraftKind::Local),
+                ("SOCKS (-D)", DraftKind::Socks),
+                ("Remote (-R)", DraftKind::Remote),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 kind = kind.child(
-                    segment(
-                        ("fwd-kind", i * 2 + j),
-                        label,
-                        f.socks == socks,
-                        true,
-                        theme,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(f) = this.forwards.get_mut(i) {
-                            f.socks = socks;
-                            if socks {
-                                f.allow_others = false;
+                    segment(("fwd-kind", i * 3 + j), label, f.kind == k, true, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(f) = this.forwards.get_mut(i) {
+                                f.kind = k;
+                                if k == DraftKind::Socks {
+                                    f.allow_others = false;
+                                }
                             }
-                        }
-                        cx.notify();
-                    })),
+                            cx.notify();
+                        }),
+                    ),
                 );
             }
+            let remote = f.kind == DraftKind::Remote;
             let first = div()
                 .flex()
                 .flex_row()
@@ -1072,8 +1097,12 @@ impl HostEditor {
                         .child(kind),
                 )
                 .child(div().w(px(140.0)).child(field(
-                    "Port on this computer",
-                    f.local_port.clone(),
+                    if remote {
+                        "Port on the server"
+                    } else {
+                        "Port on this computer"
+                    },
+                    f.listen_port.clone(),
                     theme,
                 )))
                 .child(div().flex_1())
@@ -1096,14 +1125,14 @@ impl HostEditor {
                 .rounded(px(9.0))
                 .bg(theme.bg_panel)
                 .border_1()
-                .border_color(if f.allow_others && !f.socks {
+                .border_color(if f.allow_others && f.kind != DraftKind::Socks {
                     theme.warning
                 } else {
                     theme.border
                 })
                 .child(first);
-            if f.socks {
-                let port = f.local_port.read(cx).text().trim().to_string();
+            if f.kind == DraftKind::Socks {
+                let port = f.listen_port.read(cx).text().trim().to_string();
                 let port = if port.is_empty() {
                     "PORT".to_string()
                 } else {
@@ -1125,7 +1154,11 @@ impl HostEditor {
                             .flex_row()
                             .gap(px(12.0))
                             .child(div().flex_1().child(field(
-                                "Destination host (as the server sees it)",
+                                if remote {
+                                    "Destination host (as this computer sees it)"
+                                } else {
+                                    "Destination host (as the server sees it)"
+                                },
                                 f.host.clone(),
                                 theme,
                             )))
@@ -1150,11 +1183,27 @@ impl HostEditor {
                             cx.notify();
                         })),
                     )
-                    .when(f.allow_others, |d| {
+                    .when(remote, |d| {
+                        d.child(caption(
+                            "Connections to this port on the server come back to this \
+                             computer, which connects to the destination (localhost is this \
+                             computer).",
+                            theme,
+                        ))
+                    })
+                    .when(f.allow_others && !remote, |d| {
                         d.child(div().text_size(px(12.0)).text_color(theme.warning).child(
                             "\u{26a0} Listens on every network this computer is on: \
                                      anyone who can reach it can use this forward, with no \
                                      sign-in (like OpenSSH\u{2019}s GatewayPorts).",
+                        ))
+                    })
+                    .when(f.allow_others && remote, |d| {
+                        d.child(div().text_size(px(12.0)).text_color(theme.warning).child(
+                            "\u{26a0} Listens on every network the server is on: anyone who \
+                                     can reach the server can use this forward, with no \
+                                     sign-in. The server must allow it (GatewayPorts \
+                                     clientspecified); otherwise it listens on the server only.",
                         ))
                     });
             }
@@ -1200,6 +1249,7 @@ impl HostEditor {
             return div().into_any_element();
         };
         let through = self.connect_through(&ws, &snap, theme, cx);
+        let proxy = self.proxy_command_section(&ws, &snap, theme, cx);
         let rest = if self.form.protocol == Protocol::Ssh {
             self.algorithms(&ws, &snap, theme, cx)
         } else {
@@ -1213,8 +1263,100 @@ impl HostEditor {
             .flex_col()
             .gap(px(20.0))
             .child(through)
+            .child(proxy)
             .child(rest)
             .into_any_element()
+    }
+
+    /// "Proxy command": a command on this computer that carries the
+    /// connection (like ProxyCommand), inherited from the folder unless set
+    /// here.
+    fn proxy_command_section(
+        &mut self,
+        ws: &Workspace,
+        snap: &WorkspaceSnapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
+        preview.settings.proxy_command = Inheritable::Inherit;
+        let ie = effective(&preview, snap, ws);
+        let inherited = match &ie.proxy_command.value {
+            Some(c) => c.clone(),
+            None => "none".to_string(),
+        };
+        let mut modes = segments(theme).w(px(300.0));
+        for (j, (label, mode)) in [
+            ("Inherit", ProxyMode::Inherit),
+            ("None", ProxyMode::Off),
+            ("Command", ProxyMode::Command),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            modes = modes.child(
+                segment(
+                    ("proxy-mode", j),
+                    label,
+                    self.proxy_mode == mode,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.proxy_mode = mode;
+                    this.test = TestState::Idle;
+                    cx.notify();
+                })),
+            );
+        }
+        // A host reached through a jump host does not use its own command.
+        let through_jump = jump_preview(
+            &preview_host(&self.form, self.base.as_ref(), self.workspace),
+            snap,
+            ws,
+        )
+        .is_ok_and(|v| !v.is_empty());
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Proxy command"),
+            )
+            .child(caption(
+                "Reach this host through a command run on this computer, whose input and \
+                 output carry the connection (like ProxyCommand). %h is the address, %p the \
+                 port and %r the user name. A command runs only after you approve it on this \
+                 computer.",
+                theme,
+            ))
+            .child(modes);
+        col = match self.proxy_mode {
+            ProxyMode::Inherit => col.child(caption(
+                format!(
+                    "Inherit: {inherited} ({})",
+                    source_label(&ie.proxy_command.source, &snap.folders)
+                ),
+                theme,
+            )),
+            ProxyMode::Off => col,
+            ProxyMode::Command => col.child(self.proxy_command.clone()),
+        };
+        let uses_one = match self.proxy_mode {
+            ProxyMode::Inherit => ie.proxy_command.value.is_some(),
+            ProxyMode::Off => false,
+            ProxyMode::Command => true,
+        };
+        if uses_one && through_jump {
+            col = col.child(caption(
+                "Not used while this host connects through a jump host: the first jump host \
+                 uses its own proxy command instead.",
+                theme,
+            ));
+        }
+        col.into_any_element()
     }
 
     /// "Connect through": a jump host, or a direct connection, inherited

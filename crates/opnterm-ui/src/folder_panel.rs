@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Folder settings (mockup `Credentials.dc.html`, right): default
-//! credential, device type, route and legacy SSH, who inherits them, and
+//! credential, device type, route, legacy SSH, jump host and proxy
+//! command, who inherits them, and
 //! "Also apply to N hosts with their own". Counting lives in
 //! `opnterm-state::folder_settings`.
 
@@ -14,12 +15,13 @@ use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::InheritField;
 use opnterm_core::model::{CredentialChoice, Folder, Inheritable, Protocol};
 use opnterm_state::{
-    AppData, apply_to_own, apply_to_own_label, device_choices_in, device_label_in, inherit_summary,
-    jump_preview, subtree, summary_header, summary_lines,
+    AppData, ProxyMode, apply_to_own, apply_to_own_label, device_choices_in, device_label_in,
+    inherit_summary, jump_preview, parse_proxy_command, subtree, summary_header, summary_lines,
 };
 
 use crate::dialogs::Dismissed;
 use crate::modal::ModalLayer;
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
     ButtonKind, DropdownItem, backdrop, button, caption, checkbox, dropdown, error_text, field,
@@ -33,7 +35,10 @@ pub struct FolderPanel {
     apply_to_own: bool,
     open_dropdown: Option<&'static str>,
     error: Option<String>,
+    proxy_mode: ProxyMode,
+    proxy_command: Entity<TextField>,
     focus: FocusHandle,
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl EventEmitter<Dismissed> for FolderPanel {}
@@ -59,14 +64,35 @@ impl FolderPanel {
             .and_then(|s| s.folders.iter().find(|f| f.id == folder))
             .cloned();
         let Some(folder) = found else { return };
-        let view = cx.new(|cx| FolderPanel {
-            data,
-            workspace,
-            folder,
-            apply_to_own: false,
-            open_dropdown: None,
-            error: None,
-            focus: cx.focus_handle(),
+        let view = cx.new(|cx| {
+            let text = match &folder.defaults.proxy_command {
+                Inheritable::Value(Some(c)) => c.clone(),
+                _ => String::new(),
+            };
+            let proxy_command = cx.new(|cx| {
+                TextField::new(&text, cx)
+                    .mono()
+                    .placeholder("cloudflared access ssh --hostname %h")
+            });
+            let subs = vec![
+                cx.subscribe(&proxy_command, |this: &mut Self, _, ev, cx| match ev {
+                    TextFieldEvent::Submit => this.save(cx),
+                    TextFieldEvent::Cancel => cx.emit(Dismissed),
+                    TextFieldEvent::Changed => cx.notify(),
+                }),
+            ];
+            FolderPanel {
+                data,
+                workspace,
+                proxy_mode: ProxyMode::of(&folder.defaults.proxy_command),
+                folder,
+                apply_to_own: false,
+                open_dropdown: None,
+                error: None,
+                proxy_command,
+                focus: cx.focus_handle(),
+                _subs: subs,
+            }
         });
         modals.update(cx, |m, cx| m.show(view, cx));
     }
@@ -77,6 +103,14 @@ impl FolderPanel {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
+            Ok(v) => self.folder.defaults.proxy_command = v,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
+            }
+        }
         if let Some(problem) = self.jump_problem(cx) {
             self.error = Some(problem);
             cx.notify();
@@ -372,6 +406,41 @@ impl Render for FolderPanel {
             &theme,
         );
 
+        // A proxy command for every host inside.
+        let mut proxy_modes = segments(&theme);
+        for (j, (label, mode)) in [
+            ("Inherit", ProxyMode::Inherit),
+            ("None", ProxyMode::Off),
+            ("Command", ProxyMode::Command),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            proxy_modes = proxy_modes.child(
+                segment(
+                    ("folder-proxy", j),
+                    label,
+                    self.proxy_mode == mode,
+                    true,
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.proxy_mode = mode;
+                    cx.notify();
+                })),
+            );
+        }
+        let mut proxy = Self::row("Proxy command", proxy_modes, &theme);
+        if self.proxy_mode == ProxyMode::Command {
+            proxy = proxy.child(self.proxy_command.clone());
+        }
+        let proxy = proxy.child(caption(
+            "A command on this computer that carries the connection to each host inside \
+             (like ProxyCommand; %h address, %p port, %r user), unless they set their own. \
+             It runs only after you approve it on this computer.",
+            &theme,
+        ));
+
         // Who inherits the credential (computed on the saved tree, with this
         // folder's edits applied).
         let mut tree = snap.clone();
@@ -410,8 +479,12 @@ impl Render for FolderPanel {
         });
 
         let body: AnyElement = div()
+            .id("folder-body")
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap(px(14.0))
             .px(px(22.0))
             .py(px(18.0))
@@ -426,6 +499,7 @@ impl Render for FolderPanel {
                      own. A jump host in this folder connects directly itself.",
                 &theme,
             )))
+            .child(proxy)
             .child(who)
             .children(self.error.clone().map(|e| error_text(e, &theme)))
             .into_any_element();

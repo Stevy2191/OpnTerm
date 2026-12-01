@@ -86,12 +86,14 @@ pub fn forwards_elsewhere_line(tab_title: &str) -> ForwardsLine {
     }
 }
 
-/// Where a forward listens: "127.0.0.1:5433" or "all addresses, port 8080".
+/// Where a forward listens: "127.0.0.1:5433", "all addresses, port 8080",
+/// "the server, port 8080" or "all server addresses, port 8080".
 pub fn listen_text(f: &PortForward) -> String {
-    if f.listens_for_others() {
-        format!("all addresses, port {}", f.local_port)
-    } else {
-        format!("127.0.0.1:{}", f.local_port)
+    match (f.is_remote(), f.listens_for_others()) {
+        (false, true) => format!("all addresses, port {}", f.listen_port),
+        (false, false) => format!("127.0.0.1:{}", f.listen_port),
+        (true, true) => format!("all server addresses, port {}", f.listen_port),
+        (true, false) => format!("the server, port {}", f.listen_port),
     }
 }
 
@@ -162,12 +164,23 @@ pub fn forwards_to_start(configured: &[PortForward], running_elsewhere: bool) ->
     }
 }
 
+/// The kind of forward a draft is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DraftKind {
+    #[default]
+    Local,
+    Socks,
+    Remote,
+}
+
 /// One forward as the host editor holds it: text fields, parsed on save.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForwardDraft {
-    pub socks: bool,
-    pub local_port: String,
-    /// Destination host and port (local forwards only).
+    pub kind: DraftKind,
+    /// The port the forward opens: on this computer, or on the server for a
+    /// remote forward.
+    pub listen_port: String,
+    /// Destination host and port (not for SOCKS).
     pub host: String,
     pub port: String,
     pub allow_others: bool,
@@ -175,17 +188,22 @@ pub struct ForwardDraft {
 
 impl ForwardDraft {
     pub fn from_forward(f: &PortForward) -> Self {
+        let listen_port = f.listen_port.to_string();
         match &f.kind {
-            ForwardKind::Local { host, port } => Self {
-                socks: false,
-                local_port: f.local_port.to_string(),
+            ForwardKind::Local { host, port } | ForwardKind::Remote { host, port } => Self {
+                kind: if f.is_remote() {
+                    DraftKind::Remote
+                } else {
+                    DraftKind::Local
+                },
+                listen_port,
                 host: host.clone(),
                 port: port.to_string(),
                 allow_others: f.allow_others,
             },
             ForwardKind::Socks => Self {
-                socks: true,
-                local_port: f.local_port.to_string(),
+                kind: DraftKind::Socks,
+                listen_port,
                 ..Self::default()
             },
         }
@@ -193,15 +211,21 @@ impl ForwardDraft {
 
     /// The forward, or the problem to show.
     pub fn to_forward(&self) -> Result<PortForward, ForwardError> {
-        let local_port = parse_port(&self.local_port).ok_or(ForwardError::LocalPortMissing)?;
-        let f = if self.socks {
-            PortForward::socks(local_port)
-        } else {
-            let port = parse_port(&self.port).ok_or(ForwardError::DestinationPortMissing)?;
-            PortForward {
+        let listen_port = parse_port(&self.listen_port).ok_or(match self.kind {
+            DraftKind::Remote => ForwardError::RemotePortMissing,
+            _ => ForwardError::LocalPortMissing,
+        })?;
+        let destination = || parse_port(&self.port).ok_or(ForwardError::DestinationPortMissing);
+        let f = match self.kind {
+            DraftKind::Socks => PortForward::socks(listen_port),
+            DraftKind::Local => PortForward {
                 allow_others: self.allow_others,
-                ..PortForward::local(local_port, self.host.trim(), port)
-            }
+                ..PortForward::local(listen_port, self.host.trim(), destination()?)
+            },
+            DraftKind::Remote => PortForward {
+                allow_others: self.allow_others,
+                ..PortForward::remote(listen_port, self.host.trim(), destination()?)
+            },
         };
         f.validate()?;
         Ok(f)
@@ -341,6 +365,21 @@ mod tests {
             r.problem.as_deref(),
             Some("Last problem: the server could not connect to db.internal:5432")
         );
+        let mut remote = st(
+            PortForward::remote(8080, "localhost", 3000),
+            ForwardState::Listening,
+        );
+        let r = forward_row(&remote);
+        assert_eq!(r.title, "Remote 8080 -> localhost:3000");
+        assert_eq!(
+            r.detail,
+            "Listening on the server, port 8080 \u{b7} 0 connections"
+        );
+        remote.forward.allow_others = true;
+        assert_eq!(
+            forward_row(&remote).detail,
+            "Listening on all server addresses, port 8080 \u{b7} 0 connections"
+        );
         let r = forward_row(&st(
             PortForward::socks(80),
             failed("port 80 is not allowed"),
@@ -374,11 +413,15 @@ mod tests {
             allow_others: true,
             ..PortForward::local(5433, "db.internal", 5432)
         };
-        for f in [local, PortForward::socks(1080)] {
+        let remote = PortForward {
+            allow_others: true,
+            ..PortForward::remote(8080, "localhost", 3000)
+        };
+        for f in [local, PortForward::socks(1080), remote] {
             assert_eq!(ForwardDraft::from_forward(&f).to_forward(), Ok(f));
         }
         let d = ForwardDraft {
-            local_port: " 8080 ".into(),
+            listen_port: " 8080 ".into(),
             host: " web ".into(),
             port: "80".into(),
             ..ForwardDraft::default()
@@ -386,14 +429,22 @@ mod tests {
         assert_eq!(d.to_forward(), Ok(PortForward::local(8080, "web", 80)));
         // The destination of a SOCKS draft is ignored.
         let s = ForwardDraft {
-            socks: true,
-            local_port: "1080".into(),
+            kind: DraftKind::Socks,
+            listen_port: "1080".into(),
             host: "left over".into(),
             ..ForwardDraft::default()
         };
         assert_eq!(s.to_forward(), Ok(PortForward::socks(1080)));
+        let r = ForwardDraft {
+            kind: DraftKind::Remote,
+            listen_port: "".into(),
+            host: "localhost".into(),
+            port: "3000".into(),
+            ..ForwardDraft::default()
+        };
+        assert_eq!(r.to_forward(), Err(ForwardError::RemotePortMissing));
         let bad = |lp: &str, h: &str, p: &str| ForwardDraft {
-            local_port: lp.into(),
+            listen_port: lp.into(),
             host: h.into(),
             port: p.into(),
             ..ForwardDraft::default()
@@ -423,8 +474,8 @@ mod tests {
     #[test]
     fn parse_list() {
         let ok = ForwardDraft {
-            socks: true,
-            local_port: "1080".into(),
+            kind: DraftKind::Socks,
+            listen_port: "1080".into(),
             ..ForwardDraft::default()
         };
         assert_eq!(parse_forwards(&[]), Ok(Vec::new()));

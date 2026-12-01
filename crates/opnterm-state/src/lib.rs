@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod account;
 pub mod appdata;
+pub mod approvals;
 pub mod credentials;
 pub mod files;
 pub mod folder_settings;

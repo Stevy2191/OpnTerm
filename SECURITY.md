@@ -90,6 +90,19 @@ Out of scope:
   the encrypted SSH connection and cannot read it. A Telnet host behind a jump host
   is reached through an SSH channel to the jump host, but Telnet itself is not
   encrypted between the jump host and the device.
+- **A proxy command never runs unseen.** A host or folder can reach its hosts through
+  a command run on this computer (like OpenSSH's `ProxyCommand`). Hosts can come from
+  export files and other devices, so a command runs only after you approve it on this
+  computer: OpnTerm shows the command and asks (Cancel is the default, and Run is
+  only active after a moment, like the host key question), and asks again whenever the
+  command changes. Approvals are kept in `approvals.json` in the data directory as
+  SHA-256 hashes (not the command text), are never exported or synced, and importing
+  a host or an SSH config never approves its command. A tunnel that
+  reconnects runs an approved command and stops at one that is not. The values put
+  into `%h` and `%r` (a host's address and user name) may only hold letters, digits
+  and `.` `-` `_` `:` (and `@` `+` in a user name), and may not start with `-`, so a
+  host's address cannot add shell commands or options of its own. The host key is
+  checked as always: the command only carries the encrypted SSH connection.
 - **Port forwards stay on this computer and only run when you start them.** A
   forward listens on 127.0.0.1 (and ::1) unless you allow other computers for that
   local forward, which shows a warning, like OpenSSH's `GatewayPorts`; SOCKS forwards
@@ -105,8 +118,22 @@ Out of scope:
   key and never shows a password prompt; it stops instead. It keeps no password or
   key between attempts, so after the vault locks it waits for an unlock to sign in
   again (an SSH agent sign-in, which holds no secret, can reconnect while locked).
-  Remote forwards (`ssh -R`), which would open a port on the server, are not
-  supported.
+  A remote forward (`ssh -R`) asks the server to listen on the server's loopback only,
+  unless you allow other computers for it (which shows a warning, and only works if
+  the server allows it with `GatewayPorts`). The server may only open channels for the
+  ports this connection asked for: any other forwarded connection it tries to open is
+  refused. Connections that arrive are passed on to the destination you set, from this
+  computer, and stop with the forward.
+- **Forwards that open your network are approved on this computer first.** A remote
+  forward (the server's side reaches what this computer reaches) and a local forward
+  that allows other computers both open a way into the networks this computer is on.
+  Hosts can come from export files, SSH configs and other devices, so the first time
+  such a forward of a host starts here, OpnTerm lists it and asks (Cancel is the
+  default, and Start is only active after a moment). The answer is kept for that host
+  and that exact forward on this computer only, in `approvals.json` as SHA-256 hashes,
+  so a changed forward asks again. A refused forward does not start ("not approved on
+  this computer") while the host's other forwards and its terminal work as usual. A
+  tunnel that reconnects starts only approved ones and never asks.
 - **Local files are private.** The data directory is mode `0700`, so nothing in it is
   readable by other users; the database (with its `-wal` and `-shm` files),
   highlighting profiles and session logs are also `0600` themselves.

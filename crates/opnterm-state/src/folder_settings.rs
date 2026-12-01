@@ -27,6 +27,7 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::Tmux => set(&s.tmux),
         InheritField::SudoAutofill => set(&s.sudo_autofill),
         InheritField::JumpHost => set(&s.jump_host),
+        InheritField::ProxyCommand => set(&s.proxy_command),
     }
 }
 

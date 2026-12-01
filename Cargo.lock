@@ -4578,6 +4578,7 @@ dependencies = [
  "opnterm-state",
  "opnterm-telnet",
  "opnterm-term",
+ "tempfile",
  "tokio",
 ]
 
@@ -4742,6 +4743,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "uuid",
 ]

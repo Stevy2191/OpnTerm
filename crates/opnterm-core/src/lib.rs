@@ -9,6 +9,7 @@ pub mod inherit;
 pub mod jump;
 pub mod model;
 pub mod order;
+pub mod proxy;
 pub mod repo;
 pub mod secret;
 pub mod server_session;

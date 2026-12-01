@@ -201,6 +201,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::Tmux,
         InheritField::SudoAutofill,
         InheritField::JumpHost,
+        InheritField::ProxyCommand,
     ] {
         clear_override(&mut h, field);
     }

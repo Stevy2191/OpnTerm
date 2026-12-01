@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use opnterm_connect::{CredentialPrompter, ForwardWatch, Opened, Target, open};
 use opnterm_core::algorithms::AlgorithmPolicy;
-use opnterm_core::forward::{ForwardState, ForwardStatus, PortForward};
+use opnterm_core::forward::{ForwardState, ForwardStatus, NOT_APPROVED, PortForward};
 use opnterm_core::ids::*;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential, Source, Sourced};
 use opnterm_core::model::*;
@@ -57,6 +57,51 @@ impl CredentialPrompter for Trusting {
     ) -> BoxFuture<'static, Option<(String, Secret)>> {
         Box::pin(async { None })
     }
+    /// Forwards that need approval were approved before.
+    fn forward_trusted(&self, _: HostId, _: &PortForward) -> bool {
+        true
+    }
+}
+
+/// Trusts the host key; refuses to start forwards that need approval and
+/// records what it was asked about.
+#[derive(Default)]
+struct Refusing {
+    asked: std::sync::Mutex<Vec<Vec<PortForward>>>,
+}
+
+impl Prompter for Refusing {
+    fn keyboard_interactive(
+        &self,
+        _: String,
+        _: String,
+        _: Vec<(String, bool)>,
+    ) -> BoxFuture<'static, Option<Vec<Secret>>> {
+        Box::pin(async { None })
+    }
+    fn confirm_host_key(&self, _: HostKeyStatus) -> BoxFuture<'static, bool> {
+        Box::pin(async { true })
+    }
+}
+
+impl CredentialPrompter for Refusing {
+    fn ask_credentials(
+        &self,
+        _: &Host,
+        _: Option<String>,
+    ) -> BoxFuture<'static, Option<(String, Secret)>> {
+        Box::pin(async { None })
+    }
+    fn approve_forwards(
+        &self,
+        host_name: &str,
+        _: HostId,
+        forwards: &[PortForward],
+    ) -> BoxFuture<'static, bool> {
+        assert_eq!(host_name, "h");
+        self.asked.lock().unwrap().push(forwards.to_vec());
+        Box::pin(async { false })
+    }
 }
 
 fn target(forwards: Vec<PortForward>) -> Target {
@@ -100,6 +145,7 @@ fn target(forwards: Vec<PortForward>) -> Target {
             tmux: v(false),
             sudo_autofill: v(false),
             jump_host: v(None),
+            proxy_command: v(None),
         },
         known_hosts: Vec::new(),
         command: None,
@@ -270,4 +316,129 @@ async fn closing_the_tab_frees_the_port() {
         .await
         .expect("connection still open");
     std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("port freed");
+}
+
+/// Echoes every connection on this computer; returns its port.
+async fn echo_here() -> u16 {
+    let l = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = c.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn remote_forward_brings_server_connections_back_here() {
+    let echo = echo_here().await;
+    // A port inside the container (its own network: any number is free).
+    let server_port = 20_000 + free_port() % 20_000;
+    // A local forward to that server port makes the round trip from here:
+    // this computer -> server:server_port -> back to this computer's echo.
+    let local = free_port();
+    let o = open_with(vec![
+        PortForward::remote(server_port, "127.0.0.1", echo),
+        PortForward::local(local, "127.0.0.1", server_port),
+        // sshd itself listens on 2222 there.
+        PortForward::remote(INSIDE_PORT, "127.0.0.1", echo),
+    ])
+    .await;
+    let mut watch = o.forwards.clone().expect("forwards running");
+    let states: Vec<ForwardState> = watch.borrow().iter().map(|s| s.state.clone()).collect();
+    assert_eq!(
+        states,
+        [
+            ForwardState::Listening,
+            ForwardState::Listening,
+            ForwardState::Failed(opnterm_ssh::forward::remote_refused(INSIDE_PORT)),
+        ]
+    );
+
+    let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, local))
+        .await
+        .unwrap();
+    c.write_all(b"round trip").await.unwrap();
+    let mut buf = [0u8; 10];
+    tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut buf))
+        .await
+        .expect("no echo")
+        .unwrap();
+    assert_eq!(&buf, b"round trip");
+    wait_for(&mut watch, |s| s[0].connections == 1).await;
+    drop(c);
+    wait_for(&mut watch, |s| s[0].connections == 0).await;
+
+    // Closing the tab closes the server port: the local forward then finds
+    // nothing listening there.
+    drop(o.session);
+    wait_for(&mut watch, |s| s[0].state == ForwardState::Stopped).await;
+    let again = open_with(vec![PortForward::local(local, "127.0.0.1", server_port)]).await;
+    let mut w2 = again.forwards.clone().unwrap();
+    wait_for(&mut w2, |s| s[0].state == ForwardState::Listening).await;
+    let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, local))
+        .await
+        .unwrap();
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut rest)).await;
+    assert!(rest.is_empty());
+    wait_for(&mut w2, |s| {
+        s[0].last_error.as_deref()
+            == Some(&format!(
+                "the server could not connect to 127.0.0.1:{server_port}"
+            ))
+    })
+    .await;
+    let _ = again.session.input.send(SessionInput::Close).await;
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn forwards_that_open_the_network_start_only_when_approved() {
+    let echo = echo_here().await;
+    let (plain, open_port, server_port) = (free_port(), free_port(), 20_000 + free_port() % 20_000);
+    let mut open_fwd = PortForward::local(open_port, "127.0.0.1", INSIDE_PORT);
+    open_fwd.allow_others = true;
+    let remote = PortForward::remote(server_port, "127.0.0.1", echo);
+    let refusing = Arc::new(Refusing::default());
+    let o = open(
+        &target(vec![
+            PortForward::local(plain, "127.0.0.1", INSIDE_PORT),
+            open_fwd.clone(),
+            remote.clone(),
+        ]),
+        SIZE,
+        refusing.clone(),
+    )
+    .await
+    .expect("connect to the Docker sshd on 2222");
+    // Asked once, about the two that need approval.
+    assert_eq!(
+        *refusing.asked.lock().unwrap(),
+        vec![vec![open_fwd, remote]]
+    );
+    let watch = o.forwards.clone().unwrap();
+    let states: Vec<ForwardState> = watch.borrow().iter().map(|s| s.state.clone()).collect();
+    assert_eq!(
+        states,
+        [
+            ForwardState::Listening,
+            ForwardState::Failed(NOT_APPROVED.into()),
+            ForwardState::Failed(NOT_APPROVED.into()),
+        ]
+    );
+    // The plain forward works; the refused one opened nothing here.
+    let c = TcpStream::connect((Ipv4Addr::LOCALHOST, plain))
+        .await
+        .unwrap();
+    assert_eq!(banner(c).await, "SSH-2.0-");
+    assert!(std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, open_port)).is_ok());
+    let _ = o.session.input.send(SessionInput::Close).await;
 }

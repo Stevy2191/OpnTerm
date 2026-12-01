@@ -4,17 +4,50 @@
 //! answer comes back on a oneshot channel. A dialog closed without an
 //! answer (or a window that is gone) counts as "cancel".
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures::future::BoxFuture;
 use opnterm_connect::CredentialPrompter;
+use opnterm_core::forward::PortForward;
+use opnterm_core::ids::HostId;
 use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_ssh::client::Prompter;
 use opnterm_ssh::known_hosts::HostKeyStatus;
+use opnterm_state::approvals::Approvals;
 use opnterm_ui::PromptRequest;
 use tokio::sync::oneshot;
+
+/// What was approved on this computer (proxy commands, forwards), set once
+/// the data folder is known ([`init_approvals`]).
+static APPROVED: OnceLock<Arc<Approvals>> = OnceLock::new();
+
+/// Loads the approvals from the data folder.
+pub fn init_approvals(data_dir: &std::path::Path) {
+    let _ = APPROVED.set(Arc::new(Approvals::load(data_dir)));
+}
+
+/// The approvals (none, kept in memory, before [`init_approvals`]).
+fn approvals() -> Arc<Approvals> {
+    APPROVED
+        .get_or_init(|| Arc::new(Approvals::in_memory()))
+        .clone()
+}
+
+/// One forward in the approval question: what it does, in words.
+fn forward_question_line(f: &PortForward) -> String {
+    let who = if f.is_remote() {
+        if f.allow_others {
+            "anyone who can reach the server"
+        } else {
+            "programs on the server"
+        }
+    } else {
+        "other computers on your networks"
+    };
+    format!("{} ({who} can use it)", f.describe())
+}
 
 pub struct GpuiPrompter {
     requests: async_channel::Sender<PromptRequest>,
@@ -26,6 +59,8 @@ pub struct GpuiPrompter {
     /// host's), once each handshake has verified them (see
     /// [`Prompter::host_key_verified`]). Shared with the jump hosts' copies.
     trusted: Arc<Mutex<Vec<KnownHostEntry>>>,
+    /// What was approved on this computer.
+    approvals: Arc<Approvals>,
     /// Asks nothing: every question is answered "no" at once (automatic
     /// reconnects).
     unattended: bool,
@@ -42,6 +77,7 @@ impl GpuiPrompter {
             host_label,
             username_hint,
             trusted: Arc::default(),
+            approvals: approvals(),
             unattended: false,
         }
     }
@@ -55,6 +91,7 @@ impl GpuiPrompter {
             host_label: self.host_label.clone(),
             username_hint: self.username_hint.clone(),
             trusted: self.trusted.clone(),
+            approvals: self.approvals.clone(),
             unattended: true,
         }
     }
@@ -160,8 +197,70 @@ impl CredentialPrompter for GpuiPrompter {
             host_label: name.to_string(),
             username_hint: None,
             trusted: self.trusted.clone(),
+            approvals: self.approvals.clone(),
             unattended: self.unattended,
         }))
+    }
+
+    fn command_trusted(&self, command: &str) -> bool {
+        self.approvals.command_approved(command)
+    }
+
+    fn forward_trusted(&self, host: HostId, forward: &PortForward) -> bool {
+        self.approvals.forward_approved(host, forward)
+    }
+
+    /// Asks once about all of them; a yes is remembered on this computer.
+    fn approve_forwards(
+        &self,
+        host_name: &str,
+        host: HostId,
+        forwards: &[PortForward],
+    ) -> BoxFuture<'static, bool> {
+        if forwards
+            .iter()
+            .all(|f| self.approvals.forward_approved(host, f))
+        {
+            return Box::pin(async { true });
+        }
+        let shown = forwards.iter().map(forward_question_line).collect();
+        let fut = self.ask(|reply| PromptRequest::Forwards {
+            host: host_name.to_string(),
+            forwards: shown,
+            reply,
+        });
+        let approvals = self.approvals.clone();
+        let forwards = forwards.to_vec();
+        Box::pin(async move {
+            let yes = fut.await.unwrap_or(false);
+            if yes && let Err(e) = approvals.approve_forwards(host, &forwards) {
+                eprintln!("OpnTerm: could not save the approved forwards: {e}");
+            }
+            yes
+        })
+    }
+
+    /// Asks once; a yes is remembered on this computer.
+    fn approve_command(&self, host: &str, command: &str) -> BoxFuture<'static, bool> {
+        if self.approvals.command_approved(command) {
+            return Box::pin(async { true });
+        }
+        let host = host.to_string();
+        let shown = command.trim().to_string();
+        let fut = self.ask(|reply| PromptRequest::ProxyCommand {
+            host,
+            command: shown,
+            reply,
+        });
+        let approvals = self.approvals.clone();
+        let command = command.to_string();
+        Box::pin(async move {
+            let yes = fut.await.unwrap_or(false);
+            if yes && let Err(e) = approvals.approve_command(&command) {
+                eprintln!("OpnTerm: could not save the approved command: {e}");
+            }
+            yes
+        })
     }
 }
 
@@ -316,6 +415,93 @@ mod tests {
             fingerprint: "f".into(),
             other_key_types: Vec::new(),
         })));
+    }
+
+    #[test]
+    fn proxy_commands_are_asked_once() {
+        let (p, rx) = prompter();
+        let cmd = "nc %h %p # proxy_commands_are_asked_once";
+        assert!(!p.command_trusted(cmd));
+        // No: nothing is remembered.
+        let fut = p.approve_command("sw1", cmd);
+        let no = block(async {
+            let ui = async {
+                match rx.recv().await.unwrap() {
+                    PromptRequest::ProxyCommand {
+                        host,
+                        command,
+                        reply,
+                    } => {
+                        assert_eq!(host, "sw1");
+                        assert_eq!(command, cmd);
+                        reply.send(false).ok();
+                    }
+                    _ => panic!("wrong request"),
+                }
+            };
+            let (a, ()) = futures::join!(fut, ui);
+            a
+        });
+        assert!(!no);
+        assert!(!p.command_trusted(cmd));
+        // Yes: remembered, for the jump hosts' copies too.
+        let fut = p.approve_command("sw1", cmd);
+        let yes = block(async {
+            let ui = async {
+                if let PromptRequest::ProxyCommand { reply, .. } = rx.recv().await.unwrap() {
+                    reply.send(true).ok();
+                }
+            };
+            let (a, ()) = futures::join!(fut, ui);
+            a
+        });
+        assert!(yes);
+        assert!(p.command_trusted(cmd));
+        assert!(p.for_hop("bastion").unwrap().command_trusted(cmd));
+        assert!(block(p.approve_command("sw1", cmd)));
+        assert!(rx.is_empty(), "asked again");
+        // A changed command asks again.
+        assert!(!p.command_trusted("nc %h %p # changed"));
+    }
+
+    #[test]
+    fn open_forwards_are_asked_once_per_host() {
+        let (p, rx) = prompter();
+        let host = HostId::new();
+        let remote = PortForward::remote(8080, "192.168.1.1", 80);
+        assert!(!p.forward_trusted(host, &remote));
+        let fut = p.approve_forwards("sw1", host, std::slice::from_ref(&remote));
+        let yes = block(async {
+            let ui = async {
+                match rx.recv().await.unwrap() {
+                    PromptRequest::Forwards {
+                        host,
+                        forwards,
+                        reply,
+                    } => {
+                        assert_eq!(host, "sw1");
+                        assert_eq!(
+                            forwards,
+                            ["Remote 8080 -> 192.168.1.1:80 (programs on the server can use it)"]
+                        );
+                        reply.send(true).ok();
+                    }
+                    _ => panic!("wrong request"),
+                }
+            };
+            let (a, ()) = futures::join!(fut, ui);
+            a
+        });
+        assert!(yes);
+        assert!(p.forward_trusted(host, &remote));
+        assert!(block(p.approve_forwards(
+            "sw1",
+            host,
+            std::slice::from_ref(&remote)
+        )));
+        assert!(rx.is_empty(), "asked again");
+        // Another host asks again.
+        assert!(!p.forward_trusted(HostId::new(), &remote));
     }
 
     #[test]

@@ -212,6 +212,7 @@ pub fn inherited_hint(
         InheritField::Tmux => e.tmux.source,
         InheritField::SudoAutofill => e.sudo_autofill.source,
         InheritField::JumpHost => e.jump_host.source,
+        InheritField::ProxyCommand => e.proxy_command.source,
     };
     source_label(&source, folders)
 }

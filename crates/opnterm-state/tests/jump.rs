@@ -132,3 +132,21 @@ fn the_editor_sees_loops_before_saving() {
         Err(JumpError::NotSsh("switch".into()))
     );
 }
+
+#[test]
+fn a_proxy_command_shows_where_it_is_used() {
+    let (w, mut snap) = network();
+    // Set on the folder: the bastion (reached directly) uses it, and the
+    // switch behind the bastion goes through the bastion's.
+    snap.folders[0].defaults.proxy_command = Inheritable::Value(Some("nc %h %p".into()));
+    assert_eq!(plan_of("bastion", &w, &snap).via(), ["proxy command"]);
+    assert_eq!(
+        plan_of("switch", &w, &snap).via(),
+        ["proxy command", "bastion"]
+    );
+    // The edge host is outside the folder.
+    assert!(plan_of("edge", &w, &snap).via().is_empty());
+    // The bastion opts out: only its own setting counts for the first hop.
+    snap.hosts[1].settings.proxy_command = Inheritable::Value(None);
+    assert_eq!(plan_of("switch", &w, &snap).via(), ["bastion"]);
+}
