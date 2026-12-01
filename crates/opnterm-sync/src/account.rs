@@ -8,7 +8,7 @@
 //! two-factor codes, the server's own tokens, and admin settings. The
 //! password, master key, vault key, account key and recovery key never do.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opnterm_core::secret::Secret;
@@ -32,6 +32,19 @@ struct Inner {
     /// Held while refreshing or signing out, so the single-use refresh
     /// token is never sent twice.
     refresh: tokio::sync::Mutex<()>,
+    /// Calls started with [`SharedSession::begin`] and not finished.
+    in_flight: AtomicUsize,
+}
+
+/// A call with the session is running (from [`SharedSession::begin`] until
+/// dropped). The app does not lock while one is: the call may rotate the
+/// refresh token, and the new one must be stored before the vault locks.
+pub struct Busy(Arc<Inner>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// One device's session with a server, shared by everything that calls the
@@ -60,7 +73,20 @@ impl SharedSession {
             rotation: AtomicU64::new(0),
             signed_out: AtomicBool::new(false),
             refresh: tokio::sync::Mutex::new(()),
+            in_flight: AtomicUsize::new(0),
         }))
+    }
+
+    /// Marks a call as running until the returned guard is dropped. Take it
+    /// before handing the call to the runtime, and drop it with the result.
+    pub fn begin(&self) -> Busy {
+        self.0.in_flight.fetch_add(1, Ordering::SeqCst);
+        Busy(self.0.clone())
+    }
+
+    /// Whether a call (or a refresh) is running.
+    pub fn is_busy(&self) -> bool {
+        self.0.in_flight.load(Ordering::SeqCst) > 0 || self.0.refresh.try_lock().is_err()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Session> {
@@ -92,7 +118,10 @@ impl SharedSession {
         self.0.signed_out.load(Ordering::SeqCst)
     }
 
-    fn set_totp_enabled(&self, on: bool) {
+    /// Waits for a refresh in flight, so its (older) account info cannot
+    /// overwrite this change.
+    async fn set_totp_enabled(&self, on: bool) {
+        let _guard = self.0.refresh.lock().await;
         self.lock().user.totp_enabled = on;
     }
 
@@ -218,10 +247,52 @@ pub async fn change_password<T: Transport>(
         new_vault_header: B64(header_bytes),
     };
     let access = fresh_access(client, shared).await?;
-    shared
-        .note(client.change_password(access.expose(), &req).await)
-        .map_err(refused_key)?;
-    Ok(new_header)
+    match shared.note(client.change_password(access.expose(), &req).await) {
+        Ok(()) => Ok(new_header),
+        // The server checked the key we derived from a password that opens
+        // the cached header: if the account's header is not that one, the
+        // password was changed on another computer.
+        Err(e) if e.code() == Some(ErrorCode::InvalidCredentials) => {
+            match server_header(client, shared).await {
+                Ok(h) if h != *header && h != new_header => {
+                    Err(SyncError::PasswordChangedElsewhere)
+                }
+                _ => Err(SyncError::WrongPassword),
+            }
+        }
+        // A definite refusal: nothing changed.
+        Err(e) if definite(&e) => Err(e),
+        // No clear answer (the connection dropped, a gateway error): the
+        // change may have been applied. The server's header says.
+        Err(e) => match server_header(client, shared).await {
+            Ok(h) if h == new_header => Ok(new_header),
+            _ => Err(e),
+        },
+    }
+}
+
+/// The server refused the request for a reason it named (a 4xx answer):
+/// it did not apply it.
+fn definite(e: &SyncError) -> bool {
+    match e {
+        SyncError::Api(a) => {
+            !matches!(a.code, ErrorCode::Internal | ErrorCode::Unknown)
+                && (400..500).contains(&a.code.http_status())
+        }
+        SyncError::SignedOut => true,
+        _ => false,
+    }
+}
+
+/// The account's vault header as the server holds it now.
+async fn server_header<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<VaultHeader, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    let v = shared.note(client.vault(access.expose()).await)?;
+    serde_json::from_slice(v.vault_header.as_bytes())
+        .map_err(|_| SyncError::Protocol("the vault header is not readable".into()))
 }
 
 /// Starts two-factor setup from Settings: the password is checked on this
@@ -257,7 +328,7 @@ pub async fn confirm_two_factor<T: Transport>(
     };
     let access = fresh_access(client, shared).await?;
     let res = shared.note(client.totp_confirm(Some(access.expose()), &req).await)?;
-    shared.set_totp_enabled(true);
+    shared.set_totp_enabled(true).await;
     Ok(res.recovery_codes)
 }
 
@@ -279,10 +350,17 @@ pub async fn disable_two_factor<T: Transport>(
     let access = fresh_access(client, shared).await?;
     match shared.note(client.totp_disable(access.expose(), &req).await) {
         Ok(()) => {
-            shared.set_totp_enabled(false);
+            shared.set_totp_enabled(false).await;
             Ok(())
         }
         Err(e) if e.code() == Some(ErrorCode::TwoFactorRequired) => Err(SyncError::TwoFactorLocked),
+        // Turned off meanwhile (another computer): it is off.
+        Err(SyncError::Api(a))
+            if a.code == ErrorCode::BadRequest && a.message.contains("two-factor is not on") =>
+        {
+            shared.set_totp_enabled(false).await;
+            Err(SyncError::TwoFactorAlreadyOff)
+        }
         Err(e) => Err(refused_key(e)),
     }
 }

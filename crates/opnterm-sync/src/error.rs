@@ -30,6 +30,11 @@ pub enum SyncError {
     SignedOut,
     /// Two-factor cannot be turned off: the server requires it.
     TwoFactorLocked,
+    /// Two-factor was already off (turned off on another computer).
+    TwoFactorAlreadyOff,
+    /// The account's password was changed on another computer: the header
+    /// cached here is out of date. Sign in again with the new password.
+    PasswordChangedElsewhere,
     /// The server's answer did not make sense.
     Protocol(String),
     Vault(VaultError),
@@ -110,6 +115,10 @@ impl SyncError {
                 .into(),
             Self::WrongPassword => "That is not the current master password.".into(),
             Self::SignedOut => "You are signed out. Sign in again.".into(),
+            Self::TwoFactorAlreadyOff => "Two-factor is already off.".into(),
+            Self::PasswordChangedElsewhere => "This account\u{2019}s password was changed on \
+                 another computer. Sign in again with the new password."
+                .into(),
             Self::TwoFactorLocked => {
                 "This server requires two-factor sign-in, so it cannot be turned off.".into()
             }

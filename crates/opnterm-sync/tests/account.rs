@@ -52,6 +52,7 @@ fn secrets_of(
     password: &str,
     header: &VaultHeader,
     s: &SignedIn,
+    rk: &opnterm_vault::RecoveryKey,
 ) -> Vec<(String, Vec<u8>)> {
     vec![
         (format!("{who} password"), password.as_bytes().to_vec()),
@@ -74,6 +75,18 @@ fn secrets_of(
             format!("{who} account key"),
             account_key_bytes(&s.vault).to_vec(),
         ),
+        (
+            format!("{who} recovery key"),
+            recovery_key_bytes(rk).to_vec(),
+        ),
+        (
+            format!("{who} recovery key text"),
+            rk.to_display().into_bytes(),
+        ),
+        (
+            format!("{who} recovery key text (no dashes)"),
+            rk.to_display().replace('-', "").into_bytes(),
+        ),
     ]
 }
 
@@ -88,7 +101,7 @@ fn check(reqs: &[Recorded], secrets: &[(String, Vec<u8>)]) {
 #[tokio::test]
 async fn change_password_then_old_fails_and_new_works_elsewhere() {
     let c = client();
-    let (me, recovery) = admin(&c).await;
+    let (me, rk) = admin(&c).await;
     let old_header = me.header.clone();
     // A second device is signed in too.
     let other = signed_in(sign_in(&c, EMAIL, PASSWORD, "Laptop").await.unwrap());
@@ -123,12 +136,8 @@ async fn change_password_then_old_fails_and_new_works_elsewhere() {
     assert_eq!(again.header, new_header);
 
     // Nothing secret (old or new password and keys) left the client.
-    let mut secrets = secrets_of("old", PASSWORD, &old_header, &me);
-    secrets.extend(secrets_of("new", NEW_PW, &new_header, &again));
-    secrets.push((
-        "recovery key".into(),
-        recovery_key_bytes(&recovery).to_vec(),
-    ));
+    let mut secrets = secrets_of("old", PASSWORD, &old_header, &me, &rk);
+    secrets.extend(secrets_of("new", NEW_PW, &new_header, &again, &rk));
     let reqs = c.transport().requests();
     let change = reqs
         .iter()
@@ -189,7 +198,7 @@ async fn change_password_refuses_a_weak_cached_header() {
 #[tokio::test]
 async fn two_factor_on_and_off() {
     let c = client();
-    let (me, _) = admin(&c).await;
+    let (me, rk) = admin(&c).await;
     let shared = SharedSession::new(me.session.clone());
     assert!(!shared.user().totp_enabled);
 
@@ -260,13 +269,13 @@ async fn two_factor_on_and_off() {
             assert_eq!(k, expected, "{}", r.path);
         }
     }
-    check(&reqs, &secrets_of("me", PASSWORD, &me.header, &me));
+    check(&reqs, &secrets_of("me", PASSWORD, &me.header, &me, &rk));
 }
 
 #[tokio::test]
 async fn sign_out_ends_the_session() {
     let c = client();
-    let (me, _) = admin(&c).await;
+    let (me, rk) = admin(&c).await;
     let shared = SharedSession::new(me.session.clone());
     sign_out(&c, &shared).await.unwrap();
     assert!(shared.is_signed_out());
@@ -283,7 +292,7 @@ async fn sign_out_ends_the_session() {
             .map(|_| ()),
         None
     );
-    check(&reqs, &secrets_of("me", PASSWORD, &me.header, &me));
+    check(&reqs, &secrets_of("me", PASSWORD, &me.header, &me, &rk));
 }
 
 #[tokio::test]
@@ -350,7 +359,7 @@ async fn refused_refresh_marks_signed_out() {
 #[tokio::test]
 async fn admin_calls() {
     let c = client();
-    let (me, _) = admin(&c).await;
+    let (me, rk) = admin(&c).await;
     let shared = SharedSession::new(me.session.clone());
     assert!(shared.user().is_admin);
     let s = admin_settings(&c, &shared).await.unwrap();
@@ -379,6 +388,7 @@ async fn admin_calls() {
     let out = create_account_with(&c, "two@example.com", PASSWORD, "M", token, kdf())
         .await
         .unwrap();
+    let two_rk = out.recovery;
     let two = match out.next {
         SignInOutcome::SignedIn(s) => s,
         other => panic!("{other:?}"),
@@ -417,7 +427,112 @@ async fn admin_calls() {
         assert!(reqs.iter().any(|r| r.path == p), "{p} covered");
     }
     assert!(reqs.iter().any(|r| r.path.ends_with("/disable")));
-    let mut secrets = secrets_of("me", PASSWORD, &me.header, &me);
-    secrets.extend(secrets_of("two", PASSWORD, &two.header, &two));
+    let mut secrets = secrets_of("me", PASSWORD, &me.header, &me, &rk);
+    secrets.extend(secrets_of("two", PASSWORD, &two.header, &two, &two_rk));
     check(&reqs, &secrets);
+}
+
+#[tokio::test]
+async fn lost_answer_to_an_applied_password_change_is_recovered() {
+    let c = client();
+    let (me, rk) = admin(&c).await;
+    let shared = SharedSession::new(me.session.clone());
+    // The server applies the change, but its answer never arrives.
+    c.transport().drop_response(paths::ACCOUNT_PASSWORD);
+    let new_header = change_password(&c, &shared, &me.header, PASSWORD, NEW_PW)
+        .await
+        .expect("the server's header shows the change was applied");
+    // What the app caches unlocks with the new password, and it is the
+    // header the server holds.
+    assert_eq!(
+        account_key_bytes(&new_header.unlock(NEW_PW).unwrap()),
+        account_key_bytes(&me.vault)
+    );
+    let again = signed_in(sign_in(&c, EMAIL, NEW_PW, "Laptop").await.unwrap());
+    assert_eq!(again.header, new_header);
+    let reqs = c.transport().requests();
+    assert!(reqs.iter().any(|r| r.path == paths::ACCOUNT_VAULT));
+    let mut secrets = secrets_of("old", PASSWORD, &me.header, &me, &rk);
+    secrets.extend(secrets_of("new", NEW_PW, &new_header, &again, &rk));
+    check(&reqs, &secrets);
+}
+
+#[tokio::test]
+async fn gateway_error_without_a_change_stays_an_error() {
+    let c = client();
+    let (me, _) = admin(&c).await;
+    let shared = SharedSession::new(me.session.clone());
+    c.transport().can(
+        paths::ACCOUNT_PASSWORD,
+        502,
+        serde_json::Value::String("bad gateway".into()),
+    );
+    let e = change_password(&c, &shared, &me.header, PASSWORD, NEW_PW)
+        .await
+        .unwrap_err();
+    assert!(matches!(e, SyncError::Network(_)), "{e:?}");
+    // The old password still works: nothing changed.
+    signed_in(sign_in(&c, EMAIL, PASSWORD, "Laptop").await.unwrap());
+}
+
+#[tokio::test]
+async fn stale_cached_header_means_changed_elsewhere() {
+    let c = client();
+    let (me, _) = admin(&c).await;
+    let shared = SharedSession::new(me.session.clone());
+    // The password changes (as if on another computer; this session stays).
+    change_password(&c, &shared, &me.header, PASSWORD, NEW_PW)
+        .await
+        .unwrap();
+    // This computer still has the old header: the old password passes the
+    // local check, the server refuses its key, and its header differs.
+    let e = change_password(&c, &shared, &me.header, PASSWORD, "yet another password!")
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::PasswordChangedElsewhere);
+    assert!(e.user_message().contains("changed on another computer"));
+}
+
+#[tokio::test]
+async fn turning_off_when_already_off() {
+    let c = client();
+    let (me, _) = admin(&c).await;
+    let shared = SharedSession::new(me.session.clone());
+    start_two_factor(&c, &shared, &me.header, PASSWORD)
+        .await
+        .unwrap();
+    confirm_two_factor(&c, &shared, TOTP_CODE).await.unwrap();
+    // Turned off (here, as if on another computer).
+    disable_two_factor(&c, &shared, &me.header, PASSWORD, TOTP_CODE)
+        .await
+        .unwrap();
+    // Pretend this computer still thinks it is on.
+    let stale = SharedSession::new(Session {
+        user: opnterm_proto::UserInfo {
+            totp_enabled: true,
+            ..me.session.user.clone()
+        },
+        ..me.session.clone()
+    });
+    let e = disable_two_factor(&c, &stale, &me.header, PASSWORD, TOTP_CODE)
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::TwoFactorAlreadyOff);
+    assert_eq!(e.user_message(), "Two-factor is already off.");
+    assert!(!stale.user().totp_enabled, "the account info follows");
+}
+
+#[tokio::test]
+async fn busy_while_a_call_runs_and_until_released() {
+    let c = client();
+    let (me, _) = admin(&c).await;
+    let shared = SharedSession::new(me.session.clone());
+    assert!(!shared.is_busy());
+    let busy = shared.begin();
+    let busy2 = shared.clone().begin();
+    assert!(shared.is_busy());
+    drop(busy);
+    assert!(shared.is_busy(), "one call still runs");
+    drop(busy2);
+    assert!(!shared.is_busy());
 }

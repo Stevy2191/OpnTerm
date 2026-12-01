@@ -56,6 +56,8 @@ struct State {
     access_ttl: u64,
     /// The next response for a path, instead of the normal handling.
     canned: HashMap<String, (u16, Value)>,
+    /// Paths whose next request is handled but whose answer is lost.
+    dropped: HashSet<String>,
 }
 
 /// An in-memory stand-in for the server that records every request.
@@ -134,6 +136,12 @@ impl FakeServer {
             .unwrap()
             .canned
             .insert(path.into(), (status, body));
+    }
+
+    /// Handle the next request to `path`, then lose the answer (the client
+    /// sees a network error).
+    pub fn drop_response(&self, path: &str) {
+        self.state.lock().unwrap().dropped.insert(path.into());
     }
 
     pub fn revoke_all(&self) {
@@ -348,6 +356,11 @@ impl FakeServer {
                 if s.require_2fa {
                     return err(ErrorCode::TwoFactorRequired, None);
                 }
+                if !s.users[&email].totp {
+                    let mut e = err(ErrorCode::BadRequest, None);
+                    e.1["message"] = json!("two-factor is not on");
+                    return e;
+                }
                 if s.users[&email].auth_key != str_of(body, "current_auth_key") {
                     return err(ErrorCode::InvalidCredentials, None);
                 }
@@ -449,6 +462,10 @@ impl Transport for FakeServer {
             bearer: bearer.map(str::to_string),
         });
         let body = body.unwrap_or(Value::Null);
-        Ok(self.handle(&mut s, method, path, &body, bearer))
+        let r = self.handle(&mut s, method, path, &body, bearer);
+        if s.dropped.remove(path) {
+            return Err(SyncError::Network("connection reset".into()));
+        }
+        Ok(r)
     }
 }
