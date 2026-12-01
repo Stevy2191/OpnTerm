@@ -3,6 +3,7 @@
 //! GPUI views for OpnTerm. All state lives in `opnterm-state`; these views
 //! only render it and dispatch actions.
 
+pub mod account_dialogs;
 pub mod chrome;
 pub mod connector;
 pub mod credentials;
@@ -37,6 +38,7 @@ pub mod transfer;
 pub mod tunnels_dialog;
 pub mod vault_dialogs;
 pub mod widgets;
+pub mod workspace_settings;
 
 pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};

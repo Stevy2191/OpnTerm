@@ -26,3 +26,4 @@ opnterm-proto = { path = "../opnterm-proto" }
 # The device name sent with a sign-in.
 gethostname = "1"
 zeroize.workspace = true
+uuid.workspace = true

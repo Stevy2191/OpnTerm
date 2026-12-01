@@ -11,11 +11,14 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
+use opnterm_core::ids::WorkspaceId;
+use opnterm_core::model::WorkspaceKind;
 use opnterm_core::secret::Secret;
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_state::{
-    AccountTab, AddServerFlow, AddressAction, AppData, AuthNext, ServerStep, device_name,
-    next_local_name, plain_http_warning, qr_modules, recovery_codes_file_text, recovery_file_text,
+    ALREADY_ADDED, AccountTab, AddServerFlow, AddressAction, AppData, AuthNext, ServerStep,
+    account_workspace_by_header, apply_sign_in_again, device_name, next_local_name,
+    plain_http_warning, qr_modules, recovery_codes_file_text, recovery_file_text,
     server_found_text, server_workspace_name,
 };
 use opnterm_sync::{
@@ -29,7 +32,7 @@ use zeroize::Zeroizing;
 use crate::dialogs::Dismissed;
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
-use crate::server_sessions::{Client, LiveSession, ServerSessions};
+use crate::server_sessions::{Client, HeldSecrets, LiveSession, ServerSessions, client_for};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::vault_dialogs::{SetupDialog, write_private};
@@ -65,6 +68,8 @@ pub struct AddWorkspaceDialog {
     recovery_codes: Option<Zeroizing<Vec<String>>>,
     /// Set once the workspace is saved.
     saved: bool,
+    /// Signing in again to this existing workspace.
+    reauth: Option<WorkspaceId>,
     /// Signed in, but saving the workspace failed.
     save_error: Option<String>,
     note: Option<String>,
@@ -85,7 +90,7 @@ impl Focusable for AddWorkspaceDialog {
     }
 }
 
-fn title(t: impl Into<SharedString>) -> gpui::Div {
+pub(crate) fn title(t: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(17.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -122,7 +127,7 @@ impl AddWorkspaceDialog {
                 .placeholder("https://\u{2026}/invite/\u{2026}")
         });
         let code = cx.new(|cx| TextField::new("", cx).mono().placeholder("123456"));
-        let subs = [&url, &email, &password, &confirm, &token, &code]
+        let mut subs: Vec<Subscription> = [&url, &email, &password, &confirm, &token, &code]
             .into_iter()
             .map(|f| {
                 cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
@@ -132,10 +137,13 @@ impl AddWorkspaceDialog {
                 })
             })
             .collect();
+        let id = cx.entity_id();
+        subs.push(cx.on_release(move |_, cx| HeldSecrets::set(id, false, cx)));
+        let flow = AddServerFlow::default().with_existing(data.read(cx).workspaces());
         AddWorkspaceDialog {
             data,
             modals,
-            flow: AddServerFlow::default(),
+            flow,
             url,
             email,
             password,
@@ -149,6 +157,7 @@ impl AddWorkspaceDialog {
             totp: None,
             recovery_codes: None,
             saved: false,
+            reauth: None,
             save_error: None,
             note: None,
             focus: cx.focus_handle(),
@@ -160,6 +169,32 @@ impl AddWorkspaceDialog {
     pub fn connect(mut self) -> Self {
         self.flow.choose_server();
         self
+    }
+
+    /// "Sign in again" to the signed-out server workspace `ws`: its server
+    /// and email are filled in; a successful sign-in is stored in the same
+    /// workspace (and unlocks it). `None` if `ws` is not a server workspace.
+    pub fn sign_in_again(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        ws: WorkspaceId,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let w = data.read(cx).workspace(ws)?.clone();
+        let WorkspaceKind::Server { url } = &w.kind else {
+            return None;
+        };
+        let addr = ServerAddress::parse(url).ok()?;
+        let client = client_for(url).ok()?;
+        Some(cx.new(|cx| {
+            let mut this = Self::new(data, modals, cx);
+            this.flow = AddServerFlow::sign_in_again(addr, &w.name);
+            this.client = Some(client);
+            this.reauth = Some(ws);
+            let email = w.name.clone();
+            this.email.update(cx, |f, cx| f.set_text(&email, cx));
+            this
+        }))
     }
 
     /// The dialog shows a secret it shows only once; locking must wait.
@@ -354,6 +389,35 @@ impl AddWorkspaceDialog {
             header,
             session,
         } = s;
+        if let Some(ws) = self.reauth {
+            let saved = self.data.update(cx, |d, cx| {
+                let r = apply_sign_in_again(d, ws, vault, header, &record);
+                cx.notify();
+                r
+            });
+            match saved {
+                Ok(()) => {
+                    self.saved = true;
+                    ServerSessions::insert(ws, LiveSession::new(client, session), cx);
+                }
+                Err(e) => {
+                    self.save_error = Some(e);
+                    drop(spawn_async(cx, async move {
+                        opnterm_sync::logout(&client, &session).await
+                    }));
+                }
+            }
+            return;
+        }
+        // The same account under another name or address: refused, and the
+        // new session ended again.
+        if account_workspace_by_header(self.data.read(cx), &header).is_some() {
+            self.save_error = Some(ALREADY_ADDED.into());
+            drop(spawn_async(cx, async move {
+                opnterm_sync::logout(&client, &session).await
+            }));
+            return;
+        }
         let saved = self.data.update(cx, |d, cx| {
             let r = d.add_server_workspace(&name, &addr.base, vault, header, &record);
             cx.notify();
@@ -362,7 +426,7 @@ impl AddWorkspaceDialog {
         match saved {
             Ok(ws) => {
                 self.saved = true;
-                ServerSessions::insert(ws, LiveSession { client, session }, cx);
+                ServerSessions::insert(ws, LiveSession::new(client, session), cx);
             }
             Err(e) => {
                 self.save_error = Some(format!(
@@ -605,7 +669,7 @@ fn tab(
         .child(label)
 }
 
-fn qr_view(width: usize, modules: &[bool]) -> gpui::Div {
+pub(crate) fn qr_view(width: usize, modules: &[bool]) -> gpui::Div {
     const CELL: f32 = 4.0;
     const QUIET: f32 = 4.0 * CELL;
     let dark = gpui::black();
@@ -621,7 +685,7 @@ fn qr_view(width: usize, modules: &[bool]) -> gpui::Div {
     div().p(px(QUIET)).bg(light).rounded(px(6.0)).child(grid)
 }
 
-fn one_time_box(content: gpui::AnyElement, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn one_time_box(content: gpui::AnyElement, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id("one-time-secret")
         .p(px(12.0))
@@ -692,12 +756,7 @@ impl AddWorkspaceDialog {
                 }
             }
             ServerStep::Account => {
-                let found = self
-                    .flow
-                    .info
-                    .as_ref()
-                    .map(server_found_text)
-                    .unwrap_or_default();
+                let found = self.flow.info.as_ref().map(server_found_text);
                 body = body
                     .child(
                         div()
@@ -717,51 +776,53 @@ impl AddWorkspaceDialog {
                                             .unwrap_or_default(),
                                     ),
                             )
-                            .child(
+                            .children(found.map(|found| {
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(theme.success)
-                                    .child(format!("\u{2713} {found}")),
-                            ),
+                                    .child(format!("\u{2713} {found}"))
+                            })),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(4.0))
-                            .p(px(3.0))
-                            .rounded(px(9.0))
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(
-                                tab(
-                                    "tab-sign-in",
-                                    "Sign in",
-                                    self.flow.tab == AccountTab::SignIn,
-                                    theme,
+                    .when(self.reauth.is_none(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(4.0))
+                                .p(px(3.0))
+                                .rounded(px(9.0))
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    tab(
+                                        "tab-sign-in",
+                                        "Sign in",
+                                        self.flow.tab == AccountTab::SignIn,
+                                        theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.flow.set_tab(AccountTab::SignIn);
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.flow.set_tab(AccountTab::SignIn);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                tab(
-                                    "tab-create",
-                                    "Create account",
-                                    self.flow.tab == AccountTab::CreateAccount,
-                                    theme,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.flow.set_tab(AccountTab::CreateAccount);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
+                                .child(
+                                    tab(
+                                        "tab-create",
+                                        "Create account",
+                                        self.flow.tab == AccountTab::CreateAccount,
+                                        theme,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.flow.set_tab(AccountTab::CreateAccount);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                    })
                     .child(field("Email", self.email.clone(), theme))
                     .child(
                         field("Master password", self.password.clone(), theme).child(caption(
@@ -932,6 +993,10 @@ impl AddWorkspaceDialog {
             ServerStep::Choose | ServerStep::Address | ServerStep::ConfirmHttp => {
                 ("Add a workspace", String::new())
             }
+            ServerStep::Account if self.reauth.is_some() => (
+                "Sign in again",
+                format!("{host} signed this computer out. Sign in to use the account again."),
+            ),
             ServerStep::Account => match self.flow.tab {
                 AccountTab::SignIn => ("Sign in", String::new()),
                 AccountTab::CreateAccount => ("Create an account", String::new()),
@@ -981,9 +1046,14 @@ impl Render for AddWorkspaceDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let (heading, sub) = self.heading();
-        let label = self.flow.step_label();
+        let label = if self.reauth.is_some() {
+            ""
+        } else {
+            self.flow.step_label()
+        };
         let body = self.render_body(&theme, cx);
         let one_time = self.flow.shows_one_time_secret();
+        HeldSecrets::set(cx.entity_id(), one_time, cx);
         let busy = self.flow.busy;
         let step = self.flow.step;
         let ok = button(
@@ -993,7 +1063,10 @@ impl Render for AddWorkspaceDialog {
             &theme,
         );
         let mut footer = modal_footer(&theme);
-        if matches!(step, ServerStep::Account | ServerStep::ConfirmHttp) && !busy {
+        if matches!(step, ServerStep::Account | ServerStep::ConfirmHttp)
+            && !busy
+            && self.reauth.is_none()
+        {
             footer = footer.child(
                 button("add-ws-back", "Back", ButtonKind::Ghost, &theme).on_click(cx.listener(
                     |this, _, _, cx| {

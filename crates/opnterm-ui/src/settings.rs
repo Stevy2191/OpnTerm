@@ -242,14 +242,16 @@ fn font_lists(cx: &mut App) -> FontLists {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     General,
+    Workspaces,
     Appearance,
     Terminal,
     Security,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
         Section::General,
+        Section::Workspaces,
         Section::Appearance,
         Section::Terminal,
         Section::Security,
@@ -258,6 +260,7 @@ impl Section {
     fn label(self) -> &'static str {
         match self {
             Section::General => "General",
+            Section::Workspaces => "Workspaces",
             Section::Appearance => "Appearance & highlighting",
             Section::Terminal => "Terminal",
             Section::Security => "Security",
@@ -321,6 +324,7 @@ pub struct SettingsView {
     fonts: FontLists,
     focus: FocusHandle,
     highlight: Entity<HighlightEditor>,
+    workspaces: Entity<crate::workspace_settings::WorkspacesPane>,
     /// The last skin import/export/delete result.
     skin_note: Option<String>,
 }
@@ -336,6 +340,8 @@ impl Focusable for SettingsView {
 impl SettingsView {
     pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
         let fonts = font_lists(cx);
+        let (d, m) = (data.clone(), modals.clone());
+        let workspaces = cx.new(|cx| crate::workspace_settings::WorkspacesPane::new(d, m, cx));
         SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
@@ -346,6 +352,7 @@ impl SettingsView {
             fonts,
             focus: cx.focus_handle(),
             highlight: cx.new(HighlightEditor::new),
+            workspaces,
             skin_note: None,
         }
     }
@@ -1028,6 +1035,7 @@ impl Render for SettingsView {
         }
         let content = match self.section {
             Section::General => self.general(&s, cx, &theme),
+            Section::Workspaces => div().child(self.workspaces.clone()),
             Section::Appearance => self.appearance(&s, cx, &theme),
             Section::Terminal => self.terminal(&s, cx, &theme),
             Section::Security => self.security(&s, cx, &theme),

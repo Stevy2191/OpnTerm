@@ -1,0 +1,953 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings → Workspaces (mockup `Settings.dc.html`): every workspace with
+//! its kind and lock state; for a server workspace the account (server,
+//! email, sign-in state, two-factor, master password, sign out) and, for
+//! admins, the server's settings, invites and users. Calls run on the app's
+//! tokio runtime; errors are shown with `SyncError::user_message`.
+
+use std::collections::HashMap;
+
+use gpui::{
+    App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::*, px,
+};
+use opnterm_core::ids::WorkspaceId;
+use opnterm_core::model::WorkspaceKind;
+use opnterm_core::words::THIS_COMPUTER;
+use opnterm_proto::{AdminSettings, AdminUser, CreateInviteResponse};
+use opnterm_state::{
+    AppData, ServerStatus, StatusTone, account_state_text, admin_forbidden, admin_rows,
+    invite_expiry_text, server_version_text,
+};
+use opnterm_sync::{
+    ServerAddress, SyncError, admin_create_invite, admin_set_disabled, admin_set_settings,
+    admin_settings, admin_users, check_server, sign_out,
+};
+
+use crate::account_dialogs::{ServerPasswordDialog, TwoFactorDialog, TwoFactorOffDialog};
+use crate::modal::ModalLayer;
+use crate::offload::spawn_async;
+use crate::server_dialogs::AddWorkspaceDialog;
+use crate::server_sessions::{ServerSessions, client_for, retry, settle};
+use crate::theme::Theme;
+use crate::vault_dialogs::UnlockDialog;
+use crate::widgets::{ButtonKind, button, caption, disabled, error_text, pill, switch};
+
+/// What the admin group shows for one server workspace.
+#[derive(Default)]
+struct AdminView {
+    settings: Option<AdminSettings>,
+    users: Vec<AdminUser>,
+    invite: Option<CreateInviteResponse>,
+    loading: bool,
+    error: Option<String>,
+    /// The server said this account is not an admin.
+    hidden: bool,
+}
+
+pub struct WorkspacesPane {
+    data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
+    selected: Option<WorkspaceId>,
+    /// "OpnTerm server 0.3.1" or why it is unknown, per server workspace.
+    versions: HashMap<WorkspaceId, String>,
+    admin: HashMap<WorkspaceId, AdminView>,
+    /// A long call is running (its text is shown).
+    busy: Option<&'static str>,
+    note: Option<String>,
+    error: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+fn status_color(tone: StatusTone, theme: &Theme) -> gpui::Hsla {
+    match tone {
+        StatusTone::Good => theme.success,
+        StatusTone::Neutral => theme.text_muted,
+        StatusTone::Busy => theme.warning,
+        StatusTone::Bad => theme.danger,
+    }
+}
+
+fn row(label: &str, note: Option<String>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(16.0))
+        .py(px(10.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(div().child(label.to_string()))
+                .children(note.map(|n| caption(n, theme))),
+        )
+        .child(div().flex_shrink_0().flex().child(control))
+}
+
+fn small(
+    id: &'static str,
+    label: &str,
+    kind: ButtonKind,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, label.to_string(), kind, theme).h(px(30.0))
+}
+
+impl WorkspacesPane {
+    pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
+        let subs = vec![
+            cx.observe(&data, |_, _, cx| cx.notify()),
+            cx.observe_global::<ServerSessions>(|_, cx| cx.notify()),
+        ];
+        WorkspacesPane {
+            data,
+            modals,
+            selected: None,
+            versions: HashMap::new(),
+            admin: HashMap::new(),
+            busy: None,
+            note: None,
+            error: None,
+            _subs: subs,
+        }
+    }
+
+    /// The selected workspace (the first server workspace, else the first).
+    fn current(&self, cx: &App) -> Option<WorkspaceId> {
+        let d = self.data.read(cx);
+        self.selected
+            .filter(|id| d.workspace(*id).is_some())
+            .or_else(|| {
+                d.workspaces()
+                    .iter()
+                    .find(|w| matches!(w.kind, WorkspaceKind::Server { .. }))
+                    .or(d.workspaces().first())
+                    .map(|w| w.id)
+            })
+    }
+
+    fn select(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        if self.selected != Some(ws) {
+            self.selected = Some(ws);
+            self.note = None;
+            self.error = None;
+        }
+        cx.notify();
+    }
+
+    fn url(&self, ws: WorkspaceId, cx: &App) -> Option<String> {
+        match &self.data.read(cx).workspace(ws)?.kind {
+            WorkspaceKind::Server { url } => Some(url.clone()),
+            WorkspaceKind::Local => None,
+        }
+    }
+
+    /// Asks the server for its version once per workspace.
+    fn load_version(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        if self.versions.contains_key(&ws) {
+            return;
+        }
+        let Some(url) = self.url(ws, cx) else { return };
+        let Ok(client) = client_for(&url) else { return };
+        self.versions.insert(ws, "checking\u{2026}".into());
+        let rx = spawn_async(cx, async move { check_server(&client).await });
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let text = match r {
+                    Ok(info) => format!(
+                        "OpnTerm server {}",
+                        server_version_text(&info.server_version)
+                    ),
+                    Err(SyncError::UnsupportedServer { .. }) => {
+                        "speaks another protocol version".into()
+                    }
+                    Err(_) => "not reachable".into(),
+                };
+                this.versions.insert(ws, text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads the admin settings and users of `ws` (admins only).
+    fn load_admin(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
+        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+            return;
+        };
+        if !shared.user().is_admin {
+            return;
+        }
+        let a = self.admin.entry(ws).or_default();
+        if a.hidden || a.loading || (a.settings.is_some() && !force) {
+            return;
+        }
+        a.loading = true;
+        let rx = spawn_async(cx, async move {
+            let s = admin_settings(&client, &shared).await?;
+            let u = admin_users(&client, &shared).await?;
+            Ok::<_, SyncError>((s, u.users))
+        });
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let a = this.admin.entry(ws).or_default();
+                a.loading = false;
+                match r {
+                    Ok((s, users)) => {
+                        a.settings = Some(s);
+                        a.users = users;
+                        a.error = None;
+                    }
+                    Err(e) => this.admin_failed(ws, e),
+                }
+                settle(&this.data.clone(), ws, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn admin_failed(&mut self, ws: WorkspaceId, e: SyncError) {
+        let a = self.admin.entry(ws).or_default();
+        if admin_forbidden(&e) {
+            a.hidden = true;
+            self.note = Some("This account is not an admin on this server.".into());
+        } else {
+            a.error = Some(e.user_message());
+        }
+    }
+
+    fn set_admin(&mut self, ws: WorkspaceId, want: AdminSettings, cx: &mut Context<Self>) {
+        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+            return;
+        };
+        let a = self.admin.entry(ws).or_default();
+        if a.loading {
+            return;
+        }
+        a.loading = true;
+        let rx = spawn_async(cx, async move {
+            admin_set_settings(&client, &shared, &want).await
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let a = this.admin.entry(ws).or_default();
+                a.loading = false;
+                match r {
+                    Ok(s) => {
+                        a.settings = Some(s);
+                        a.error = None;
+                    }
+                    Err(e) => this.admin_failed(ws, e),
+                }
+                settle(&this.data.clone(), ws, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn create_invite(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+            return;
+        };
+        let a = self.admin.entry(ws).or_default();
+        if a.loading {
+            return;
+        }
+        a.loading = true;
+        let rx = spawn_async(
+            cx,
+            async move { admin_create_invite(&client, &shared).await },
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let a = this.admin.entry(ws).or_default();
+                a.loading = false;
+                match r {
+                    Ok(inv) => {
+                        a.invite = Some(inv);
+                        a.error = None;
+                    }
+                    Err(e) => this.admin_failed(ws, e),
+                }
+                settle(&this.data.clone(), ws, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_user_disabled(
+        &mut self,
+        ws: WorkspaceId,
+        user: uuid::Uuid,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+            return;
+        };
+        let a = self.admin.entry(ws).or_default();
+        if a.loading {
+            return;
+        }
+        a.loading = true;
+        let rx = spawn_async(cx, async move {
+            admin_set_disabled(&client, &shared, user, disabled).await?;
+            admin_users(&client, &shared).await
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let a = this.admin.entry(ws).or_default();
+                a.loading = false;
+                match r {
+                    Ok(u) => {
+                        a.users = u.users;
+                        a.error = None;
+                    }
+                    Err(e) => this.admin_failed(ws, e),
+                }
+                settle(&this.data.clone(), ws, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_out(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("Signing out\u{2026}");
+        self.note = None;
+        self.error = None;
+        let rx = spawn_async(cx, async move { sign_out(&client, &shared).await });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                this.busy = None;
+                // Signed out here either way: the token is forgotten.
+                ServerSessions::remove(ws, cx);
+                this.data.update(cx, |d, cx| {
+                    let _ = d.clear_server_session(ws);
+                    d.set_server_status(ws, ServerStatus::SignedOut);
+                    cx.notify();
+                });
+                this.admin.remove(&ws);
+                match r {
+                    Ok(()) => {
+                        this.note = Some(format!(
+                            "Signed out. The workspace stays on {THIS_COMPUTER} and unlocks \
+                             with its master password."
+                        ))
+                    }
+                    Err(e) => {
+                        this.error = Some(format!(
+                            "Signed out on {THIS_COMPUTER}, but the server could not be told: \
+                             {}",
+                            e.user_message()
+                        ))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn sign_in_again(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals, ws, cx) {
+            self.show(view, cx);
+        }
+    }
+
+    fn show<V: crate::modal::ModalView>(&self, view: Entity<V>, cx: &mut Context<Self>) {
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+}
+
+impl WorkspacesPane {
+    fn list(
+        &self,
+        current: Option<WorkspaceId>,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let d = self.data.read(cx);
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border);
+        let rows: Vec<_> = d
+            .workspaces()
+            .iter()
+            .map(|w| {
+                let locked = !d.is_unlocked(w.id);
+                let status = d.server_status(w.id);
+                (w.clone(), locked, status)
+            })
+            .collect();
+        for (i, (w, locked, status)) in rows.into_iter().enumerate() {
+            let id = w.id;
+            let selected = current == Some(id);
+            let (subtitle, server) = match &w.kind {
+                WorkspaceKind::Local => (format!("{THIS_COMPUTER} only \u{b7} not synced"), false),
+                WorkspaceKind::Server { url } => (
+                    ServerAddress::parse(url)
+                        .map(|a| a.display_host())
+                        .unwrap_or_else(|_| url.clone()),
+                    true,
+                ),
+            };
+            let role = ServerSessions::live(id, cx)
+                .map(|(_, s)| if s.user().is_admin { "Admin" } else { "Member" });
+            let state = if locked {
+                theme.strings.get("vault_locked", false).to_string()
+            } else if server {
+                account_state_text(status, false).to_string()
+            } else {
+                "unlocked".to_string()
+            };
+            let initial = w
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            list = list.child(
+                div()
+                    .id(("ws-row", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .when(i > 0, |d| d.border_t_1().border_color(theme.border))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(theme.accent_soft))
+                    .when(!selected, |d| d.hover(|h| h.bg(theme.bg_input)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .size(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(theme.bg_input)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(initial),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(w.name.clone()))
+                            .child(caption(subtitle, theme).truncate()),
+                    )
+                    .children(role.map(|r| pill(r, theme.accent, theme)))
+                    .children(status.filter(|_| server && !locked).map(|st| {
+                        crate::chrome::status_dot(status_color(st.tone(), theme), 7.0, theme)
+                    }))
+                    .child(caption(state, theme).flex_shrink_0())
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx))),
+            );
+        }
+        list
+    }
+
+    fn account(&mut self, ws: WorkspaceId, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let (locked, status, url, name) = {
+            let d = self.data.read(cx);
+            let w = d.workspace(ws);
+            (
+                !d.is_unlocked(ws),
+                d.server_status(ws),
+                self.url(ws, cx).unwrap_or_default(),
+                w.map(|w| w.name.clone()).unwrap_or_default(),
+            )
+        };
+        let mut out = div().flex().flex_col();
+        if locked {
+            return out.child(row(
+                "Unlock to manage this account",
+                Some(
+                    "The account\u{2019}s sign-in is stored in the workspace\u{2019}s vault."
+                        .into(),
+                ),
+                small(
+                    "acct-unlock",
+                    theme.strings.get("unlock", false),
+                    ButtonKind::Primary,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let data = this.data.clone();
+                    let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
+                    this.show(view, cx);
+                })),
+                theme,
+            ));
+        }
+        self.load_version(ws, cx);
+        let live = ServerSessions::live(ws, cx);
+        let signed_in = live.is_some() && status == Some(ServerStatus::SignedIn);
+        let user = live.as_ref().map(|(_, s)| s.user());
+        let version = self.versions.get(&ws).cloned().unwrap_or_default();
+        out = out.child(row(
+            "Server",
+            Some(version),
+            div()
+                .font_family(theme.mono_font.clone())
+                .text_size(px(12.5))
+                .child(url),
+            theme,
+        ));
+        out = out.child(row(
+            "Account",
+            None,
+            div().child(user.as_ref().map(|u| u.email.clone()).unwrap_or(name)),
+            theme,
+        ));
+        let state = account_state_text(status, false);
+        let busy = self.busy.is_some();
+        let status_control = match status {
+            Some(ServerStatus::SignedOut) => Some(
+                small(
+                    "acct-sign-in",
+                    "Sign in again\u{2026}",
+                    ButtonKind::Primary,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.sign_in_again(ws, cx))),
+            ),
+            Some(ServerStatus::Offline) => Some(
+                small("acct-retry", "Try again", ButtonKind::Secondary, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.versions.remove(&ws);
+                        retry(&this.data.clone(), ws, cx);
+                    }),
+                ),
+            ),
+            _ => None,
+        };
+        out = out.child(row(
+            "Status",
+            None,
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .children(status.map(|st| {
+                    crate::chrome::status_dot(status_color(st.tone(), theme), 8.0, theme)
+                }))
+                .child(state)
+                .children(status_control),
+            theme,
+        ));
+        let need = |b: gpui::Stateful<gpui::Div>| if signed_in && !busy { b } else { disabled(b) };
+        let totp_on = user.as_ref().is_some_and(|u| u.totp_enabled);
+        let totp_button = if totp_on {
+            need(small(
+                "acct-2fa-off",
+                "Turn off\u{2026}",
+                ButtonKind::Secondary,
+                theme,
+            ))
+            .when(signed_in && !busy, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let data = this.data.clone();
+                    let view = cx.new(|cx| TwoFactorOffDialog::new(data, ws, cx));
+                    this.show(view, cx);
+                }))
+            })
+        } else {
+            need(small(
+                "acct-2fa-on",
+                "Set up\u{2026}",
+                ButtonKind::Secondary,
+                theme,
+            ))
+            .when(signed_in && !busy, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let data = this.data.clone();
+                    let view = cx.new(|cx| TwoFactorDialog::new(data, ws, cx));
+                    this.show(view, cx);
+                }))
+            })
+        };
+        let offline_note = (!signed_in).then(|| "Available while signed in.".to_string());
+        out = out
+            .child(row(
+                if totp_on {
+                    "Two-factor sign-in: on"
+                } else {
+                    "Two-factor sign-in: off"
+                },
+                offline_note.clone().or(Some(
+                    "A code from an authenticator app at every sign-in.".into(),
+                )),
+                totp_button,
+                theme,
+            ))
+            .child(row(
+                "Master password",
+                offline_note.clone().or(Some(
+                    "Changed on the server too; your other computers are signed out.".into(),
+                )),
+                need(small(
+                    "acct-password",
+                    "Change\u{2026}",
+                    ButtonKind::Secondary,
+                    theme,
+                ))
+                .when(signed_in && !busy, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        let data = this.data.clone();
+                        let view = cx.new(|cx| ServerPasswordDialog::new(data, ws, cx));
+                        this.show(view, cx);
+                    }))
+                }),
+                theme,
+            ))
+            .child(row(
+                "Sign out",
+                Some(
+                    "Ends this computer\u{2019}s session. The workspace stays here and unlocks \
+                     offline; sign in again any time."
+                        .into(),
+                ),
+                need(small(
+                    "acct-sign-out",
+                    "Sign out",
+                    ButtonKind::Secondary,
+                    theme,
+                ))
+                .when(signed_in && !busy, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| this.sign_out(ws, cx)))
+                }),
+                theme,
+            ));
+        if let Some(b) = self.busy {
+            out = out.child(caption(b, theme).pt(px(8.0)));
+        }
+        out
+    }
+
+    fn admin_group(
+        &mut self,
+        ws: WorkspaceId,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> Option<gpui::Div> {
+        let (_, shared) = ServerSessions::live(ws, cx)?;
+        let me = shared.user();
+        if !me.is_admin {
+            return None;
+        }
+        self.load_admin(ws, false, cx);
+        let a = self.admin.get(&ws)?;
+        if a.hidden {
+            return None;
+        }
+        let host = self
+            .url(ws, cx)
+            .and_then(|u| ServerAddress::parse(&u).ok())
+            .map(|a| a.display_host())
+            .unwrap_or_default();
+        let mut g = div()
+            .flex()
+            .flex_col()
+            .pt(px(22.0))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(format!("{host} server settings")),
+            )
+            .child(caption(
+                format!(
+                    "You\u{2019}re an admin on {host}. These apply to everyone on that server."
+                ),
+                theme,
+            ));
+        let loading = a.loading;
+        if let Some(s) = a.settings.clone() {
+            let reg = s.registration_open;
+            let tfa = s.require_2fa;
+            g = g
+                .child(row(
+                    "Allow new users to register",
+                    Some(
+                        "When off, people can only join with an invite link from an admin.".into(),
+                    ),
+                    switch("adm-reg", reg, !loading, theme).when(!loading, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_admin(
+                                ws,
+                                AdminSettings {
+                                    registration_open: !reg,
+                                    require_2fa: tfa,
+                                },
+                                cx,
+                            )
+                        }))
+                    }),
+                    theme,
+                ))
+                .child(row(
+                    "Require two-factor for everyone",
+                    Some(
+                        "Users without it set it up at their next sign-in; nobody can turn it \
+                         off while this is on."
+                            .into(),
+                    ),
+                    switch("adm-2fa", tfa, !loading, theme).when(!loading, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_admin(
+                                ws,
+                                AdminSettings {
+                                    registration_open: reg,
+                                    require_2fa: !tfa,
+                                },
+                                cx,
+                            )
+                        }))
+                    }),
+                    theme,
+                ));
+        }
+        let invite_btn = small(
+            "adm-invite",
+            "Create invite link",
+            ButtonKind::Secondary,
+            theme,
+        );
+        g = g.child(row(
+            "Invite someone",
+            Some("A link for one new account. It works once and for 7 days.".into()),
+            if loading {
+                disabled(invite_btn)
+            } else {
+                invite_btn.on_click(cx.listener(move |this, _, _, cx| this.create_invite(ws, cx)))
+            },
+            theme,
+        ));
+        if let Some(inv) = a.invite.clone() {
+            let url = inv.url.clone();
+            g = g.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .py(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.bg_input)
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(12.0))
+                                    .truncate()
+                                    .child(inv.url.clone()),
+                            )
+                            .child(
+                                small("adm-invite-copy", "Copy", ButtonKind::Secondary, theme)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            url.clone(),
+                                        ));
+                                        this.note = Some("Invite link copied.".into());
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(caption(invite_expiry_text(inv.expires_at), theme)),
+            );
+        }
+        let rows = admin_rows(&a.users, me.id);
+        let mut users = div().flex().flex_col().pt(px(10.0)).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(div().flex_1().child(format!("Users ({})", rows.len())))
+                .child(
+                    small("adm-refresh", "Refresh", ButtonKind::Ghost, theme).when(!loading, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| this.load_admin(ws, true, cx)))
+                    }),
+                ),
+        );
+        for (i, r) in rows.into_iter().enumerate() {
+            let (id, action) = (r.id, r.action);
+            users = users.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .py(px(7.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(if r.you {
+                                format!("{} (you)", r.email)
+                            } else {
+                                r.email.clone()
+                            }))
+                            .child(caption(
+                                format!("{} \u{b7} {}", r.details, r.created),
+                                theme,
+                            )),
+                    )
+                    .children(action.map(|(label, disable)| {
+                        let b = button(("adm-user", i), label, ButtonKind::Secondary, theme)
+                            .h(px(28.0));
+                        if loading {
+                            disabled(b)
+                        } else {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_user_disabled(ws, id, disable, cx)
+                            }))
+                        }
+                    })),
+            );
+        }
+        g = g.child(users);
+        if loading {
+            g = g.child(caption("Working\u{2026}", theme).pt(px(6.0)));
+        }
+        if let Some(e) = a.error.clone() {
+            g = g.child(error_text(e, theme));
+        }
+        Some(g)
+    }
+}
+
+impl Render for WorkspacesPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let current = self.current(cx);
+        let list = self.list(current, cx, &theme);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .pt(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .pb(px(8.0))
+                    .child(div().flex_1().child(caption(
+                        "Each workspace has its own vault and master password.",
+                        &theme,
+                    )))
+                    .child(
+                        small(
+                            "ws-add",
+                            "Add workspace\u{2026}",
+                            ButtonKind::Primary,
+                            &theme,
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::AddWorkspace), cx)
+                        }),
+                    ),
+            )
+            .child(list);
+        let Some(ws) = current else {
+            return out;
+        };
+        let server = self.url(ws, cx).is_some();
+        out = out.child(
+            div()
+                .pt(px(18.0))
+                .text_size(px(15.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(
+                    self.data
+                        .read(cx)
+                        .workspace(ws)
+                        .map(|w| w.name.clone())
+                        .unwrap_or_default(),
+                ),
+        );
+        if server {
+            let account = self.account(ws, cx, &theme);
+            out = out.child(account);
+            if let Some(g) = self.admin_group(ws, cx, &theme) {
+                out = out.child(g);
+            }
+        } else {
+            out = out.child(caption(
+                format!(
+                    "Stays on {THIS_COMPUTER}; nothing is sent anywhere. Change its master \
+                     password under Security."
+                ),
+                &theme,
+            ));
+        }
+        out.children(self.note.clone().map(|n| caption(n, &theme).pt(px(8.0))))
+            .children(self.error.clone().map(|e| error_text(e, &theme)))
+    }
+}

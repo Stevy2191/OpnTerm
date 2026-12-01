@@ -4819,6 +4819,7 @@ dependencies = [
  "opnterm-term",
  "opnterm-vault",
  "tokio",
+ "uuid",
  "zeroize",
 ]
 
