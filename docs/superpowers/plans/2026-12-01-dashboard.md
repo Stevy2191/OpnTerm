@@ -18,7 +18,7 @@
 - **Offline / away:** the latest sample of every host is saved on the device. With no network, or away from the LAN, the Dashboard shows the last values with their age ("12 min ago"). The app keeps checking and updates as soon as a host is reachable (on the LAN, a VPN, or later the gateway/WireGuard).
 - **Server side as well (later plan, not this one):** once an account has *Server access* on (owner-approved, per account), the server runs the same `opnterm-metrics` code 24/7 and keeps history. The app then shows, per host, **whichever sample is newer** — the server's (so away from home you still see current values) or its own (so offline it still works). This plan prepares for that: the sample type is serializable and carries its source and time, and the merge rule is implemented and tested now with the app as the only source.
 
-## Owner decisions this plan assumes (confirm when approving)
+## Owner decisions (all approved by the owner on 2026-12-01)
 
 1. **Start screen:** Settings → General → "On start, open": **Dashboard** (default) / Local shell / Nothing. The local shell stays one click (and ⌘T) away.
 2. **Metrics on by default** for SSH hosts (setting "Collect metrics", inheritable per folder/host like other host settings; workspace default on). Turning it off for a folder stops all logins to those hosts.
