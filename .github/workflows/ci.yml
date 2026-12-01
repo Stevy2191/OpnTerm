@@ -153,8 +153,26 @@ jobs:
             "$adb" shell settings put global "$s" 0
           done
       - name: End-to-end test on the emulator
+        # It normally takes about a minute; a hang fails here and the next
+        # step collects what the app was doing.
+        timeout-minutes: 20
         working-directory: apps/opnterm-android
         run: ./gradlew --no-daemon connectedDebugAndroidTest
+      - name: Thread dump and logcat after a failure
+        if: failure()
+        run: |
+          adb="$ANDROID_HOME/platform-tools/adb"
+          out="$RUNNER_TEMP/android-diag"; mkdir -p "$out"
+          pid="$("$adb" shell pidof io.github.stevy2191.opnterm.debug | tr -d '\r' || true)"
+          if [ -n "$pid" ]; then
+            "$adb" shell kill -3 "$pid" || true
+            sleep 3
+          fi
+          "$adb" root >/dev/null 2>&1 || true
+          sleep 2
+          "$adb" pull /data/anr "$out/anr" >/dev/null 2>&1 || true
+          "$adb" logcat -d > "$out/logcat.txt" 2>&1 || true
+          ls -laR "$out" | head -40
       # The release build is shrunk by R8, which can break JNA and the UniFFI
       # bindings (reached by reflection). Install it, signed with a throwaway
       # key, and check it starts without crashing.
@@ -193,6 +211,7 @@ jobs:
             apps/opnterm-android/app/build/reports
             apps/opnterm-android/app/build/outputs/androidTest-results
             ${{ runner.temp }}/emulator.log
+            ${{ runner.temp }}/android-diag
           if-no-files-found: ignore
 
   # The server's Docker image, compose file and installer, run for real:
