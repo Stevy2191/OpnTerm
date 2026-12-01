@@ -36,6 +36,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,8 +99,20 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
             IconButton(onClick = { state.go(Screen.Hosts) }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Hosts")
             }
+            HostAvatar(open.host.name, 30.dp)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(open.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(open.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
+                    StatusDot(
+                        when (status) {
+                            SessionStatus.Connected -> Connected
+                            SessionStatus.Connecting -> Connecting
+                            is SessionStatus.Closed -> ClosedGrey
+                        },
+                        8.dp,
+                    )
+                }
                 val sub = when (val s = status) {
                     SessionStatus.Connecting -> "Connecting…"
                     SessionStatus.Connected -> null
@@ -146,6 +162,29 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         // Terminal
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+            if (status == SessionStatus.Connecting && prompts.isEmpty()) {
+                Surface(
+                    Modifier.align(Alignment.Center).padding(24.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 6.dp,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                        Column {
+                            Text("Connecting to ${open.host.name}\u2026", fontWeight = FontWeight.Medium)
+                            Text(
+                                open.host.address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             SnippetsPanel(state, open, visible = snippetsOpen) {
                 snippetsOpen = false
                 view.showKeyboard()

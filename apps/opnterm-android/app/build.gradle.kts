@@ -41,6 +41,9 @@ android {
         versionName = opntermVersion
         versionCode = versionCodeOf(opntermVersion)
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Screenshots from the end-to-end test land in
+        // build/outputs/connected_android_test_additional_output.
+        testInstrumentationRunnerArguments["useTestStorageService"] = "true"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -146,6 +149,8 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test.services:storage:1.5.0")
+    androidTestUtil("androidx.test.services:test-services:1.5.0")
     androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

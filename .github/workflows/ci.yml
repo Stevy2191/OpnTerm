@@ -177,6 +177,13 @@ jobs:
             "$adb" logcat -d | tail -200
             exit 1
           fi
+      - name: Screenshots from the emulator test
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-screens
+          path: apps/opnterm-android/app/build/outputs/connected_android_test_additional_output
+          if-no-files-found: ignore
       - name: Test reports and emulator log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

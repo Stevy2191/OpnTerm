@@ -41,6 +41,16 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,6 +83,7 @@ fun HostsScreen(state: AppState) {
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<HostInfo?>(null) }
     var overflow by remember { mutableStateOf(false) }
+    var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     var choosingAutoLock by remember { mutableStateOf(false) }
     val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
     val update by state.updater.state.collectAsStateWithLifecycle()
@@ -81,7 +92,12 @@ fun HostsScreen(state: AppState) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("OpnTerm") },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AppMark()
+                        Text("OpnTerm", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    }
+                },
                 actions = {
                     IconButton(onClick = { state.lock() }) { Icon(Icons.Filled.Lock, "Lock") }
                     Box {
@@ -116,7 +132,13 @@ fun HostsScreen(state: AppState) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New host") }
+            if (hosts.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    onClick = { adding = true },
+                    icon = { Icon(Icons.Filled.Add, null) },
+                    text = { Text("New host") },
+                )
+            }
         },
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 88.dp)) {
@@ -127,6 +149,7 @@ fun HostsScreen(state: AppState) {
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     placeholder = { Text("Search hosts") },
                     singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
@@ -136,49 +159,90 @@ fun HostsScreen(state: AppState) {
                 item { Section("Open sessions") }
                 items(open, key = { "s${it.id}" }) { s ->
                     val status by s.status.collectAsStateWithLifecycle()
-                    Row(
-                        Modifier.fillMaxWidth().clickable { state.go(Screen.Terminal(s.id)) }.padding(16.dp, 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Card(
+                        onClick = { state.go(Screen.Terminal(s.id)) },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
-                        Icon(Icons.Filled.Terminal, null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.weight(1f)) {
-                            Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                when (val st = status) {
-                                    SessionStatus.Connecting -> "Connecting…"
-                                    SessionStatus.Connected -> "Connected"
-                                    is SessionStatus.Closed -> st.reason
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            HostAvatar(s.host.name, 36.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusDot(
+                                        when (status) {
+                                            SessionStatus.Connected -> Connected
+                                            SessionStatus.Connecting -> Connecting
+                                            is SessionStatus.Closed -> ClosedGrey
+                                        },
+                                    )
+                                    Text(
+                                        when (val st = status) {
+                                            SessionStatus.Connecting -> "Connecting\u2026"
+                                            SessionStatus.Connected -> "Connected"
+                                            is SessionStatus.Closed -> st.reason
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
                         }
-                        TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
                     }
                 }
-                item { HorizontalDivider() }
+                item { Spacer(Modifier.height(4.dp)) }
             }
             val shown = hosts.filter { h ->
                 query.isBlank() || listOf(h.name, h.address, h.folder ?: "").any { it.contains(query.trim(), ignoreCase = true) }
             }
             if (hosts.isEmpty()) {
                 item {
-                    Text(
-                        "No hosts yet. Tap + to add one.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(24.dp),
-                    )
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 56.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AppMark(64.dp)
+                        Text("Add your first host", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Save a server, switch or router once and connect with a tap. Passwords stay encrypted in your vault.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Button(onClick = { adding = true }) {
+                            Icon(Icons.Filled.Add, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("New host")
+                        }
+                    }
                 }
             }
-            var lastFolder: String? = "\u0000"
-            shown.forEach { h ->
-                if (h.folder != lastFolder) {
-                    lastFolder = h.folder
-                    item(key = "f${h.folder}") { Section(h.folder ?: "Hosts") }
+            val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
+            shown.groupBy { it.folder }.forEach { (folder, inFolder) ->
+                val key = folder ?: ""
+                val isCollapsed = key in collapsed && query.isBlank()
+                item(key = "f$key") {
+                    FolderHeader(folder ?: "Hosts", inFolder.size, isCollapsed) {
+                        collapsed = if (key in collapsed) collapsed - key else collapsed + key
+                    }
                 }
-                item(key = h.id) {
-                    HostRow(h, onOpen = { state.connect(h) }, onEdit = { editing = h }, onDelete = { deleting = h })
+                if (!isCollapsed) {
+                    items(inFolder, key = { it.id }) { h ->
+                        HostRow(
+                            h,
+                            connected = h.id in connectedHosts,
+                            onOpen = { state.connect(h) },
+                            onEdit = { editing = h },
+                            onDelete = { deleting = h },
+                        )
+                    }
                 }
             }
         }
@@ -217,20 +281,40 @@ private fun Section(title: String) {
     )
 }
 
+@Composable
+private fun FolderHeader(name: String, count: Int, collapsed: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            if (collapsed) Icons.Filled.ChevronRight else Icons.Filled.ExpandMore,
+            contentDescription = if (collapsed) "Expand $name" else "Collapse $name",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text("$count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HostRow(h: HostInfo, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun HostRow(h: HostInfo, connected: Boolean, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(enabled = true, onClick = { if (h.canConnect) onOpen() else onEdit() }, onLongClick = { menu = true })
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .combinedClickable(onClick = { if (h.canConnect) onOpen() else onEdit() }, onLongClick = { menu = true })
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            HostAvatar(h.name)
             Column(Modifier.weight(1f)) {
-                Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 val who = h.username?.let { "$it@" } ?: ""
                 Text(
                     "$who${h.address}" + if (h.port.toInt() != defaultPort(h.protocol)) ":${h.port}" else "",
@@ -240,7 +324,8 @@ private fun HostRow(h: HostInfo, onOpen: () -> Unit, onEdit: () -> Unit, onDelet
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(h.protocol.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (connected) StatusDot(Connected)
+            ProtocolPill(h.protocol)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (h.canConnect) DropdownMenuItem(text = { Text("Connect") }, onClick = { menu = false; onOpen() })

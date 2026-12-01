@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.services.storage.TestStorage
+import android.graphics.Bitmap
 import io.github.stevy2191.opnterm.session.SessionStatus
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -42,6 +44,14 @@ class EndToEndTest {
 
     private val app get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as OpnTermApp
 
+    /** A screenshot for the CI artifact, to see the UI without a device. */
+    private fun shot(name: String) {
+        rule.waitForIdle()
+        Thread.sleep(400)
+        val bmp = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: return
+        TestStorage().openOutputFile("screens/$name.png").use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
     private fun field(label: String) = rule.onNode(hasSetTextAction() and hasText(label))
 
     private fun waitFor(timeoutMs: Long = 30_000, what: () -> Boolean) = rule.waitUntil(timeoutMs) { what() }
@@ -69,6 +79,7 @@ class EndToEndTest {
         field("Password (optional)").performTextInput("opnterm")
         rule.onNodeWithText("Save").performClick()
         waitForText("opnterm@10.0.2.2:2222")
+        shot("1-hosts")
 
         // Connect, trust the key
         rule.onNodeWithText("fixture").performClick()
@@ -82,6 +93,7 @@ class EndToEndTest {
         waitFor {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("android-42") }
         }
+        shot("2-terminal")
 
         // A snippet with a placeholder, sent from the snippets sheet.
         rule.onNodeWithContentDescription("Snippets").performClick()
@@ -91,6 +103,7 @@ class EndToEndTest {
         field("Commands").performTextInput("echo snippet-{word}")
         rule.onNodeWithText("Save").performClick()
         waitForText("Say")
+        shot("3-snippets-panel")
         rule.onNodeWithText("Say").performClick()
         waitFor { rule.onAllNodes(hasSetTextAction() and hasText("word")).fetchSemanticsNodes().isNotEmpty() }
         field("word").performTextInput("ok")
