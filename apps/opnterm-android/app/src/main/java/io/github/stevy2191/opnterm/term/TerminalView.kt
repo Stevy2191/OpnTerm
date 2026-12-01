@@ -102,7 +102,11 @@ class TerminalView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val s = screen
-        canvas.drawColor(DEFAULT_BG)
+        // Stay inside the view: hosted in Compose the canvas is not clipped
+        // to it, and drawColor() painted over the title bar above.
+        canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        bgPaint.color = DEFAULT_BG
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
         if (s == null) return
         for ((y, line) in s.lines.withIndex()) {
             val top = y * cellH

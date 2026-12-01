@@ -3,6 +3,7 @@ package io.github.stevy2191.opnterm
 
 import android.Manifest
 import android.os.Build
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -95,6 +96,10 @@ class EndToEndTest {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("android-42") }
         }
         shot("2-terminal")
+        // The title bar (Back, Snippets, menu) is on screen and not painted
+        // over by the terminal, which once drew outside its own bounds.
+        rule.onNodeWithContentDescription("Snippets").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Hosts").assertIsDisplayed()
 
         // A snippet with a placeholder, sent from the snippets sheet.
         rule.onNodeWithContentDescription("Snippets").performClick()
