@@ -6,6 +6,8 @@
 //! tokio runtime; errors are shown with `SyncError::user_message`.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
@@ -15,17 +17,19 @@ use gpui::{
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::WorkspaceKind;
 use opnterm_core::words::THIS_COMPUTER;
-use opnterm_proto::{AdminSettings, AdminUser, CreateInviteResponse};
+use opnterm_proto::{AdminSettings, AdminUser, BackupStatus, CreateInviteResponse, ErrorCode};
 use opnterm_state::{
     AppData, ServerStatus, StatusTone, account_state_text, admin_forbidden, admin_rows,
-    invite_expiry_text, invite_link_view, server_version_text,
+    backup_rows, backup_summary, invite_expiry_text, invite_link_view, schedule_text,
+    server_version_text, target_text,
 };
 use opnterm_sync::{
-    ServerAddress, SyncError, admin_create_invite, admin_set_disabled, admin_set_settings,
-    admin_settings, admin_users, check_server, sign_out,
+    ServerAddress, SyncError, admin_backup_run, admin_backup_status, admin_create_invite,
+    admin_set_disabled, admin_set_settings, admin_settings, admin_users, check_server, sign_out,
 };
 
 use crate::account_dialogs::{ServerPasswordDialog, TwoFactorDialog, TwoFactorOffDialog};
+use crate::backup_dialogs::{BackupKeyDialog, BackupSettingsDialog, OnStatus};
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
 use crate::server_dialogs::AddWorkspaceDialog;
@@ -46,7 +50,17 @@ struct AdminView {
     hidden: bool,
     /// Your two-factor state when last shown.
     totp_seen: Option<bool>,
+    /// Server backups (None: not loaded, or the server has none).
+    backup: Option<BackupStatus>,
+    /// The server is older and has no backups.
+    backup_unsupported: bool,
+    backup_error: Option<String>,
+    /// Asking for the status every few seconds while a backup runs.
+    polling: bool,
 }
+
+/// How often the status is asked for while a backup runs.
+const BACKUP_POLL: Duration = Duration::from_secs(2);
 
 pub struct WorkspacesPane {
     data: Entity<AppData>,
@@ -201,7 +215,8 @@ impl WorkspacesPane {
         let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
             let s = admin_settings(&client, &shared).await?;
             let u = admin_users(&client, &shared).await?;
-            Ok::<_, SyncError>((s, u.users))
+            let b = admin_backup_status(&client, &shared).await;
+            Ok::<_, SyncError>((s, u.users, b))
         }) else {
             return;
         };
@@ -215,14 +230,130 @@ impl WorkspacesPane {
                 let a = this.admin.entry(ws).or_default();
                 a.loading = false;
                 match r {
-                    Ok((s, users)) => {
+                    Ok((s, users, b)) => {
                         a.settings = Some(s);
                         a.users = users;
                         a.error = None;
+                        this.backup_result(ws, b, cx);
                     }
                     Err(e) => this.admin_failed(ws, e),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A backup status (or why there is none); polls while a backup runs.
+    fn backup_result(
+        &mut self,
+        ws: WorkspaceId,
+        r: Result<BackupStatus, SyncError>,
+        cx: &mut Context<Self>,
+    ) {
+        let a = self.admin.entry(ws).or_default();
+        match r {
+            Ok(s) => {
+                let running = s.running;
+                a.backup = Some(s);
+                a.backup_error = None;
+                if running {
+                    self.poll_backup(ws, cx);
+                }
+            }
+            // An older server: no backups to show.
+            Err(SyncError::Api(e)) if e.code == ErrorCode::NotFound => {
+                a.backup_unsupported = true;
+            }
+            Err(e) => a.backup_error = Some(e.user_message()),
+        }
+        cx.notify();
+    }
+
+    fn set_backup(&mut self, ws: WorkspaceId, s: BackupStatus, cx: &mut Context<Self>) {
+        self.backup_result(ws, Ok(s), cx);
+    }
+
+    fn backup_callback(&self, ws: WorkspaceId, cx: &mut Context<Self>) -> OnStatus {
+        let weak = cx.weak_entity();
+        Rc::new(move |s, cx: &mut App| {
+            let _ = weak.update(cx, |this, cx| this.set_backup(ws, s, cx));
+        })
+    }
+
+    fn run_backup(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
+            admin_backup_run(&client, &shared).await
+        }) else {
+            return;
+        };
+        let a = self.admin.entry(ws).or_default();
+        a.backup_error = None;
+        if let Some(b) = a.backup.as_mut() {
+            b.running = true;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| match r {
+                Ok(s) => this.set_backup(ws, s, cx),
+                Err(e) => {
+                    let a = this.admin.entry(ws).or_default();
+                    if let Some(b) = a.backup.as_mut() {
+                        b.running = false;
+                    }
+                    a.backup_error = Some(e.user_message());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks for the backup status every few seconds until no backup runs.
+    fn poll_backup(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let a = self.admin.entry(ws).or_default();
+        if a.polling {
+            return;
+        }
+        a.polling = true;
+        let data = self.data.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BACKUP_POLL).await;
+                let rx = this
+                    .update(cx, |_, cx| {
+                        session_call(&data, ws, cx, |client, shared| async move {
+                            admin_backup_status(&client, &shared).await
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                let Some(rx) = rx else { break };
+                let r = rx
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+                let running = matches!(&r, Ok(s) if s.running);
+                let alive = this
+                    .update(cx, |this, cx| {
+                        let a = this.admin.entry(ws).or_default();
+                        match r {
+                            Ok(s) => a.backup = Some(s),
+                            Err(e) => a.backup_error = Some(e.user_message()),
+                        }
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive || !running {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| {
+                this.admin.entry(ws).or_default().polling = false;
             });
         })
         .detach();
@@ -834,6 +965,10 @@ impl WorkspacesPane {
                     ),
             );
         }
+        if let Some(b) = self.backup_group(ws, &host, loading, cx, theme) {
+            g = g.child(b);
+        }
+        let a = self.admin.get(&ws)?;
         let rows = admin_rows(&a.users, me.id);
         let mut users = div().flex().flex_col().pt(px(10.0)).child(
             div()
@@ -892,6 +1027,159 @@ impl WorkspacesPane {
             g = g.child(caption("Working\u{2026}", theme).pt(px(6.0)));
         }
         if let Some(e) = a.error.clone() {
+            g = g.child(error_text(e, theme));
+        }
+        Some(g)
+    }
+}
+
+impl WorkspacesPane {
+    /// Server backups: status, Back up now, where and when, the key, and
+    /// the backups kept. None for a server without backups.
+    fn backup_group(
+        &mut self,
+        ws: WorkspaceId,
+        host: &str,
+        loading: bool,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> Option<gpui::Div> {
+        let a = self.admin.get(&ws)?;
+        if a.backup_unsupported {
+            return None;
+        }
+        let mut g = div().flex().flex_col().pt(px(14.0)).child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Backups"),
+        );
+        let Some(s) = a.backup.clone() else {
+            return Some(match a.backup_error.clone() {
+                Some(e) => g.child(error_text(e, theme)),
+                None => g.child(caption("Loading\u{2026}", theme)),
+            });
+        };
+        let summary = backup_summary(&s);
+        let ready = s.settings.is_some() && s.key_id.is_some();
+        let now_btn = small("bk-now", "Back up now", ButtonKind::Primary, theme);
+        let now_btn = if ready && !s.running && !loading {
+            now_btn.on_click(cx.listener(move |this, _, _, cx| this.run_backup(ws, cx)))
+        } else {
+            disabled(now_btn)
+        };
+        g = g.child(row(
+            &summary.text,
+            summary.detail.clone(),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(crate::chrome::status_dot(
+                    status_color(summary.tone, theme),
+                    8.0,
+                    theme,
+                ))
+                .child(now_btn),
+            theme,
+        ));
+        let now = chrono::Utc::now().timestamp();
+        let where_when = match &s.settings {
+            Some(set) => format!(
+                "{} \u{b7} {} \u{b7} keeps {}",
+                target_text(&set.target),
+                schedule_text(&set.schedule, now),
+                set.keep
+            ),
+            None => "Not chosen yet.".into(),
+        };
+        let local_note = s
+            .settings
+            .as_ref()
+            .filter(|set| set.target == opnterm_proto::BackupTarget::Local && !s.local_available)
+            .map(|_| {
+                " The server\u{2019}s backup folder is missing or not writable: set \
+                 OPNTERM_BACKUP_DIR and re-run the installer."
+            })
+            .unwrap_or("");
+        let status_for_dialog = s.clone();
+        g = g.child(row(
+            "Where and when",
+            Some(format!("{where_when}{local_note}")),
+            small(
+                "bk-settings",
+                if s.settings.is_some() {
+                    "Change\u{2026}"
+                } else {
+                    "Set up\u{2026}"
+                },
+                ButtonKind::Secondary,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let (data, on) = (this.data.clone(), this.backup_callback(ws, cx));
+                let st = status_for_dialog.clone();
+                let view = cx.new(|cx| BackupSettingsDialog::new(data, ws, &st, on, cx));
+                this.show(view, cx);
+            })),
+            theme,
+        ));
+        let has_key = s.key_id.is_some();
+        let key_note = match (&s.key_id, s.key_created_at) {
+            (Some(id), Some(at)) => format!(
+                "Key {id}, created {}. Needed to restore; the server can\u{2019}t show it again.",
+                chrono::DateTime::from_timestamp(at, 0)
+                    .map(|d| d
+                        .with_timezone(&chrono::Local)
+                        .format("%-d %b %Y")
+                        .to_string())
+                    .unwrap_or_default()
+            ),
+            _ => "No key yet: backups can\u{2019}t run without one.".into(),
+        };
+        let host = host.to_string();
+        g = g.child(row(
+            "Backup key",
+            Some(key_note),
+            small(
+                "bk-key",
+                if has_key {
+                    "New key\u{2026}"
+                } else {
+                    "Create\u{2026}"
+                },
+                ButtonKind::Secondary,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let (data, on) = (this.data.clone(), this.backup_callback(ws, cx));
+                let h = host.clone();
+                let view = cx.new(|cx| BackupKeyDialog::new(data, ws, h, has_key, on, cx));
+                this.show(view, cx);
+            })),
+            theme,
+        ));
+        let rows = backup_rows(&s);
+        if !rows.is_empty() {
+            let mut list = div().flex().flex_col().py(px(6.0));
+            for (when, size) in rows {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .py(px(3.0))
+                        .child(div().flex_1().child(when))
+                        .child(caption(size, theme)),
+                );
+            }
+            g = g.child(list);
+        }
+        g = g.child(caption(
+            "To restore, stop the server and run install.sh --restore <backup file> on its \
+             machine. You\u{2019}ll need the backup key.",
+            theme,
+        ));
+        if let Some(e) = self.admin.get(&ws).and_then(|a| a.backup_error.clone()) {
             g = g.child(error_text(e, theme));
         }
         Some(g)

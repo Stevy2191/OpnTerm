@@ -3,6 +3,7 @@
 pub mod account;
 pub mod appdata;
 pub mod approvals;
+pub mod backup;
 pub mod credentials;
 pub mod files;
 pub mod folder_settings;
@@ -36,6 +37,7 @@ pub mod update;
 pub mod vault_flow;
 pub use account::*;
 pub use appdata::*;
+pub use backup::*;
 pub use credentials::*;
 pub use files::*;
 pub use folder_settings::*;

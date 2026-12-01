@@ -3,6 +3,7 @@
 //! OpnTerm self-hosted server: accounts, sign-in, sessions and encrypted item sync.
 
 mod api;
+mod backup;
 pub mod config;
 mod crypto;
 mod db;
@@ -25,6 +26,7 @@ pub(crate) struct AppState {
     pub public_url: String,
     pub trusted_proxies: Vec<config::Cidr>,
     pub sync_quota: config::SyncQuota,
+    pub backups: Arc<backup::Backups>,
 }
 
 pub(crate) fn now() -> i64 {
@@ -42,16 +44,30 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     if let Some(token) = ensure_setup_token(&conn).map_err(|e| format!("database error: {e}"))? {
         println!("setup link: {}/setup/{token}", config.public_url);
     }
+    backup::clean_leftovers(&config.data_dir);
+    let db = Db::new(conn);
+    let keys = ServerKeys::derive(&config.secret_key);
+    let backups = Arc::new(backup::Backups::new(
+        db.clone(),
+        keys.backup_seal.clone(),
+        config.secret_key.clone(),
+        config.data_dir.clone(),
+        config.db_path(),
+        config.backup_dir.clone(),
+        config.test_sftp_key.clone(),
+    ));
     let state = Arc::new(AppState {
-        db: Db::new(conn),
-        keys: ServerKeys::derive(&config.secret_key),
+        db,
+        keys,
         hasher: tokio::task::spawn_blocking(AuthHasher::new)
             .await
             .map_err(|e| e.to_string())?,
         public_url: config.public_url.clone(),
         trusted_proxies: config.trusted_proxies.clone(),
         sync_quota: config.sync_quota,
+        backups: backups.clone(),
     });
+    backups.spawn_scheduler();
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());
     let shutdown = shutdown_signal();
@@ -68,6 +84,50 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     tracing::info!("stopped");
     Ok(())
 }
+
+/// `opnterm-server restore [--check] [--force] <file>` (server stopped).
+/// `OPNTERM_DATA` is the data directory; `key` is the backup key as shown.
+/// Returns the lines to print.
+pub fn restore(args: &[String], key: &str) -> Result<Vec<String>, String> {
+    let mut check = false;
+    let mut force = false;
+    let mut file = None;
+    for a in args {
+        match a.as_str() {
+            "--check" => check = true,
+            "--force" => force = true,
+            s if s.starts_with('-') => return Err(format!("unknown option {s}")),
+            s if file.is_none() => file = Some(std::path::PathBuf::from(s)),
+            _ => return Err("give one backup file".into()),
+        }
+    }
+    let file = file.ok_or(RESTORE_USAGE)?;
+    let key = backup::format::BackupKey::parse(key)
+        .ok_or("that is not a backup key (13 groups of 4 letters and digits)")?;
+    let data_dir = std::env::var("OPNTERM_DATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| config::DEFAULT_DATA.into());
+    let current_secret = std::env::var("OPNTERM_SECRET_KEY")
+        .ok()
+        .and_then(|s| config::parse_secret(Some(&s)).ok())
+        .map(|z| z.to_vec());
+    backup::restore::run(
+        &backup::restore::Options {
+            file,
+            data_dir: data_dir.into(),
+            check,
+            force,
+            current_secret,
+        },
+        &key,
+    )
+}
+
+pub const RESTORE_USAGE: &str = "usage: opnterm-server restore [--check] [--force] <backup file>
+  --check  only verify the backup (needs the backup key; changes nothing)
+  --force  replace an existing database (it is kept next to the new one)
+Stop the server first. The backup key is read from OPNTERM_BACKUP_KEY or asked for.";
 
 /// `opnterm-server --healthcheck`: GET `/healthz` on `127.0.0.1:<port>` and
 /// succeed only on a 200 answer. Used by the container HEALTHCHECK, so the

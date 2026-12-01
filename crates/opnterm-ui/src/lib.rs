@@ -4,6 +4,7 @@
 //! only render it and dispatch actions.
 
 pub mod account_dialogs;
+pub mod backup_dialogs;
 pub mod chrome;
 pub mod connector;
 pub mod credentials;

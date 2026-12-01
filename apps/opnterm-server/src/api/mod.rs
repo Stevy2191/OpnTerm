@@ -4,6 +4,7 @@
 mod account;
 mod admin;
 mod auth;
+mod backup;
 mod info;
 mod sync;
 mod totp;
@@ -47,6 +48,13 @@ pub fn router(state: State) -> Router {
         .route(paths::ADMIN_INVITES, post(admin::create_invite))
         .route(paths::ADMIN_USERS, get(admin::list_users))
         .route("/v1/admin/users/{id}/disable", post(admin::set_disabled))
+        .route(
+            paths::ADMIN_BACKUP,
+            get(backup::status).put(backup::set_settings),
+        )
+        .route(paths::ADMIN_BACKUP_RUN, post(backup::run))
+        .route(paths::ADMIN_BACKUP_KEY, post(backup::new_key))
+        .route(paths::ADMIN_BACKUP_PROBE, post(backup::probe))
         .route(
             paths::SYNC_ITEMS,
             get(sync::pull)

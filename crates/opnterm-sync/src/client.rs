@@ -2,11 +2,12 @@
 //! One method per server API endpoint.
 
 use opnterm_proto::{
-    AdminSettings, AdminUsersResponse, ApiError, ChangePasswordRequest, CreateInviteResponse,
-    DisableUserRequest, Empty, InfoResponse, LoginRequest, LoginResponse, LogoutRequest,
-    PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest, Tokens, TotpConfirmRequest,
-    TotpConfirmResponse, TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse,
-    VaultResponse, paths,
+    AdminSettings, AdminUsersResponse, ApiError, BackupProbeRequest, BackupProbeResponse,
+    BackupStatus, ChangePasswordRequest, CreateInviteResponse, DisableUserRequest, Empty,
+    InfoResponse, LoginRequest, LoginResponse, LogoutRequest, NewBackupKeyRequest,
+    NewBackupKeyResponse, PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest,
+    SetBackupRequest, Tokens, TotpConfirmRequest, TotpConfirmResponse, TotpDisableRequest,
+    TotpLoginRequest, TotpSetupRequest, TotpSetupResponse, VaultResponse, paths,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -259,5 +260,62 @@ impl<T: Transport> ServerClient<T> {
             )
             .await?;
         Ok(())
+    }
+
+    pub async fn admin_backup_status(&self, access: &str) -> Result<BackupStatus, SyncError> {
+        self.call(Method::Get, paths::ADMIN_BACKUP, None, Some(access))
+            .await
+    }
+
+    pub async fn admin_set_backup(
+        &self,
+        access: &str,
+        req: &SetBackupRequest,
+    ) -> Result<BackupStatus, SyncError> {
+        self.call(
+            Method::Put,
+            paths::ADMIN_BACKUP,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn admin_new_backup_key(
+        &self,
+        access: &str,
+        req: &NewBackupKeyRequest,
+    ) -> Result<NewBackupKeyResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ADMIN_BACKUP_KEY,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn admin_backup_run(&self, access: &str) -> Result<BackupStatus, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ADMIN_BACKUP_RUN,
+            Some(to_value(&Empty {})?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn admin_backup_probe(
+        &self,
+        access: &str,
+        req: &BackupProbeRequest,
+    ) -> Result<BackupProbeResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ADMIN_BACKUP_PROBE,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
     }
 }

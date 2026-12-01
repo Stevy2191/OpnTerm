@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 opnterm-proto = { path = "../../crates/opnterm-proto" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "io-util", "time"] }
 rusqlite.workspace = true
 argon2.workspace = true
 hkdf.workspace = true
@@ -31,12 +31,15 @@ chacha20poly1305.workspace = true
 subtle = "2.6"
 # RFC 6238 TOTP; otpauth gives Totp::to_url for the authenticator QR code.
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth"] }
+# SFTP backups. ring, not aws-lc-rs: builds on musl with no extra toolchain.
+russh = { version = "0.65", default-features = false, features = ["ring"] }
+russh-sftp = "=3.0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 # umask(0o077): every file the server creates is private to its user.
-nix = { version = "0.31", default-features = false, features = ["fs"] }
+nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
 
 [dev-dependencies]
 opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] }

@@ -9,6 +9,9 @@ use zeroize::Zeroizing;
 
 pub const DEFAULT_PORT: u16 = 8740;
 pub const DEFAULT_DATA: &str = "/data";
+/// The local backup folder inside the container (a bind mount of
+/// `OPNTERM_BACKUP_DIR` on the host, see compose.yml).
+pub const DEFAULT_BACKUP_DIR: &str = "/backups";
 pub const DB_FILE: &str = "opnterm-server.db";
 const MIN_SECRET_LEN: usize = 32;
 
@@ -21,6 +24,10 @@ pub struct Config {
     pub secret_key: Zeroizing<Vec<u8>>,
     pub trusted_proxies: Vec<Cidr>,
     pub sync_quota: SyncQuota,
+    pub backup_dir: PathBuf,
+    /// Debug builds only (`OPNTERM_TEST_SFTP_KEY`): an OpenSSH private key
+    /// file the server uses for SFTP backups instead of its own key.
+    pub test_sftp_key: Option<PathBuf>,
 }
 
 /// Per-account limits of item sync.
@@ -50,6 +57,7 @@ impl std::fmt::Debug for Config {
             .field("secret_key", &"<redacted>")
             .field("trusted_proxies", &self.trusted_proxies)
             .field("sync_quota", &self.sync_quota)
+            .field("backup_dir", &self.backup_dir)
             .finish()
     }
 }
@@ -85,6 +93,12 @@ impl Config {
             secret_key,
             trusted_proxies,
             sync_quota: sync_quota(&get)?,
+            backup_dir: PathBuf::from(
+                get("OPNTERM_BACKUP_DIR")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| DEFAULT_BACKUP_DIR.into()),
+            ),
+            test_sftp_key: test_sftp_key(&get),
         })
     }
 
@@ -123,12 +137,22 @@ fn sync_quota(get: &impl Fn(&str) -> Option<String>) -> Result<SyncQuota, String
     })
 }
 
+#[cfg(debug_assertions)]
+fn test_sftp_key(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    get("OPNTERM_TEST_SFTP_KEY").map(PathBuf::from)
+}
+
+#[cfg(not(debug_assertions))]
+fn test_sftp_key(_get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    None
+}
+
 #[cfg(not(debug_assertions))]
 fn sync_quota(_get: &impl Fn(&str) -> Option<String>) -> Result<SyncQuota, String> {
     Ok(SyncQuota::default())
 }
 
-fn parse_secret(v: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
+pub(crate) fn parse_secret(v: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
     const HELP: &str = "OPNTERM_SECRET_KEY must be base64 of at least 32 random bytes \
          (generate one with: openssl rand -base64 32)";
     let v = v.map(str::trim).filter(|s| !s.is_empty()).ok_or(HELP)?;
@@ -245,6 +269,8 @@ mod tests {
         assert_eq!(c.trusted_proxies, default_trusted_proxies());
         assert!(!format!("{c:?}").contains(SECRET));
         assert_eq!(c.sync_quota, SyncQuota::default());
+        assert_eq!(c.backup_dir, PathBuf::from("/backups"));
+        assert_eq!(c.test_sftp_key, None);
         assert_eq!(c.sync_quota.max_items, 50_000);
         assert_eq!(c.sync_quota.max_bytes, 200 * 1024 * 1024);
     }
