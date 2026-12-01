@@ -56,9 +56,10 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
 
 > **Status:** pre-release. Apple Silicon Macs and x86-64 Linux (Debian, Ubuntu, Fedora,
 > Arch). Terminals, SSH, Telnet, SFTP
-> files, highlighting, snippets and skins work today. A self-hosted sync server is
-> planned next (not started yet), and RDP, serial and VNC come later. See the
-> [roadmap](#roadmap).
+> files, highlighting, snippets and skins work today. The self-hosted server is being
+> built: accounts, invites and two-factor sign-in are in (see
+> [Host a server](#host-a-server)); syncing hosts through it comes next. RDP, serial
+> and VNC come later. See the [roadmap](#roadmap).
 
 ## Features
 
@@ -312,6 +313,154 @@ scanning a QR code, come with the sync server. See
 [packaging/android/README.md](packaging/android/README.md) for installing, updates and
 the release signing key.
 
+## Host a server
+
+The OpnTerm server holds accounts for you and the people you invite. In this release
+it does sign-in only: a server workspace appears in the sidebar, unlocks with its own
+master password on any computer, and is empty. Syncing hosts, folders and credentials
+through it comes in the next update. The server never sees your master password or
+anything in your vault (see [Server workspaces](#server-workspaces)).
+
+It runs in Docker (Compose v2) on any Linux machine, amd64 or arm64, for example a
+home server or a Raspberry Pi. The image is
+`ghcr.io/stevy2191/opnterm-server`, published with each release after 0.2.4.
+
+### Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh | bash
+```
+
+The script checks for Docker and Compose (and explains how to install them if they
+are missing; it never installs them itself), then asks:
+
+- the install directory (default `/opt/opnterm`),
+- the public URL people will use, for example `https://opnterm.example.net`,
+- the port to publish on this machine (default 8740). If the port is taken, it says
+  what is using it, suggests the next free one and asks again.
+
+It writes `/opt/opnterm/.env` (mode 0600, with a newly generated
+`OPNTERM_SECRET_KEY`), `/opt/opnterm/compose.yml` and the data directory
+`/opt/opnterm/data/`, starts the container, waits until it is healthy and prints the
+URL and a one-time **setup link**. It uses `sudo` only where it must (creating
+`/opt/opnterm`, giving `data/` to the server's user) and says so first.
+
+Options, for scripts or a second run:
+
+| Option | Meaning |
+|---|---|
+| `--url URL` | Public URL (required with `--yes` on a first install) |
+| `--port N` | Port to publish on this machine |
+| `--dir PATH` | Install directory |
+| `--yes` | Ask nothing; take the options and the existing settings |
+| `--image REF` | Run this image instead of the one on GHCR (saved in `.env` as `OPNTERM_IMAGE`; delete that line to go back) |
+| `--no-pull` | Don't pull the image; use one that is already on this machine |
+
+To pass options through the pipe: `curl -fsSL … | bash -s -- --url https://opnterm.example.net --yes`.
+
+> **First release with the server:** GitHub creates the `opnterm-server` package as
+> private. Until the owner of this repository makes it public (GitHub → Packages →
+> opnterm-server → Package settings → Change visibility → Public), pulling it needs a
+> `docker login ghcr.io`. If you publish your own fork, do the same for your package.
+
+### Behind Cloudflare Tunnel (or another reverse proxy)
+
+The server speaks plain HTTP inside your network. Put TLS in front of it, and use
+the public `https://` address everywhere:
+
+1. **Tunnel.** In the Cloudflare dashboard (Zero Trust → Networks → Tunnels → your
+   tunnel → Public Hostname, called "Published application routes" in newer
+   dashboards), add a hostname such as `opnterm.example.net` with
+   service type **HTTP** and URL `<server-host>:8740` (`localhost:8740` when
+   cloudflared runs on the same machine).
+   **With Nginx Proxy Manager in between** (the tunnel already points at NPM): add a
+   proxy host in NPM for `opnterm.example.net` forwarding to `http://<server-host>:8740`,
+   and add the hostname to the tunnel the same way as your other NPM sites. NPM's
+   "Websockets Support" switch can stay on; the server doesn't use WebSockets yet but
+   it does no harm.
+2. **Public URL.** Install with `--url https://opnterm.example.net` (or answer that at
+   the prompt). It must be the exact public address: the server puts it in setup and
+   invite links. To change it later, re-run the installer with `--url`.
+3. **Trusted proxies.** The server limits sign-in attempts per client address. Behind
+   a proxy every request comes from the proxy, so the server takes the real address
+   from `CF-Connecting-IP` or `X-Forwarded-For`, but only when the request comes from
+   a trusted proxy. By default every private address (10/8, 172.16/12, 192.168/16,
+   loopback, fc00::/7) is trusted, which means anyone on your network who can reach
+   port 8740 directly could claim to be any address and get around the per-address
+   limit. Narrow it to the address the proxy connects from by adding a line to
+   `/opt/opnterm/.env`:
+
+   ```sh
+   OPNTERM_TRUSTED_PROXIES=192.168.1.20/32
+   ```
+
+   Use the LAN address of the machine running cloudflared or NPM. If they run in
+   Docker on the same machine as the server, connections arrive from the Docker
+   gateway of the server's network: `docker network inspect opnterm_default` shows it
+   (for example `172.18.0.1`). Several entries are separated by commas. Apply the
+   change with `docker compose up -d` in `/opt/opnterm` (re-running the installer
+   keeps the line).
+
+### First run
+
+1. Open OpnTerm. On first launch choose **Connect to a server instead**; otherwise
+   open the workspace menu at the top of the sidebar and choose **Add workspace…** →
+   **Connect to a server**.
+2. Paste the **setup link** the installer printed. It works once, and only while the
+   server has no accounts (opening it in a browser just shows these steps). OpnTerm
+   checks the server and opens **Create account** with the setup token filled in.
+3. Enter your email and a master password, and store the recovery key it shows
+   once. This first account is the server's admin.
+4. Turn on two-factor sign-in: **Settings → Workspaces**, your server workspace,
+   **Two-factor sign-in → Set up…**. Scan the QR code with an authenticator app, enter
+   a code, and store the 10 recovery codes (each works once, instead of a code).
+5. Invite people: in **Settings → Workspaces**, the admin section of your server has
+   **Create invite link**. The link works for one new account, once, for 7 days. The
+   other person pastes it into **Add workspace… → Connect to a server** and creates
+   their own account.
+6. The admin section also has **Allow new users to register** (off by default; then
+   only invite links work) and **Require two-factor for everyone** (people without it
+   set it up at their next sign-in), plus the user list, where you can disable an
+   account.
+7. On your other computers: **Add workspace… → Connect to a server**, the server URL,
+   then **Sign in** with your email, master password and a code.
+
+### Upgrade and back up
+
+- **Upgrade:** run the same one-liner again (or `--yes` for no questions). It keeps
+  `data/` and `.env`, including the secret key, pulls the new image and restarts the
+  server. By hand: `docker compose pull && docker compose up -d` in `/opt/opnterm`.
+  To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
+  `latest`).
+- **Back up:** stop the server, copy **both** `data/` (the database) and `.env`, and
+  start it again:
+
+  ```sh
+  cd /opt/opnterm
+  docker compose stop
+  sudo tar czf ~/opnterm-backup.tar.gz data .env
+  docker compose start
+  ```
+
+  You need both. Never lose or change `OPNTERM_SECRET_KEY`: it seals everyone's
+  two-factor secrets, and with another key nobody with two-factor turned on can sign
+  in. To restore, put `data/` and `.env` back in the install directory and run the
+  installer again.
+
+### Good to know
+
+- **Account lockout:** after 5 wrong sign-ins an account is locked for 1, then 5, 15
+  and at most 60 minutes. Anyone who knows an email address can trigger this; it is
+  the price of slowing down password guessing.
+- **Keep registration closed** and use invite links. Open registration has no limit on
+  how many accounts one address can create.
+- **A forgotten master password can't be recovered** for a server workspace yet: in
+  this release the recovery key shown when you created the account can't be used to
+  unlock it (it does unlock Local workspaces). Account recovery is planned (phase 3.4).
+- The server is **AGPL-3.0-or-later** (see
+  [apps/opnterm-server/LICENSE](apps/opnterm-server/LICENSE)): if you run a modified
+  version for others, you must offer them its source.
+
 ## Verify a download
 
 Every release's `SHA256SUMS` is signed with
@@ -392,10 +541,36 @@ you to approve sign-ins.
 - Updates are installed only when the release's `SHA256SUMS` carries a valid signature
   from the release key built into the app, for that exact release (see
   [Verify a download](#verify-a-download)).
-- There is no OpnTerm server yet and nothing syncs: everything stays on your computer. The only
-  network request OpnTerm makes by itself is a daily check for a newer GitHub release,
-  which you can turn off in Settings.
+- Nothing syncs yet: a Local workspace stays on your computer. Apart from the server
+  workspaces you add, the only network request OpnTerm makes by itself is a daily
+  check for a newer GitHub release, which you can turn off in Settings.
 - Touch ID unlock is not in 1a; it arrives with the first signed release.
+
+### Server workspaces
+
+- **One password, two keys.** On your computer the master password goes through
+  Argon2id once, and two separate keys are derived from the result: one unlocks your
+  vault, the other proves to the server that you know the password. Only the second
+  one is sent, and the server stores only a slow hash of it. It cannot be turned back
+  into the vault key or the password.
+- **The server can't read your vault.** It keeps your email, that hash and your
+  encrypted vault header (so another computer can sign in and unlock). The header is
+  useless without your master password or recovery key.
+- **OpnTerm refuses weak settings.** If a server asks for weaker password hashing
+  than OpnTerm's default, the app stops before sending anything.
+- **Two-factor sign-in** with an authenticator app (TOTP), plus 10 one-time recovery
+  codes. The server stores the two-factor secrets encrypted with its own secret key,
+  and recovery codes only as hashes.
+- **Sessions:** each computer gets a short-lived access token (15 minutes) and a
+  refresh token that changes on every use. A refresh token used twice ends that
+  computer's session, and the app keeps it inside the vault, so it is usable only
+  while the workspace is unlocked. Changing the master password signs out your other
+  computers; **Sign out** in Settings ends this one.
+- Sign-in attempts are rate-limited per address and per account, and unknown email
+  addresses get the same answers as real ones, so the server doesn't reveal who has
+  an account.
+- Use the server over `https://`. OpnTerm warns before using plain `http://` on a
+  local network and refuses it for public addresses.
 
 ## Build from source
 
@@ -503,7 +678,7 @@ redistribute, with their license.
 | **1b** | SFTP Files tab: folder tree, grid and list views, multi-select, transfers, drag and drop from Finder, Open files here, Edit on my Mac | Done |
 | **1e** | tmux: start sessions in tmux, session browser, mouse support | Done |
 | **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
-| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | Next (not started) |
+| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress: 3.1 (server, accounts, invites, two-factor sign-in) built; 3.2 (sync) next |
 | **4** | Gateway: reach home and private networks with no port forwarding (see below) | Planned |
 | **1c** | RDP | Later (the Windows app covers it for now) |
 | **1d** | Serial console (USB console cables) | Later |
@@ -535,5 +710,6 @@ Tailscale, Headscale or WireGuard network like any other connection.
 ## License
 
 The desktop app and all shared crates are licensed under
-**GPL-3.0-or-later** (see [LICENSE](LICENSE)). The server, when it arrives in phase 3,
-will be **AGPL-3.0-or-later**. Third-party notices are in [NOTICE](NOTICE).
+**GPL-3.0-or-later** (see [LICENSE](LICENSE)). The server (`apps/opnterm-server`) is
+**AGPL-3.0-or-later** (see [its LICENSE](apps/opnterm-server/LICENSE)). Third-party
+notices are in [NOTICE](NOTICE).
