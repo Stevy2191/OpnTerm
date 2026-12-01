@@ -43,7 +43,12 @@ A file whose format is greater than the version this build supports is refused w
 
 `Folder`, `Host`, `Credential` and `HostSettings` use the serde representation of the types in
 `crates/opnterm-core/src/model.rs` (ids are UUID strings, enums are externally tagged, `Secret` is a
-plain string, `order_key` is a fractional-index hex string).
+plain string, `order_key` is a fractional-index hex string). `HostSettings` is written as
+`HostSettingsRecord`: remote forwards (`ssh -R`) are in their own `remote_forwards` list (left out
+when empty), not in `forwards`, so an older OpnTerm that does not know them still reads the file and
+skips them. `proxy_command` is the host's or folder's proxy command. Whether a proxy command, a remote
+forward or a local forward that allows other computers may run is decided on each computer (it
+asks first) and is never part of a file.
 
 Selection: an empty selection exports the whole workspace. Selecting a folder includes all descendant
 folders and hosts. Items whose parent is not exported become top-level. Credentials are included when

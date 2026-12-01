@@ -732,3 +732,78 @@ fn records_without_connect_through_inherit() {
     let s: HostSettings = serde_json::from_value(json).unwrap();
     assert_eq!(s.jump_host, Inheritable::Inherit);
 }
+
+/// How 0.2.6 reads a forward: it knows local and SOCKS forwards only.
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+enum ForwardKindV026 {
+    Local { host: String, port: u16 },
+    Socks,
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct PortForwardV026 {
+    kind: ForwardKindV026,
+    local_port: u16,
+    #[serde(default)]
+    allow_others: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct HostSettingsV026 {
+    #[serde(default)]
+    forwards: Vec<PortForwardV026>,
+}
+
+#[test]
+fn remote_forwards_and_proxy_commands_travel_and_older_versions_skip_them() {
+    use opnterm_core::forward::PortForward;
+    let ws = WorkspaceId(n(999));
+    let mut snap = sample_with_forwards(ws);
+    snap.hosts[1]
+        .settings
+        .forwards
+        .push(PortForward::remote(8080, "localhost", 3000));
+    snap.hosts[1].settings.proxy_command = Inheritable::Value(Some("nc %h %p".into()));
+    snap.folders[0].defaults.proxy_command = Inheritable::Value(None);
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+
+    // 0.2.6 still reads every host: the remote forward is in a key it skips.
+    let json: serde_json::Value = serde_json::from_slice(&bytes[11..]).unwrap();
+    for h in json["hosts"].as_array().unwrap() {
+        serde_json::from_value::<HostSettingsV026>(h["settings"].clone()).unwrap();
+        serde_json::from_value::<HostSettingsV023>(h["settings"].clone()).unwrap();
+    }
+    let mid_json = json["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "mid")
+        .unwrap();
+    assert_eq!(
+        mid_json["settings"]["remote_forwards"][0]["server_port"],
+        8080
+    );
+
+    let e = env();
+    let bundle = read_export(&bytes, None).unwrap();
+    apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip, false).unwrap();
+    let hosts = e.repo().hosts().unwrap();
+    let mid = hosts.iter().find(|h| h.name == "mid").unwrap();
+    assert_eq!(
+        mid.settings.forwards.last(),
+        Some(&PortForward::remote(8080, "localhost", 3000))
+    );
+    assert_eq!(
+        mid.settings.proxy_command,
+        Inheritable::Value(Some("nc %h %p".into()))
+    );
+    let snap = e.repo().snapshot().unwrap();
+    assert!(
+        snap.folders
+            .iter()
+            .any(|f| f.defaults.proxy_command == Inheritable::Value(None))
+    );
+}

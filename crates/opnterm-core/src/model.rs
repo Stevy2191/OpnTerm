@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::algorithms::AlgorithmPolicy;
-use crate::forward::PortForward;
+use crate::forward::{ForwardKind, PortForward};
 use crate::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use crate::order::OrderKey;
 use crate::secret::Secret;
@@ -105,6 +105,7 @@ pub enum Route {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "HostSettingsRecord", into = "HostSettingsRecord")]
 pub struct HostSettings {
     pub credential: CredentialChoice,
     pub device_profile: Inheritable<DeviceProfile>,
@@ -116,30 +117,134 @@ pub struct HostSettings {
     pub log_session: Inheritable<bool>,
     /// SSH sessions start inside tmux (attach or create). Added in 0.2.1;
     /// older records inherit.
-    #[serde(default = "inherit")]
     pub tmux: Inheritable<bool>,
     /// Offer the saved SSH password at sudo prompts (Enter fills it). Added
     /// in 0.2.3; older records inherit.
-    #[serde(default = "inherit")]
     pub sudo_autofill: Inheritable<bool>,
     /// SSH port forwards, started with the host's terminal tab. Only a
     /// host's own list counts: folders and the workspace do not pass
     /// forwards down (two hosts would want the same ports). Added after 0.2.3;
-    /// older records have none.
-    #[serde(default)]
+    /// older records have none. Remote forwards are stored apart (see
+    /// [`HostSettingsRecord`]).
     pub forwards: Vec<PortForward>,
     /// Start this host's forwards as tunnels (no terminal tab) when OpnTerm
     /// opens. Host-only like `forwards`; importing always turns it off, so
     /// a file never starts a tunnel. Added after 0.2.3; older records have
     /// it off.
-    #[serde(default)]
     pub start_tunnels: bool,
     /// Reach the host through another saved SSH host ("Connect through",
     /// like ProxyJump). `Value(None)` is a direct connection. Folders can
     /// set it for the hosts inside them. Added after 0.2.3; older records
     /// inherit.
+    pub jump_host: Inheritable<Option<HostId>>,
+    /// Reach the host through a command run on this computer, whose input
+    /// and output carry the connection (like OpenSSH's ProxyCommand; `%h`,
+    /// `%p`, `%r` and `%%` are replaced). `Value(None)` is none. Used when
+    /// the host is reached directly: a host that connects through a jump
+    /// host ignores it, while the first jump host uses its own. A command
+    /// only runs once it was approved on this computer. Added after 0.2.6;
+    /// older records inherit.
+    pub proxy_command: Inheritable<Option<String>>,
+}
+
+/// How [`HostSettings`] is stored and exported. Remote forwards live in a
+/// key of their own: an older OpnTerm skips it, where a forward kind it does
+/// not know in `forwards` would make the whole record unreadable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostSettingsRecord {
+    pub credential: CredentialChoice,
+    pub device_profile: Inheritable<DeviceProfile>,
+    pub route: Inheritable<Route>,
+    pub algorithms: Inheritable<AlgorithmPolicy>,
+    pub keepalive_secs: Inheritable<u32>,
+    pub scrollback: Inheritable<u32>,
+    pub font_size: Inheritable<f32>,
+    pub log_session: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub tmux: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub sudo_autofill: Inheritable<bool>,
+    #[serde(default)]
+    pub forwards: Vec<PortForward>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_forwards: Vec<RemoteForwardRecord>,
+    #[serde(default)]
+    pub start_tunnels: bool,
     #[serde(default = "inherit")]
     pub jump_host: Inheritable<Option<HostId>>,
+    #[serde(default = "inherit")]
+    pub proxy_command: Inheritable<Option<String>>,
+}
+
+/// A remote forward as stored (`ssh -R server_port:host:port`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteForwardRecord {
+    pub server_port: u16,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub allow_others: bool,
+}
+
+impl From<HostSettingsRecord> for HostSettings {
+    fn from(r: HostSettingsRecord) -> Self {
+        let mut forwards = r.forwards;
+        forwards.extend(r.remote_forwards.into_iter().map(|f| PortForward {
+            allow_others: f.allow_others,
+            ..PortForward::remote(f.server_port, f.host, f.port)
+        }));
+        Self {
+            credential: r.credential,
+            device_profile: r.device_profile,
+            route: r.route,
+            algorithms: r.algorithms,
+            keepalive_secs: r.keepalive_secs,
+            scrollback: r.scrollback,
+            font_size: r.font_size,
+            log_session: r.log_session,
+            tmux: r.tmux,
+            sudo_autofill: r.sudo_autofill,
+            forwards,
+            start_tunnels: r.start_tunnels,
+            jump_host: r.jump_host,
+            proxy_command: r.proxy_command,
+        }
+    }
+}
+
+impl From<HostSettings> for HostSettingsRecord {
+    fn from(s: HostSettings) -> Self {
+        let mut forwards = Vec::new();
+        let mut remote_forwards = Vec::new();
+        for f in s.forwards {
+            match f.kind {
+                ForwardKind::Remote { host, port } => remote_forwards.push(RemoteForwardRecord {
+                    server_port: f.listen_port,
+                    host,
+                    port,
+                    allow_others: f.allow_others,
+                }),
+                _ => forwards.push(f),
+            }
+        }
+        Self {
+            credential: s.credential,
+            device_profile: s.device_profile,
+            route: s.route,
+            algorithms: s.algorithms,
+            keepalive_secs: s.keepalive_secs,
+            scrollback: s.scrollback,
+            font_size: s.font_size,
+            log_session: s.log_session,
+            tmux: s.tmux,
+            sudo_autofill: s.sudo_autofill,
+            forwards,
+            remote_forwards,
+            start_tunnels: s.start_tunnels,
+            jump_host: s.jump_host,
+            proxy_command: s.proxy_command,
+        }
+    }
 }
 
 fn inherit<T>() -> Inheritable<T> {
@@ -162,6 +267,7 @@ impl Default for HostSettings {
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Inherit,
+            proxy_command: Inheritable::Inherit,
         }
     }
 }
@@ -192,6 +298,7 @@ impl HostSettings {
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Value(None),
+            proxy_command: Inheritable::Value(None),
         }
     }
 }
@@ -257,4 +364,56 @@ pub struct Snippet {
     #[serde(default)]
     pub profile: Option<String>,
     pub order_key: OrderKey,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_forwards_are_stored_apart() {
+        let s = HostSettings {
+            forwards: vec![
+                PortForward::local(5433, "db", 5432),
+                PortForward {
+                    allow_others: true,
+                    ..PortForward::remote(8080, "localhost", 3000)
+                },
+                PortForward::socks(1080),
+            ],
+            ..HostSettings::default()
+        };
+        let json = serde_json::to_value(&s).unwrap();
+        // What an older OpnTerm reads: only the kinds it knows.
+        assert_eq!(
+            json["forwards"],
+            serde_json::json!([
+                {"kind": {"Local": {"host": "db", "port": 5432}}, "local_port": 5433, "allow_others": false},
+                {"kind": "Socks", "local_port": 1080, "allow_others": false},
+            ])
+        );
+        assert_eq!(
+            json["remote_forwards"],
+            serde_json::json!([
+                {"server_port": 8080, "host": "localhost", "port": 3000, "allow_others": true},
+            ])
+        );
+        let back: HostSettings = serde_json::from_value(json).unwrap();
+        // Remote forwards come back after the others.
+        assert_eq!(back.forwards[0], s.forwards[0]);
+        assert_eq!(back.forwards[1], s.forwards[2]);
+        assert_eq!(back.forwards[2], s.forwards[1]);
+    }
+
+    #[test]
+    fn records_without_new_keys_still_load() {
+        let mut json = serde_json::to_value(HostSettings::default()).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        assert!(!obj.contains_key("remote_forwards"));
+        for key in ["proxy_command", "jump_host", "forwards", "start_tunnels"] {
+            obj.remove(key);
+        }
+        let s: HostSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(s, HostSettings::default());
+    }
 }

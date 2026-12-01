@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use opnterm_core::forward::{ForwardStatus, PortForward};
+use opnterm_core::ids::HostId;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::jump::{JumpError, JumpHop};
 use opnterm_core::model::{Credential, CredentialKind, Host, Protocol};
+use opnterm_core::proxy::{expand_proxy_command, validate_proxy_command};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
@@ -21,10 +23,11 @@ use opnterm_ssh::client::{
     ChannelStream, Prompter, SshAuth, SshClient, SshConnectOptions, SshError,
 };
 pub use opnterm_ssh::client::{ExecOutput, SshClient as Client};
-use opnterm_ssh::forward::Forwards;
+use opnterm_ssh::forward::{ForwardStream, Forwards};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
 
+pub mod proxy;
 pub mod tunnel;
 use tokio::sync::mpsc;
 pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};
@@ -74,6 +77,41 @@ pub trait CredentialPrompter: Prompter {
     fn for_hop(&self, _name: &str) -> Option<Arc<dyn CredentialPrompter>> {
         None
     }
+
+    /// Whether `forward` (one that [`PortForward::needs_approval`]) was
+    /// approved on this computer for the host `host`. Asks nothing.
+    fn forward_trusted(&self, _host: HostId, _forward: &PortForward) -> bool {
+        false
+    }
+
+    /// Whether to start `forwards` (not approved yet) of the host named
+    /// `host_name`: the user is asked once about all of them, and a yes is
+    /// remembered on this computer. Asking nothing, the default starts only
+    /// approved ones.
+    fn approve_forwards(
+        &self,
+        _host_name: &str,
+        host: HostId,
+        forwards: &[PortForward],
+    ) -> BoxFuture<'static, bool> {
+        let trusted = forwards.iter().all(|f| self.forward_trusted(host, f));
+        Box::pin(async move { trusted })
+    }
+
+    /// Whether the proxy command `command` (as written, before its tokens
+    /// are replaced) was approved on this computer. Asks nothing.
+    fn command_trusted(&self, _command: &str) -> bool {
+        false
+    }
+
+    /// Whether to run the proxy command `command` to reach the host named
+    /// `host`: true when it was approved before, else the user is asked
+    /// (and an approval is remembered on this computer). Asking nothing,
+    /// the default only runs approved commands.
+    fn approve_command(&self, _host: &str, command: &str) -> BoxFuture<'static, bool> {
+        let trusted = self.command_trusted(command);
+        Box::pin(async move { trusted })
+    }
 }
 
 pub struct Opened {
@@ -99,6 +137,10 @@ pub enum ConnectError {
         host: String,
         error: Box<ConnectError>,
     },
+    /// The proxy command was not approved on this computer.
+    CommandNotApproved,
+    /// The proxy command cannot be used or could not start (why).
+    ProxyCommand(String),
 }
 
 impl std::fmt::Display for ConnectError {
@@ -110,6 +152,10 @@ impl std::fmt::Display for ConnectError {
             ConnectError::Ssh(e) => e.fmt(f),
             ConnectError::Io(e) => f.write_str(e),
             ConnectError::Jump { host, error } => write!(f, "{error} (at {host})"),
+            ConnectError::CommandNotApproved => {
+                f.write_str("the proxy command was not approved on this computer")
+            }
+            ConnectError::ProxyCommand(e) => write!(f, "proxy command: {e}"),
         }
     }
 }
@@ -145,7 +191,8 @@ pub async fn open(
             Protocol::Ssh => {
                 let jumps = jumps_of(jumps)?;
                 let (client, new_known_host, password) =
-                    connect_ssh_keep_password(host, settings, known_hosts, jumps, prompter).await?;
+                    connect_ssh_keep_password(host, settings, known_hosts, jumps, prompter.clone())
+                        .await?;
                 let sudo_password = password.filter(|_| settings.sudo_autofill.value);
                 // Shared: forwarded connections open channels on it too.
                 let client = Arc::new(client);
@@ -157,7 +204,8 @@ pub async fn open(
                         let forwards = if forwards.is_empty() {
                             None
                         } else {
-                            Some(Forwards::start(client.clone(), forwards).await)
+                            let refused = refused_forwards(host, forwards, &*prompter).await;
+                            Some(Forwards::start_except(client.clone(), forwards, &refused).await)
                         };
                         let watch = forwards.as_ref().map(Forwards::subscribe);
                         Ok(Opened {
@@ -175,7 +223,8 @@ pub async fn open(
             }
             Protocol::Telnet => {
                 let jumps = jumps_of(jumps)?;
-                let session = connect_telnet(host, size, known_hosts, jumps, prompter).await?;
+                let session =
+                    connect_telnet(host, settings, size, known_hosts, jumps, prompter).await?;
                 Ok(Opened {
                     session,
                     new_known_host: None,
@@ -187,6 +236,34 @@ pub async fn open(
                 Err(ConnectError::NotAvailableYet(p))
             }
         },
+    }
+}
+
+/// Which of `host`'s forwards may not start (index `true`): those that need
+/// approval and were not approved on this computer. The user is asked once
+/// about the ones not approved yet.
+pub(crate) async fn refused_forwards(
+    host: &Host,
+    forwards: &[PortForward],
+    prompter: &dyn CredentialPrompter,
+) -> Vec<bool> {
+    let pending: Vec<bool> = forwards
+        .iter()
+        .map(|f| f.needs_approval() && !prompter.forward_trusted(host.id, f))
+        .collect();
+    if !pending.contains(&true) {
+        return pending;
+    }
+    let asked: Vec<PortForward> = forwards
+        .iter()
+        .zip(&pending)
+        .filter(|(_, p)| **p)
+        .map(|(f, _)| f.clone())
+        .collect();
+    if prompter.approve_forwards(&host.name, host.id, &asked).await {
+        vec![false; forwards.len()]
+    } else {
+        pending
     }
 }
 
@@ -269,8 +346,15 @@ pub async fn test_connection(
                     px_width: 0,
                     px_height: 0,
                 };
-                let session =
-                    connect_telnet(host, size, known_hosts, jumps_of(jumps)?, prompter).await?;
+                let session = connect_telnet(
+                    host,
+                    settings,
+                    size,
+                    known_hosts,
+                    jumps_of(jumps)?,
+                    prompter,
+                )
+                .await?;
                 let _ = session.input.send(SessionInput::Close).await;
                 Ok(())
             }
@@ -296,6 +380,7 @@ fn open_local(size: TermSize) -> Result<Opened, ConnectError> {
 
 async fn connect_telnet(
     host: &Host,
+    settings: &EffectiveSettings,
     size: TermSize,
     known_hosts: &[KnownHostEntry],
     jumps: &[JumpHop],
@@ -304,6 +389,13 @@ async fn connect_telnet(
     let port = host
         .effective_port()
         .ok_or_else(|| ConnectError::Io("no port".into()))?;
+    if jumps.is_empty()
+        && let Some(command) = &settings.proxy_command.value
+    {
+        approve(host, command, &*prompter).await?;
+        let (stream, _) = start_proxy(command, host, port, None)?;
+        return Ok(opnterm_telnet::start(stream, size).await);
+    }
     if jumps.is_empty() {
         return tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -338,9 +430,9 @@ async fn connect_hops(
             .unwrap_or_else(|| prompter.clone());
         let stream = match i {
             0 => None,
-            _ => {
-                Some(channel_to(&hops, &jumps[..i], &hop.host.address, port_of(&hop.host)?).await?)
-            }
+            _ => Some(boxed(
+                channel_to(&hops, &jumps[..i], &hop.host.address, port_of(&hop.host)?).await?,
+            )),
         };
         let (client, _, _) = sign_in(&hop.host, &hop.settings, known_hosts, stream, hop_prompter)
             .await
@@ -409,22 +501,67 @@ async fn connect_ssh_keep_password(
     let hops = connect_hops(jumps, known_hosts, &prompter).await?;
     let stream = channel_to(&hops, jumps, &host.address, port_of(host)?).await?;
     let (client, known, password) =
-        sign_in(host, settings, known_hosts, Some(stream), prompter).await?;
+        sign_in(host, settings, known_hosts, Some(boxed(stream)), prompter).await?;
     Ok((client.through(hops), known, password))
 }
 
-/// Signs in to one SSH host, over `stream` (a channel from a jump host) or
-/// over a new TCP connection.
+fn boxed(stream: ChannelStream) -> ForwardStream {
+    Box::new(stream)
+}
+
+/// Asks (unless approved before) whether to run `host`'s proxy command.
+async fn approve(
+    host: &Host,
+    command: &str,
+    prompter: &dyn CredentialPrompter,
+) -> Result<(), ConnectError> {
+    validate_proxy_command(command).map_err(|e| ConnectError::ProxyCommand(e.to_string()))?;
+    if prompter.command_trusted(command) || prompter.approve_command(&host.name, command).await {
+        Ok(())
+    } else {
+        Err(ConnectError::CommandNotApproved)
+    }
+}
+
+/// Starts an approved proxy command for `host`.
+fn start_proxy(
+    command: &str,
+    host: &Host,
+    port: u16,
+    user: Option<&str>,
+) -> Result<(proxy::ProxyStream, proxy::ProxyErrors), ConnectError> {
+    let line = expand_proxy_command(command, &host.address, port, user)
+        .map_err(|e| ConnectError::ProxyCommand(e.to_string()))?;
+    proxy::spawn(&line).map_err(|e| ConnectError::ProxyCommand(format!("could not start it: {e}")))
+}
+
+/// Signs in to one SSH host, over `stream` (a channel from a jump host),
+/// through its proxy command, or over a new TCP connection.
 async fn sign_in(
     host: &Host,
     settings: &EffectiveSettings,
     known_hosts: &[KnownHostEntry],
-    stream: Option<ChannelStream>,
+    stream: Option<ForwardStream>,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SshClient, Option<KnownHostEntry>, Option<Secret>), ConnectError> {
     let port = port_of(host)?;
+    // Reached through a jump host, the host's own proxy command is not used.
+    let command = match &stream {
+        None => settings.proxy_command.value.clone(),
+        Some(_) => None,
+    };
     // Prompting happens before the timeout starts and before any connection.
+    if let Some(c) = &command {
+        approve(host, c, &*prompter).await?;
+    }
     let (username, auth) = resolve_auth(host, &settings.credential.value, &*prompter).await?;
+    let (stream, proxy_errors) = match command {
+        Some(c) => {
+            let (s, errors) = start_proxy(&c, host, port, Some(&username))?;
+            (Some(Box::new(s) as ForwardStream), Some(errors))
+        }
+        None => (stream, None),
+    };
     let password = match &auth {
         SshAuth::Password(p) => Some(p.clone()),
         _ => None,
@@ -448,9 +585,21 @@ async fn sign_in(
         Some(s) => with_deadline(SshClient::connect(s, opts, guarded), &in_prompt).await,
         None => with_deadline(SshClient::connect_tcp(opts, guarded), &in_prompt).await,
     };
+    let explain = |e: ConnectError| {
+        // A proxy command that failed usually says why.
+        let tail = proxy_errors.as_ref().map(proxy::ProxyErrors::tail);
+        match (e, tail) {
+            (
+                e @ (ConnectError::Ssh(SshError::Disconnected | SshError::Io(_))
+                | ConnectError::Io(_)),
+                Some(t),
+            ) if !t.is_empty() => ConnectError::Io(format!("{e} (the proxy command said: {t})")),
+            (e, _) => e,
+        }
+    };
     let (client, new_known_host) = connected
-        .map_err(|()| timed_out())?
-        .map_err(ConnectError::Ssh)?;
+        .map_err(|()| explain(timed_out()))?
+        .map_err(|e| explain(ConnectError::Ssh(e)))?;
     Ok((client, new_known_host, password))
 }
 

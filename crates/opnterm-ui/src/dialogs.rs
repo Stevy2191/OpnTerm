@@ -273,6 +273,19 @@ pub enum PromptRequest {
         other_key_types: Vec<String>,
         reply: oneshot::Sender<bool>,
     },
+    /// Run a host's proxy command (not approved on this computer yet)?
+    ProxyCommand {
+        host: String,
+        command: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Start forwards that open this computer's network to others (not
+    /// approved on this computer yet)? One line per forward.
+    Forwards {
+        host: String,
+        forwards: Vec<String>,
+        reply: oneshot::Sender<bool>,
+    },
 }
 
 enum PromptKind {
@@ -293,6 +306,16 @@ enum PromptKind {
         algorithm: String,
         fingerprint: String,
         other_key_types: Vec<String>,
+        reply: Option<oneshot::Sender<bool>>,
+    },
+    ProxyCommand {
+        host: String,
+        command: String,
+        reply: Option<oneshot::Sender<bool>>,
+    },
+    Forwards {
+        host: String,
+        forwards: Vec<String>,
         reply: Option<oneshot::Sender<bool>>,
     },
 }
@@ -373,6 +396,24 @@ impl PromptDialog {
                 other_key_types,
                 reply: Some(reply),
             },
+            PromptRequest::ProxyCommand {
+                host,
+                command,
+                reply,
+            } => PromptKind::ProxyCommand {
+                host,
+                command,
+                reply: Some(reply),
+            },
+            PromptRequest::Forwards {
+                host,
+                forwards,
+                reply,
+            } => PromptKind::Forwards {
+                host,
+                forwards,
+                reply: Some(reply),
+            },
         };
         let subs = fields
             .iter()
@@ -399,8 +440,15 @@ impl PromptDialog {
         }
     }
 
+    /// A host key, a proxy command or open forwards: Cancel is the safe
+    /// default and the yes answer needs a deliberate, delayed click or ⌘↩.
     fn is_host_key(&self) -> bool {
-        matches!(self.kind, PromptKind::HostKey { .. })
+        matches!(
+            self.kind,
+            PromptKind::HostKey { .. }
+                | PromptKind::ProxyCommand { .. }
+                | PromptKind::Forwards { .. }
+        )
     }
 
     fn text(&self, i: usize, cx: &App) -> String {
@@ -434,7 +482,9 @@ impl PromptDialog {
                     let _ = r.send(Some(answers.into_iter().map(Secret::from).collect()));
                 }
             }
-            PromptKind::HostKey { reply, .. } => {
+            PromptKind::HostKey { reply, .. }
+            | PromptKind::ProxyCommand { reply, .. }
+            | PromptKind::Forwards { reply, .. } => {
                 if let Some(r) = reply.take() {
                     let _ = r.send(true);
                 }
@@ -455,7 +505,9 @@ impl PromptDialog {
                     let _ = r.send(None);
                 }
             }
-            PromptKind::HostKey { reply, .. } => {
+            PromptKind::HostKey { reply, .. }
+            | PromptKind::ProxyCommand { reply, .. }
+            | PromptKind::Forwards { reply, .. } => {
                 if let Some(r) = reply.take() {
                     let _ = r.send(false);
                 }
@@ -561,6 +613,57 @@ impl Render for PromptDialog {
                     .child(mono_row("Fingerprint", fingerprint.clone(), &theme));
                 accept_label = "Trust".into();
             }
+            PromptKind::ProxyCommand { host, command, .. } => {
+                body = body
+                    .child(title_el(format!("Run a command to reach {host}?")))
+                    .child(div().text_color(theme.text_muted).child(
+                        "This host connects through a command that runs on this computer, \
+                         with your permissions. Run it only if you know what it does: a host \
+                         from a file or another device could have any command here. OpnTerm \
+                         remembers your answer on this computer and asks again if the \
+                         command changes.",
+                    ))
+                    .child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(theme.bg_panel)
+                            .border_1()
+                            .border_color(theme.border)
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(12.5))
+                            .child(command.clone()),
+                    );
+                accept_label = "Run".into();
+            }
+            PromptKind::Forwards { host, forwards, .. } => {
+                body = body
+                    .child(title_el(format!("Start forwards for {host}?")))
+                    .child(div().text_color(theme.text_muted).child(
+                        "These forwards open a way into the networks this computer can \
+                         reach: from the server (remote forwards) or from other computers \
+                         (forwards that allow them). Start them only if you set them up or \
+                         trust where this host came from. OpnTerm remembers your answer for \
+                         this host on this computer and asks again if a forward changes. \
+                         Its other forwards start either way.",
+                    ));
+                let mut list = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(theme.bg_panel)
+                    .border_1()
+                    .border_color(theme.border)
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(12.5));
+                for f in forwards {
+                    list = list.child(f.clone());
+                }
+                body = body.child(list);
+                accept_label = "Start".into();
+            }
         }
         backdrop().child(
             modal_panel(440.0, &theme)
@@ -607,10 +710,17 @@ impl Render for PromptDialog {
                     modal_footer(&theme)
                         .when(host_key, |d| {
                             d.child(caption(
-                                if cfg!(target_os = "macos") {
-                                    "\u{2318}\u{21a9} to trust"
-                                } else {
-                                    "Ctrl+Enter to trust"
+                                match (&self.kind, cfg!(target_os = "macos")) {
+                                    (PromptKind::ProxyCommand { .. }, true) => {
+                                        "\u{2318}\u{21a9} to run"
+                                    }
+                                    (PromptKind::ProxyCommand { .. }, false) => "Ctrl+Enter to run",
+                                    (PromptKind::Forwards { .. }, true) => {
+                                        "\u{2318}\u{21a9} to start"
+                                    }
+                                    (PromptKind::Forwards { .. }, false) => "Ctrl+Enter to start",
+                                    (_, true) => "\u{2318}\u{21a9} to trust",
+                                    (_, false) => "Ctrl+Enter to trust",
                                 },
                                 &theme,
                             ))

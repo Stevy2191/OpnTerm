@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::future::BoxFuture;
 use opnterm_core::forward::{ForwardState, ForwardStatus, PortForward, TunnelPhase, TunnelReport};
+use opnterm_core::ids::HostId;
 use opnterm_core::inherit::ResolvedCredential;
 use opnterm_core::model::{CredentialKind, Host, Protocol};
 use opnterm_core::secret::Secret;
@@ -145,6 +146,7 @@ enum Outcome {
 impl Run {
     async fn run(mut self, first: Target, prompter: Arc<dyn CredentialPrompter>) {
         let mut next = Some(first);
+        let original = prompter.clone();
         let mut prompter = prompter;
         let mut attended = true;
         // An agent sign-in holds no secret, so it may reconnect while the
@@ -162,7 +164,7 @@ impl Run {
             };
             agent_target = signs_in_with_agent(&target).then(|| target.clone());
             let outcome = self.attempt(&target, prompter.clone(), attended).await;
-            prompter = Arc::new(Unattended);
+            prompter = Arc::new(Unattended(original.clone()));
             attended = false;
             let reason = match outcome {
                 Outcome::Stopped => break None,
@@ -347,9 +349,10 @@ async fn connect(
     if host.protocol != Protocol::Ssh {
         return Err(ConnectError::NotAvailableYet(host.protocol));
     }
-    let (client, _) = connect_ssh(host, settings, known_hosts, jumps, prompter).await?;
+    let (client, _) = connect_ssh(host, settings, known_hosts, jumps, prompter.clone()).await?;
     let client = Arc::new(client);
-    let running = Forwards::start(client.clone(), forwards).await;
+    let refused = crate::refused_forwards(host, forwards, &*prompter).await;
+    let running = Forwards::start_except(client.clone(), forwards, &refused).await;
     Ok((client, running))
 }
 
@@ -383,6 +386,13 @@ fn failure(e: &ConnectError, attended: bool) -> Outcome {
             give_up("signing in again needs a password; choose Restart to enter it")
         }
         ConnectError::NotAvailableYet(_) => give_up("tunnels need an SSH host"),
+        ConnectError::CommandNotApproved if attended => {
+            give_up("the proxy command was not approved")
+        }
+        ConnectError::CommandNotApproved => {
+            give_up("the proxy command needs approving; choose Restart to see it")
+        }
+        ConnectError::ProxyCommand(e) => Outcome::GiveUp(format!("proxy command: {e}")),
         ConnectError::Ssh(SshError::Disconnected) => {
             Outcome::Retry("the server closed the connection".into())
         }
@@ -410,8 +420,9 @@ fn signs_in_with_agent(target: &Target) -> bool {
     }
 }
 
-/// Answers no question: reconnects never ask the user anything.
-struct Unattended;
+/// Answers no question: reconnects never ask the user anything. A proxy
+/// command approved before (as the first prompter knows) still runs.
+struct Unattended(Arc<dyn CredentialPrompter>);
 
 impl Prompter for Unattended {
     fn keyboard_interactive(
@@ -435,6 +446,14 @@ impl CredentialPrompter for Unattended {
         _: Option<String>,
     ) -> BoxFuture<'static, Option<(String, Secret)>> {
         Box::pin(async { None })
+    }
+
+    fn command_trusted(&self, command: &str) -> bool {
+        self.0.command_trusted(command)
+    }
+
+    fn forward_trusted(&self, host: HostId, forward: &PortForward) -> bool {
+        self.0.forward_trusted(host, forward)
     }
 }
 

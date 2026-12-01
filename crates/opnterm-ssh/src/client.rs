@@ -21,7 +21,7 @@ use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-use crate::forward::{ChannelOpener, ForwardStream, OpenFailure};
+use crate::forward::{ChannelOpener, ForwardStream, OpenFailure, RemoteListener, remote_refused};
 use crate::known_hosts::{HostKeyStatus, check, trusted_key_types};
 use crate::policy::{prefer_trusted_key_types, to_preferred};
 
@@ -167,10 +167,17 @@ enum Ended {
     Error(String),
 }
 
+/// Connections waiting to be taken, per server port of a remote forward.
+const REMOTE_QUEUE: usize = 32;
+
 #[derive(Default)]
 struct Shared {
     host_key: Mutex<Option<HostKeyDecision>>,
     ended: Mutex<Option<Ended>>,
+    /// The ports this connection asked the server to listen on (remote
+    /// forwards), and where their connections go. The server may only open
+    /// channels for these.
+    remote: Mutex<std::collections::HashMap<u32, mpsc::Sender<ForwardStream>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -231,6 +238,33 @@ impl client::Handler for ClientHandler {
         );
         *lock(&self.shared.host_key) = Some(decision);
         Ok(accept)
+    }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let target = lock(&self.shared.remote).get(&connected_port).cloned();
+        match target {
+            Some(tx) => {
+                reply.accept().await;
+                // A full queue or a stopped forward drops (closes) the channel.
+                let _ = tx.try_send(Box::new(channel.into_stream()) as ForwardStream);
+            }
+            // A port this connection never asked for.
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await
+            }
+        }
+        Ok(())
     }
 
     async fn disconnected(
@@ -524,6 +558,62 @@ impl ChannelOpener for SshClient {
             let stream = self.open_direct_tcpip(&host, port, origin).await?;
             Ok(Box::new(stream) as ForwardStream)
         })
+    }
+
+    fn listen_remote(
+        self: Arc<Self>,
+        port: u16,
+        for_others: bool,
+    ) -> BoxFuture<'static, Result<RemoteListener, String>> {
+        Box::pin(async move {
+            // "" is every address (if the server's GatewayPorts allows it).
+            let address = if for_others { "" } else { "localhost" };
+            let (tx, rx) = mpsc::channel(REMOTE_QUEUE);
+            // Registered first: a connection may arrive just before the reply.
+            lock(&self.shared.remote).insert(u32::from(port), tx);
+            match self.handle.tcpip_forward(address, u32::from(port)).await {
+                Ok(_) => Ok(RemoteListener {
+                    incoming: rx,
+                    guard: Box::new(RemotePort {
+                        client: Arc::downgrade(&self),
+                        address,
+                        port,
+                    }),
+                }),
+                Err(e) => {
+                    lock(&self.shared.remote).remove(&u32::from(port));
+                    Err(match e {
+                        russh::Error::RequestDenied => remote_refused(port),
+                        e => format!(
+                            "port {port} on the server could not be opened: {}",
+                            SshError::from(e)
+                        ),
+                    })
+                }
+            }
+        })
+    }
+}
+
+/// A port the server listens on; dropping it closes the port there.
+struct RemotePort {
+    client: std::sync::Weak<SshClient>,
+    address: &'static str,
+    port: u16,
+}
+
+impl Drop for RemotePort {
+    fn drop(&mut self) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        lock(&client.shared.remote).remove(&u32::from(self.port));
+        let (address, port) = (self.address, u32::from(self.port));
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = client.handle.cancel_tcpip_forward(address, port).await;
+            });
+        }
     }
 }
 

@@ -183,12 +183,23 @@ pub struct ConnectPlan {
 }
 
 impl ConnectPlan {
-    /// The jump hosts' names, first hop first ("SSH via bastion").
+    /// The jump hosts' names, first hop first ("SSH via bastion"), after
+    /// "proxy command" when the first connection runs through one.
     pub fn via(&self) -> Vec<String> {
-        self.jumps
+        let hops: Vec<&JumpHop> = self
+            .jumps
             .as_ref()
-            .map(|j| j.iter().map(|h| h.host.name.clone()).collect())
-            .unwrap_or_default()
+            .map(|j| j.iter().collect())
+            .unwrap_or_default();
+        let first_command = match hops.first() {
+            Some(h) => h.settings.proxy_command.value.is_some(),
+            None => self.settings.proxy_command.value.is_some(),
+        };
+        first_command
+            .then(|| "proxy command".to_string())
+            .into_iter()
+            .chain(hops.iter().map(|h| h.host.name.clone()))
+            .collect()
     }
 }
 
@@ -257,4 +268,69 @@ pub fn finalize_host(
         host.order_key = crate::library::next_order_key(snap, host.folder, false);
     }
     Ok(host)
+}
+
+/// The proxy command choice in the host and folder editors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyMode {
+    Inherit,
+    /// No command: connect over the network.
+    Off,
+    Command,
+}
+
+impl ProxyMode {
+    pub fn of(v: &Inheritable<Option<String>>) -> Self {
+        match v {
+            Inheritable::Inherit => Self::Inherit,
+            Inheritable::Value(None) => Self::Off,
+            Inheritable::Value(Some(_)) => Self::Command,
+        }
+    }
+}
+
+/// The proxy command setting from the editor's choice and text, or the
+/// problem to show.
+pub fn parse_proxy_command(
+    mode: ProxyMode,
+    text: &str,
+) -> Result<Inheritable<Option<String>>, String> {
+    match mode {
+        ProxyMode::Inherit => Ok(Inheritable::Inherit),
+        ProxyMode::Off => Ok(Inheritable::Value(None)),
+        ProxyMode::Command => {
+            opnterm_core::proxy::validate_proxy_command(text)
+                .map_err(|e| format!("Proxy command: {e}."))?;
+            Ok(Inheritable::Value(Some(text.trim().to_string())))
+        }
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_command_choices() {
+        assert_eq!(
+            parse_proxy_command(ProxyMode::Inherit, "x"),
+            Ok(Inheritable::Inherit)
+        );
+        assert_eq!(
+            parse_proxy_command(ProxyMode::Off, "x"),
+            Ok(Inheritable::Value(None))
+        );
+        assert_eq!(
+            parse_proxy_command(ProxyMode::Command, "  nc %h %p "),
+            Ok(Inheritable::Value(Some("nc %h %p".into())))
+        );
+        assert_eq!(
+            parse_proxy_command(ProxyMode::Command, " "),
+            Err("Proxy command: enter the command.".into())
+        );
+        assert_eq!(
+            ProxyMode::of(&Inheritable::Value(Some("nc".into()))),
+            ProxyMode::Command
+        );
+    }
 }

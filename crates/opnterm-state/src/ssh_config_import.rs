@@ -9,6 +9,11 @@
 //!   a key without a passphrase is copied into the encrypted vault, and a
 //!   key with one is used through the SSH agent, which holds it unlocked;
 //! - with no usable key, OpnTerm asks for the password when connecting.
+//!
+//! `ProxyJump` becomes "Connect through", `ProxyCommand` the host's proxy
+//! command (which asks before it first runs, like any command that did not
+//! come from this computer's editor), and the forward lines its forwards
+//! (never started by importing).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,8 +96,11 @@ pub enum RowJump {
     Unknown(String),
     /// Several jump hosts in one line: set by hand after importing.
     Several(String),
-    /// `ProxyCommand`: not supported.
-    Command,
+    /// `ProxyCommand`: the command to run, its `%n`, `%d` and `%u` filled
+    /// in.
+    Command(String),
+    /// A `ProxyCommand` OpnTerm cannot run (why): connects directly.
+    CommandUnusable(String),
 }
 
 /// One row of the import list.
@@ -142,9 +150,17 @@ impl ConfigRow {
                 ". Uses several jump hosts ({spec}): set \u{201c}Connect through\u{201d} \
                  after importing"
             )),
-            RowJump::Command => {
-                s.push_str(". Uses ProxyCommand, which OpnTerm does not support: connects directly")
+            RowJump::Command(_) => s.push_str(
+                ". Connects through its ProxyCommand (asks before running it the first time)",
+            ),
+            RowJump::CommandUnusable(why) => {
+                s.push_str(&format!(". Its ProxyCommand {why}: connects directly"))
             }
+        }
+        match self.host.forwards.len() {
+            0 => {}
+            1 => s.push_str(". 1 forward"),
+            n => s.push_str(&format!(". {n} forwards")),
         }
         s
     }
@@ -195,7 +211,7 @@ pub fn config_rows(
                 sign_in,
                 selected: existing.is_none(),
                 existing,
-                jump: row_jump(h, config, snap),
+                jump: row_jump(h, config, snap, home, local_user),
                 host: h.clone(),
             }
         })
@@ -220,7 +236,13 @@ fn jump_target(spec: &str) -> (String, Option<u16>) {
 
 /// What `h`'s `ProxyJump` points at: a host in the same file (by alias, as
 /// ssh reads it) and/or a saved host (by name, or by address and port).
-fn row_jump(h: &SshConfigHost, config: &SshConfig, snap: &WorkspaceSnapshot) -> RowJump {
+fn row_jump(
+    h: &SshConfigHost,
+    config: &SshConfig,
+    snap: &WorkspaceSnapshot,
+    home: &Path,
+    local_user: &str,
+) -> RowJump {
     if let Some(spec) = &h.proxy_jump {
         if spec.contains(',') {
             return RowJump::Several(spec.clone());
@@ -250,11 +272,48 @@ fn row_jump(h: &SshConfigHost, config: &SshConfig, snap: &WorkspaceSnapshot) -> 
             },
         };
     }
-    if h.proxy_command {
-        RowJump::Command
-    } else {
-        RowJump::None
+    match &h.proxy_command {
+        Some(raw) => match import_proxy_command(raw, &h.alias, home, local_user) {
+            Ok(c) => RowJump::Command(c),
+            Err(why) => RowJump::CommandUnusable(why),
+        },
+        None => RowJump::None,
     }
+}
+
+/// A config's `ProxyCommand` as OpnTerm runs it: `%n` (the alias), `%d`
+/// (the home folder) and `%u` (your user name) are filled in now; `%h`,
+/// `%p`, `%r` and `%%` stay for connecting. Other tokens cannot be filled
+/// in (the error says which, as "uses %C, which ...").
+fn import_proxy_command(
+    raw: &str,
+    alias: &str,
+    home: &Path,
+    local_user: &str,
+) -> Result<String, String> {
+    let literal = |v: &str| v.replace('%', "%%");
+    let mut out = String::new();
+    let mut chars = raw.trim().chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some(t @ ('%' | 'h' | 'p' | 'r')) => {
+                out.push('%');
+                out.push(t);
+            }
+            Some('n') => out.push_str(&literal(alias)),
+            Some('d') => out.push_str(&literal(&home.to_string_lossy())),
+            Some('u') => out.push_str(&literal(local_user)),
+            Some(t) => return Err(format!("uses %{t}, which OpnTerm cannot fill in")),
+            None => return Err("ends with %".into()),
+        }
+    }
+    opnterm_core::proxy::validate_proxy_command(&out)
+        .map_err(|e| format!("cannot be used: {e}"))?;
+    Ok(out)
 }
 
 /// "Found 12 hosts (3 already saved)."
@@ -357,6 +416,10 @@ pub fn ssh_config_plan(
             }
             _ => Inheritable::Inherit,
         };
+        let proxy_command = match &r.jump {
+            RowJump::Command(c) => Inheritable::Value(Some(c.clone())),
+            _ => Inheritable::Inherit,
+        };
         hosts.push(Host {
             id: new_ids[r.host.alias.as_str()],
             workspace: ws,
@@ -369,6 +432,9 @@ pub fn ssh_config_plan(
             settings: HostSettings {
                 credential: CredentialChoice::Saved(id),
                 jump_host,
+                proxy_command,
+                // Importing never starts them (start_tunnels stays off).
+                forwards: r.host.forwards.clone(),
                 ..HostSettings::default()
             },
         });

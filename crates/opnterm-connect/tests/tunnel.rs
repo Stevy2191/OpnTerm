@@ -148,6 +148,7 @@ fn target(
             tmux: v(false),
             sudo_autofill: v(false),
             jump_host: v(None),
+            proxy_command: v(None),
         },
         known_hosts,
         command: None,

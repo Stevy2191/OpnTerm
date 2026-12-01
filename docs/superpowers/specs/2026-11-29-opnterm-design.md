@@ -49,9 +49,11 @@ phase 1 (hosts + SSH + RDP + SFTP), and updates never break their setup.
 - Windows and Linux desktop builds. The design must not block them, but they are
   not built or tested until after phase 7.
 - Mobile apps or a web client.
-- SSH remote port forwarding (-R), X11 forwarding, ProxyCommand. Serial through the server gateway
-  (serial is local-only). These are likely later additions; keep the SSH layer open to them. (Local and
-  SOCKS forwarding, tunnels and jump hosts were brought forward and are built.)
+- X11 forwarding. Serial through the server gateway (serial is local-only). These are likely later
+  additions; keep the SSH layer open to them. (Local, SOCKS and remote forwarding, tunnels, jump hosts
+  and proxy commands were brought forward and are built.)
+- Routing through the server and a jump host together (the jump host reached through the relay):
+  built with the phase 4 gateway, since there is no relay before it.
 - Microsoft RD Gateway, RDP audio, drive redirection, multi-monitor RDP. Later
   phases may add them; v1 RDP covers display, input and text clipboard.
 - Silent auto-updates. The app notifies of new versions and installs one only
@@ -817,7 +819,7 @@ Each phase ends with a tagged release.
 | **1d** | Serial console: adapter detection, toast, saved serial hosts, Send Break (mockup 14). | Plugging the owner's console cable into a Cisco switch opens a working console. |
 | **2** | Highlighting profiles and editor; snippets panel; Steampunk and Cursed skins; Copper theme; skin import/export. | Mockups 1, 9, 11 and 13 match the app. |
 | **3** | Server: Docker image, install.sh, accounts, registration toggle, invites, TOTP, passkeys (incl. Bitwarden test), sessions/devices, admin account recovery, "upload Local to server", encrypted sync, multiple signed-in workspaces. | The owner's hosts sync between two Macs through their Cloudflare-tunnelled server. |
-| **4** | Gateway: WebSocket mux, Noise layer, destination policy, audit log, per-host/folder route toggle. | The owner reaches a home-LAN machine from outside through the tunnel. |
+| **4** | Gateway: WebSocket mux, Noise layer, destination policy, audit log, per-host/folder route toggle; the route works together with jump hosts (a jump host reached through the relay). | The owner reaches a home-LAN machine from outside through the tunnel. |
 | **5** | VNC. | |
 | **6** | Organizations: members, roles, shared collections (hosts + credentials), org-level gateway policy. | Two users at one company share a folder with credentials. |
 | **7** | Automation scripts (Rhai). | The owner's real "back up N switches" job runs from a script. |

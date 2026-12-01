@@ -118,10 +118,17 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   forward (like `ssh -L`) makes a port on your computer reach a host and port as the
   server sees them, for example `localhost:5433` to `db.internal:5432`; a **SOCKS**
   forward (like `ssh -D`) is a SOCKS5 proxy, so a browser set to `localhost:1080`
-  browses from the server's network, with names looked up by the server. Forwards
-  start when the host's terminal tab connects and stop when it closes (closing asks
-  first), riding the tab's own connection with no second sign-in. They listen on
-  this computer only unless you allow other computers for a local forward. The tab
+  browses from the server's network, with names looked up by the server; a **remote**
+  forward (like `ssh -R`) opens a port on the server whose connections come back to
+  a host and port as your computer sees them, for example port 8080 on the server to
+  `localhost:3000` here. Forwards start when the host's terminal tab connects and stop
+  when it closes (closing asks first), riding the tab's own connection with no second
+  sign-in. Local and SOCKS forwards listen on this computer only, and remote forwards
+  on the server only, unless you allow other computers for a local or remote forward
+  (a remote one also needs `GatewayPorts clientspecified` on the server). Remote
+  forwards and forwards that allow other computers open your network to others, so
+  each one asks once on this computer before it first starts (and again if it
+  changes). The tab
   shows a mark while they run, and the status bar shows how many are running (click
   it for each forward's state and connections) and why one could not start, for
   example "port 8080 is already in use". A second tab to the same host leaves them
@@ -134,8 +141,7 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   would need a password or a host key check, or the server refuses, it stops and
   says why. The sidebar marks the host, and the status bar counts the tunnels
   whichever tab is open; click the count to stop, retry or restart them. Quitting
-  with forwards or tunnels running asks first. Remote forwards (`ssh -R`) are
-  planned.
+  with forwards or tunnels running asks first.
 - **Jump hosts**: reach a host through another saved SSH host (a bastion, like
   `ProxyJump`): host editor > Advanced > Connect through. Set it on a folder and every
   host inside goes through it (a bastion inside that folder connects directly). A jump
@@ -145,6 +151,13 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   connection" all go through it, and so do Telnet hosts, so older switches behind an
   SSH bastion work. The status bar shows "SSH via bastion", and an error says which
   host on the way failed.
+- **Proxy commands**: reach a host through a command run on your computer whose input
+  and output carry the connection (like `ProxyCommand`), for example
+  `cloudflared access ssh --hostname %h`: host editor > Advanced > Proxy command, or on
+  a folder for every host inside. `%h` is the address, `%p` the port and `%r` the user
+  name. A command runs only after you approve it on this computer, once, and again if
+  it changes. A host that connects through a jump host does not use its own command;
+  the first jump host uses its own. The status bar shows "SSH via proxy command".
 
 **tmux**
 - **Start in tmux**: turn it on for a host or a whole folder (host editor > Terminal, or
@@ -208,8 +221,11 @@ the standard window buttons and shortcuts read ⌘ (for example ⌘K to search h
   used through the SSH agent (load it with `ssh-add`); hosts with no key ask for the
   password. Hosts you already have start unticked. `Match` blocks are skipped.
   `ProxyJump` becomes "Connect through" when the jump host is in the same file or
-  already saved; a line with several jump hosts, or `ProxyCommand`, is added as a
-  direct connection with a note.
+  already saved; a line with several jump hosts is added as a direct connection with a
+  note. `ProxyCommand` becomes the host's proxy command (asked about before it first
+  runs). `LocalForward`, `DynamicForward` and `RemoteForward` become the host's
+  forwards (never started by importing); ones OpnTerm cannot run, such as Unix sockets
+  or a remote SOCKS forward, are listed in a note.
 
 RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 
@@ -719,7 +735,8 @@ forwarding, Cloudflare tunnel or VPN setup:
    nothing.
 
 Hosts get a "Route: via connector" choice next to today's "Route through a server"
-toggle, set per host or per folder. Until then, OpnTerm works over an existing
+toggle, set per host or per folder. Routing through the server and a jump host together
+(the jump host reached through the relay) comes with the gateway. Until then, OpnTerm works over an existing
 Tailscale, Headscale or WireGuard network like any other connection.
 
 ## License

@@ -6,7 +6,8 @@
 //!   `Keyword=value`; arguments may be double-quoted.
 //! - For each setting the first value found wins, reading the file top to
 //!   bottom, including values from wildcard blocks such as `Host *`.
-//!   `IdentityFile` is the exception: every matching one is kept, in order.
+//!   `IdentityFile`, `LocalForward`, `RemoteForward` and `DynamicForward`
+//!   are the exceptions: every matching one is kept, in order.
 //! - `Host` takes several patterns (`*`, `?`, and `!` to exclude).
 //! - `Include` reads other files in place (relative paths are under
 //!   `~/.ssh`, `*` and `?` work in the file name). After an included file,
@@ -20,6 +21,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+use opnterm_core::forward::{PortForward, validate_forwards};
 
 /// Includes nested deeper than this are not read (OpenSSH uses 16 too).
 const MAX_INCLUDE_DEPTH: usize = 16;
@@ -39,9 +42,11 @@ pub struct SshConfigHost {
     pub identity_files: Vec<PathBuf>,
     /// Its `ProxyJump` (`[user@]host[:port]`, or several, comma-separated).
     pub proxy_jump: Option<String>,
-    /// It uses `ProxyCommand`, which OpnTerm does not support: it is
-    /// imported as a direct connection.
-    pub proxy_command: bool,
+    /// Its `ProxyCommand`, as written (the rest of the line).
+    pub proxy_command: Option<String>,
+    /// Its `LocalForward`, `DynamicForward` and `RemoteForward` lines that
+    /// OpnTerm can run, in order (the others are in the notes).
+    pub forwards: Vec<PortForward>,
 }
 
 /// The hosts found, and what was skipped.
@@ -70,8 +75,9 @@ struct Block {
     /// The conditions of the `Host` blocks this one was included from; all
     /// of them must apply too.
     guards: Vec<Cond>,
-    /// Lower-cased keyword and its arguments.
-    entries: Vec<(String, Vec<String>)>,
+    /// Lower-cased keyword, its arguments, and the rest of the line as
+    /// written.
+    entries: Vec<(String, Vec<String>, String)>,
 }
 
 struct Reader<'a> {
@@ -138,7 +144,7 @@ impl Reader<'_> {
 
     fn read_text(&mut self, text: &str, depth: usize) {
         for line in text.lines() {
-            let Some((keyword, args)) = split_line(line) else {
+            let Some((keyword, args, raw)) = split_line(line) else {
                 continue;
             };
             match keyword.as_str() {
@@ -170,7 +176,7 @@ impl Reader<'_> {
                         self.include(&args, depth);
                     }
                 }
-                _ => self.current().entries.push((keyword, args)),
+                _ => self.current().entries.push((keyword, args, raw)),
             }
         }
     }
@@ -264,9 +270,9 @@ impl Reader<'_> {
     }
 }
 
-/// Splits a config line into its lower-cased keyword and arguments; `None`
-/// for blank lines and comments.
-fn split_line(line: &str) -> Option<(String, Vec<String>)> {
+/// Splits a config line into its lower-cased keyword, its arguments and the
+/// rest of the line as written; `None` for blank lines and comments.
+fn split_line(line: &str) -> Option<(String, Vec<String>, String)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return None;
@@ -279,7 +285,7 @@ fn split_line(line: &str) -> Option<(String, Vec<String>)> {
     if let Some(r) = rest.strip_prefix('=') {
         rest = r.trim_start();
     }
-    Some((keyword, split_args(rest)))
+    Some((keyword, split_args(rest), rest.trim_end().to_string()))
 }
 
 /// Whitespace-separated arguments; double quotes group words.
@@ -401,24 +407,31 @@ fn resolve(
     local_user: &str,
     notes: &mut Vec<String>,
 ) -> Option<SshConfigHost> {
-    let mut first = std::collections::HashMap::<&str, &[String]>::new();
+    let mut first = std::collections::HashMap::<&str, (&[String], &str)>::new();
     let mut identities: Vec<&str> = Vec::new();
+    let mut forward_lines: Vec<(&str, &[String])> = Vec::new();
     for b in blocks
         .iter()
         .filter(|b| applies(&b.cond, alias) && b.guards.iter().all(|g| applies(g, alias)))
     {
-        for (k, args) in &b.entries {
+        for (k, args, raw) in &b.entries {
             if args.is_empty() {
                 continue;
             }
-            if k == "identityfile" {
-                identities.push(&args[0]);
-            } else {
-                first.entry(k.as_str()).or_insert(args.as_slice());
+            match k.as_str() {
+                "identityfile" => identities.push(&args[0]),
+                "localforward" | "remoteforward" | "dynamicforward" => {
+                    forward_lines.push((k.as_str(), args.as_slice()));
+                }
+                _ => {
+                    first
+                        .entry(k.as_str())
+                        .or_insert((args.as_slice(), raw.as_str()));
+                }
             }
         }
     }
-    let get = |k: &str| first.get(k).map(|a| a[0].as_str());
+    let get = |k: &str| first.get(k).map(|(a, _)| a[0].as_str());
 
     let address = match get("hostname") {
         None => alias.to_string(),
@@ -473,16 +486,180 @@ fn resolve(
             identity_files.push(path);
         }
     }
-    let proxy = |k: &str| get(k).filter(|v| !v.eq_ignore_ascii_case("none"));
+    let proxy_jump = get("proxyjump")
+        .filter(|v| !v.eq_ignore_ascii_case("none"))
+        .map(str::to_string);
+    let proxy_command = first
+        .get("proxycommand")
+        .map(|(_, raw)| raw.to_string())
+        .filter(|v| !v.eq_ignore_ascii_case("none"));
+    let gateway_ports = get("gatewayports").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
+    let forwards = config_forwards(alias, &forward_lines, gateway_ports, notes);
     Some(SshConfigHost {
         alias: alias.to_string(),
         address,
         port,
         user,
         identity_files,
-        proxy_jump: proxy("proxyjump").map(|v| v.to_string()),
-        proxy_command: proxy("proxycommand").is_some(),
+        proxy_jump,
+        proxy_command,
+        forwards,
     })
+}
+
+/// Splits a forward spec at `:`, keeping `[...]` (IPv6) together and
+/// dropping the brackets.
+fn forward_fields(spec: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut bracket = false;
+    for c in spec.chars() {
+        match c {
+            '[' if cur.is_empty() => bracket = true,
+            ']' if bracket => bracket = false,
+            ':' if !bracket => out.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// How a forward's bind address maps to OpnTerm's two choices: `Some(true)`
+/// for every address, `Some(false)` for loopback, `None` for a specific
+/// address (not supported).
+fn bind_for_others(bind: Option<&str>, default_others: bool) -> Option<bool> {
+    match bind {
+        None => Some(default_others),
+        Some("" | "*" | "0.0.0.0" | "::") => Some(true),
+        Some(b) if b.eq_ignore_ascii_case("localhost") || b == "127.0.0.1" || b == "::1" => {
+            Some(false)
+        }
+        Some(_) => None,
+    }
+}
+
+fn parse_port(s: &str) -> Option<u16> {
+    s.parse::<u16>().ok().filter(|p| *p != 0)
+}
+
+/// One `LocalForward`, `RemoteForward` or `DynamicForward` line as a
+/// forward, or why it is left out.
+fn config_forward(
+    keyword: &str,
+    args: &[String],
+    gateway_ports: bool,
+) -> Result<PortForward, String> {
+    let line = || format!("{keyword} {}", args.join(" "));
+    let name = match keyword {
+        "localforward" => "LocalForward",
+        "remoteforward" => "RemoteForward",
+        _ => "DynamicForward",
+    };
+    let shown = || line().replacen(keyword, name, 1);
+    if args.iter().any(|a| a.contains('/')) {
+        return Err(format!(
+            "{} was left out: Unix socket forwards are not supported.",
+            shown()
+        ));
+    }
+    let spec = args.join(":");
+    let fields = forward_fields(&spec);
+    let bad = || format!("{} was left out: it could not be read.", shown());
+    match keyword {
+        "dynamicforward" => {
+            let (bind, port) = match fields.as_slice() {
+                [p] => (None, p),
+                [b, p] => (Some(b.as_str()), p),
+                _ => return Err(bad()),
+            };
+            let port = parse_port(port).ok_or_else(bad)?;
+            // OpnTerm's SOCKS forwards only listen on this computer (see
+            // `config_forwards`, which notes it).
+            let _ = bind;
+            Ok(PortForward::socks(port))
+        }
+        "remoteforward" if args.len() < 2 => Err(format!(
+            "{} was left out: a remote SOCKS forward is not supported.",
+            shown()
+        )),
+        _ => {
+            let remote = keyword == "remoteforward";
+            let (bind, listen, host, port) = match fields.as_slice() {
+                [l, h, p] => (None, l, h, p),
+                [b, l, h, p] => (Some(b.as_str()), l, h, p),
+                _ => return Err(bad()),
+            };
+            let listen = parse_port(listen).ok_or_else(|| {
+                if remote && listen == "0" {
+                    format!(
+                        "{} was left out: a port picked by the server is not supported.",
+                        shown()
+                    )
+                } else {
+                    bad()
+                }
+            })?;
+            let port = parse_port(port).ok_or_else(bad)?;
+            // A remote bind address is the server's; GatewayPorts is local.
+            let default_others = !remote && gateway_ports;
+            let others = bind_for_others(bind, default_others).ok_or_else(|| {
+                format!(
+                    "{} was left out: listening on one chosen address is not supported.",
+                    shown()
+                )
+            })?;
+            let mut f = if remote {
+                PortForward::remote(listen, host.as_str(), port)
+            } else {
+                PortForward::local(listen, host.as_str(), port)
+            };
+            f.allow_others = others;
+            f.validate()
+                .map_err(|e| format!("{} was left out: {e}", shown()))?;
+            Ok(f)
+        }
+    }
+}
+
+/// A `DynamicForward` line that asked to listen beyond this computer.
+fn socks_wanted_others(args: &[String], gateway_ports: bool) -> bool {
+    let fields = forward_fields(&args.join(":"));
+    let bind = match fields.as_slice() {
+        [b, _] => Some(b.as_str()),
+        _ => None,
+    };
+    bind_for_others(bind, gateway_ports) != Some(false)
+}
+
+/// The forward lines of a host that OpnTerm can run; the others are noted.
+fn config_forwards(
+    alias: &str,
+    lines: &[(&str, &[String])],
+    gateway_ports: bool,
+    notes: &mut Vec<String>,
+) -> Vec<PortForward> {
+    let mut out: Vec<PortForward> = Vec::new();
+    for (keyword, args) in lines {
+        match config_forward(keyword, args, gateway_ports) {
+            Ok(f) => {
+                if *keyword == "dynamicforward" && socks_wanted_others(args, gateway_ports) {
+                    notes.push(format!(
+                        "{alias}: {} listens on this computer only (OpnTerm never opens a SOCKS port to other computers).",
+                        f.describe()
+                    ));
+                }
+                let mut with = out.clone();
+                with.push(f.clone());
+                match validate_forwards(&with) {
+                    Ok(()) => out.push(f),
+                    Err(e) => notes.push(format!("{alias}: {} was left out: {e}", f.describe())),
+                }
+            }
+            Err(why) => notes.push(format!("{alias}: {why}")),
+        }
+    }
+    out
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -501,13 +678,18 @@ mod tests {
     fn lines_and_patterns() {
         assert_eq!(
             split_line("  HostName=example.com "),
-            Some(("hostname".into(), vec!["example.com".into()]))
+            Some((
+                "hostname".into(),
+                vec!["example.com".into()],
+                "example.com".into()
+            ))
         );
         assert_eq!(
             split_line("IdentityFile \"~/my keys/id\" x"),
             Some((
                 "identityfile".into(),
-                vec!["~/my keys/id".into(), "x".into()]
+                vec!["~/my keys/id".into(), "x".into()],
+                "\"~/my keys/id\" x".into()
             ))
         );
         assert_eq!(split_line("# comment"), None);
@@ -523,5 +705,85 @@ mod tests {
         );
         assert_eq!(expand_tokens("100%%", &[]).as_deref(), Some("100%"));
         assert_eq!(expand_tokens("%z", &[]), None);
+    }
+
+    fn fwd(keyword: &str, line: &str, gw: bool) -> Result<PortForward, String> {
+        let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        config_forward(keyword, &args, gw)
+    }
+
+    #[test]
+    fn forward_lines() {
+        assert_eq!(
+            fwd("localforward", "5433 db.internal:5432", false),
+            Ok(PortForward::local(5433, "db.internal", 5432))
+        );
+        let open = PortForward {
+            allow_others: true,
+            ..PortForward::local(8080, "web", 80)
+        };
+        assert_eq!(
+            fwd("localforward", "*:8080 web:80", false),
+            Ok(open.clone())
+        );
+        assert_eq!(fwd("localforward", "8080 web:80", true), Ok(open));
+        assert_eq!(
+            fwd("localforward", "localhost:8080 web:80", true),
+            Ok(PortForward::local(8080, "web", 80))
+        );
+        assert_eq!(
+            fwd("localforward", "8080 [fd00::5]:80", false),
+            Ok(PortForward::local(8080, "fd00::5", 80))
+        );
+        assert_eq!(
+            fwd("dynamicforward", "1080", false),
+            Ok(PortForward::socks(1080))
+        );
+        assert_eq!(
+            fwd("dynamicforward", "localhost:1080", false),
+            Ok(PortForward::socks(1080))
+        );
+        // A SOCKS forward that would listen for others listens here only.
+        assert_eq!(
+            fwd("dynamicforward", "*:1080", false),
+            Ok(PortForward::socks(1080))
+        );
+        assert_eq!(
+            fwd("remoteforward", "8080 localhost:3000", false),
+            Ok(PortForward::remote(8080, "localhost", 3000))
+        );
+        // GatewayPorts is this computer's; it does not open a remote port.
+        assert_eq!(
+            fwd("remoteforward", "8080 localhost:3000", true),
+            Ok(PortForward::remote(8080, "localhost", 3000))
+        );
+        let shared = PortForward {
+            allow_others: true,
+            ..PortForward::remote(8080, "nas", 443)
+        };
+        assert_eq!(fwd("remoteforward", "*:8080 nas:443", false), Ok(shared));
+        assert_eq!(
+            fwd("remoteforward", "1080", false),
+            Err("RemoteForward 1080 was left out: a remote SOCKS forward is not supported.".into())
+        );
+        assert_eq!(
+            fwd("remoteforward", "0 localhost:22", false),
+            Err("RemoteForward 0 localhost:22 was left out: a port picked by the server is not supported.".into())
+        );
+        assert_eq!(
+            fwd("localforward", "10.0.0.5:8080 web:80", false),
+            Err("LocalForward 10.0.0.5:8080 web:80 was left out: listening on one chosen address is not supported.".into())
+        );
+        assert_eq!(
+            fwd("localforward", "/tmp/s web:80", false),
+            Err(
+                "LocalForward /tmp/s web:80 was left out: Unix socket forwards are not supported."
+                    .into()
+            )
+        );
+        assert_eq!(
+            fwd("localforward", "8080", false),
+            Err("LocalForward 8080 was left out: it could not be read.".into())
+        );
     }
 }

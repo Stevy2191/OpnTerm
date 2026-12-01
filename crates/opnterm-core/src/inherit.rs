@@ -43,6 +43,8 @@ pub struct EffectiveSettings {
     pub sudo_autofill: Sourced<bool>,
     /// The host to connect through, if any (see [`crate::jump`]).
     pub jump_host: Sourced<Option<HostId>>,
+    /// The command that carries the connection, if any (ProxyCommand).
+    pub proxy_command: Sourced<Option<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,7 @@ pub enum InheritField {
     Tmux,
     SudoAutofill,
     JumpHost,
+    ProxyCommand,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -144,6 +147,7 @@ pub fn resolve(
         tmux: pick(&layers, |s| &s.tmux),
         sudo_autofill: pick(&layers, |s| &s.sudo_autofill),
         jump_host: pick(&layers, |s| &s.jump_host),
+        proxy_command: pick(&layers, |s| &s.proxy_command),
     }
 }
 
@@ -173,5 +177,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::Tmux => s.tmux = Inheritable::Inherit,
         InheritField::SudoAutofill => s.sudo_autofill = Inheritable::Inherit,
         InheritField::JumpHost => s.jump_host = Inheritable::Inherit,
+        InheritField::ProxyCommand => s.proxy_command = Inheritable::Inherit,
     }
 }

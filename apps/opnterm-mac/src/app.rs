@@ -129,6 +129,7 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     ensure_private_dir(&dir)
         .map_err(|e| format!("OpnTerm could not create {}: {e}", dir.display()))?;
     let settings = settings_path(&dir);
+    crate::prompter::init_approvals(&dir);
     cx.set_global(AppSettings::new(
         SettingsFile::load(&settings),
         Some(settings),
