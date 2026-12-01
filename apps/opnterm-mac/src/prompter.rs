@@ -22,9 +22,10 @@ pub struct GpuiPrompter {
     host_label: String,
     /// Prefill for the username when the connection does not give one.
     username_hint: Option<String>,
-    /// The unknown host key the user trusted, once the handshake has
-    /// verified it (see [`Prompter::host_key_verified`]).
-    trusted: Arc<Mutex<Option<KnownHostEntry>>>,
+    /// The unknown host keys the user trusted (the host's and any jump
+    /// host's), once each handshake has verified them (see
+    /// [`Prompter::host_key_verified`]). Shared with the jump hosts' copies.
+    trusted: Arc<Mutex<Vec<KnownHostEntry>>>,
 }
 
 impl GpuiPrompter {
@@ -41,11 +42,15 @@ impl GpuiPrompter {
         }
     }
 
-    /// The host key the user trusted during this connection, for saving.
-    /// Set once the handshake has finished with it, so it is there even when
-    /// signing in failed afterwards, and never for a handshake that failed.
-    pub fn trusted_key(&self) -> Option<KnownHostEntry> {
-        self.trusted.lock().ok().and_then(|t| t.clone())
+    /// The host keys the user trusted during this connection (the host's
+    /// and any jump host's) and not taken yet, for saving. Each is there
+    /// once its handshake has finished with it, even when signing in failed
+    /// afterwards, and never for a handshake that failed.
+    pub fn take_trusted_keys(&self) -> Vec<KnownHostEntry> {
+        self.trusted
+            .lock()
+            .map(|mut t| std::mem::take(&mut *t))
+            .unwrap_or_default()
     }
 
     fn ask<T: Send + 'static>(
@@ -106,7 +111,7 @@ impl Prompter for GpuiPrompter {
 
     fn host_key_verified(&self, entry: &KnownHostEntry) {
         if let Ok(mut t) = self.trusted.lock() {
-            *t = Some(entry.clone());
+            t.push(entry.clone());
         }
     }
 }
@@ -125,6 +130,17 @@ impl CredentialPrompter for GpuiPrompter {
             reply,
         });
         Box::pin(async move { fut.await.flatten() })
+    }
+
+    /// A jump host's questions are titled with its name; host keys it
+    /// trusts are saved with the rest.
+    fn for_hop(&self, name: &str) -> Option<Arc<dyn CredentialPrompter>> {
+        Some(Arc::new(GpuiPrompter {
+            requests: self.requests.clone(),
+            host_label: name.to_string(),
+            username_hint: None,
+            trusted: self.trusted.clone(),
+        }))
     }
 }
 
@@ -214,7 +230,7 @@ mod tests {
         };
         assert!(!block(p.confirm_host_key(mismatch)));
         assert!(rx.is_empty());
-        assert!(p.trusted_key().is_none());
+        assert!(p.take_trusted_keys().is_empty());
         let unknown = HostKeyStatus::Unknown {
             host: "h".into(),
             port: 22,
@@ -243,7 +259,7 @@ mod tests {
         });
         assert!(ok);
         // Clicking Trust alone saves nothing: the handshake may still fail.
-        assert!(p.trusted_key().is_none());
+        assert!(p.take_trusted_keys().is_empty());
         // Once the handshake has verified the key, it is kept for saving.
         p.host_key_verified(&KnownHostEntry {
             host: "h".into(),
@@ -251,7 +267,23 @@ mod tests {
             algorithm: "ssh-ed25519".into(),
             fingerprint_sha256: "SHA256:x".into(),
         });
-        assert_eq!(p.trusted_key().unwrap().fingerprint_sha256, "SHA256:x");
+        // A jump host's copy adds its key to the same list.
+        p.for_hop("bastion")
+            .unwrap()
+            .host_key_verified(&KnownHostEntry {
+                host: "b".into(),
+                port: 22,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint_sha256: "SHA256:y".into(),
+            });
+        let keys: Vec<String> = p
+            .take_trusted_keys()
+            .into_iter()
+            .map(|k| k.fingerprint_sha256)
+            .collect();
+        assert_eq!(keys, ["SHA256:x", "SHA256:y"]);
+        // Taken once.
+        assert!(p.take_trusted_keys().is_empty());
         // Window gone: cancel.
         let (tx, rx2) = async_channel::unbounded();
         drop(rx2);

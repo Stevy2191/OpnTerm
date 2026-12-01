@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use opnterm_core::model::{
-    Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol,
+    Credential, CredentialChoice, CredentialKind, Host, HostSettings, Inheritable, Protocol,
 };
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::WorkspaceSnapshot;
@@ -75,6 +75,26 @@ pub enum SignIn {
     Password,
 }
 
+/// What a row's `ProxyJump` (or `ProxyCommand`) becomes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowJump {
+    /// Neither: a direct connection (or whatever its folder says).
+    None,
+    /// "Connect through" the host named `name`: another host in this file
+    /// (`alias`, used when it is imported too) and/or a saved one.
+    Through {
+        name: String,
+        alias: Option<String>,
+        saved: Option<HostId>,
+    },
+    /// The jump host is neither saved nor in this file.
+    Unknown(String),
+    /// Several jump hosts in one line: set by hand after importing.
+    Several(String),
+    /// `ProxyCommand`: not supported.
+    Command,
+}
+
 /// One row of the import list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigRow {
@@ -86,6 +106,8 @@ pub struct ConfigRow {
     pub existing: Option<String>,
     /// Ticked for import. New hosts start ticked, saved ones unticked.
     pub selected: bool,
+    /// Its jump host.
+    pub jump: RowJump,
 }
 
 impl ConfigRow {
@@ -109,8 +131,20 @@ impl ConfigRow {
             SignIn::Agent(p) => format!("SSH agent ({} has a passphrase)", name(p)),
             SignIn::Password => "Asks for the password".to_string(),
         };
-        if self.host.uses_proxy {
-            s.push_str(". Uses a jump host, which OpnTerm does not support yet: connects directly");
+        match &self.jump {
+            RowJump::None => {}
+            RowJump::Through { name, .. } => s.push_str(&format!(". Connects through {name}")),
+            RowJump::Unknown(spec) => s.push_str(&format!(
+                ". Uses the jump host {spec}, which is neither saved nor in this file: \
+                 connects directly"
+            )),
+            RowJump::Several(spec) => s.push_str(&format!(
+                ". Uses several jump hosts ({spec}): set \u{201c}Connect through\u{201d} \
+                 after importing"
+            )),
+            RowJump::Command => {
+                s.push_str(". Uses ProxyCommand, which OpnTerm does not support: connects directly")
+            }
         }
         s
     }
@@ -161,10 +195,66 @@ pub fn config_rows(
                 sign_in,
                 selected: existing.is_none(),
                 existing,
+                jump: row_jump(h, config, snap),
                 host: h.clone(),
             }
         })
         .collect()
+}
+
+/// `[user@]host[:port]` (or `ssh://...`) -> host and port.
+fn jump_target(spec: &str) -> (String, Option<u16>) {
+    let spec = spec.trim().trim_start_matches("ssh://");
+    let hostport = spec.rsplit_once('@').map_or(spec, |(_, h)| h);
+    if let Some(rest) = hostport.strip_prefix('[') {
+        // [v6]:port
+        let (host, after) = rest.split_once(']').unwrap_or((rest, ""));
+        let port = after.strip_prefix(':').and_then(|p| p.parse().ok());
+        return (host.to_string(), port);
+    }
+    match hostport.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse().ok()),
+        _ => (hostport.to_string(), None),
+    }
+}
+
+/// What `h`'s `ProxyJump` points at: a host in the same file (by alias, as
+/// ssh reads it) and/or a saved host (by name, or by address and port).
+fn row_jump(h: &SshConfigHost, config: &SshConfig, snap: &WorkspaceSnapshot) -> RowJump {
+    if let Some(spec) = &h.proxy_jump {
+        if spec.contains(',') {
+            return RowJump::Several(spec.clone());
+        }
+        let (name, port) = jump_target(spec);
+        let in_file = config.hosts.iter().find(|c| c.alias == name);
+        // Where it really connects: the file's HostName and Port, if listed.
+        let (address, port) = match in_file {
+            Some(c) => (c.address.clone(), port.or(c.port).unwrap_or(22)),
+            None => (name.clone(), port.unwrap_or(22)),
+        };
+        let saved = snap
+            .hosts
+            .iter()
+            .filter(|e| e.protocol == Protocol::Ssh)
+            .find(|e| {
+                (e.address.trim().eq_ignore_ascii_case(&address)
+                    && e.effective_port() == Some(port))
+                    || (in_file.is_none() && e.name.eq_ignore_ascii_case(&name))
+            });
+        return match (in_file, saved) {
+            (None, None) => RowJump::Unknown(spec.clone()),
+            (alias, saved) => RowJump::Through {
+                name: saved.map_or_else(|| name.clone(), |e| e.name.clone()),
+                alias: alias.map(|c| c.alias.clone()),
+                saved: saved.map(|e| e.id),
+            },
+        };
+    }
+    if h.proxy_command {
+        RowJump::Command
+    } else {
+        RowJump::None
+    }
 }
 
 /// "Found 12 hosts (3 already saved)."
@@ -206,6 +296,12 @@ pub fn ssh_config_plan(
     let mut by_sign_in: HashMap<(String, SignIn), CredentialId> = HashMap::new();
     let mut key = next_order_key(snap, folder, false);
     let mut hosts = Vec::new();
+    // The new hosts' ids up front: one may connect through another.
+    let new_ids: HashMap<&str, HostId> = rows
+        .iter()
+        .filter(|r| r.selected)
+        .map(|r| (r.host.alias.as_str(), HostId::new()))
+        .collect();
     for r in rows.iter().filter(|r| r.selected) {
         let id = match by_sign_in.get(&(r.user.clone(), r.sign_in.clone())) {
             Some(id) => *id,
@@ -248,8 +344,21 @@ pub fn ssh_config_plan(
                 id
             }
         };
+        let jump_host = match &r.jump {
+            RowJump::Through { alias, saved, .. } => {
+                match alias
+                    .as_deref()
+                    .and_then(|a| new_ids.get(a))
+                    .or(saved.as_ref())
+                {
+                    Some(id) => Inheritable::Value(Some(*id)),
+                    None => Inheritable::Inherit,
+                }
+            }
+            _ => Inheritable::Inherit,
+        };
         hosts.push(Host {
-            id: HostId::new(),
+            id: new_ids[r.host.alias.as_str()],
             workspace: ws,
             folder,
             name: r.host.alias.clone(),
@@ -259,6 +368,7 @@ pub fn ssh_config_plan(
             order_key: key.clone(),
             settings: HostSettings {
                 credential: CredentialChoice::Saved(id),
+                jump_host,
                 ..HostSettings::default()
             },
         });

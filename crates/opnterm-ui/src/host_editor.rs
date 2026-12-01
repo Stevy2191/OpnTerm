@@ -20,8 +20,8 @@ use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
 use opnterm_state::{
     AppData, CredentialDraft, CredentialMode, FieldError, ForwardDraft, HostForm, SignInKind,
     connect_plan, device_choices_in, device_label_in, effective, finalize_host, folder_choices,
-    folder_path, inheritable_text, inherited_credential_card, inherited_hint, new_folder,
-    parse_font_size, parse_forwards, parse_scrollback, preview_host,
+    folder_path, inheritable_text, inherited_credential_card, inherited_hint, jump_preview,
+    new_folder, parse_font_size, parse_forwards, parse_scrollback, preview_host,
 };
 
 use crate::connector::ConnectorHandle;
@@ -325,9 +325,20 @@ impl HostEditor {
                 Err(e) => errs.push(e),
             }
         }
-        let Some((_, snap)) = self.workspace(cx) else {
+        let Some((ws, snap)) = self.workspace(cx) else {
             return Err(vec!["The workspace is locked.".into()]);
         };
+        // A jump host set here must work; an inherited problem is shown in
+        // the Advanced tab but does not block saving other changes.
+        if matches!(self.form.settings.jump_host, Inheritable::Value(Some(_)))
+            && let Err(e) = jump_preview(
+                &preview_host(&self.form, self.base.as_ref(), self.workspace),
+                snap,
+                ws,
+            )
+        {
+            errs.push(format!("Connect through: {e}."));
+        }
         if let CredentialChoice::Saved(id) = &self.form.settings.credential
             && !snap.credentials.iter().any(|c| c.id == *id)
         {
@@ -1185,15 +1196,146 @@ impl HostEditor {
     }
 
     fn advanced(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if self.form.protocol != Protocol::Ssh {
-            return div()
-                .text_color(theme.text_muted)
-                .child("Algorithm settings apply to SSH hosts.")
-                .into_any_element();
-        }
         let Some((ws, snap)) = self.workspace(cx).map(|(w, s)| (w.clone(), s.clone())) else {
             return div().into_any_element();
         };
+        let through = self.connect_through(&ws, &snap, theme, cx);
+        let rest = if self.form.protocol == Protocol::Ssh {
+            self.algorithms(&ws, &snap, theme, cx)
+        } else {
+            div()
+                .text_color(theme.text_muted)
+                .child("Algorithm settings apply to SSH hosts.")
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(through)
+            .child(rest)
+            .into_any_element()
+    }
+
+    /// "Connect through": a jump host, or a direct connection, inherited
+    /// from the folder unless set here.
+    fn connect_through(
+        &mut self,
+        ws: &Workspace,
+        snap: &WorkspaceSnapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
+        let me = preview.id;
+        let mut inherited = preview.clone();
+        inherited.settings.jump_host = Inheritable::Inherit;
+        let ie = effective(&inherited, snap, ws);
+        let name_of = |id: Option<HostId>| -> String {
+            match id {
+                Some(id) if id != me => snap
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .map_or_else(|| "a deleted host".to_string(), |h| h.name.clone()),
+                _ => "direct connection".to_string(),
+            }
+        };
+        let inherit_label = format!(
+            "Inherit: {} ({})",
+            name_of(ie.jump_host.value),
+            source_label(&ie.jump_host.source, &snap.folders)
+        );
+        let value = match &self.form.settings.jump_host {
+            Inheritable::Inherit => inherit_label.clone(),
+            Inheritable::Value(None) => "Direct connection".to_string(),
+            Inheritable::Value(Some(id)) => name_of(Some(*id)),
+        };
+        let mut items = vec![
+            DropdownItem::new(
+                inherit_label,
+                self.form.settings.jump_host == Inheritable::Inherit,
+                cx.listener(|this, _, _, cx| {
+                    this.form.settings.jump_host = Inheritable::Inherit;
+                    this.test = TestState::Idle;
+                    this.set_dropdown(None, cx);
+                }),
+            ),
+            DropdownItem::new(
+                "Direct connection",
+                self.form.settings.jump_host == Inheritable::Value(None),
+                cx.listener(|this, _, _, cx| {
+                    this.form.settings.jump_host = Inheritable::Value(None);
+                    this.test = TestState::Idle;
+                    this.set_dropdown(None, cx);
+                }),
+            ),
+        ];
+        let mut hosts: Vec<&Host> = snap
+            .hosts
+            .iter()
+            .filter(|h| h.protocol == Protocol::Ssh && h.id != me)
+            .collect();
+        hosts.sort_by_key(|h| h.name.to_lowercase());
+        for h in hosts {
+            let id = h.id;
+            items.push(DropdownItem::new(
+                h.name.clone(),
+                self.form.settings.jump_host == Inheritable::Value(Some(id)),
+                cx.listener(move |this, _, _, cx| {
+                    this.form.settings.jump_host = Inheritable::Value(Some(id));
+                    this.test = TestState::Idle;
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
+        let weak = cx.weak_entity();
+        let dd = dropdown(
+            "jump-host",
+            value,
+            self.open_dropdown == Some("jump-host"),
+            true,
+            items,
+            cx.listener(|this, _, _, cx| this.set_dropdown(Some("jump-host"), cx)),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            theme,
+        );
+        let outcome = match jump_preview(&preview, snap, ws) {
+            Ok(v) if v.is_empty() => caption("Connects directly.", theme),
+            Ok(v) => caption(format!("Connects through {}.", v.join(", then ")), theme),
+            Err(e) => error_text(format!("Cannot connect this way: {e}."), theme),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Connect through"),
+            )
+            .child(caption(
+                "Reach this host through another saved SSH host (a jump host or bastion, \
+                 like ProxyJump). Each host on the way signs in with its own credential. \
+                 Set it on a folder to apply it to every host inside.",
+                theme,
+            ))
+            .child(dd)
+            .child(outcome)
+            .into_any_element()
+    }
+
+    /// The SSH algorithm settings.
+    fn algorithms(
+        &mut self,
+        ws: &Workspace,
+        snap: &WorkspaceSnapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (ws, snap) = (ws.clone(), snap.clone());
         let mut inherited = preview_host(&self.form, self.base.as_ref(), self.workspace);
         inherited.settings.algorithms = Inheritable::Inherit;
         let ie = effective(&inherited, &snap, &ws);

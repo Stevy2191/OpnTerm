@@ -3,7 +3,7 @@
 //! folder, then the rows and the credentials and hosts they turn into.
 mod common;
 use common::*;
-use opnterm_core::model::{CredentialChoice, CredentialKind};
+use opnterm_core::model::{CredentialChoice, CredentialKind, Inheritable};
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_core::secret::Secret;
 use opnterm_state::*;
@@ -83,11 +83,11 @@ fn wildcard_first_wins_and_negation() {
     );
     let c = read(home.path());
     assert_eq!(get(&c, "app").user.as_deref(), Some("everyone"));
-    assert!(get(&c, "app").uses_proxy);
+    assert_eq!(get(&c, "app").proxy_jump.as_deref(), Some("bastion"));
     assert_eq!(get(&c, "bastion").user.as_deref(), Some("admin"));
-    assert!(!get(&c, "bastion").uses_proxy, "excluded by !bastion");
+    assert_eq!(get(&c, "bastion").proxy_jump, None, "excluded by !bastion");
     // `Host *` set ProxyJump first, so `none` later does not undo it.
-    assert!(get(&c, "direct").uses_proxy);
+    assert_eq!(get(&c, "direct").proxy_jump.as_deref(), Some("bastion"));
 }
 
 #[test]
@@ -151,7 +151,8 @@ fn config_host(alias: &str, identity_files: Vec<PathBuf>) -> SshConfigHost {
         port: None,
         user: None,
         identity_files,
-        uses_proxy: false,
+        proxy_jump: None,
+        proxy_command: false,
     }
 }
 
@@ -186,7 +187,7 @@ fn rows_pick_the_sign_in_ssh_would_use() {
             SshConfigHost {
                 port: Some(2222),
                 user: Some("root".into()),
-                uses_proxy: true,
+                proxy_command: true,
                 ..config_host("e", vec![])
             },
         ],
@@ -220,7 +221,11 @@ fn rows_pick_the_sign_in_ssh_would_use() {
         rows[1].sign_in_text(),
         "SSH agent (locked has a passphrase)"
     );
-    assert!(rows[4].sign_in_text().contains("jump host"));
+    assert!(
+        rows[4]
+            .sign_in_text()
+            .ends_with("Uses ProxyCommand, which OpnTerm does not support: connects directly")
+    );
     assert_eq!(config_found_text(&rows), "Found 5 hosts (1 already saved).");
     assert_eq!(config_add_label(&rows), "Add 4 hosts");
 }
@@ -239,6 +244,7 @@ fn plan_shares_and_reuses_credentials() {
         sign_in,
         existing: None,
         selected: true,
+        jump: RowJump::None,
     };
     let mut skipped = row("skipped", "x", SignIn::Password);
     skipped.selected = false;
@@ -305,4 +311,86 @@ fn plan_shares_and_reuses_credentials() {
     let fail = |_: &Path| -> std::io::Result<String> { Err(std::io::Error::other("denied")) };
     let err = ssh_config_plan(&rows, w.id, None, &snap, fail).unwrap_err();
     assert!(err.contains("/keys/a") && err.contains("denied"), "{err}");
+}
+
+#[test]
+fn proxy_jump_becomes_connect_through() {
+    let home = home_with(
+        "Host bastion\n  HostName 203.0.113.5\n  Port 2200\n\
+         Host app\n  ProxyJump admin@bastion\n\
+         Host db\n  ProxyJump gw.example:22\n\
+         Host far\n  ProxyJump edge,bastion\n\
+         Host lost\n  ProxyJump nowhere\n\
+         Host old\n  ProxyCommand ssh -W %h:%p gw\n",
+    );
+    let config = read(home.path());
+    let w = ws();
+    // "gw" is already saved (matched by address); "bastion" is in the file.
+    let mut snap = WorkspaceSnapshot::default();
+    let mut gw = host(&w, None, "gateway", 1);
+    gw.address = "gw.example".into();
+    snap.hosts.push(gw.clone());
+    let rows = config_rows(&config, &snap, home.path(), "me", |_| None);
+    let row = |a: &str| rows.iter().find(|r| r.host.alias == a).unwrap();
+    assert_eq!(
+        row("app").jump,
+        RowJump::Through {
+            name: "bastion".into(),
+            alias: Some("bastion".into()),
+            saved: None,
+        }
+    );
+    assert!(
+        row("app")
+            .sign_in_text()
+            .ends_with("Connects through bastion")
+    );
+    assert_eq!(
+        row("db").jump,
+        RowJump::Through {
+            name: "gateway".into(),
+            alias: None,
+            saved: Some(gw.id),
+        }
+    );
+    assert_eq!(row("far").jump, RowJump::Several("edge,bastion".into()));
+    assert_eq!(row("lost").jump, RowJump::Unknown("nowhere".into()));
+    assert!(
+        row("lost")
+            .sign_in_text()
+            .contains("neither saved nor in this file")
+    );
+    assert_eq!(row("old").jump, RowJump::Command);
+    assert_eq!(row("bastion").jump, RowJump::None);
+
+    // Imported together, app points at the new bastion; db at the saved gw.
+    let (_, hosts) = ssh_config_plan(&rows, w.id, None, &snap, |_| Ok(String::new())).unwrap();
+    let new = |a: &str| hosts.iter().find(|h| h.name == a).unwrap();
+    assert_eq!(
+        new("app").settings.jump_host,
+        Inheritable::Value(Some(new("bastion").id))
+    );
+    assert_eq!(
+        new("db").settings.jump_host,
+        Inheritable::Value(Some(gw.id))
+    );
+    for a in ["far", "lost", "old", "bastion"] {
+        assert_eq!(new(a).settings.jump_host, Inheritable::Inherit, "{a}");
+    }
+
+    // Without importing bastion, but with it saved already: the saved one.
+    let mut snap2 = snap.clone();
+    let mut saved_bastion = host(&w, None, "my bastion", 2);
+    saved_bastion.address = "203.0.113.5".into();
+    saved_bastion.port = Some(2200);
+    snap2.hosts.push(saved_bastion.clone());
+    let mut rows = config_rows(&config, &snap2, home.path(), "me", |_| None);
+    for r in &mut rows {
+        r.selected = r.host.alias == "app";
+    }
+    let (_, hosts) = ssh_config_plan(&rows, w.id, None, &snap2, |_| Ok(String::new())).unwrap();
+    assert_eq!(
+        hosts[0].settings.jump_host,
+        Inheritable::Value(Some(saved_bastion.id))
+    );
 }

@@ -99,10 +99,12 @@ fn target(forwards: Vec<PortForward>) -> Target {
             log_session: v(false),
             tmux: v(false),
             sudo_autofill: v(false),
+            jump_host: v(None),
         },
         known_hosts: Vec::new(),
         command: None,
         forwards,
+        jumps: Ok(Vec::new()),
     }
 }
 

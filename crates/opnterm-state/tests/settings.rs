@@ -155,6 +155,7 @@ fn status_bar_auth_labels() {
         StatusSource::Remote {
             protocol: Protocol::Ssh,
             credential: &agent(Some("/x/bitwarden.sock")),
+            via: &[],
         },
         120,
         38,
@@ -166,11 +167,34 @@ fn status_bar_auth_labels() {
         StatusSource::Remote {
             protocol: Protocol::Telnet,
             credential: &pw,
+            via: &[],
         },
         80,
         24,
     );
     assert_eq!(telnet.connection, "Telnet");
+    // Through jump hosts.
+    let hops = ["edge".to_string(), "bastion".to_string()];
+    let line = status_line(
+        StatusSource::Remote {
+            protocol: Protocol::Ssh,
+            credential: &pw,
+            via: &hops[1..],
+        },
+        80,
+        24,
+    );
+    assert_eq!(line.connection, "SSH via bastion \u{b7} password");
+    let line = status_line(
+        StatusSource::Remote {
+            protocol: Protocol::Telnet,
+            credential: &pw,
+            via: &hops,
+        },
+        80,
+        24,
+    );
+    assert_eq!(line.connection, "Telnet via edge, bastion");
     assert_eq!(
         status_line(StatusSource::Local, 80, 24).connection,
         "Local shell"

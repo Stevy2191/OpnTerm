@@ -44,7 +44,8 @@ impl OpenFailure {
         }
     }
 
-    fn describe(&self, host: &str, port: u16) -> String {
+    /// Why `host:port` could not be reached, in words.
+    pub fn describe(&self, host: &str, port: u16) -> String {
         match self {
             OpenFailure::ConnectFailed => {
                 format!("the server could not connect to {host}:{port}")

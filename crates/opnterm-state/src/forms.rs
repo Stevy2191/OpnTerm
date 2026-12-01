@@ -211,6 +211,7 @@ pub fn inherited_hint(
         InheritField::LogSession => e.log_session.source,
         InheritField::Tmux => e.tmux.source,
         InheritField::SudoAutofill => e.sudo_autofill.source,
+        InheritField::JumpHost => e.jump_host.source,
     };
     source_label(&source, folders)
 }

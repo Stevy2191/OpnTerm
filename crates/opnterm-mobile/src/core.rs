@@ -374,6 +374,7 @@ impl Core {
                     known_hosts: plan.known_hosts.clone(),
                     command: None,
                     forwards: Vec::new(),
+                    jumps: plan.jumps.clone(),
                 },
                 plan.username_hint.clone(),
                 plan.scrollback,

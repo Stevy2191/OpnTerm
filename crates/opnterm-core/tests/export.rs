@@ -680,3 +680,55 @@ fn records_without_start_tunnels_load() {
     let s: HostSettings = serde_json::from_value(json).unwrap();
     assert!(!s.start_tunnels);
 }
+
+#[test]
+fn connect_through_follows_the_imported_hosts() {
+    let ws = WorkspaceId(n(999));
+    let mut snap = sample(ws, "pw");
+    // "mid" goes through "top"; folder F2 ("deep") through a host that is
+    // not exported.
+    snap.hosts[1].settings.jump_host = Inheritable::Value(Some(HostId(n(10))));
+    snap.folders[1].defaults.jump_host = Inheritable::Value(Some(HostId(n(77))));
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+
+    // Older versions skip the field.
+    let json: serde_json::Value = serde_json::from_slice(&bytes[11..]).unwrap();
+    for h in json["hosts"].as_array().unwrap() {
+        serde_json::from_value::<HostSettingsV023>(h["settings"].clone()).unwrap();
+    }
+
+    let e = env();
+    let bundle = read_export(&bytes, None).unwrap();
+    apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip, false).unwrap();
+    let hosts = e.repo().hosts().unwrap();
+    let top = hosts.iter().find(|h| h.name == "top").unwrap();
+    let mid = hosts.iter().find(|h| h.name == "mid").unwrap();
+    // The imported "top" has a new id; "mid" points at it.
+    assert_ne!(top.id, HostId(n(10)));
+    assert_eq!(mid.settings.jump_host, Inheritable::Value(Some(top.id)));
+    // A jump host that did not come along is dropped: inherit again.
+    let snap = e.repo().snapshot().unwrap();
+    let f2 = snap.folders.iter().find(|f| f.name == "F2").unwrap();
+    assert_eq!(f2.defaults.jump_host, Inheritable::Inherit);
+
+    // Importing again, skipping the duplicates: the new hosts point at the
+    // hosts already there.
+    let mut snap2 = sample(ws, "pw");
+    snap2.hosts[1].name = "mid2".into();
+    snap2.hosts[1].address = "10.0.0.111".into();
+    snap2.hosts[1].settings.jump_host = Inheritable::Value(Some(HostId(n(10))));
+    let bytes = export(&snap2, &Selection::default(), &plain()).unwrap();
+    let bundle = read_export(&bytes, None).unwrap();
+    apply_import(bundle, &e.repo(), None, ConflictPolicy::Skip, false).unwrap();
+    let hosts = e.repo().hosts().unwrap();
+    let mid2 = hosts.iter().find(|h| h.name == "mid2").unwrap();
+    assert_eq!(mid2.settings.jump_host, Inheritable::Value(Some(top.id)));
+}
+
+#[test]
+fn records_without_connect_through_inherit() {
+    let mut json = serde_json::to_value(HostSettings::default()).unwrap();
+    json.as_object_mut().unwrap().remove("jump_host");
+    let s: HostSettings = serde_json::from_value(json).unwrap();
+    assert_eq!(s.jump_host, Inheritable::Inherit);
+}

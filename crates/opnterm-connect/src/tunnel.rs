@@ -338,6 +338,7 @@ async fn connect(
         settings,
         known_hosts,
         forwards,
+        jumps,
         ..
     } = target
     else {
@@ -346,7 +347,7 @@ async fn connect(
     if host.protocol != Protocol::Ssh {
         return Err(ConnectError::NotAvailableYet(host.protocol));
     }
-    let (client, _) = connect_ssh(host, settings, known_hosts, prompter).await?;
+    let (client, _) = connect_ssh(host, settings, known_hosts, jumps, prompter).await?;
     let client = Arc::new(client);
     let running = Forwards::start(client.clone(), forwards).await;
     Ok((client, running))
@@ -357,6 +358,12 @@ async fn connect(
 fn failure(e: &ConnectError, attended: bool) -> Outcome {
     let give_up = |s: &str| Outcome::GiveUp(s.to_string());
     match e {
+        // At a jump host: the same rules, and the words say where.
+        ConnectError::Jump { host, error } => match failure(error, attended) {
+            Outcome::Retry(r) => Outcome::Retry(format!("{r} (at {host})")),
+            Outcome::GiveUp(r) => Outcome::GiveUp(format!("{r} (at {host})")),
+            Outcome::Stopped => Outcome::Stopped,
+        },
         ConnectError::Ssh(SshError::HostKeyMismatch { .. }) => give_up(
             "the host key changed, which may be an attack; open a terminal to the host to check it",
         ),
@@ -486,6 +493,16 @@ mod tests {
         assert!(!retried(ConnectError::Cancelled));
         assert!(!retried(ConnectError::MissingSavedCredential));
         assert!(!retried(ConnectError::NotAvailableYet(Protocol::Telnet)));
+        // At a jump host: the same, named.
+        let at = |e: ConnectError| ConnectError::Jump {
+            host: "bastion".into(),
+            error: Box::new(e),
+        };
+        assert!(retried(at(ConnectError::Io("timed out".into()))));
+        match failure(&at(ConnectError::Ssh(SshError::AuthFailed)), false) {
+            Outcome::GiveUp(t) => assert_eq!(t, "the server rejected the sign-in (at bastion)"),
+            _ => panic!("retried"),
+        }
     }
 
     #[test]

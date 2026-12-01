@@ -10,12 +10,12 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use opnterm_core::algorithms::AlgorithmPolicy;
-use opnterm_core::ids::{FolderId, WorkspaceId};
+use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::InheritField;
-use opnterm_core::model::{CredentialChoice, Folder, Inheritable};
+use opnterm_core::model::{CredentialChoice, Folder, Inheritable, Protocol};
 use opnterm_state::{
     AppData, apply_to_own, apply_to_own_label, device_choices_in, device_label_in, inherit_summary,
-    summary_header, summary_lines,
+    jump_preview, subtree, summary_header, summary_lines,
 };
 
 use crate::dialogs::Dismissed;
@@ -77,6 +77,11 @@ impl FolderPanel {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some(problem) = self.jump_problem(cx) {
+            self.error = Some(problem);
+            cx.notify();
+            return;
+        }
         let folder = self.folder.clone();
         let apply = self.apply_to_own;
         let ws = self.workspace;
@@ -101,6 +106,26 @@ impl FolderPanel {
                 cx.notify();
             }
         }
+    }
+
+    /// A host inside that could not connect with this folder's "Connect
+    /// through" as edited (a circle, a jump host that is not SSH, ...).
+    fn jump_problem(&self, cx: &App) -> Option<String> {
+        let data = self.data.read(cx);
+        let ws = data.workspace(self.workspace)?;
+        let mut tree = data.snapshot(self.workspace)?.clone();
+        if let Some(f) = tree.folders.iter_mut().find(|f| f.id == self.folder.id) {
+            *f = self.folder.clone();
+        }
+        let (_, inside) = subtree(&tree, self.folder.id);
+        tree.hosts
+            .iter()
+            .filter(|h| inside.contains(&h.id))
+            .find_map(|h| {
+                jump_preview(h, &tree, ws)
+                    .err()
+                    .map(|e| format!("Connect through: {} could not connect: {e}.", h.name))
+            })
     }
 
     fn row(label: &str, control: impl IntoElement, theme: &Theme) -> gpui::Div {
@@ -286,6 +311,67 @@ impl Render for FolderPanel {
             );
         }
 
+        // Connect through a jump host, for every host inside.
+        let host_name = |id: HostId| {
+            snap.hosts
+                .iter()
+                .find(|h| h.id == id)
+                .map_or_else(|| "a deleted host".to_string(), |h| h.name.clone())
+        };
+        let jump_value = match &d.jump_host {
+            Inheritable::Inherit => "Inherit".to_string(),
+            Inheritable::Value(None) => "Direct connection".to_string(),
+            Inheritable::Value(Some(id)) => host_name(*id),
+        };
+        let mut jump_items = vec![
+            DropdownItem::new(
+                "Inherit",
+                d.jump_host == Inheritable::Inherit,
+                cx.listener(|this, _, _, cx| {
+                    this.folder.defaults.jump_host = Inheritable::Inherit;
+                    this.set_dropdown(None, cx);
+                }),
+            ),
+            DropdownItem::new(
+                "Direct connection",
+                d.jump_host == Inheritable::Value(None),
+                cx.listener(|this, _, _, cx| {
+                    this.folder.defaults.jump_host = Inheritable::Value(None);
+                    this.set_dropdown(None, cx);
+                }),
+            ),
+        ];
+        let mut ssh_hosts: Vec<_> = snap
+            .hosts
+            .iter()
+            .filter(|h| h.protocol == Protocol::Ssh)
+            .collect();
+        ssh_hosts.sort_by_key(|h| h.name.to_lowercase());
+        for h in ssh_hosts {
+            let id = h.id;
+            jump_items.push(DropdownItem::new(
+                h.name.clone(),
+                d.jump_host == Inheritable::Value(Some(id)),
+                cx.listener(move |this, _, _, cx| {
+                    this.folder.defaults.jump_host = Inheritable::Value(Some(id));
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
+        let weak = cx.weak_entity();
+        let jump_dd = dropdown(
+            "folder-jump",
+            jump_value,
+            self.open_dropdown == Some("jump"),
+            true,
+            jump_items,
+            cx.listener(|this, _, _, cx| this.set_dropdown(Some("jump"), cx)),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            &theme,
+        );
+
         // Who inherits the credential (computed on the saved tree, with this
         // folder's edits applied).
         let mut tree = snap.clone();
@@ -335,6 +421,11 @@ impl Render for FolderPanel {
             .child(Self::row("Legacy SSH algorithms", legacy, &theme))
             .child(Self::row("Start in tmux (SSH)", tmux, &theme))
             .child(Self::row("Fill sudo password", sudo, &theme))
+            .child(Self::row("Connect through", jump_dd, &theme).child(caption(
+                "A jump host the hosts inside connect through, unless they set their \
+                     own. A jump host in this folder connects directly itself.",
+                &theme,
+            )))
             .child(who)
             .children(self.error.clone().map(|e| error_text(e, &theme)))
             .into_any_element();

@@ -23,6 +23,7 @@ pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>) -> Target {
         known_hosts: plan.known_hosts.clone(),
         command,
         forwards: Vec::new(),
+        jumps: plan.jumps.clone(),
     }
 }
 
@@ -124,8 +125,10 @@ mod tests {
                 known_hosts,
                 command,
                 forwards,
+                jumps,
             } => {
                 assert!(forwards.is_empty());
+                assert_eq!(jumps, Ok(Vec::new()));
                 let command = command.unwrap();
                 assert!(command.contains("new-session -A -s"));
                 assert!(command.contains("opnterm-x"));

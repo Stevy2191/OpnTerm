@@ -250,9 +250,16 @@ impl client::Handler for ClientHandler {
     }
 }
 
+/// A `direct-tcpip` channel as a byte stream (see
+/// [`SshClient::open_direct_tcpip`]).
+pub type ChannelStream = russh::ChannelStream<client::Msg>;
+
 pub struct SshClient {
     handle: client::Handle<ClientHandler>,
     shared: Arc<Shared>,
+    /// The jump hosts this connection runs through: kept open while it is
+    /// (declared after `handle`, so they close after it).
+    via: Vec<Arc<SshClient>>,
 }
 
 impl SshClient {
@@ -306,7 +313,14 @@ impl SshClient {
 
         let authed = authenticate(&mut handle, &opts.username, opts.auth, &*prompter).await;
         match authed {
-            Ok(true) => Ok((SshClient { handle, shared }, newly_trusted)),
+            Ok(true) => Ok((
+                SshClient {
+                    handle,
+                    shared,
+                    via: Vec::new(),
+                },
+                newly_trusted,
+            )),
             Ok(false) => {
                 let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
                 Err(SshError::AuthFailed)
@@ -448,6 +462,13 @@ impl SshClient {
             .await
             .map_err(open_failure)?;
         Ok(channel.into_stream())
+    }
+
+    /// Keeps `hops` (the jump hosts this connection was made through) open
+    /// for as long as this connection is.
+    pub fn through(mut self, hops: Vec<Arc<SshClient>>) -> Self {
+        self.via = hops;
+        self
     }
 
     /// Waits until the connection has ended (the server closed it, the

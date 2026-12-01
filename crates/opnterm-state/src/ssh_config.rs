@@ -37,9 +37,11 @@ pub struct SshConfigHost {
     pub user: Option<String>,
     /// `IdentityFile`s, with `~` and `%` tokens expanded, in order.
     pub identity_files: Vec<PathBuf>,
-    /// It goes through `ProxyJump` or `ProxyCommand`, which OpnTerm does
-    /// not support yet: it is imported as a direct connection.
-    pub uses_proxy: bool,
+    /// Its `ProxyJump` (`[user@]host[:port]`, or several, comma-separated).
+    pub proxy_jump: Option<String>,
+    /// It uses `ProxyCommand`, which OpnTerm does not support: it is
+    /// imported as a direct connection.
+    pub proxy_command: bool,
 }
 
 /// The hosts found, and what was skipped.
@@ -471,14 +473,15 @@ fn resolve(
             identity_files.push(path);
         }
     }
-    let proxy = |k: &str| get(k).is_some_and(|v| !v.eq_ignore_ascii_case("none"));
+    let proxy = |k: &str| get(k).filter(|v| !v.eq_ignore_ascii_case("none"));
     Some(SshConfigHost {
         alias: alias.to_string(),
         address,
         port,
         user,
         identity_files,
-        uses_proxy: proxy("proxyjump") || proxy("proxycommand"),
+        proxy_jump: proxy("proxyjump").map(|v| v.to_string()),
+        proxy_command: proxy("proxycommand").is_some(),
     })
 }
 
