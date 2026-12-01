@@ -12,10 +12,11 @@ use gpui::{App, Entity, EntityId, Global};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::WorkspaceKind;
 use opnterm_state::{
-    AppData, ResumeStart, ResumeTracker, ResumeVerdict, ServerStatus, resume_start,
+    AppData, ResumeStart, ResumeTracker, ResumeVerdict, ServerStatus, SessionLockState,
+    lock_must_wait, resume_start,
 };
 use opnterm_sync::{
-    HttpTransport, ServerAddress, ServerClient, Session, SharedSession, SyncError, logout,
+    Busy, HttpTransport, ServerAddress, ServerClient, Session, SharedSession, SyncError, logout,
     resume_session,
 };
 
@@ -69,6 +70,34 @@ impl ServerSessions {
     pub fn live(ws: WorkspaceId, cx: &App) -> Option<(Arc<Client>, SharedSession)> {
         let l = Self::get(cx)?.live.get(&ws)?;
         Some((l.client.clone(), l.session.clone()))
+    }
+
+    /// [`Self::live`], with the session marked busy until the returned guard
+    /// is dropped (move it into the call): locking waits for it.
+    pub fn live_busy(ws: WorkspaceId, cx: &App) -> Option<(Arc<Client>, SharedSession, Busy)> {
+        let (client, session) = Self::live(ws, cx)?;
+        let busy = session.begin();
+        Some((client, session, busy))
+    }
+
+    /// Whether locking must wait: a call with a session is running, a
+    /// rotated refresh token is not stored yet, or a resume is in flight.
+    /// Locking then would make the next unlock send a used refresh token,
+    /// which revokes the session.
+    pub fn lock_must_wait(cx: &App) -> bool {
+        let Some(s) = Self::get(cx) else {
+            return false;
+        };
+        let states: Vec<SessionLockState> = s
+            .live
+            .values()
+            .map(|l| SessionLockState {
+                busy: l.session.is_busy(),
+                rotation: l.session.rotation(),
+                saved_rotation: l.saved_rotation,
+            })
+            .collect();
+        lock_must_wait(&states, s.resumes.any_running())
     }
 
     /// Forgets the session of `ws` (signed out).
@@ -125,6 +154,40 @@ pub fn settle(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
             l.saved_rotation = l.saved_rotation.max(rotation);
         }
     }
+}
+
+/// Runs a call with the session of `ws` on the app's runtime. The session
+/// counts as busy (locking waits) from now until the result is back on this
+/// thread and a rotated refresh token is stored ([`settle`]), whether or not
+/// the view that asked still exists; then the result is passed on. `None`:
+/// not signed in.
+pub fn session_call<R, Fut>(
+    data: &Entity<AppData>,
+    ws: WorkspaceId,
+    cx: &mut App,
+    call: impl FnOnce(Arc<Client>, SharedSession) -> Fut,
+) -> Option<async_channel::Receiver<R>>
+where
+    R: Send + 'static,
+    Fut: std::future::Future<Output = R> + Send + 'static,
+{
+    let (client, shared, busy) = ServerSessions::live_busy(ws, cx)?;
+    let fut = call(client, shared);
+    let rx = spawn_async(cx, async move { (fut.await, busy) });
+    let (tx, out) = async_channel::bounded(1);
+    let data = data.clone();
+    cx.spawn(async move |cx| {
+        let Ok((r, busy)) = rx.recv().await else {
+            return;
+        };
+        cx.update(|cx| {
+            settle(&data, ws, cx);
+            drop(busy);
+        });
+        let _ = tx.send(r).await;
+    })
+    .detach();
+    Some(out)
 }
 
 /// Dialogs that show a secret only once (recovery key, recovery codes):
@@ -293,10 +356,16 @@ fn apply(
         Ok(Some(session)) => {
             record.refresh_token = session.refresh_token.clone();
             let saved = data.update(cx, |d, _| d.save_server_session(ws, &record));
-            ServerSessions::insert(ws, LiveSession::new(client, session), cx);
             if saved.is_ok() {
+                ServerSessions::insert(ws, LiveSession::new(client, session), cx);
                 ServerStatus::SignedIn
             } else {
+                // The new token could not be stored: end that session
+                // rather than keep one this computer cannot resume.
+                drop(spawn_async(
+                    cx,
+                    async move { logout(&client, &session).await },
+                ));
                 ServerStatus::SignedOut
             }
         }

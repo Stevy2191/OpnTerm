@@ -18,7 +18,7 @@ use opnterm_core::words::THIS_COMPUTER;
 use opnterm_proto::{AdminSettings, AdminUser, CreateInviteResponse};
 use opnterm_state::{
     AppData, ServerStatus, StatusTone, account_state_text, admin_forbidden, admin_rows,
-    invite_expiry_text, server_version_text,
+    invite_expiry_text, invite_link_view, server_version_text,
 };
 use opnterm_sync::{
     ServerAddress, SyncError, admin_create_invite, admin_set_disabled, admin_set_settings,
@@ -29,7 +29,7 @@ use crate::account_dialogs::{ServerPasswordDialog, TwoFactorDialog, TwoFactorOff
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
 use crate::server_dialogs::AddWorkspaceDialog;
-use crate::server_sessions::{ServerSessions, client_for, retry, settle};
+use crate::server_sessions::{ServerSessions, client_for, retry, session_call};
 use crate::theme::Theme;
 use crate::vault_dialogs::UnlockDialog;
 use crate::widgets::{ButtonKind, button, caption, disabled, error_text, pill, switch};
@@ -185,22 +185,27 @@ impl WorkspacesPane {
 
     /// Loads the admin settings and users of `ws` (admins only).
     fn load_admin(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
-        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+        let Some((_, shared)) = ServerSessions::live(ws, cx) else {
             return;
         };
         if !shared.user().is_admin {
             return;
         }
         let a = self.admin.entry(ws).or_default();
-        if a.hidden || a.loading || (a.settings.is_some() && !force) {
+        // Loaded, or it failed: only Refresh (or an action) loads again, so
+        // a failing server is not asked on every redraw.
+        let tried = a.settings.is_some() || a.error.is_some();
+        if a.hidden || a.loading || (tried && !force) {
             return;
         }
-        a.loading = true;
-        let rx = spawn_async(cx, async move {
+        let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
             let s = admin_settings(&client, &shared).await?;
             let u = admin_users(&client, &shared).await?;
             Ok::<_, SyncError>((s, u.users))
-        });
+        }) else {
+            return;
+        };
+        self.admin.entry(ws).or_default().loading = true;
         cx.spawn(async move |this, cx| {
             let r = rx
                 .recv()
@@ -217,7 +222,6 @@ impl WorkspacesPane {
                     }
                     Err(e) => this.admin_failed(ws, e),
                 }
-                settle(&this.data.clone(), ws, cx);
                 cx.notify();
             });
         })
@@ -235,17 +239,15 @@ impl WorkspacesPane {
     }
 
     fn set_admin(&mut self, ws: WorkspaceId, want: AdminSettings, cx: &mut Context<Self>) {
-        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
-            return;
-        };
-        let a = self.admin.entry(ws).or_default();
-        if a.loading {
+        if self.admin.get(&ws).is_some_and(|a| a.loading) {
             return;
         }
-        a.loading = true;
-        let rx = spawn_async(cx, async move {
+        let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
             admin_set_settings(&client, &shared, &want).await
-        });
+        }) else {
+            return;
+        };
+        self.admin.entry(ws).or_default().loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let r = rx
@@ -262,7 +264,6 @@ impl WorkspacesPane {
                     }
                     Err(e) => this.admin_failed(ws, e),
                 }
-                settle(&this.data.clone(), ws, cx);
                 cx.notify();
             });
         })
@@ -270,18 +271,15 @@ impl WorkspacesPane {
     }
 
     fn create_invite(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
-        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
-            return;
-        };
-        let a = self.admin.entry(ws).or_default();
-        if a.loading {
+        if self.admin.get(&ws).is_some_and(|a| a.loading) {
             return;
         }
-        a.loading = true;
-        let rx = spawn_async(
-            cx,
-            async move { admin_create_invite(&client, &shared).await },
-        );
+        let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
+            admin_create_invite(&client, &shared).await
+        }) else {
+            return;
+        };
+        self.admin.entry(ws).or_default().loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let r = rx
@@ -298,7 +296,6 @@ impl WorkspacesPane {
                     }
                     Err(e) => this.admin_failed(ws, e),
                 }
-                settle(&this.data.clone(), ws, cx);
                 cx.notify();
             });
         })
@@ -312,18 +309,16 @@ impl WorkspacesPane {
         disabled: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
-            return;
-        };
-        let a = self.admin.entry(ws).or_default();
-        if a.loading {
+        if self.admin.get(&ws).is_some_and(|a| a.loading) {
             return;
         }
-        a.loading = true;
-        let rx = spawn_async(cx, async move {
+        let Some(rx) = session_call(&self.data, ws, cx, move |client, shared| async move {
             admin_set_disabled(&client, &shared, user, disabled).await?;
             admin_users(&client, &shared).await
-        });
+        }) else {
+            return;
+        };
+        self.admin.entry(ws).or_default().loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let r = rx
@@ -340,7 +335,6 @@ impl WorkspacesPane {
                     }
                     Err(e) => this.admin_failed(ws, e),
                 }
-                settle(&this.data.clone(), ws, cx);
                 cx.notify();
             });
         })
@@ -552,7 +546,11 @@ impl WorkspacesPane {
         out = out.child(row(
             "Account",
             None,
-            div().child(user.as_ref().map(|u| u.email.clone()).unwrap_or(name)),
+            div().child(
+                user.as_ref()
+                    .map(|u| opnterm_sync::server_text(&u.email))
+                    .unwrap_or(name),
+            ),
             theme,
         ));
         let state = account_state_text(status, false);
@@ -650,8 +648,8 @@ impl WorkspacesPane {
                 ))
                 .when(signed_in && !busy, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
-                        let data = this.data.clone();
-                        let view = cx.new(|cx| ServerPasswordDialog::new(data, ws, cx));
+                        let (data, modals) = (this.data.clone(), this.modals.clone());
+                        let view = cx.new(|cx| ServerPasswordDialog::new(data, modals, ws, cx));
                         this.show(view, cx);
                     }))
                 }),
@@ -784,8 +782,16 @@ impl WorkspacesPane {
             },
             theme,
         ));
-        if let Some(inv) = a.invite.clone() {
-            let url = inv.url.clone();
+        let workspace_url = self.url(ws, cx).unwrap_or_default();
+        let invite = a
+            .invite
+            .clone()
+            .map(|inv| (invite_link_view(&inv.url, &workspace_url), inv.expires_at));
+        if let Some((Err(e), _)) = &invite {
+            g = g.child(error_text(e.clone(), theme));
+        }
+        if let Some((Ok(view), expires_at)) = invite {
+            let url = view.url.clone();
             g = g.child(
                 div()
                     .flex()
@@ -808,7 +814,7 @@ impl WorkspacesPane {
                                     .font_family(theme.mono_font.clone())
                                     .text_size(px(12.0))
                                     .truncate()
-                                    .child(inv.url.clone()),
+                                    .child(view.url.clone()),
                             )
                             .child(
                                 small("adm-invite-copy", "Copy", ButtonKind::Secondary, theme)
@@ -821,7 +827,11 @@ impl WorkspacesPane {
                                     })),
                             ),
                     )
-                    .child(caption(invite_expiry_text(inv.expires_at), theme)),
+                    .child(caption(invite_expiry_text(expires_at), theme))
+                    .children(
+                        view.warning
+                            .map(|w| div().text_size(px(12.0)).text_color(theme.warning).child(w)),
+                    ),
             );
         }
         let rows = admin_rows(&a.users, me.id);

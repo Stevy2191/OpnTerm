@@ -462,6 +462,8 @@ struct Shell {
     focused_tab: Option<TabId>,
     prefs: TerminalPrefs,
     auto_lock: AutoLock,
+    /// A lock waits for server work to finish (see `lock`).
+    lock_pending: bool,
     _lock_timer: Task<()>,
     /// Sleep and screen-lock notifications from the system (none when the
     /// system offers none; the lock timer still notices a sleep on wake).
@@ -571,7 +573,7 @@ impl Shell {
                 let slept = sleep.observe(Instant::now(), SystemTime::now());
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
                     let woke = slept && AppSettings::get(cx).lock_on_sleep;
-                    if woke || shell.auto_lock.should_lock(Instant::now()) {
+                    if woke || shell.lock_pending || shell.auto_lock.should_lock(Instant::now()) {
                         shell.lock(cx);
                     }
                 });
@@ -615,6 +617,7 @@ impl Shell {
             focused_tab: None,
             prefs: settings.terminal_prefs(),
             auto_lock: AutoLock::new(settings.auto_lock()),
+            lock_pending: false,
             _lock_timer: lock_timer,
             _system_events: system_events,
             _system_event_loop: system_event_loop,
@@ -718,6 +721,7 @@ impl Shell {
     /// dialogs that may hold them. Open sessions keep running; the sidebar
     /// shows "Vault locked" until the user unlocks.
     fn lock(&mut self, cx: &mut Context<Self>) {
+        self.lock_pending = false;
         let setup_open = self.setup.as_ref().is_some_and(|s| s.upgrade().is_some())
             || self
                 .add_workspace
@@ -727,6 +731,12 @@ impl Shell {
             // Recovery codes from Settings → Workspaces, or a sign-in again.
             || opnterm_ui::server_sessions::HeldSecrets::any(cx);
         if !lock_allowed(setup_open, self.data.read(cx).any_unlocked()) {
+            return;
+        }
+        // A server call may still rotate a refresh token that must be stored
+        // first: lock as soon as it is done (the lock timer retries).
+        if opnterm_ui::ServerSessions::lock_must_wait(cx) {
+            self.lock_pending = true;
             return;
         }
         opnterm_ui::ServerSessions::clear(cx);

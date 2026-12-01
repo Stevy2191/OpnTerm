@@ -21,9 +21,10 @@ use opnterm_sync::{
 use zeroize::Zeroizing;
 
 use crate::dialogs::Dismissed;
-use crate::offload::spawn_async;
+use crate::modal::ModalLayer;
+use crate::server_dialogs::AddWorkspaceDialog;
 use crate::server_dialogs::{one_time_box, qr_view, title};
-use crate::server_sessions::{HeldSecrets, ServerSessions, settle};
+use crate::server_sessions::{HeldSecrets, session_call};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::vault_dialogs::write_private;
@@ -98,8 +99,11 @@ fn footer_buttons(
 /// cached here; this device stays signed in, the others are signed out.
 pub struct ServerPasswordDialog {
     data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
     ws: WorkspaceId,
     flow: ServerPasswordFlow,
+    /// The header here is out of date: offer "Sign in again".
+    offer_sign_in: bool,
     current: Entity<TextField>,
     new_password: Entity<TextField>,
     confirm: Entity<TextField>,
@@ -115,7 +119,12 @@ impl Focusable for ServerPasswordDialog {
 }
 
 impl ServerPasswordDialog {
-    pub fn new(data: Entity<AppData>, ws: WorkspaceId, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        ws: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let current = masked("Current master password", cx);
         let new_password = masked("At least 12 characters", cx);
         let confirm = masked("Repeat the new password", cx);
@@ -127,8 +136,10 @@ impl ServerPasswordDialog {
         );
         ServerPasswordDialog {
             data,
+            modals,
             ws,
             flow: ServerPasswordFlow::default(),
+            offer_sign_in: false,
             current,
             new_password,
             confirm,
@@ -156,43 +167,70 @@ impl ServerPasswordDialog {
         }
         let ws = self.ws;
         let header = self.data.read(cx).header(ws).cloned();
-        let (Some(header), Some((client, shared))) = (header, ServerSessions::live(ws, cx)) else {
+        let rx = header.and_then(|header| {
+            session_call(&self.data, ws, cx, move |client, shared| async move {
+                change_password(&client, &shared, &header, current.expose(), new.expose()).await
+            })
+        });
+        let Some(rx) = rx else {
             self.flow.result(Err(not_signed_in()));
             cx.notify();
             return;
         };
-        let rx = spawn_async(cx, async move {
-            change_password(&client, &shared, &header, current.expose(), new.expose()).await
-        });
+        self.offer_sign_in = false;
+        let data = self.data.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
+            // Stored through the data service, not the dialog: it may have
+            // been closed meanwhile (headers stay loaded while locked), and
+            // a changed password must reach the cached header regardless.
+            let mut outcome = None;
+            cx.update(|cx| {
+                outcome = Some(match r {
+                    Ok(h) => data
+                        .update(cx, |d, cx| {
+                            cx.notify();
+                            d.set_vault_header(ws, h)
+                        })
+                        .map_err(|e| Err(e.to_string())),
+                    Err(e) => Err(Ok(e)),
+                });
+            });
+            let Some(outcome) = outcome else { return };
             let _ = this.update(cx, |this, cx| {
-                let data = this.data.clone();
-                match r {
-                    Ok(h) => match data.update(cx, |d, cx| {
-                        cx.notify();
-                        d.set_vault_header(ws, h)
-                    }) {
-                        Ok(()) => this.flow.result(Ok(())),
-                        Err(e) => {
-                            this.flow.busy = false;
-                            this.flow.error = Some(format!(
-                                "The password was changed on the server, but this computer \
-                                 could not store it ({e}). Sign in again with the new password."
-                            ));
-                        }
-                    },
-                    Err(e) => this.flow.result(Err(e)),
+                match outcome {
+                    Ok(()) => this.flow.result(Ok(())),
+                    Err(Err(save)) => {
+                        this.flow.busy = false;
+                        this.offer_sign_in = true;
+                        this.flow.error = Some(format!(
+                            "The password was changed on the server, but this computer could \
+                             not store it ({save}). Sign in again with the new password."
+                        ));
+                    }
+                    Err(Ok(e)) => {
+                        this.offer_sign_in = e == SyncError::PasswordChangedElsewhere;
+                        this.flow.result(Err(e));
+                    }
                 }
                 for f in [&this.current, &this.new_password, &this.confirm] {
                     f.update(cx, |f, cx| f.set_text("", cx));
                 }
-                settle(&data, ws, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The header here is out of date: sign in with the account's current
+    /// password (it replaces the header and the session).
+    fn sign_in_again(&mut self, cx: &mut Context<Self>) {
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        cx.emit(Dismissed);
+        if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals.clone(), self.ws, cx) {
+            modals.update(cx, |m, cx| m.show(view, cx));
+        }
     }
 }
 
@@ -242,6 +280,15 @@ impl Render for ServerPasswordDialog {
         } else {
             ok.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
         };
+        let sign_in = (self.offer_sign_in && !busy).then(|| {
+            button(
+                "spw-sign-in",
+                "Sign in again\u{2026}",
+                ButtonKind::Secondary,
+                &theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.sign_in_again(cx)))
+        });
         let cancel = (!self.flow.done).then(|| {
             button(
                 "spw-cancel",
@@ -252,9 +299,13 @@ impl Render for ServerPasswordDialog {
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         });
         backdrop().child(
-            modal_panel(440.0, &theme)
-                .child(body)
-                .child(footer_buttons(&theme, cancel, ok)),
+            modal_panel(440.0, &theme).child(body).child(
+                modal_footer(&theme)
+                    .children(sign_in)
+                    .child(div().flex_1())
+                    .children(cancel)
+                    .child(ok),
+            ),
         )
     }
 }
@@ -347,13 +398,15 @@ impl TwoFactorDialog {
         }
         let ws = self.ws;
         let header = self.data.read(cx).header(ws).cloned();
-        let (Some(header), Some((client, shared))) = (header, ServerSessions::live(ws, cx)) else {
+        let rx = header.and_then(|header| {
+            session_call(&self.data, ws, cx, move |client, shared| async move {
+                start_two_factor(&client, &shared, &header, pw.expose()).await
+            })
+        });
+        let Some(rx) = rx else {
             self.flow.started(Err(not_signed_in()));
             return;
         };
-        let rx = spawn_async(cx, async move {
-            start_two_factor(&client, &shared, &header, pw.expose()).await
-        });
         cx.spawn(async move |this, cx| {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
             let _ = this.update(cx, |this, cx| {
@@ -365,7 +418,6 @@ impl TwoFactorDialog {
                     });
                 });
                 this.flow.started(r);
-                settle(&this.data.clone(), ws, cx);
                 cx.notify();
             });
         })
@@ -378,13 +430,13 @@ impl TwoFactorDialog {
             return;
         };
         let ws = self.ws;
-        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+        let rx = session_call(&self.data, ws, cx, move |client, shared| async move {
+            confirm_two_factor(&client, &shared, &code).await
+        });
+        let Some(rx) = rx else {
             self.flow.confirmed(Err(not_signed_in()));
             return;
         };
-        let rx = spawn_async(cx, async move {
-            confirm_two_factor(&client, &shared, &code).await
-        });
         cx.spawn(async move |this, cx| {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
             let _ = this.update(cx, |this, cx| {
@@ -394,7 +446,8 @@ impl TwoFactorDialog {
                     this.setup = None;
                 });
                 this.flow.confirmed(r);
-                settle(&this.data.clone(), ws, cx);
+                // The codes are on screen now: no locking from here on.
+                HeldSecrets::set(cx.entity_id(), this.flow.shows_one_time_secret(), cx);
                 cx.notify();
             });
         })
@@ -627,14 +680,16 @@ impl TwoFactorOffDialog {
         };
         let ws = self.ws;
         let header = self.data.read(cx).header(ws).cloned();
-        let (Some(header), Some((client, shared))) = (header, ServerSessions::live(ws, cx)) else {
+        let rx = header.and_then(|header| {
+            session_call(&self.data, ws, cx, move |client, shared| async move {
+                disable_two_factor(&client, &shared, &header, pw.expose(), &code).await
+            })
+        });
+        let Some(rx) = rx else {
             self.flow.result(Err(not_signed_in()));
             cx.notify();
             return;
         };
-        let rx = spawn_async(cx, async move {
-            disable_two_factor(&client, &shared, &header, pw.expose(), &code).await
-        });
         cx.notify();
         cx.spawn(async move |this, cx| {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
@@ -643,7 +698,6 @@ impl TwoFactorOffDialog {
                     f.update(cx, |f, cx| f.set_text("", cx));
                 }
                 this.flow.result(r);
-                settle(&this.data.clone(), ws, cx);
                 cx.notify();
             });
         })

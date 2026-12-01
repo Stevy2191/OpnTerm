@@ -442,6 +442,9 @@ impl AddWorkspaceDialog {
 
     /// Work a step needs when it starts; closes the dialog when done.
     fn after_step(&mut self, cx: &mut Context<Self>) {
+        // A recovery key or codes on screen block locking from this moment
+        // (render keeps it current too).
+        HeldSecrets::set(cx.entity_id(), self.flow.shows_one_time_secret(), cx);
         match self.flow.step {
             ServerStep::TotpSetup if self.totp.is_none() => self.load_totp_setup(cx),
             ServerStep::Done => match self.save_error.take() {
@@ -999,7 +1002,7 @@ impl AddWorkspaceDialog {
             }
             ServerStep::Account if self.reauth.is_some() => (
                 "Sign in again",
-                format!("{host} signed this computer out. Sign in to use the account again."),
+                format!("Sign in to {host} with the account\u{2019}s current master password."),
             ),
             ServerStep::Account => match self.flow.tab {
                 AccountTab::SignIn => ("Sign in", String::new()),
