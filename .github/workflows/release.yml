@@ -354,3 +354,218 @@ jobs:
       version: ${{ inputs.version || github.ref_name }}
     secrets:
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+
+  # The server's Docker image on GHCR: ghcr.io/stevy2191/opnterm-server:X.Y.Z
+  # and :latest (not for a pre-release), for linux/amd64 and linux/arm64.
+  # It runs only after `dmg` has tagged and published the GitHub Release, so a
+  # failed release never gets an image, and it is built from the tag's commit.
+  #
+  # First publish (once): the package is created private. Make it public in
+  # GitHub → your profile → Packages → opnterm-server → Package settings →
+  # Change visibility → Public, so install.sh can pull it without a login.
+  #
+  # Plain docker/buildx commands, no extra third-party actions: the runner
+  # images ship docker with buildx, and the GHCR login only needs the
+  # GITHUB_TOKEN of the jobs below (the only ones that may write packages).
+  server-image-meta:
+    needs: dmg
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+      latest: ${{ steps.tag.outputs.latest }}
+    steps:
+      # The same tag as the dmg job: the pushed tag, or "v<version>" for a
+      # manual run (which runs from main only).
+      - name: Work out the release tag
+        id: tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "Manual releases run from main only (this run is on $GITHUB_REF)."
+              exit 1
+            fi
+            V="${INPUT_VERSION#v}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "\"$V\" is not a version like 0.1.1"
+            exit 1
+          fi
+          # A pre-release (0.3.0-rc.1) gets only its own tag: install.sh
+          # pulls :latest, which stays on the last full release.
+          case "$V" in *-*) LATEST=false ;; *) LATEST=true ;; esac
+          { echo "tag=v$V"; echo "version=$V"; echo "latest=$LATEST"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      # Refuse anything but the commit this run released, with the matching
+      # workspace version, whose GitHub Release is published.
+      - name: Check the tag, the version and the release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          V: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          if [ "$SHA" != "$GITHUB_SHA" ]; then
+            echo "Tag $TAG is $SHA, but this run released $GITHUB_SHA."
+            exit 1
+          fi
+          CRATE="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)"
+          if [ "${V%%-*}" != "$CRATE" ]; then
+            echo "Tag $TAG does not match the workspace version $CRATE in Cargo.toml"
+            exit 1
+          fi
+          grep -qx 'version.workspace = true' apps/opnterm-server/Cargo.toml
+          DRAFT="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)"
+          if [ "$DRAFT" != "false" ]; then
+            echo "The GitHub Release $TAG is not published; no image for it."
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  # One native runner per architecture, each pushing its image by digest only
+  # (no tag yet); server-image-publish then tags both as one multi-arch image.
+  # Native arm64 runners keep the arm64 build as fast as the amd64 one (a few
+  # minutes); building arm64 under QEMU emulation on an amd64 runner works too
+  # but compiles the whole server emulated, many times slower. If the arm64
+  # runners are ever unavailable, the fallback is runner `ubuntu-24.04` for
+  # both legs plus a step before the build:
+  #   docker run --privileged --rm tonistiigi/binfmt --install arm64
+  server-image:
+    needs: server-image-meta
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/stevy2191/opnterm-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.server-image-meta.outputs.sha }}
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # No build cache: a release is built only from this commit's sources.
+      # A docker-container builder (BuildKit pinned by digest) can push by
+      # digest; the default docker driver cannot.
+      - name: Build and push by digest
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          V: ${{ needs.server-image-meta.outputs.version }}
+          SHA: ${{ needs.server-image-meta.outputs.sha }}
+        run: |
+          set -euo pipefail
+          docker buildx version
+          docker buildx create --name opnterm --driver docker-container --use \
+            --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          docker buildx build --platform "$PLATFORM" -f deploy/Dockerfile \
+            --label "org.opencontainers.image.version=$V" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.licenses=AGPL-3.0-or-later" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/build.json" .
+          DIGEST="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build.json")"
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "No image digest in the build result."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+          echo "Pushed $IMAGE@$DIGEST for $PLATFORM"
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-digest-${{ matrix.runner }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Both digests become one multi-arch image, tagged X.Y.Z (and latest).
+  server-image-publish:
+    needs: [server-image-meta, server-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/stevy2191/opnterm-server
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Tag the multi-arch image
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          V: ${{ needs.server-image-meta.outputs.version }}
+          SHA: ${{ needs.server-image-meta.outputs.sha }}
+          LATEST: ${{ needs.server-image-meta.outputs.latest }}
+        run: |
+          set -euo pipefail
+          DIGESTS=(*)
+          printf '%s\n' "${DIGESTS[@]}"
+          if [ "${#DIGESTS[@]}" != 2 ]; then
+            echo "Expected 2 image digests (amd64, arm64), found ${#DIGESTS[@]}."
+            exit 1
+          fi
+          TAGS=(-t "$IMAGE:$V")
+          if [ "$LATEST" = true ]; then TAGS+=(-t "$IMAGE:latest"); fi
+          SOURCES=()
+          for d in "${DIGESTS[@]}"; do SOURCES+=("$IMAGE@sha256:$d"); done
+          docker buildx imagetools create "${TAGS[@]}" \
+            --annotation "index:org.opencontainers.image.version=$V" \
+            --annotation "index:org.opencontainers.image.revision=$SHA" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.licenses=AGPL-3.0-or-later" \
+            --annotation "index:org.opencontainers.image.description=OpnTerm self-hosted sync server" \
+            "${SOURCES[@]}"
+          docker buildx imagetools inspect "$IMAGE:$V"
+          RAW="$(docker buildx imagetools inspect --raw "$IMAGE:$V")"
+          for p in amd64 arm64; do
+            printf '%s' "$RAW" | jq -e --arg p "$p" \
+              '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $p)] | length == 1'
+          done
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout ghcr.io
