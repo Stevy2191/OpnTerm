@@ -116,8 +116,9 @@ impl SyncError {
             Self::WrongPassword => "That is not the current master password.".into(),
             Self::SignedOut => "You are signed out. Sign in again.".into(),
             Self::TwoFactorAlreadyOff => "Two-factor is already off.".into(),
-            Self::PasswordChangedElsewhere => "This account\u{2019}s password was changed on \
-                 another computer. Sign in again with the new password."
+            Self::PasswordChangedElsewhere => "This account\u{2019}s password changed since \
+                 this computer last saw it \u{2014} sign in again with the current master \
+                 password."
                 .into(),
             Self::TwoFactorLocked => {
                 "This server requires two-factor sign-in, so it cannot be turned off.".into()

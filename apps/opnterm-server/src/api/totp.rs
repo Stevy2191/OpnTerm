@@ -416,6 +416,8 @@ pub async fn disable(
             if db::get_setting(c, "require_2fa")? {
                 return Err(AppError::code(ErrorCode::TwoFactorRequired));
             }
+            // The app matches this exact text (crates/opnterm-sync/src/account.rs,
+            // `disable_two_factor`); tests/api.rs pins it.
             let ts = totp_state(c, &uid)?.ok_or(AppError::bad_request("two-factor is not on"))?;
             let reserved = limit::reserve(c, &keys, now())?;
             let hash: String =

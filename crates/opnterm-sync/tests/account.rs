@@ -490,7 +490,11 @@ async fn stale_cached_header_means_changed_elsewhere() {
         .await
         .unwrap_err();
     assert_eq!(e, SyncError::PasswordChangedElsewhere);
-    assert!(e.user_message().contains("changed on another computer"));
+    assert_eq!(
+        e.user_message(),
+        "This account\u{2019}s password changed since this computer last saw it \u{2014} \
+         sign in again with the current master password."
+    );
 }
 
 #[tokio::test]

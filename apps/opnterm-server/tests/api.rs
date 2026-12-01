@@ -589,3 +589,21 @@ fn logs_never_contain_secrets() {
         assert!(!out.contains(&secret), "secret in log: {out}");
     }
 }
+
+/// Turning off two-factor that is not on: `bad_request` with exactly this
+/// message. The app matches it (crates/opnterm-sync/src/account.rs,
+/// `disable_two_factor` → "Two-factor is already off"); change both
+/// together.
+#[test]
+fn totp_disable_when_off_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, v) = with_admin(dir.path());
+    let (st, e) = s.post_auth(
+        "/v1/account/totp/disable",
+        &access(&v),
+        &json!({"current_auth_key": b64(&admin.auth_key), "code": "123456"}),
+    );
+    assert_eq!(st, 400, "{e}");
+    assert_eq!(code(&e), "bad_request");
+    assert_eq!(e["message"], "two-factor is not on");
+}

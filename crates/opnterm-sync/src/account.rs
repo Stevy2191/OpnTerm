@@ -354,7 +354,9 @@ pub async fn disable_two_factor<T: Transport>(
             Ok(())
         }
         Err(e) if e.code() == Some(ErrorCode::TwoFactorRequired) => Err(SyncError::TwoFactorLocked),
-        // Turned off meanwhile (another computer): it is off.
+        // Turned off meanwhile (another computer): it is off. The server's
+        // exact text is pinned by apps/opnterm-server/tests/api.rs
+        // (`totp_disable_when_off_message`); keep the two in step.
         Err(SyncError::Api(a))
             if a.code == ErrorCode::BadRequest && a.message.contains("two-factor is not on") =>
         {
