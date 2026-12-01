@@ -44,6 +44,8 @@ impl AppError {
             ErrorCode::Forbidden => "this needs an admin account",
             ErrorCode::TotpInvalid => "the code is not valid",
             ErrorCode::TwoFactorRequired => "two-factor authentication is required on this server",
+            ErrorCode::QuotaExceeded => "the account is over its storage quota",
+            ErrorCode::PayloadTooLarge => "request body too large",
             _ => "request failed",
         };
         Self::Api(code, msg)

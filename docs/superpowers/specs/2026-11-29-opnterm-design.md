@@ -414,6 +414,21 @@ defaults → app defaults.
   in a `ServerSession` record sealed by the workspace's account key (so it is usable
   only while unlocked). It is never in snapshots, exports or sync uploads: 3.2 sync
   uploads records by explicit kinds and excludes it.
+- **Server side as built in 3.2** (the 3.2 plan,
+  `docs/superpowers/plans/2026-12-01-phase-3.2.md`, wins over the bullets above):
+  `GET /v1/sync/items?since=&limit=` and `POST /v1/sync/items`, bearer-authenticated.
+  The server stores `{user, id, version, revision, deleted, ciphertext, updated}`
+  (schema version 3); `revision` comes from a per-user counter, `deleted` is the
+  client's claim and only counts live items for the quota. A push is one transaction;
+  each item is `accepted`, `conflict` (with the stored item) or `rejected`
+  (`payload_too_large` over 256 KiB, `bad_request` when `version` is not above
+  `base_version`, `not_found` for a change based on an item the server does not hold,
+  `quota_exceeded`). Quotas per account: 50 000 live items and 200 MiB of ciphertext
+  including deletion markers; a change that adds no live item and does not grow the
+  bytes is always accepted, and so is deleting a stored item (marker up to 4 KiB),
+  so an account over quota can always get back under. Pull pages stop at 500 items
+  or 3 MiB of ciphertext (at least one item); a push holds at most 500 items and
+  6 MiB of body. Nothing per item is logged.
 
 ### 6.7 Gateway (phase 4)
 - **One WebSocket** (`wss://<server>/v1/gateway`), authenticated with the access

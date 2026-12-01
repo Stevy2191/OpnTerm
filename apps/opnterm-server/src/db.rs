@@ -86,6 +86,22 @@ CREATE TABLE lockouts (
 );
 CREATE INDEX login_attempts_at ON login_attempts(at);
 ",
+    // 3: encrypted item sync. `deleted` is the client's claim, used only to
+    // count live items against the quota.
+    "
+ALTER TABLE users ADD COLUMN sync_revision INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE items (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id BLOB NOT NULL,
+    version INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    ciphertext BLOB NOT NULL,
+    updated INTEGER NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX items_user_revision ON items(user_id, revision);
+",
 ];
 
 #[derive(Debug)]
@@ -273,12 +289,14 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
-        for col in ["totp_pending", "totp_last_step"] {
+        assert_eq!(v, 3);
+        for col in ["totp_pending", "totp_last_step", "sync_revision"] {
             c.prepare(&format!("SELECT {col} FROM users")).unwrap();
         }
         c.prepare("SELECT failures FROM challenges").unwrap();
         c.prepare("SELECT key, blocks, until FROM lockouts")
+            .unwrap();
+        c.prepare("SELECT user_id, id, version, revision, deleted, ciphertext, updated FROM items")
             .unwrap();
         assert!(!get_setting(&c, "registration_open").unwrap());
         assert!(!get_setting(&c, "require_2fa").unwrap());
@@ -303,7 +321,7 @@ mod tests {
             e,
             DbError::NewerFormat {
                 found: 7,
-                supported: 2
+                supported: 3
             }
         ));
         assert!(e.to_string().contains("newer"));
@@ -357,7 +375,7 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         let (email, pending, step): (String, Option<Vec<u8>>, Option<i64>) = c
             .query_row(
                 "SELECT email, totp_pending, totp_last_step FROM users",
@@ -366,6 +384,42 @@ mod tests {
             )
             .unwrap();
         assert_eq!((email.as_str(), pending, step), ("a@b.c", None, None));
+    }
+
+    #[test]
+    fn v2_database_migrates_to_v3_keeping_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.db");
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(MIGRATIONS[0]).unwrap();
+            c.execute_batch(MIGRATIONS[1]).unwrap();
+            c.pragma_update(None, "user_version", 2).unwrap();
+            c.execute(
+                "INSERT INTO users (id, email, auth_hash, kdf_salt, kdf_m, kdf_t, kdf_p,
+                                    vault_header, created, totp_last_step)
+                 VALUES ('u', 'a@b.c', 'h', x'00', 8, 1, 1, x'01', 1, 77)",
+                [],
+            )
+            .unwrap();
+        }
+        let c = open(dir.path(), &path).unwrap();
+        let v: u32 = c
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
+        let (email, step, rev): (String, i64, i64) = c
+            .query_row(
+                "SELECT email, totp_last_step, sync_revision FROM users",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((email.as_str(), step, rev), ("a@b.c", 77, 0));
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #![forbid(unsafe_code)]
-//! OpnTerm self-hosted server: accounts, sign-in and sessions.
+//! OpnTerm self-hosted server: accounts, sign-in, sessions and encrypted item sync.
 
 mod api;
 pub mod config;
@@ -24,6 +24,7 @@ pub(crate) struct AppState {
     pub hasher: AuthHasher,
     pub public_url: String,
     pub trusted_proxies: Vec<config::Cidr>,
+    pub sync_quota: config::SyncQuota,
 }
 
 pub(crate) fn now() -> i64 {
@@ -49,6 +50,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
             .map_err(|e| e.to_string())?,
         public_url: config.public_url.clone(),
         trusted_proxies: config.trusted_proxies.clone(),
+        sync_quota: config.sync_quota,
     });
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());

@@ -20,6 +20,25 @@ pub struct Config {
     /// Raw server secret (≥ 32 bytes). Never logged.
     pub secret_key: Zeroizing<Vec<u8>>,
     pub trusted_proxies: Vec<Cidr>,
+    pub sync_quota: SyncQuota,
+}
+
+/// Per-account limits of item sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncQuota {
+    /// Live (not deleted) items.
+    pub max_items: u64,
+    /// Ciphertext bytes of all stored items, deletion markers included.
+    pub max_bytes: u64,
+}
+
+impl Default for SyncQuota {
+    fn default() -> Self {
+        Self {
+            max_items: 50_000,
+            max_bytes: 200 * 1024 * 1024,
+        }
+    }
 }
 
 impl std::fmt::Debug for Config {
@@ -30,6 +49,7 @@ impl std::fmt::Debug for Config {
             .field("data_dir", &self.data_dir)
             .field("secret_key", &"<redacted>")
             .field("trusted_proxies", &self.trusted_proxies)
+            .field("sync_quota", &self.sync_quota)
             .finish()
     }
 }
@@ -64,6 +84,7 @@ impl Config {
             data_dir,
             secret_key,
             trusted_proxies,
+            sync_quota: sync_quota(&get)?,
         })
     }
 
@@ -85,6 +106,26 @@ fn parse_public_url(v: Option<&str>) -> Result<String, String> {
         return Err(HELP.into());
     }
     Ok(v.trim_end_matches('/').to_string())
+}
+
+/// Debug builds only (tests): `OPNTERM_TEST_SYNC_QUOTA=<items>,<bytes>`
+/// lowers the per-account quota. Release builds always use the defaults.
+#[cfg(debug_assertions)]
+fn sync_quota(get: &impl Fn(&str) -> Option<String>) -> Result<SyncQuota, String> {
+    let Some(v) = get("OPNTERM_TEST_SYNC_QUOTA") else {
+        return Ok(SyncQuota::default());
+    };
+    let bad = || format!("OPNTERM_TEST_SYNC_QUOTA must be <items>,<bytes>, got {v:?}");
+    let (items, bytes) = v.split_once(',').ok_or_else(bad)?;
+    Ok(SyncQuota {
+        max_items: items.trim().parse().map_err(|_| bad())?,
+        max_bytes: bytes.trim().parse().map_err(|_| bad())?,
+    })
+}
+
+#[cfg(not(debug_assertions))]
+fn sync_quota(_get: &impl Fn(&str) -> Option<String>) -> Result<SyncQuota, String> {
+    Ok(SyncQuota::default())
 }
 
 fn parse_secret(v: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -203,6 +244,24 @@ mod tests {
         assert_eq!(c.secret_key.len(), 32);
         assert_eq!(c.trusted_proxies, default_trusted_proxies());
         assert!(!format!("{c:?}").contains(SECRET));
+        assert_eq!(c.sync_quota, SyncQuota::default());
+        assert_eq!(c.sync_quota.max_items, 50_000);
+        assert_eq!(c.sync_quota.max_bytes, 200 * 1024 * 1024);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn test_sync_quota_in_debug_builds() {
+        let c = cfg(&[("OPNTERM_TEST_SYNC_QUOTA", "3, 1000")]).unwrap();
+        assert_eq!(
+            c.sync_quota,
+            SyncQuota {
+                max_items: 3,
+                max_bytes: 1000
+            }
+        );
+        assert!(cfg(&[("OPNTERM_TEST_SYNC_QUOTA", "3")]).is_err());
+        assert!(cfg(&[("OPNTERM_TEST_SYNC_QUOTA", "a,b")]).is_err());
     }
 
     #[test]
