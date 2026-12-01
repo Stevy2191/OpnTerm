@@ -18,9 +18,10 @@ pub mod testing;
 mod transport;
 
 pub use account::{
-    Busy, SharedSession, admin_create_invite, admin_set_disabled, admin_set_settings,
-    admin_settings, admin_users, change_password, confirm_two_factor, disable_two_factor,
-    fresh_access, sign_out, start_two_factor,
+    Busy, SharedSession, admin_backup_probe, admin_backup_run, admin_backup_status,
+    admin_create_invite, admin_new_backup_key, admin_set_backup, admin_set_disabled,
+    admin_set_settings, admin_settings, admin_users, change_password, confirm_two_factor,
+    disable_two_factor, fresh_access, sign_out, start_two_factor,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;

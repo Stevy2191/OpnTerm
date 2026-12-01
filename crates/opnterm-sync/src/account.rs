@@ -13,8 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use opnterm_core::secret::Secret;
 use opnterm_proto::{
-    AdminSettings, AdminUsersResponse, B64, ChangePasswordRequest, CreateInviteResponse, ErrorCode,
-    KdfParamsWire, TotpDisableRequest, TotpSetupRequest, TotpSetupResponse, UserInfo,
+    AdminSettings, AdminUsersResponse, B64, BackupProbeRequest, BackupProbeResponse,
+    BackupSettings, BackupStatus, ChangePasswordRequest, CreateInviteResponse, ErrorCode,
+    KdfParamsWire, NewBackupKeyRequest, NewBackupKeyResponse, SetBackupRequest, TotpDisableRequest,
+    TotpSetupRequest, TotpSetupResponse, UserInfo,
 };
 use opnterm_vault::{AuthKey, UnlockedVault, VaultError, VaultHeader};
 use zeroize::Zeroizing;
@@ -431,4 +433,78 @@ pub async fn admin_set_disabled<T: Transport>(
             .admin_set_disabled(access.expose(), user, disabled)
             .await,
     )
+}
+
+/// Server backups: status, last run and the backups kept (admins only).
+pub async fn admin_backup_status<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<BackupStatus, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_backup_status(access.expose()).await)
+}
+
+/// Saves backup settings. The password is checked on this device first;
+/// the server gets the current auth key, so a stolen access token can't
+/// redirect backups.
+pub async fn admin_set_backup<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    header: &VaultHeader,
+    password: &str,
+    settings: BackupSettings,
+) -> Result<BackupStatus, SyncError> {
+    let (_vault, key) = verify_password(client, header, password).await?;
+    let req = SetBackupRequest {
+        settings,
+        current_auth_key: b64(&key),
+    };
+    let access = fresh_access(client, shared).await?;
+    shared
+        .note(client.admin_set_backup(access.expose(), &req).await)
+        .map_err(refused_key)
+}
+
+/// A new backup key (password checked here first). Show it once: the
+/// server can't show it again, and backups can't be restored without it.
+pub async fn admin_new_backup_key<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    header: &VaultHeader,
+    password: &str,
+) -> Result<NewBackupKeyResponse, SyncError> {
+    let (_vault, key) = verify_password(client, header, password).await?;
+    let req = NewBackupKeyRequest {
+        current_auth_key: b64(&key),
+    };
+    let access = fresh_access(client, shared).await?;
+    shared
+        .note(client.admin_new_backup_key(access.expose(), &req).await)
+        .map_err(refused_key)
+}
+
+/// Starts a backup on the server now; poll [`admin_backup_status`] until
+/// `running` is false.
+pub async fn admin_backup_run<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<BackupStatus, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_backup_run(access.expose()).await)
+}
+
+/// The host key of an SFTP server, as the OpnTerm server sees it, for the
+/// admin to compare and pin.
+pub async fn admin_backup_probe<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    host: &str,
+    port: u16,
+) -> Result<BackupProbeResponse, SyncError> {
+    let req = BackupProbeRequest {
+        host: host.trim().to_string(),
+        port,
+    };
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_backup_probe(access.expose(), &req).await)
 }
