@@ -31,6 +31,14 @@ pub mod paths {
     pub const INVITE_PAGE: &str = "/invite/";
     /// `GET` pulls items (`?since=&limit=`, see `PullQuery`), `POST` pushes them.
     pub const SYNC_ITEMS: &str = "/v1/sync/items";
+    /// `GET` the backup status, `PUT` new backup settings (admins).
+    pub const ADMIN_BACKUP: &str = "/v1/admin/backup";
+    /// `POST`: start a backup now.
+    pub const ADMIN_BACKUP_RUN: &str = "/v1/admin/backup/run";
+    /// `POST`: create a new backup key (shown once).
+    pub const ADMIN_BACKUP_KEY: &str = "/v1/admin/backup/key";
+    /// `POST`: connect to an SFTP server and return its host key.
+    pub const ADMIN_BACKUP_PROBE: &str = "/v1/admin/backup/probe";
 
     pub fn admin_user_disable(id: impl std::fmt::Display) -> String {
         format!("/v1/admin/users/{id}/disable")
@@ -265,6 +273,138 @@ pub struct AdminUsersResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisableUserRequest {
     pub disabled: bool,
+}
+
+/// When scheduled backups run. Hours and weekdays are UTC; weekday 0 is
+/// Monday.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "every", rename_all = "snake_case")]
+pub enum BackupSchedule {
+    Off,
+    Daily { hour: u8 },
+    Weekly { weekday: u8, hour: u8 },
+}
+
+/// An SFTP server to keep backups on. The server signs in with its own
+/// key (`BackupStatus::sftp_public_key`) and only to a host whose key
+/// matches `host_key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SftpTarget {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// The folder on the SFTP server; must exist.
+    pub directory: String,
+    /// Pinned host key, as OpenSSH prints it (`SHA256:...`).
+    pub host_key: String,
+}
+
+/// Where backups go. `Local` is the server's backup folder (on the host:
+/// `OPNTERM_BACKUP_DIR` in `.env`, which may be a mounted SMB or NFS share).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackupTarget {
+    Local,
+    Sftp(SftpTarget),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupSettings {
+    pub schedule: BackupSchedule,
+    /// How many backups to keep at the target (1-365); older ones made by
+    /// this server are deleted after each backup.
+    pub keep: u32,
+    pub target: BackupTarget,
+}
+
+/// `PUT /v1/admin/backup`. Changing backup settings needs the admin's
+/// current auth key, so a stolen access token can't send backups elsewhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetBackupRequest {
+    pub settings: BackupSettings,
+    pub current_auth_key: B64,
+}
+
+/// `POST /v1/admin/backup/key`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewBackupKeyRequest {
+    pub current_auth_key: B64,
+}
+
+/// The new backup key. Shown once: the server can't show it again, and a
+/// backup can't be restored without it. `Debug` redacts it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewBackupKeyResponse {
+    pub key: String,
+    pub key_id: String,
+}
+
+impl std::fmt::Debug for NewBackupKeyResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewBackupKeyResponse")
+            .field("key", &"<redacted>")
+            .field("key_id", &self.key_id)
+            .finish()
+    }
+}
+
+/// `POST /v1/admin/backup/probe`: the host to check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupProbeRequest {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupProbeResponse {
+    /// As OpenSSH prints it: `SHA256:...`.
+    pub host_key: String,
+    /// E.g. `ssh-ed25519`.
+    pub key_type: String,
+}
+
+/// One finished or failed backup run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupRun {
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub ok: bool,
+    /// What happened, for the admin (never secrets).
+    pub message: String,
+    /// The file written, when `ok`.
+    pub file: Option<String>,
+    pub size: Option<u64>,
+}
+
+/// A backup file at the target.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub name: String,
+    pub size: u64,
+    /// From the file name (UTC unix seconds).
+    pub created_at: i64,
+}
+
+/// `GET /v1/admin/backup`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackupStatus {
+    /// None until an admin saves settings.
+    pub settings: Option<BackupSettings>,
+    /// Identifies the current backup key (also written in each backup);
+    /// None until one is created. Backups need a key.
+    pub key_id: Option<String>,
+    pub key_created_at: Option<i64>,
+    /// The server's SSH public key (OpenSSH format), for the SFTP account's
+    /// `authorized_keys`.
+    pub sftp_public_key: String,
+    /// The server's local backup folder exists and is writable.
+    pub local_available: bool,
+    pub running: bool,
+    pub last_run: Option<BackupRun>,
+    /// When the next scheduled backup is due (unix seconds).
+    pub next_run_at: Option<i64>,
+    /// The backups at the target as of the last run, newest first.
+    pub backups: Vec<BackupFile>,
 }
 
 /// Serializes as `{}`.
