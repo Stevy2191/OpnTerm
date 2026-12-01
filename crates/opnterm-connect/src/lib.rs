@@ -122,6 +122,17 @@ impl From<SshError> for ConnectError {
     }
 }
 
+/// Whether trying again later may work by itself (the network, a server
+/// that is restarting), rather than needing the user: a password or a
+/// host key to check, a refused sign-in, a setting to fix.
+pub fn worth_retrying(e: &ConnectError) -> bool {
+    match e {
+        ConnectError::Jump { error, .. } => worth_retrying(error),
+        ConnectError::Io(_) | ConnectError::Ssh(SshError::Io(_) | SshError::Disconnected) => true,
+        _ => false,
+    }
+}
+
 fn timed_out() -> ConnectError {
     ConnectError::Io("timed out".into())
 }
@@ -651,6 +662,28 @@ fn relay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_worth_retrying() {
+        assert!(worth_retrying(&timed_out()));
+        assert!(worth_retrying(&ConnectError::Ssh(SshError::Disconnected)));
+        assert!(worth_retrying(&ConnectError::Jump {
+            host: "bastion".into(),
+            error: Box::new(ConnectError::Io("refused".into())),
+        }));
+        for e in [
+            ConnectError::Cancelled,
+            ConnectError::MissingSavedCredential,
+            ConnectError::Ssh(SshError::AuthFailed),
+            ConnectError::Ssh(SshError::HostKeyRejected),
+            ConnectError::Ssh(SshError::HostKeyMismatch {
+                expected: "a".into(),
+                got: "b".into(),
+            }),
+        ] {
+            assert!(!worth_retrying(&e), "{e:?}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn deadline_fires_without_prompt() {

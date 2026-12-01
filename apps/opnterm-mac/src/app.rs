@@ -46,7 +46,7 @@ use opnterm_ui::{
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{
-    LogAction, error_text, log_action, log_dir, mismatch_of, target, with_forwards,
+    LogAction, auto_retry_text, error_text, log_action, log_dir, mismatch_of, target, with_forwards,
 };
 use crate::install;
 use crate::menus;
@@ -456,6 +456,9 @@ struct Shell {
     content: Rc<PaneContent>,
     /// Local tabs whose shell is being spawned.
     starting: HashSet<TabId>,
+    /// Host tabs whose current connection attempt is an automatic
+    /// reconnect (it asks nothing; a failure goes back to the tab).
+    auto_attempts: HashSet<TabId>,
     subscriptions: HashMap<TabId, Subscription>,
     /// The tab whose terminal was last given keyboard focus.
     focused_tab: Option<TabId>,
@@ -617,6 +620,7 @@ impl Shell {
             _observe: observe,
             content: Rc::new(PaneContent::default()),
             starting: HashSet::new(),
+            auto_attempts: HashSet::new(),
             subscriptions: HashMap::new(),
             focused_tab: None,
             prefs: settings.terminal_prefs(),
@@ -1407,13 +1411,21 @@ impl Shell {
             }
             // Local tabs reconnect by starting a fresh shell; host tabs by
             // connecting again.
-            TerminalEvent::ReconnectRequested => {
+            TerminalEvent::ReconnectRequested { auto } => {
                 let size = view.read(cx).size();
                 if self.host_tabs.contains_key(&tab) {
-                    self.start_remote(tab, size, cx);
+                    self.start_remote_as(tab, size, *auto, cx);
                 } else {
                     self.start_local(tab, size, cx);
                 }
+            }
+            // Its session has ended, so there is nothing to confirm unless
+            // forwards still run (the workbench asks then).
+            TerminalEvent::CloseRequested => {
+                self.update(cx, |w| {
+                    w.request_close(tab);
+                });
+                self.confirm_close(cx);
             }
         }
     }
@@ -1721,14 +1733,30 @@ impl Shell {
     }
 
     fn start_remote(&mut self, tab: TabId, size: TermSize, cx: &mut Context<Self>) {
+        self.start_remote_as(tab, size, false, cx);
+    }
+
+    /// Connects a host tab. `auto`: an automatic reconnect after a lost
+    /// connection, which asks nothing (no password, host key or other
+    /// question) and reports a failure to the tab, which tries again later
+    /// or stops.
+    fn start_remote_as(&mut self, tab: TabId, size: TermSize, auto: bool, cx: &mut Context<Self>) {
         if !self.starting.insert(tab) {
             return;
+        }
+        if auto {
+            self.auto_attempts.insert(tab);
+        } else {
+            self.auto_attempts.remove(&tab);
         }
         self.set_status(tab, TabStatus::Connecting, cx);
         let plan = match self.plan(tab, cx) {
             Ok(p) => p,
             Err(e) => {
                 self.starting.remove(&tab);
+                // A locked vault or a deleted host: trying again by itself
+                // would not help.
+                self.auto_attempts.remove(&tab);
                 self.remote_failed(tab, None, e, cx);
                 return;
             }
@@ -1752,6 +1780,11 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
+        let prompter = if auto {
+            Arc::new(prompter.unattended())
+        } else {
+            prompter
+        };
         // A host's forwards run in one place: a second tab to it, or a tab
         // to a host running as a tunnel, would find their ports taken, so
         // it starts none and says where they run.
@@ -1836,6 +1869,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.starting.remove(&tab);
+        let auto = self.auto_attempts.remove(&tab);
         // Saved whether or not signing in worked, and even if the tab was
         // closed meanwhile: the handshake proved the server holds this key.
         save_trusted_key(&self.data.clone(), plan.host.workspace, trusted, cx);
@@ -1844,6 +1878,19 @@ impl Shell {
         }
         let opened = match result {
             Ok(o) => o,
+            Err(e) if auto && self.content.terminals.contains_key(&tab) => {
+                let keep = opnterm_connect::worth_retrying(&e);
+                let text = auto_retry_text(&e);
+                if let Some(view) = self.content.terminals.get(&tab).cloned() {
+                    view.update(cx, |v, cx| v.retry_failed(text.clone(), keep, cx));
+                }
+                self.set_status(tab, TabStatus::Disconnected(text), cx);
+                if let Some((expected, got)) = mismatch_of(&e) {
+                    self.host_key_changed(tab, &plan, expected, got, cx);
+                }
+                cx.notify();
+                return;
+            }
             Err(e) => {
                 self.remote_failed(tab, Some(&plan), error_text(&e), cx);
                 if let Some((expected, got)) = mismatch_of(&e) {
@@ -1881,6 +1928,7 @@ impl Shell {
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
                 v.set_sudo_password(opened.sudo_password, cx);
+                v.set_auto_reconnect(true);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -1894,6 +1942,7 @@ impl Shell {
             let sudo = opened.sudo_password;
             view.update(cx, |v, cx| {
                 v.set_log_name(&plan.host.name);
+                v.set_auto_reconnect(true);
                 v.set_sudo_password(sudo, cx);
                 v.set_base_font(plan.font_size, cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
