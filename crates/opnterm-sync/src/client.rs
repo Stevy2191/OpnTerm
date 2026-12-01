@@ -22,6 +22,9 @@ pub struct ServerClient<T> {
     /// The weakest password hashing the flows accept from a server or a
     /// header: the client default (see `KdfParams::meets_client_minimum`).
     kdf_floor: opnterm_vault::KdfParams,
+    /// The parameters for a new password (a password change): the client
+    /// default.
+    new_kdf: opnterm_vault::KdfParams,
 }
 
 fn to_value<B: Serialize>(b: &B) -> Result<Value, SyncError> {
@@ -46,14 +49,22 @@ impl<T: Transport> ServerClient<T> {
         ServerClient {
             transport,
             kdf_floor: opnterm_vault::KdfParams::default(),
+            new_kdf: opnterm_vault::KdfParams::default(),
         }
     }
 
-    /// Tests only (feature `test-util`): accept cheaper KDF parameters.
+    /// Tests only (feature `test-util`): accept cheaper KDF parameters,
+    /// and use them for a new password.
     #[cfg(feature = "test-util")]
     pub fn with_kdf_floor(mut self, floor: opnterm_vault::KdfParams) -> Self {
         self.kdf_floor = floor;
+        self.new_kdf = floor;
         self
+    }
+
+    /// The KDF parameters a new password gets.
+    pub(crate) fn new_kdf(&self) -> opnterm_vault::KdfParams {
+        self.new_kdf
     }
 
     /// `Err(WeakKdf)` unless `kdf` is at least the client's floor.

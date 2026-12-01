@@ -8,6 +8,7 @@
 //! vault key and the auth key on the device (`opnterm-vault`) and send only
 //! the auth key and the sealed vault header.
 
+mod account;
 mod address;
 mod client;
 mod error;
@@ -16,6 +17,11 @@ mod flows;
 pub mod testing;
 mod transport;
 
+pub use account::{
+    SharedSession, admin_create_invite, admin_set_disabled, admin_set_settings, admin_settings,
+    admin_users, change_password, confirm_two_factor, disable_two_factor, fresh_access, sign_out,
+    start_two_factor,
+};
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;
 pub use error::{SyncError, server_text};

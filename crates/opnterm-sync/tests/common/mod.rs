@@ -35,6 +35,8 @@ struct User {
     auth_key: String,
     header: String,
     totp: bool,
+    admin: bool,
+    disabled: bool,
 }
 
 #[derive(Default)]
@@ -169,7 +171,7 @@ impl FakeServer {
                 "access_token": a,
                 "access_expires_in": s.access_ttl,
                 "refresh_token": r,
-                "user": {"id": u.id, "email": email, "is_admin": false, "totp_enabled": u.totp},
+                "user": {"id": u.id, "email": email, "is_admin": u.admin, "totp_enabled": u.totp},
             })
         };
         let start = |s: &mut State, email: &str| -> Value {
@@ -234,6 +236,8 @@ impl FakeServer {
                         auth_key: str_of(body, "auth_key"),
                         header: str_of(body, "vault_header"),
                         totp: false,
+                        admin: s.users.is_empty(),
+                        disabled: false,
                     },
                 );
                 (200, start(s, &email))
@@ -318,6 +322,111 @@ impl FakeServer {
                     200,
                     json!({"vault_header": u.header, "salt": u.salt, "kdf": u.kdf}),
                 )
+            }
+            (Method::Post, paths::ACCOUNT_PASSWORD) => {
+                let Some(email) = bearer.and_then(|b| s.access.get(b)).cloned() else {
+                    return err(ErrorCode::Unauthorized, None);
+                };
+                if s.users[&email].auth_key != str_of(body, "current_auth_key") {
+                    return err(ErrorCode::InvalidCredentials, None);
+                }
+                let u = s.users.get_mut(&email).unwrap();
+                u.auth_key = str_of(body, "new_auth_key");
+                u.salt = str_of(body, "new_salt");
+                u.kdf = body["new_kdf"].clone();
+                u.header = str_of(body, "new_vault_header");
+                // Other sessions of the user end; this one stays.
+                let keep = bearer.unwrap().to_string();
+                s.access.retain(|a, e| *e != email || *a == keep);
+                s.refresh.retain(|_, e| *e != email);
+                (200, json!({}))
+            }
+            (Method::Post, paths::TOTP_DISABLE) => {
+                let Some(email) = bearer.and_then(|b| s.access.get(b)).cloned() else {
+                    return err(ErrorCode::Unauthorized, None);
+                };
+                if s.require_2fa {
+                    return err(ErrorCode::TwoFactorRequired, None);
+                }
+                if s.users[&email].auth_key != str_of(body, "current_auth_key") {
+                    return err(ErrorCode::InvalidCredentials, None);
+                }
+                let code = str_of(body, "code");
+                if code != TOTP_CODE && !code.starts_with("rc-") {
+                    return err(ErrorCode::TotpInvalid, None);
+                }
+                s.users.get_mut(&email).unwrap().totp = false;
+                (200, json!({}))
+            }
+            (_, p) if p.starts_with("/v1/admin/") => {
+                let Some(email) = bearer.and_then(|b| s.access.get(b)).cloned() else {
+                    return err(ErrorCode::Unauthorized, None);
+                };
+                if s.users[&email].disabled {
+                    return err(ErrorCode::AccountDisabled, None);
+                }
+                if !s.users[&email].admin {
+                    return err(ErrorCode::Forbidden, None);
+                }
+                match (method, p) {
+                    (Method::Get, paths::ADMIN_SETTINGS) => (
+                        200,
+                        json!({"registration_open": s.registration_open,
+                               "require_2fa": s.require_2fa}),
+                    ),
+                    (Method::Put, paths::ADMIN_SETTINGS) => {
+                        s.registration_open = body["registration_open"].as_bool().unwrap();
+                        s.require_2fa = body["require_2fa"].as_bool().unwrap();
+                        (
+                            200,
+                            json!({"registration_open": s.registration_open,
+                                   "require_2fa": s.require_2fa}),
+                        )
+                    }
+                    (Method::Post, paths::ADMIN_INVITES) => {
+                        s.next += 1;
+                        let t = format!("inviteTOKENinviteTOKENinvite{:05}", s.next);
+                        s.invites.insert(t.clone());
+                        (
+                            200,
+                            json!({"token": t, "url": format!("https://fake/invite/{t}"),
+                                   "expires_at": 1_800_000_000i64}),
+                        )
+                    }
+                    (Method::Get, paths::ADMIN_USERS) => {
+                        let mut users: Vec<_> = s.users.iter().collect();
+                        users.sort_by_key(|(e, _)| (*e).clone());
+                        let users: Vec<Value> = users
+                            .into_iter()
+                            .map(|(e, u)| {
+                                json!({"id": u.id, "email": e, "is_admin": u.admin,
+                                       "totp_enabled": u.totp, "disabled": u.disabled,
+                                       "created_at": 1_700_000_000i64})
+                            })
+                            .collect();
+                        (200, json!({ "users": users }))
+                    }
+                    (Method::Post, p) if p.ends_with("/disable") => {
+                        let id = p
+                            .trim_start_matches("/v1/admin/users/")
+                            .trim_end_matches("/disable")
+                            .to_string();
+                        if s.users[&email].id == id {
+                            return err(ErrorCode::BadRequest, None);
+                        }
+                        let Some((target, u)) = s.users.iter_mut().find(|(_, u)| u.id == id) else {
+                            return err(ErrorCode::NotFound, None);
+                        };
+                        u.disabled = body["disabled"].as_bool().unwrap();
+                        if u.disabled {
+                            let target = target.clone();
+                            s.refresh.retain(|_, e| *e != target);
+                            s.access.retain(|_, e| *e != target);
+                        }
+                        (200, json!({}))
+                    }
+                    _ => err(ErrorCode::NotFound, None),
+                }
             }
             _ => err(ErrorCode::NotFound, None),
         }

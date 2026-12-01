@@ -243,3 +243,36 @@ fn local_change_password_refuses_server_header() {
         VaultError::Malformed
     );
 }
+
+#[test]
+fn change_server_password_with_new_params() {
+    let (v, h, r, _) = create_server_vault(PW, KDF).unwrap();
+    let stronger = KdfParams {
+        m_kib: 128,
+        t: 2,
+        p: 1,
+    };
+    let (h2, new_auth) = v
+        .change_server_password_with(&h, "new pw", stronger)
+        .unwrap();
+    assert_eq!(h2.kdf, stronger);
+    assert_ne!(h2.salt, h.salt);
+    assert_eq!(h2.by_recovery, h.by_recovery);
+    assert!(h2.unlock("new pw").is_ok());
+    assert!(h2.unlock_with_recovery(&r).is_ok());
+    assert_eq!(
+        new_auth.as_bytes(),
+        derive_auth_key("new pw", &h2.salt, &stronger)
+            .unwrap()
+            .as_bytes()
+    );
+    // Not-sane parameters are refused, and a local header too.
+    let bad = KdfParams {
+        m_kib: 0,
+        t: 0,
+        p: 0,
+    };
+    assert!(v.change_server_password_with(&h, "x", bad).is_err());
+    let (lv, lh, _) = create_vault(PW, KDF).unwrap();
+    assert!(lv.change_server_password_with(&lh, "x", KDF).is_err());
+}

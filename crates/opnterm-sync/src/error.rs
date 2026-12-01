@@ -23,6 +23,13 @@ pub enum SyncError {
     /// The server (or the account's vault header) asked for weaker
     /// password hashing than this client allows. Nothing was derived or sent.
     WeakKdf,
+    /// The current master password (checked on this device against the
+    /// cached vault header, or refused by the server) is not right.
+    WrongPassword,
+    /// The session is over (the refresh token was refused): sign in again.
+    SignedOut,
+    /// Two-factor cannot be turned off: the server requires it.
+    TwoFactorLocked,
     /// The server's answer did not make sense.
     Protocol(String),
     Vault(VaultError),
@@ -77,10 +84,11 @@ impl SyncError {
 
     /// The session is gone: the refresh token or access token was refused.
     pub fn is_signed_out(&self) -> bool {
-        matches!(
-            self.code(),
-            Some(ErrorCode::Unauthorized | ErrorCode::AccountDisabled)
-        )
+        matches!(self, Self::SignedOut)
+            || matches!(
+                self.code(),
+                Some(ErrorCode::Unauthorized | ErrorCode::AccountDisabled)
+            )
     }
 
     /// What the app shows. Never includes keys, tokens or the password.
@@ -100,6 +108,11 @@ impl SyncError {
             Self::WeakKdf => "This server asked for weaker password protection than OpnTerm \
                  allows, so nothing was sent. Ask the server\u{2019}s admin, or update OpnTerm."
                 .into(),
+            Self::WrongPassword => "That is not the current master password.".into(),
+            Self::SignedOut => "You are signed out. Sign in again.".into(),
+            Self::TwoFactorLocked => {
+                "This server requires two-factor sign-in, so it cannot be turned off.".into()
+            }
             Self::Protocol(_) => {
                 "The server sent an answer OpnTerm does not understand. Is this an OpnTerm \
                  server?"

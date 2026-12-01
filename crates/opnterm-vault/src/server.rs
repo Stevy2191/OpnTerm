@@ -140,14 +140,25 @@ impl UnlockedVault {
         header: &VaultHeader,
         new_password: &str,
     ) -> Result<(VaultHeader, AuthKey), VaultError> {
-        if header.format != SERVER_FORMAT {
-            return Err(VaultError::Malformed);
-        }
         let kdf = if header.kdf.is_sane() {
             header.kdf
         } else {
             KdfParams::default()
         };
+        self.change_server_password_with(header, new_password, kdf)
+    }
+
+    /// [`Self::change_server_password`] with new KDF parameters (the
+    /// client's current default when the password changes).
+    pub fn change_server_password_with(
+        &self,
+        header: &VaultHeader,
+        new_password: &str,
+        kdf: KdfParams,
+    ) -> Result<(VaultHeader, AuthKey), VaultError> {
+        if header.format != SERVER_FORMAT || !kdf.is_sane() {
+            return Err(VaultError::Malformed);
+        }
         let salt = <[u8; 16]>::generate();
         let keys = derive_server_keys(new_password, &salt, &kdf)?;
         let new = VaultHeader {

@@ -59,5 +59,24 @@ async fn prelogin_then_one_argon2() {
     };
     complete_totp(&c, pending, TOTP_CODE).await.unwrap();
     assert_eq!(derivations() - before, 1, "sign in with two-factor");
-    drop(s);
+
+    // Settings: a password change derives the current key and the new one
+    // (two runs); turning two-factor on or off derives the current key once.
+    c.transport().set_require_2fa(false);
+    let shared = SharedSession::new(s.session.clone());
+    let before = derivations();
+    let header = change_password(&c, &shared, &s.header, PASSWORD, "a new password here")
+        .await
+        .unwrap();
+    assert_eq!(derivations() - before, 2, "change password");
+    let before = derivations();
+    disable_two_factor(&c, &shared, &header, "a new password here", TOTP_CODE)
+        .await
+        .unwrap();
+    assert_eq!(derivations() - before, 1, "turn two-factor off");
+    let before = derivations();
+    start_two_factor(&c, &shared, &header, "a new password here")
+        .await
+        .unwrap();
+    assert_eq!(derivations() - before, 1, "start two-factor setup");
 }

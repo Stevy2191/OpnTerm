@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a signed-in device does with its account (Settings → Workspaces):
+//! change the master password, turn two-factor on or off, sign out, and the
+//! admin calls. Every call gets its access token from [`fresh_access`].
+//!
+//! What leaves the device here: the auth keys (current and new, HKDF of the
+//! master key), the new salt, KDF parameters and sealed vault header, the
+//! two-factor codes, the server's own tokens, and admin settings. The
+//! password, master key, vault key, account key and recovery key never do.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use opnterm_core::secret::Secret;
+use opnterm_proto::{
+    AdminSettings, AdminUsersResponse, B64, ChangePasswordRequest, CreateInviteResponse, ErrorCode,
+    KdfParamsWire, TotpDisableRequest, TotpSetupRequest, TotpSetupResponse, UserInfo,
+};
+use opnterm_vault::{AuthKey, UnlockedVault, VaultError, VaultHeader};
+use zeroize::Zeroizing;
+
+use crate::client::ServerClient;
+use crate::flows::{RefreshOutcome, Session, refresh_if_needed};
+use crate::transport::Transport;
+use crate::{SyncError, unix_now};
+
+struct Inner {
+    session: Mutex<Session>,
+    /// Bumped on every refresh: the new refresh token must be stored.
+    rotation: AtomicU64,
+    signed_out: AtomicBool,
+    /// Held while refreshing or signing out, so the single-use refresh
+    /// token is never sent twice.
+    refresh: tokio::sync::Mutex<()>,
+}
+
+/// One device's session with a server, shared by everything that calls the
+/// server for that workspace. Refreshes are serialized: concurrent callers
+/// wait for the one refresh in flight and then use its access token.
+///
+/// The app stores the refresh token again whenever [`Self::rotation`]
+/// grew, and signs the workspace out when [`Self::is_signed_out`].
+#[derive(Clone)]
+pub struct SharedSession(Arc<Inner>);
+
+impl std::fmt::Debug for SharedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedSession")
+            .field("user", &self.user())
+            .field("rotation", &self.rotation())
+            .field("signed_out", &self.is_signed_out())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SharedSession {
+    pub fn new(session: Session) -> Self {
+        SharedSession(Arc::new(Inner {
+            session: Mutex::new(session),
+            rotation: AtomicU64::new(0),
+            signed_out: AtomicBool::new(false),
+            refresh: tokio::sync::Mutex::new(()),
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Session> {
+        self.0.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The account as the server last described it (admin, two-factor).
+    pub fn user(&self) -> UserInfo {
+        self.lock().user.clone()
+    }
+
+    /// The current session (a copy).
+    pub fn session(&self) -> Session {
+        self.lock().clone()
+    }
+
+    /// The refresh token to store.
+    pub fn refresh_token(&self) -> Secret {
+        self.lock().refresh_token.clone()
+    }
+
+    /// How many times the refresh token was rotated.
+    pub fn rotation(&self) -> u64 {
+        self.0.rotation.load(Ordering::SeqCst)
+    }
+
+    /// The server ended the session (or this device signed out).
+    pub fn is_signed_out(&self) -> bool {
+        self.0.signed_out.load(Ordering::SeqCst)
+    }
+
+    fn set_totp_enabled(&self, on: bool) {
+        self.lock().user.totp_enabled = on;
+    }
+
+    /// Notes a sign-out answer.
+    fn note<R>(&self, r: Result<R, SyncError>) -> Result<R, SyncError> {
+        if let Err(e) = &r
+            && e.is_signed_out()
+        {
+            self.0.signed_out.store(true, Ordering::SeqCst);
+        }
+        r
+    }
+}
+
+/// A usable access token: refreshed (once, whoever asks) when it has less
+/// than a minute left. A refused refresh marks the session signed out.
+pub async fn fresh_access<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<Secret, SyncError> {
+    if shared.is_signed_out() {
+        return Err(SyncError::SignedOut);
+    }
+    let _guard = shared.0.refresh.lock().await;
+    if shared.is_signed_out() {
+        return Err(SyncError::SignedOut);
+    }
+    let mut s = shared.session();
+    match shared.note(refresh_if_needed(client, &mut s, unix_now()).await)? {
+        RefreshOutcome::Fresh => Ok(s.access_token),
+        RefreshOutcome::Refreshed => {
+            let access = s.access_token.clone();
+            *shared.lock() = s;
+            shared.0.rotation.fetch_add(1, Ordering::SeqCst);
+            Ok(access)
+        }
+        RefreshOutcome::SignedOut => {
+            shared.0.signed_out.store(true, Ordering::SeqCst);
+            Err(SyncError::SignedOut)
+        }
+    }
+}
+
+/// Runs blocking key derivation off the async runtime.
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Result<R, SyncError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| SyncError::Protocol("key derivation was interrupted".into()))
+}
+
+fn b64(k: &AuthKey) -> B64 {
+    B64(k.as_bytes().to_vec())
+}
+
+fn wrong_password(e: VaultError) -> SyncError {
+    match e {
+        VaultError::WrongPassword | VaultError::Tampered => SyncError::WrongPassword,
+        e => SyncError::Vault(e),
+    }
+}
+
+/// The server refused the current auth key: the password is wrong (or the
+/// header cached here is out of date).
+fn refused_key(e: SyncError) -> SyncError {
+    match e.code() {
+        Some(ErrorCode::InvalidCredentials) => SyncError::WrongPassword,
+        _ => e,
+    }
+}
+
+/// Checks `password` against the cached header on this device (one Argon2
+/// run) and returns the vault and the current auth key. A wrong password
+/// sends nothing.
+async fn verify_password<T: Transport>(
+    client: &ServerClient<T>,
+    header: &VaultHeader,
+    password: &str,
+) -> Result<(UnlockedVault, AuthKey), SyncError> {
+    if !header.is_server() {
+        return Err(SyncError::Vault(VaultError::Malformed));
+    }
+    client.check_kdf(&header.kdf)?;
+    let pw = Zeroizing::new(password.to_string());
+    let h = header.clone();
+    blocking(move || h.unlock_server(&pw))
+        .await?
+        .map_err(wrong_password)
+}
+
+/// Changes the master password of a server account: checks the current
+/// password against the cached header (one Argon2 run), seals the account
+/// key under the new one with a new salt and the client's current KDF
+/// parameters (one Argon2 run), and sends the new auth key and header in
+/// one request authenticated with the current auth key. Returns the new
+/// header to cache. The server ends the account's other sessions.
+pub async fn change_password<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    header: &VaultHeader,
+    current: &str,
+    new_password: &str,
+) -> Result<VaultHeader, SyncError> {
+    let (vault, current_key) = verify_password(client, header, current).await?;
+    let kdf = client.new_kdf();
+    client.check_kdf(&kdf)?;
+    let pw = Zeroizing::new(new_password.to_string());
+    let h = header.clone();
+    let (new_header, new_key) =
+        blocking(move || vault.change_server_password_with(&h, &pw, kdf)).await??;
+    let header_bytes =
+        serde_json::to_vec(&new_header).map_err(|e| SyncError::Protocol(e.to_string()))?;
+    let req = ChangePasswordRequest {
+        current_auth_key: b64(&current_key),
+        new_auth_key: b64(&new_key),
+        new_salt: B64(new_header.salt.to_vec()),
+        new_kdf: KdfParamsWire {
+            m_kib: new_header.kdf.m_kib,
+            t: new_header.kdf.t,
+            p: new_header.kdf.p,
+        },
+        new_vault_header: B64(header_bytes),
+    };
+    let access = fresh_access(client, shared).await?;
+    shared
+        .note(client.change_password(access.expose(), &req).await)
+        .map_err(refused_key)?;
+    Ok(new_header)
+}
+
+/// Starts two-factor setup from Settings: the password is checked on this
+/// device first, then the server gets the access token and the current
+/// auth key. Returns the secret and `otpauth://` URL for the QR code.
+pub async fn start_two_factor<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    header: &VaultHeader,
+    password: &str,
+) -> Result<TotpSetupResponse, SyncError> {
+    let (_vault, key) = verify_password(client, header, password).await?;
+    let req = TotpSetupRequest {
+        challenge: None,
+        current_auth_key: Some(b64(&key)),
+    };
+    let access = fresh_access(client, shared).await?;
+    shared
+        .note(client.totp_setup(Some(access.expose()), &req).await)
+        .map_err(refused_key)
+}
+
+/// Confirms two-factor setup with a code from the authenticator app;
+/// returns the 10 one-time recovery codes (show them once).
+pub async fn confirm_two_factor<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    code: &str,
+) -> Result<Vec<String>, SyncError> {
+    let req = opnterm_proto::TotpConfirmRequest {
+        code: code.trim().to_string(),
+        challenge: None,
+    };
+    let access = fresh_access(client, shared).await?;
+    let res = shared.note(client.totp_confirm(Some(access.expose()), &req).await)?;
+    shared.set_totp_enabled(true);
+    Ok(res.recovery_codes)
+}
+
+/// Turns two-factor off: the password (checked here first) and a code from
+/// the authenticator app or a recovery code. Refused with
+/// [`SyncError::TwoFactorLocked`] while the server requires two-factor.
+pub async fn disable_two_factor<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    header: &VaultHeader,
+    password: &str,
+    code: &str,
+) -> Result<(), SyncError> {
+    let (_vault, key) = verify_password(client, header, password).await?;
+    let req = TotpDisableRequest {
+        current_auth_key: b64(&key),
+        code: code.trim().to_string(),
+    };
+    let access = fresh_access(client, shared).await?;
+    match shared.note(client.totp_disable(access.expose(), &req).await) {
+        Ok(()) => {
+            shared.set_totp_enabled(false);
+            Ok(())
+        }
+        Err(e) if e.code() == Some(ErrorCode::TwoFactorRequired) => Err(SyncError::TwoFactorLocked),
+        Err(e) => Err(refused_key(e)),
+    }
+}
+
+/// Signs this device out: the server revokes its session. Waits for a
+/// refresh in flight, so the token sent is the current one. The session
+/// counts as signed out afterwards even if the server could not be told.
+pub async fn sign_out<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<(), SyncError> {
+    let _guard = shared.0.refresh.lock().await;
+    let token = shared.refresh_token();
+    shared.0.signed_out.store(true, Ordering::SeqCst);
+    match client.logout(token.expose()).await {
+        Err(e) if !e.is_signed_out() => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Registration and two-factor settings (admins only).
+pub async fn admin_settings<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<AdminSettings, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_settings(access.expose()).await)
+}
+
+pub async fn admin_set_settings<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    settings: &AdminSettings,
+) -> Result<AdminSettings, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_set_settings(access.expose(), settings).await)
+}
+
+/// A single-use invite link, valid for 7 days.
+pub async fn admin_create_invite<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<CreateInviteResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_create_invite(access.expose()).await)
+}
+
+pub async fn admin_users<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<AdminUsersResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_users(access.expose()).await)
+}
+
+/// Disables or enables another account (the server refuses your own).
+pub async fn admin_set_disabled<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    user: uuid::Uuid,
+    disabled: bool,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(
+        client
+            .admin_set_disabled(access.expose(), user, disabled)
+            .await,
+    )
+}
