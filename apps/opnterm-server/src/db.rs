@@ -102,7 +102,28 @@ CREATE TABLE items (
 );
 CREATE INDEX items_user_revision ON items(user_id, revision);
 ",
+    // 4: server backups. One row: settings and last run (JSON), the backup
+    // key and the SFTP key sealed with a subkey of the server secret.
+    "
+CREATE TABLE backup (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    settings TEXT,
+    key_sealed BLOB,
+    key_id TEXT,
+    key_created INTEGER,
+    ssh_key_sealed BLOB,
+    last_run TEXT,
+    last_slot INTEGER,
+    files TEXT
+);
+INSERT INTO backup (id) VALUES (1);
+",
 ];
+
+/// The newest schema version this server knows.
+pub fn supported_version() -> u32 {
+    MIGRATIONS.len() as u32
+}
 
 #[derive(Debug)]
 pub enum DbError {
@@ -289,7 +310,7 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         for col in ["totp_pending", "totp_last_step", "sync_revision"] {
             c.prepare(&format!("SELECT {col} FROM users")).unwrap();
         }
@@ -298,6 +319,14 @@ mod tests {
             .unwrap();
         c.prepare("SELECT user_id, id, version, revision, deleted, ciphertext, updated FROM items")
             .unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM backup WHERE settings IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
         assert!(!get_setting(&c, "registration_open").unwrap());
         assert!(!get_setting(&c, "require_2fa").unwrap());
         assert!(!get_setting(&c, "missing").unwrap());
@@ -321,7 +350,7 @@ mod tests {
             e,
             DbError::NewerFormat {
                 found: 7,
-                supported: 3
+                supported: 4
             }
         ));
         assert!(e.to_string().contains("newer"));
@@ -375,7 +404,7 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let (email, pending, step): (String, Option<Vec<u8>>, Option<i64>) = c
             .query_row(
                 "SELECT email, totp_pending, totp_last_step FROM users",
@@ -387,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_database_migrates_to_v3_keeping_data() {
+    fn v2_database_migrates_to_current_keeping_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.db");
         {
@@ -407,7 +436,7 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         let (email, step, rev): (String, i64, i64) = c
             .query_row(
                 "SELECT email, totp_last_step, sync_revision FROM users",

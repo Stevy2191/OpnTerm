@@ -456,3 +456,72 @@ fn no_refresh_token_is_sent_twice_across_lock_and_unlock() {
         assert_eq!(unique.len(), sent.len(), "no refresh token sent twice");
     });
 }
+
+#[test]
+fn admin_sets_up_backups_from_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let backups = tempfile::tempdir().unwrap();
+    let s = Server::start_with(
+        dir.path(),
+        &random_secret(),
+        &[("OPNTERM_BACKUP_DIR", backups.path().to_str().unwrap())],
+    );
+    runtime().block_on(backups_with(&s));
+}
+
+async fn backups_with(s: &Server) {
+    use opnterm_proto::{BackupSchedule, BackupSettings, BackupTarget};
+    let c = connect(s);
+    let (me, rk) = first_admin(s, &c).await;
+    let shared = SharedSession::new(me.session.clone());
+    let st = admin_backup_status(&c, &shared).await.unwrap();
+    assert!(st.settings.is_none() && st.key_id.is_none());
+    let want = BackupSettings {
+        schedule: BackupSchedule::Weekly {
+            weekday: 6,
+            hour: 2,
+        },
+        keep: 5,
+        target: BackupTarget::Local,
+    };
+    // A wrong password is caught on this device; nothing is sent.
+    let before = c.transport().requests().len();
+    let e = admin_set_backup(&c, &shared, &me.header, "not my password", want.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, SyncError::WrongPassword | SyncError::Vault(_)),
+        "{e:?}"
+    );
+    assert_eq!(c.transport().requests().len(), before);
+    let st = admin_set_backup(&c, &shared, &me.header, PW, want.clone())
+        .await
+        .unwrap();
+    assert_eq!(st.settings, Some(want));
+    let key = admin_new_backup_key(&c, &shared, &me.header, PW)
+        .await
+        .unwrap();
+    assert!(
+        !format!("{key:?}").contains(&key.key),
+        "Debug redacts the key"
+    );
+    admin_backup_run(&c, &shared).await.unwrap();
+    let mut st = admin_backup_status(&c, &shared).await.unwrap();
+    for _ in 0..200 {
+        if !st.running && st.last_run.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        st = admin_backup_status(&c, &shared).await.unwrap();
+    }
+    assert!(st.last_run.as_ref().is_some_and(|r| r.ok), "{st:?}");
+    assert_eq!(st.key_id.as_deref(), Some(key.key_id.as_str()));
+    assert_eq!(st.backups.len(), 1);
+    let summary = opnterm_state::backup_summary(&st);
+    assert_eq!(summary.tone, opnterm_state::StatusTone::Good);
+    // Nothing secret left the device: only the auth key, as for two-factor.
+    check(
+        &c.transport().requests(),
+        &secrets_of("admin", PW, &me.header, &me, &rk),
+    );
+}

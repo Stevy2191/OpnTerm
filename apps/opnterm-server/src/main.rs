@@ -12,6 +12,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         healthcheck();
     }
+    if std::env::args().nth(1).as_deref() == Some("restore") {
+        restore();
+    }
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => fail(&e),
@@ -53,6 +56,61 @@ fn healthcheck() -> ! {
         Ok(()) => std::process::exit(0),
         Err(e) => fail(&format!("healthcheck failed: {e}")),
     }
+}
+
+/// `restore ...`: see `opnterm_server::restore`.
+fn restore() -> ! {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{}", opnterm_server::RESTORE_USAGE);
+        std::process::exit(if args.is_empty() { 2 } else { 0 });
+    }
+    let key = match std::env::var("OPNTERM_BACKUP_KEY") {
+        Ok(k) if !k.trim().is_empty() => zeroize::Zeroizing::new(k),
+        _ => match read_key() {
+            Ok(k) => k,
+            Err(e) => fail(&format!("cannot read the backup key: {e}")),
+        },
+    };
+    match opnterm_server::restore(&args, &key) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+            std::process::exit(0);
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// Asks for the backup key on the terminal without echoing it.
+fn read_key() -> std::io::Result<zeroize::Zeroizing<String>> {
+    use std::io::{BufRead, Write};
+    eprint!("Backup key: ");
+    std::io::stderr().flush()?;
+    let stdin = std::io::stdin();
+    #[cfg(unix)]
+    let saved = {
+        use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+        match tcgetattr(&stdin) {
+            Ok(t) => {
+                let mut quiet = t.clone();
+                quiet.local_flags.remove(LocalFlags::ECHO);
+                let _ = tcsetattr(&stdin, SetArg::TCSANOW, &quiet);
+                Some(t)
+            }
+            Err(_) => None,
+        }
+    };
+    let mut line = zeroize::Zeroizing::new(String::new());
+    let r = stdin.lock().read_line(&mut line);
+    #[cfg(unix)]
+    if let Some(t) = saved {
+        let _ = nix::sys::termios::tcsetattr(&stdin, nix::sys::termios::SetArg::TCSANOW, &t);
+        eprintln!();
+    }
+    r?;
+    Ok(line)
 }
 
 fn fail(msg: &str) -> ! {
