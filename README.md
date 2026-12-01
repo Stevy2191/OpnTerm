@@ -323,7 +323,7 @@ anything in your vault (see [Server workspaces](#server-workspaces)).
 
 It runs in Docker (Compose v2) on any Linux machine, amd64 or arm64, for example a
 home server or a Raspberry Pi. The image is
-`ghcr.io/stevy2191/opnterm-server`, published with each release after 0.2.4.
+`ghcr.io/stevy2191/opnterm-server`, published with each release from 0.2.6 on.
 
 ### Install
 
@@ -343,7 +343,8 @@ It writes `/opt/opnterm/.env` (mode 0600, with a newly generated
 `OPNTERM_SECRET_KEY`), `/opt/opnterm/compose.yml` and the data directory
 `/opt/opnterm/data/`, starts the container, waits until it is healthy and prints the
 URL and a one-time **setup link**. It uses `sudo` only where it must (creating
-`/opt/opnterm`, giving `data/` to the server's user) and says so first.
+`/opt/opnterm`, giving `data/` to the server's user, and running `sudo docker` when
+your user can't reach the Docker daemon) and says so first.
 
 Options, for scripts or a second run:
 
@@ -397,8 +398,10 @@ the public `https://` address everywhere:
    Use the LAN address of the machine running cloudflared or NPM. If they run in
    Docker on the same machine as the server, connections arrive from the Docker
    gateway of the server's network: `docker network inspect opnterm_default` shows it
+   (`<install-dir-name>_default` if you chose another `--dir`)
    (for example `172.18.0.1`). Several entries are separated by commas. Apply the
-   change with `docker compose up -d` in `/opt/opnterm` (re-running the installer
+   change with `docker compose up -d` in `/opt/opnterm` (with `sudo` if the installer
+   needed `sudo docker`; re-running the installer
    keeps the line).
 
 ### First run
@@ -453,7 +456,8 @@ the public `https://` address everywhere:
   and at most 60 minutes. Anyone who knows an email address can trigger this; it is
   the price of slowing down password guessing.
 - **Keep registration closed** and use invite links. Open registration has no limit on
-  how many accounts one address can create.
+  how many accounts one address can create, and sign-up says when an email already has
+  an account.
 - **A forgotten master password can't be recovered** for a server workspace yet: in
   this release the recovery key shown when you created the account can't be used to
   unlock it (it does unlock Local workspaces). Account recovery is planned (phase 3.4).
@@ -566,9 +570,9 @@ you to approve sign-ins.
   computer's session, and the app keeps it inside the vault, so it is usable only
   while the workspace is unlocked. Changing the master password signs out your other
   computers; **Sign out** in Settings ends this one.
-- Sign-in attempts are rate-limited per address and per account, and unknown email
-  addresses get the same answers as real ones, so the server doesn't reveal who has
-  an account.
+- Sign-in attempts are rate-limited per address and per account, and at sign-in
+  unknown email addresses get the same answers as real ones, so signing in doesn't
+  reveal who has an account.
 - Use the server over `https://`. OpnTerm warns before using plain `http://` on a
   local network and refuses it for public addresses.
 

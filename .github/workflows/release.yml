@@ -376,7 +376,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
       sha: ${{ steps.check.outputs.sha }}
-      latest: ${{ steps.tag.outputs.latest }}
+      latest: ${{ steps.check.outputs.latest }}
     steps:
       # The same tag as the dmg job: the pushed tag, or "v<version>" for a
       # manual run (which runs from main only).
@@ -399,10 +399,7 @@ jobs:
             echo "\"$V\" is not a version like 0.1.1"
             exit 1
           fi
-          # A pre-release (0.3.0-rc.1) gets only its own tag: install.sh
-          # pulls :latest, which stays on the last full release.
-          case "$V" in *-*) LATEST=false ;; *) LATEST=true ;; esac
-          { echo "tag=v$V"; echo "version=$V"; echo "latest=$LATEST"; } >> "$GITHUB_OUTPUT"
+          { echo "tag=v$V"; echo "version=$V"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -435,7 +432,11 @@ jobs:
             echo "The GitHub Release $TAG is not published; no image for it."
             exit 1
           fi
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          # :latest follows GitHub's "latest release" (never a pre-release, and
+          # never an older release re-run after a newer one): install.sh pulls it.
+          LATEST_TAG="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          if [ "$LATEST_TAG" = "$TAG" ]; then LATEST=true; else LATEST=false; fi
+          { echo "sha=$SHA"; echo "latest=$LATEST"; } >> "$GITHUB_OUTPUT"
 
   # One native runner per architecture, each pushing its image by digest only
   # (no tag yet); server-image-publish then tags both as one multi-arch image.
@@ -511,7 +512,8 @@ jobs:
           name: server-digest-${{ matrix.runner }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          # Long enough to "Re-run failed jobs" on the publish job for a week.
+          retention-days: 7
 
   # Both digests become one multi-arch image, tagged X.Y.Z (and latest).
   server-image-publish:

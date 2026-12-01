@@ -722,8 +722,9 @@ both in the sign-in sheet and with the browser fallback.
   3. Build multi-arch (amd64/arm64) Docker images, pushed to GHCR as `:X.Y.Z` and
      `:latest`. As built: after the GitHub Release is published, from the tag's
      commit, on native amd64 and arm64 runners pushing by digest, then merged into
-     one multi-arch tag. A pre-release does not move `:latest`. The first push
-     creates a private package, which the owner makes public once.
+     one multi-arch tag. `:latest` follows GitHub's latest release (never a
+     pre-release or an older release re-run). The first push creates a private
+     package, which the owner makes public once.
   4. Generate the changelog (git-cliff, from conventional commits).
   5. Create the GitHub Release with the dmg, checksums and notes.
 - **Signing:** unsigned at first (users right-click → Open once). The pipeline has
