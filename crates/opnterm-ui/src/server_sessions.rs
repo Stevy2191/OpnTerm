@@ -9,7 +9,9 @@ use std::sync::Arc;
 use gpui::{App, Entity, Global};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::WorkspaceKind;
-use opnterm_state::{AppData, ResumeTracker, ResumeVerdict, ServerStatus};
+use opnterm_state::{
+    AppData, ResumeStart, ResumeTracker, ResumeVerdict, ServerStatus, resume_start,
+};
 use opnterm_sync::{
     HttpTransport, ServerAddress, ServerClient, Session, SyncError, logout, resume_session,
 };
@@ -74,24 +76,38 @@ pub fn client_for(url: &str) -> Result<Arc<Client>, SyncError> {
 ///
 /// At most one resume runs per workspace: a refresh token is single-use,
 /// and a second resume with the same token (lock and unlock quickly) would
-/// make the server revoke the session. A result is applied only to the
-/// unlock it started in; a stale one is signed out again.
+/// make the server revoke the session. A result is applied whenever the
+/// workspace is unlocked when it arrives (an unlock that found the resume
+/// running shows "connecting" meanwhile); one that ends while locked is
+/// signed out again.
 pub fn resume_sessions(data: &Entity<AppData>, cx: &mut App) {
+    let mut connecting = Vec::new();
     let todo: Vec<(WorkspaceId, String, u64)> = {
         let d = data.read(cx);
         let running = |ws| ServerSessions::get(cx).is_some_and(|s| s.resumes.is_running(ws));
         d.workspaces()
             .iter()
             .filter_map(|w| match &w.kind {
-                WorkspaceKind::Server { url }
-                    if d.server_status(w.id).is_none() && !running(w.id) =>
-                {
-                    Some((w.id, url.clone(), d.unlock_generation(w.id)?))
+                WorkspaceKind::Server { url } => {
+                    match resume_start(d.server_status(w.id), running(w.id), d.is_unlocked(w.id))
+                    {
+                        ResumeStart::Start => Some((w.id, url.clone(), d.unlock_generation(w.id)?)),
+                        ResumeStart::ShowConnecting => {
+                            connecting.push(w.id);
+                            None
+                        }
+                        ResumeStart::Nothing => None,
+                    }
                 }
-                _ => None,
+                WorkspaceKind::Local => None,
             })
             .collect()
     };
+    // Unlocked while a resume from an earlier unlock still runs: it will
+    // be applied to this unlock when it ends.
+    for ws in connecting {
+        set_status(data, ws, ServerStatus::Connecting, cx);
+    }
     for (ws, url, generation) in todo {
         let record = data.read(cx).server_session(ws).ok().flatten();
         let Some(record) = record else {
@@ -126,8 +142,10 @@ pub fn resume_sessions(data: &Entity<AppData>, cx: &mut App) {
                     .resumes
                     .finish(ws, current);
                 match verdict {
-                    ResumeVerdict::Apply => apply(&data, ws, record, client, r, cx),
-                    ResumeVerdict::Stale => stale(&data, ws, client, r, cx),
+                    ResumeVerdict::Apply | ResumeVerdict::ApplyLate => {
+                        apply(&data, ws, record, client, r, cx)
+                    }
+                    ResumeVerdict::Stale => stale(client, r, cx),
                 }
             });
         })
@@ -142,7 +160,8 @@ fn set_status(data: &Entity<AppData>, ws: WorkspaceId, status: ServerStatus, cx:
     });
 }
 
-/// The resume ended in the unlock it started in.
+/// The resume ended while the workspace is unlocked (the unlock it
+/// started in, or a later one: no other resume ran meanwhile).
 fn apply(
     data: &Entity<AppData>,
     ws: WorkspaceId,
@@ -171,35 +190,12 @@ fn apply(
     set_status(data, ws, status, cx);
 }
 
-/// The resume ended after the workspace was locked (and maybe unlocked
-/// again). Its new refresh token can no longer be stored safely, and the
-/// stored one is used up: end the new session on the server and show the
-/// workspace as signed out.
-fn stale(
-    data: &Entity<AppData>,
-    ws: WorkspaceId,
-    client: Arc<Client>,
-    r: Result<Option<Session>, SyncError>,
-    cx: &mut App,
-) {
-    let tried = match r {
-        Ok(Some(session)) => {
-            let rx = spawn_async(cx, async move { logout(&client, &session).await });
-            drop(rx);
-            true
-        }
-        Ok(None) => true,
-        // Unknown whether the server used the token: try again for the
-        // current unlock (if it was refused, the next answer says so).
-        Err(_) => false,
-    };
-    if !data.read(cx).is_unlocked(ws) {
-        return;
-    }
-    if tried {
-        let _ = data.update(cx, |d, _| d.clear_server_session(ws));
-        set_status(data, ws, ServerStatus::SignedOut, cx);
-    } else {
-        resume_sessions(data, cx);
+/// The resume ended while the workspace is locked: its new refresh token
+/// cannot be stored (the vault is locked), and the stored one is used up.
+/// End the new session on the server; the next unlock finds the stored
+/// token refused and shows the workspace as signed out.
+fn stale(client: Arc<Client>, r: Result<Option<Session>, SyncError>, cx: &mut App) {
+    if let Ok(Some(session)) = r {
+        drop(spawn_async(cx, async move { logout(&client, &session).await }));
     }
 }

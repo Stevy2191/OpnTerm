@@ -4682,6 +4682,7 @@ dependencies = [
  "hmac 0.13.0",
  "nix 0.31.4",
  "opnterm-proto",
+ "opnterm-state",
  "opnterm-sync",
  "opnterm-vault",
  "reqwest",

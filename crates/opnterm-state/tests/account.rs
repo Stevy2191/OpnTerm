@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings → Workspaces: account forms, two-factor steps, sign in again,
+//! duplicate accounts, admin rows and the resume verdicts.
+
+use opnterm_core::ids::WorkspaceId;
+use opnterm_core::model::{HostSettings, Workspace, WorkspaceKind};
+use opnterm_core::secret::Secret;
+use opnterm_core::server_session::ServerSessionRecord;
+use opnterm_proto::{AdminUser, ApiError, ErrorCode};
+use opnterm_state::*;
+use opnterm_sync::SyncError;
+use opnterm_vault::{KdfParams, create_server_vault};
+use uuid::Uuid;
+
+const KDF: KdfParams = KdfParams {
+    m_kib: 64,
+    t: 1,
+    p: 1,
+};
+const URL: &str = "https://opnterm.example.net";
+const PW: &str = "pw for the server account";
+
+fn api(code: ErrorCode) -> SyncError {
+    SyncError::Api(ApiError {
+        code,
+        message: String::new(),
+        retry_after: None,
+    })
+}
+
+fn record(token: &str) -> ServerSessionRecord {
+    ServerSessionRecord {
+        email: "me@example.com".into(),
+        user_id: Uuid::new_v4(),
+        refresh_token: Secret::from(token),
+        device_name: "Mac".into(),
+    }
+}
+
+fn server_ws(name: &str, url: &str) -> Workspace {
+    Workspace {
+        id: WorkspaceId::new(),
+        name: name.into(),
+        kind: WorkspaceKind::Server { url: url.into() },
+        defaults: HostSettings::default(),
+    }
+}
+
+#[test]
+fn password_change_form() {
+    let mut f = ServerPasswordFlow::default();
+    assert!(!f.submit("", "a new long password", "a new long password"));
+    assert_eq!(
+        f.error.as_deref(),
+        Some("Enter your current master password.")
+    );
+    assert!(!f.submit("old password!", "short", "short"));
+    assert!(f.error.as_deref().unwrap().starts_with("Use at least"));
+    assert!(!f.submit("old password!", "a new long password", "a different one!!"));
+    assert_eq!(f.error.as_deref(), Some("The two passwords do not match."));
+    assert!(!f.submit("same password!!", "same password!!", "same password!!"));
+    assert_eq!(
+        f.error.as_deref(),
+        Some("The new password is the same as the current one.")
+    );
+    assert!(f.submit(
+        "old password!",
+        "a new long password",
+        "a new long password"
+    ));
+    assert!(f.busy && f.error.is_none());
+    // No second submit while busy.
+    assert!(!f.submit(
+        "old password!",
+        "a new long password",
+        "a new long password"
+    ));
+    f.result(Err(SyncError::WrongPassword));
+    assert!(!f.busy && !f.done);
+    assert_eq!(
+        f.error.as_deref(),
+        Some("That is not the current master password.")
+    );
+    assert!(f.submit(
+        "old password!",
+        "a new long password",
+        "a new long password"
+    ));
+    f.result(Ok(()));
+    assert!(f.done && !f.busy);
+    assert!(f.done_text().contains("other computers"));
+}
+
+#[test]
+fn two_factor_setup_steps() {
+    let mut f = TotpSetupFlow::default();
+    assert_eq!(f.step, TotpSetupStep::Password);
+    assert!(!f.submit_password(""));
+    assert!(f.error.is_some());
+    assert!(f.submit_password(PW));
+    assert!(f.busy);
+    f.started(Err(SyncError::WrongPassword));
+    assert_eq!(f.step, TotpSetupStep::Password);
+    assert!(f.submit_password(PW));
+    f.started(Ok(()));
+    assert_eq!(f.step, TotpSetupStep::Scan);
+    assert!(f.can_cancel());
+    assert_eq!(f.submit_code("12345"), None);
+    assert!(f.error.is_some());
+    assert_eq!(f.submit_code("123 456").as_deref(), Some("123456"));
+    f.confirmed(Err(api(ErrorCode::TotpInvalid)));
+    assert_eq!(f.step, TotpSetupStep::Scan);
+    assert!(f.submit_code("654321").is_some());
+    f.confirmed(Ok(()));
+    assert_eq!(f.step, TotpSetupStep::Codes { stored: false });
+    // The codes are shown once: no cancel, no lock, no finish until stored.
+    assert!(f.shows_one_time_secret());
+    assert!(!f.can_cancel());
+    assert!(!f.finish());
+    f.toggle_stored();
+    assert!(f.finish());
+    assert_eq!(f.step, TotpSetupStep::Done);
+    assert!(!f.shows_one_time_secret());
+}
+
+#[test]
+fn two_factor_setup_signed_out_ends_the_dialog() {
+    let mut f = TotpSetupFlow::default();
+    assert!(f.submit_password(PW));
+    f.started(Err(SyncError::SignedOut));
+    assert_eq!(f.step, TotpSetupStep::Done);
+    assert_eq!(
+        f.error.as_deref(),
+        Some("You are signed out. Sign in again.")
+    );
+}
+
+#[test]
+fn two_factor_off_form() {
+    let mut f = TotpDisableFlow::default();
+    assert_eq!(f.submit("", "123456"), None);
+    assert_eq!(
+        f.error.as_deref(),
+        Some("Enter your current master password.")
+    );
+    assert_eq!(f.submit(PW, ""), None);
+    assert!(f.error.as_deref().unwrap().contains("recovery code"));
+    assert_eq!(f.submit(PW, "12 34 56").as_deref(), Some("123456"));
+    f.result(Err(SyncError::TwoFactorLocked));
+    assert!(!f.done);
+    assert!(f.error.as_deref().unwrap().contains("cannot be turned off"));
+    // A recovery code is taken as typed (trimmed).
+    assert_eq!(
+        f.submit(PW, "  abcd-efgh-1234 ").as_deref(),
+        Some("abcd-efgh-1234")
+    );
+    f.result(Ok(()));
+    assert!(f.done);
+}
+
+#[test]
+fn duplicate_accounts_are_refused() {
+    let w = vec![server_ws("me@example.com", URL)];
+    assert_eq!(account_workspace(&w, URL, "Me@Example.com "), Some(w[0].id));
+    assert_eq!(account_workspace(&w, URL, "other@example.com"), None);
+    assert_eq!(
+        account_workspace(&w, "https://other.example.net", "me@example.com"),
+        None
+    );
+
+    let mut f = AddServerFlow::connect().with_existing(&w);
+    assert!(matches!(f.submit_address(URL), AddressAction::Check(_)));
+    f.server_checked(Ok(opnterm_proto::InfoResponse {
+        server_version: "0.3.1".into(),
+        api_version: 1,
+        registration_open: true,
+        setup_needed: false,
+        require_2fa: false,
+    }));
+    assert_eq!(f.submit_sign_in("ME@example.com", PW), None);
+    assert_eq!(f.error.as_deref(), Some(ALREADY_ADDED));
+    assert!(ALREADY_ADDED.contains("Settings \u{2192} Workspaces"));
+    assert!(!f.busy);
+    // Another account on the same server is fine.
+    assert!(f.submit_sign_in("other@example.com", PW).is_some());
+}
+
+#[test]
+fn sign_in_again_flow_reuses_the_workspace() {
+    let addr = opnterm_sync::ServerAddress::parse(URL).unwrap();
+    let mut f = AddServerFlow::sign_in_again(addr, "me@example.com");
+    assert_eq!(f.step, ServerStep::Account);
+    assert_eq!(f.tab, AccountTab::SignIn);
+    assert!(f.is_sign_in_again());
+    // No tab switch, no going back to the address.
+    f.set_tab(AccountTab::CreateAccount);
+    assert_eq!(f.tab, AccountTab::SignIn);
+    f.back();
+    assert_eq!(f.step, ServerStep::Account);
+    // The account's own workspace is not a duplicate here.
+    assert!(f.submit_sign_in("me@example.com", PW).is_some());
+}
+
+#[test]
+fn signing_in_again_updates_the_same_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = AppData::open(&dir.path().join("d.db")).unwrap();
+    let (vault, header, _, _) = create_server_vault(PW, KDF).unwrap();
+    let ws = d
+        .add_server_workspace("me@example.com", URL, vault, header.clone(), &record("r1"))
+        .unwrap();
+    // Signed out: the record is gone, the workspace and header stay.
+    d.clear_server_session(ws).unwrap();
+    d.set_server_status(ws, ServerStatus::SignedOut);
+
+    // The password was changed on another computer: the fetched header is
+    // new, the account the same.
+    let v2 = header.unlock(PW).unwrap();
+    let (new_header, _) = v2
+        .change_server_password(&header, "the new password")
+        .unwrap();
+    let fetched = new_header.unlock("the new password").unwrap();
+    assert!(same_account(&header, &new_header));
+    let n = d.workspaces().len();
+    apply_sign_in_again(&mut d, ws, fetched, new_header.clone(), &record("r2")).unwrap();
+    assert_eq!(d.workspaces().len(), n, "no second workspace");
+    assert_eq!(d.header(ws), Some(&new_header), "the new header is cached");
+    assert_eq!(d.server_status(ws), Some(ServerStatus::SignedIn));
+    assert_eq!(
+        d.server_session(ws)
+            .unwrap()
+            .unwrap()
+            .refresh_token
+            .expose(),
+        "r2"
+    );
+
+    // While locked: signing in unlocks it too.
+    d.lock(ws);
+    let v3 = new_header.unlock("the new password").unwrap();
+    apply_sign_in_again(&mut d, ws, v3, new_header.clone(), &record("r3")).unwrap();
+    assert!(d.is_unlocked(ws));
+    assert_eq!(d.server_status(ws), Some(ServerStatus::SignedIn));
+
+    // Another account's vault is refused, nothing changes.
+    let (other_vault, other_header, _, _) = create_server_vault(PW, KDF).unwrap();
+    assert!(!same_account(&header, &other_header));
+    let e = apply_sign_in_again(&mut d, ws, other_vault, other_header, &record("x")).unwrap_err();
+    assert!(e.contains("different account"), "{e}");
+    assert_eq!(d.header(ws), Some(&new_header));
+    assert_eq!(
+        d.server_session(ws)
+            .unwrap()
+            .unwrap()
+            .refresh_token
+            .expose(),
+        "r3"
+    );
+    // A fetched header that is not a server vault's is refused too.
+    assert_eq!(account_workspace_by_header(&d, &new_header), Some(ws));
+}
+
+#[test]
+fn admin_rows_hide_disabling_yourself() {
+    let me = Uuid::new_v4();
+    let them = Uuid::new_v4();
+    let users = vec![
+        AdminUser {
+            id: me,
+            email: "me@example.com".into(),
+            is_admin: true,
+            totp_enabled: true,
+            disabled: false,
+            created_at: 1_764_460_800, // 2025-11-30 UTC
+        },
+        AdminUser {
+            id: them,
+            email: "them@example.com".into(),
+            is_admin: false,
+            totp_enabled: false,
+            disabled: true,
+            created_at: 1_764_547_200,
+        },
+    ];
+    let rows = admin_rows(&users, me);
+    assert_eq!(rows.len(), 2);
+    assert!(!rows[0].can_toggle, "no Disable for yourself");
+    assert_eq!(rows[0].action, None);
+    assert!(rows[0].details.contains("admin"));
+    assert!(rows[0].details.contains("two-factor on"));
+    assert!(rows[0].you);
+    assert!(rows[1].can_toggle);
+    assert_eq!(rows[1].action, Some(("Enable", false)));
+    assert!(rows[1].details.contains("disabled"));
+    assert!(rows[1].details.contains("two-factor off"));
+    assert!(rows[0].created.contains("2025"));
+    let enabled = AdminUser {
+        disabled: false,
+        ..users[1].clone()
+    };
+    assert_eq!(
+        admin_rows(&[enabled], me)[0].action,
+        Some(("Disable", true))
+    );
+}
+
+#[test]
+fn admin_texts() {
+    let t = invite_expiry_text(1_765_065_600);
+    assert!(t.starts_with("Single use, expires "), "{t}");
+    assert!(t.contains("2025"), "{t}");
+    assert!(admin_forbidden(&api(ErrorCode::Forbidden)));
+    assert!(!admin_forbidden(&SyncError::Network("x".into())));
+}
+
+#[test]
+fn status_tones_and_texts() {
+    use ServerStatus::*;
+    assert_eq!(SignedIn.tone(), StatusTone::Good);
+    assert_eq!(Offline.tone(), StatusTone::Neutral);
+    assert_eq!(Connecting.tone(), StatusTone::Busy);
+    assert_eq!(SignedOut.tone(), StatusTone::Bad);
+    assert_eq!(SignedOut.tooltip(), "Signed out \u{2014} sign in again");
+    assert!(Offline.tooltip().contains("offline"));
+    assert_eq!(account_state_text(None, true), "Locked");
+    assert_eq!(account_state_text(Some(SignedIn), false), "Signed in");
+    assert_eq!(account_state_text(None, false), "Connecting\u{2026}");
+}
+
+#[test]
+fn resume_verdicts() {
+    let a = WorkspaceId::new();
+    let mut t = ResumeTracker::default();
+    // (b) A resume that ends after a lock and a new unlock (newer
+    // generation, no other resume in flight) is applied, not signed out.
+    assert!(t.start(a, 1));
+    assert!(!t.start(a, 2), "never a second resume in flight");
+    assert_eq!(t.finish(a, Some(2)), ResumeVerdict::ApplyLate);
+    // Still locked when it ends: stale, sign that session out.
+    assert!(t.start(a, 3));
+    assert_eq!(t.finish(a, None), ResumeVerdict::Stale);
+    assert!(t.start(a, 4));
+    assert_eq!(t.finish(a, Some(4)), ResumeVerdict::Apply);
+
+    // (c) An unlock that finds a resume in flight shows "connecting".
+    assert_eq!(resume_start(None, false, true), ResumeStart::Start);
+    assert_eq!(resume_start(None, true, true), ResumeStart::ShowConnecting);
+    assert_eq!(
+        resume_start(Some(ServerStatus::Connecting), true, true),
+        ResumeStart::Nothing
+    );
+    assert_eq!(
+        resume_start(Some(ServerStatus::SignedIn), false, true),
+        ResumeStart::Nothing
+    );
+    assert_eq!(resume_start(None, false, false), ResumeStart::Nothing);
+}

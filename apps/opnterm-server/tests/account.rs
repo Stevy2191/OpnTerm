@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Settings → Workspaces against the real server binary: change the master
+//! password, two-factor on and off, sign out, and the admin actions
+//! (settings, invites, users, disable); nothing secret in any request.
+mod common;
+
+use common::*;
+use opnterm_proto::{AdminSettings, ErrorCode, paths};
+use opnterm_state::admin_rows;
+use opnterm_sync::testing::{Recorded, Recording, assert_nothing_secret};
+use opnterm_sync::*;
+use opnterm_vault::test_util::{account_key_bytes, recovery_key_bytes};
+use opnterm_vault::{VaultHeader, derive_key, derive_server_keys};
+use uuid::Uuid;
+
+type Client = ServerClient<Recording<HttpTransport>>;
+
+const PW: &str = "a long master password for the e2e test";
+const NEW_PW: &str = "the brand new master password, also long";
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn connect(s: &Server) -> Client {
+    let addr = ServerAddress::parse(&s.base).unwrap();
+    ServerClient::new(Recording::new(HttpTransport::new(&addr, false).unwrap()))
+        .with_kdf_floor(client_kdf())
+}
+
+fn signed_in(o: SignInOutcome) -> SignedIn {
+    match o {
+        SignInOutcome::SignedIn(s) => s,
+        other => panic!("expected a session, got {other:?}"),
+    }
+}
+
+async fn first_admin(s: &Server, c: &Client) -> (SignedIn, opnterm_vault::RecoveryKey) {
+    let tok = JoinToken::Setup(s.setup_token.clone().unwrap());
+    let out = create_account_with(c, "admin@example.com", PW, "Mac", Some(tok), client_kdf())
+        .await
+        .unwrap();
+    (signed_in(out.next), out.recovery)
+}
+
+fn secrets_of(who: &str, pw: &str, h: &VaultHeader, s: &SignedIn) -> Vec<(String, Vec<u8>)> {
+    vec![
+        (format!("{who} password"), pw.as_bytes().to_vec()),
+        (
+            format!("{who} master key"),
+            derive_key(pw.as_bytes(), &h.salt, &h.kdf)
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            format!("{who} vault key"),
+            derive_server_keys(pw, &h.salt, &h.kdf)
+                .unwrap()
+                .vault
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            format!("{who} account key"),
+            account_key_bytes(&s.vault).to_vec(),
+        ),
+    ]
+}
+
+fn check(reqs: &[Recorded], secrets: &[(String, Vec<u8>)]) {
+    let s: Vec<(&str, Vec<u8>)> = secrets
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.clone()))
+        .collect();
+    assert_nothing_secret(reqs, &s);
+}
+
+/// An access token that must be refreshed before use.
+fn expired(s: &Session) -> SharedSession {
+    SharedSession::new(Session {
+        access_expires_at: 0,
+        ..s.clone()
+    })
+}
+
+#[test]
+fn change_password_then_second_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(change_password_with(&s));
+}
+
+async fn change_password_with(s: &Server) {
+    let c = connect(s);
+    let (me, recovery) = first_admin(s, &c).await;
+    let id = Uuid::new_v4();
+    let sealed = me.vault.encrypt_item(id, 1, b"made before the change");
+    // A second computer is signed in.
+    let c2 = connect(s);
+    let other = signed_in(
+        sign_in(&c2, "admin@example.com", PW, "Laptop")
+            .await
+            .unwrap(),
+    );
+
+    // Change it from the first, with an access token that needs a refresh.
+    let shared = expired(&me.session);
+    let e = change_password(&c, &shared, &me.header, "not the password", NEW_PW)
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::WrongPassword);
+    let new_header = change_password(&c, &shared, &me.header, PW, NEW_PW)
+        .await
+        .unwrap();
+    assert_eq!(shared.rotation(), 1, "refreshed first; store the new token");
+    assert!(!shared.is_signed_out(), "this computer stays signed in");
+    // This device's session still works after the change.
+    admin_users(&c, &shared).await.unwrap();
+
+    // The other computer was signed out by the server.
+    let theirs = expired(&other.session);
+    let e = fresh_access(&c2, &theirs).await.unwrap_err();
+    assert!(e.is_signed_out());
+    assert!(theirs.is_signed_out());
+    // The old password no longer signs in; the new one does, gets the new
+    // header and opens the same vault.
+    let e = sign_in(&c2, "admin@example.com", PW, "Laptop")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::InvalidCredentials));
+    let again = signed_in(
+        sign_in(&c2, "admin@example.com", NEW_PW, "Laptop")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(again.header, new_header);
+    assert_eq!(
+        again.vault.decrypt_item(id, 1, &sealed).unwrap(),
+        b"made before the change"
+    );
+    // The recovery key still opens it.
+    assert!(new_header.unlock_with_recovery(&recovery).is_ok());
+
+    let mut secrets = secrets_of("old", PW, &me.header, &me);
+    secrets.extend(secrets_of("new", NEW_PW, &new_header, &again));
+    secrets.push((
+        "recovery key".into(),
+        recovery_key_bytes(&recovery).to_vec(),
+    ));
+    let mut all = c.transport().requests();
+    all.extend(c2.transport().requests());
+    assert!(all.iter().any(|r| r.path == paths::ACCOUNT_PASSWORD));
+    check(&all, &secrets);
+}
+
+#[test]
+fn two_factor_on_then_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(two_factor_on_then_off_with(&s));
+}
+
+async fn two_factor_on_then_off_with(s: &Server) {
+    let c = connect(s);
+    let (me, _) = first_admin(s, &c).await;
+    let shared = SharedSession::new(me.session.clone());
+    assert!(!shared.user().totp_enabled);
+
+    let before = c.transport().requests().len();
+    let e = start_two_factor(&c, &shared, &me.header, "wrong password!!")
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::WrongPassword);
+    assert_eq!(c.transport().requests().len(), before, "nothing sent");
+
+    let setup = start_two_factor(&c, &shared, &me.header, PW).await.unwrap();
+    let mut auth = Authenticator::from_setup(&serde_json::to_value(&setup).unwrap());
+    let e = confirm_two_factor(&c, &shared, &wrong_code(&auth))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::TotpInvalid));
+    let codes = confirm_two_factor(&c, &shared, &auth.code()).await.unwrap();
+    assert_eq!(codes.len(), 10);
+    assert!(shared.user().totp_enabled);
+    // The server agrees: sign-in now asks for a code, and a refresh
+    // reports it on.
+    assert!(matches!(
+        sign_in(&c, "admin@example.com", PW, "Laptop")
+            .await
+            .unwrap(),
+        SignInOutcome::TotpRequired(_)
+    ));
+    let fresh = expired(&me.session);
+    fresh_access(&c, &fresh).await.unwrap();
+    assert!(fresh.user().totp_enabled);
+
+    // Off: needs the password and a code; a recovery code works.
+    let e = disable_two_factor(&c, &shared, &me.header, PW, &wrong_code(&auth))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::TotpInvalid));
+    let e = disable_two_factor(&c, &shared, &me.header, "wrong password!!", &codes[0])
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::WrongPassword);
+    disable_two_factor(&c, &shared, &me.header, PW, &codes[0])
+        .await
+        .unwrap();
+    assert!(!shared.user().totp_enabled);
+    signed_in(
+        sign_in(&c, "admin@example.com", PW, "Laptop")
+            .await
+            .unwrap(),
+    );
+
+    // On again, then the server requires it: turning it off is refused.
+    let setup = start_two_factor(&c, &shared, &me.header, PW).await.unwrap();
+    let mut auth = Authenticator::from_setup(&serde_json::to_value(&setup).unwrap());
+    let codes = confirm_two_factor(&c, &shared, &auth.code()).await.unwrap();
+    admin_set_settings(
+        &c,
+        &shared,
+        &AdminSettings {
+            registration_open: false,
+            require_2fa: true,
+        },
+    )
+    .await
+    .unwrap();
+    let e = disable_two_factor(&c, &shared, &me.header, PW, &codes[1])
+        .await
+        .unwrap_err();
+    assert_eq!(e, SyncError::TwoFactorLocked);
+    assert!(shared.user().totp_enabled);
+
+    let all = c.transport().requests();
+    for p in [paths::TOTP_SETUP, paths::TOTP_CONFIRM, paths::TOTP_DISABLE] {
+        assert!(all.iter().any(|r| r.path == p), "{p} covered");
+    }
+    check(&all, &secrets_of("me", PW, &me.header, &me));
+}
+
+#[test]
+fn admin_invites_and_disables_a_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(admin_with(&s));
+}
+
+async fn admin_with(s: &Server) {
+    let c = connect(s);
+    let (me, _) = first_admin(s, &c).await;
+    let shared = SharedSession::new(me.session.clone());
+    assert!(shared.user().is_admin);
+
+    // Registration and two-factor toggles, seen in /v1/info.
+    let st = admin_settings(&c, &shared).await.unwrap();
+    assert!(!st.registration_open && !st.require_2fa);
+    for (reg, tfa) in [(true, false), (false, true), (false, false)] {
+        let want = AdminSettings {
+            registration_open: reg,
+            require_2fa: tfa,
+        };
+        assert_eq!(admin_set_settings(&c, &shared, &want).await.unwrap(), want);
+        let info = check_server(&c).await.unwrap();
+        assert_eq!((info.registration_open, info.require_2fa), (reg, tfa));
+    }
+
+    // An invite lets a second user register (registration is closed).
+    let invite = admin_create_invite(&c, &shared).await.unwrap();
+    assert!(invite.expires_at > now() + 6 * 24 * 3600);
+    let c2 = connect(s);
+    let e = create_account_with(&c2, "coworker@example.com", PW, "PC", None, client_kdf())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::RegistrationClosed));
+    let token = parse_join_token(&invite.url, false).unwrap();
+    let out = create_account_with(&c2, "coworker@example.com", PW, "PC", token, client_kdf())
+        .await
+        .unwrap();
+    let worker = signed_in(out.next);
+    let theirs = SharedSession::new(worker.session.clone());
+    assert!(!theirs.user().is_admin);
+    // Not an admin: forbidden, and still signed in.
+    let e = admin_users(&c2, &theirs).await.unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::Forbidden));
+    assert!(opnterm_state::admin_forbidden(&e));
+    assert!(!theirs.is_signed_out());
+
+    // The user list: no Disable for yourself (the server refuses it too).
+    let users = admin_users(&c, &shared).await.unwrap().users;
+    assert_eq!(users.len(), 2);
+    let rows = admin_rows(&users, shared.user().id);
+    let mine = rows.iter().find(|r| r.you).unwrap();
+    assert_eq!(mine.action, None);
+    let e = admin_set_disabled(&c, &shared, shared.user().id, true)
+        .await
+        .unwrap_err();
+    assert!(e.code().is_some());
+    assert!(!shared.is_signed_out());
+    let row = rows
+        .iter()
+        .find(|r| r.email == "coworker@example.com")
+        .unwrap();
+    assert_eq!(row.action, Some(("Disable", true)));
+
+    // Disable them: their next refresh fails and the app shows signed out.
+    admin_set_disabled(&c, &shared, row.id, true).await.unwrap();
+    let theirs = expired(&worker.session);
+    let e = fresh_access(&c2, &theirs).await.unwrap_err();
+    assert!(e.is_signed_out(), "{e:?}");
+    assert!(theirs.is_signed_out());
+    let users = admin_users(&c, &shared).await.unwrap().users;
+    let rows = admin_rows(&users, shared.user().id);
+    let row = rows
+        .iter()
+        .find(|r| r.email == "coworker@example.com")
+        .unwrap();
+    assert!(row.details.contains("disabled"));
+    assert_eq!(row.action, Some(("Enable", false)));
+
+    let mut all = c.transport().requests();
+    all.extend(c2.transport().requests());
+    for p in [
+        paths::ADMIN_SETTINGS,
+        paths::ADMIN_INVITES,
+        paths::ADMIN_USERS,
+    ] {
+        assert!(all.iter().any(|r| r.path == p), "{p} covered");
+    }
+    let mut secrets = secrets_of("admin", PW, &me.header, &me);
+    secrets.extend(secrets_of("coworker", PW, &worker.header, &worker));
+    check(&all, &secrets);
+}
+
+#[test]
+fn sign_out_revokes_this_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let c = connect(&s);
+        let (me, _) = first_admin(&s, &c).await;
+        let shared = SharedSession::new(me.session.clone());
+        sign_out(&c, &shared).await.unwrap();
+        assert!(shared.is_signed_out());
+        assert!(
+            resume_session(&c, &me.session.refresh_token)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Signing in again (the same account) works and gives the same
+        // vault header.
+        let again = signed_in(sign_in(&c, "admin@example.com", PW, "Mac").await.unwrap());
+        assert!(opnterm_state::same_account(&me.header, &again.header));
+        check(
+            &c.transport().requests(),
+            &secrets_of("me", PW, &me.header, &me),
+        );
+    });
+}

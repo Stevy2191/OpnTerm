@@ -382,8 +382,8 @@ fn one_resume_per_workspace_and_stale_results() {
     // second resume with the same refresh token.
     assert!(!t.start(a, 2));
     assert!(t.start(b, 1), "other workspaces are independent");
-    // The first one ends in generation 2: stale.
-    assert_eq!(t.finish(a, Some(2)), ResumeVerdict::Stale);
+    // The first one ends in generation 2 (unlocked again): applied late.
+    assert_eq!(t.finish(a, Some(2)), ResumeVerdict::ApplyLate);
     assert!(!t.is_running(a));
     // Still locked when it ends: stale.
     assert!(t.start(a, 3));

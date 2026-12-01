@@ -105,6 +105,10 @@ pub struct AddServerFlow {
     plain_http_confirmed: bool,
     /// Set when the account step created a new account.
     created: bool,
+    /// Accounts already added (server base URL, email): refused.
+    existing: Vec<(String, String)>,
+    /// Signing in again to an existing workspace (no tabs, no address).
+    reauth: bool,
 }
 
 impl Default for AddServerFlow {
@@ -118,8 +122,27 @@ impl Default for AddServerFlow {
             tab: AccountTab::SignIn,
             plain_http_confirmed: false,
             created: false,
+            existing: Vec::new(),
+            reauth: false,
         }
     }
+}
+
+/// Shown when an account is added a second time.
+pub const ALREADY_ADDED: &str = "This account is already added on this computer. To sign in \
+     to it again, use Settings \u{2192} Workspaces.";
+
+/// The server workspace of this account (`base`: the server's base URL;
+/// the workspace is named after the account's email).
+pub fn account_workspace(workspaces: &[Workspace], base: &str, email: &str) -> Option<WorkspaceId> {
+    let email = normalize_email(email)?;
+    workspaces
+        .iter()
+        .find(|w| {
+            matches!(&w.kind, WorkspaceKind::Server { url } if url == base)
+                && normalize_email(&w.name).as_deref() == Some(email.as_str())
+        })
+        .map(|w| w.id)
 }
 
 /// "OpnTerm server 0.3.1 found · registration closed".
@@ -225,6 +248,43 @@ impl AddServerFlow {
         }
     }
 
+    /// Refuses the accounts of these server workspaces (Add workspace).
+    pub fn with_existing(mut self, workspaces: &[Workspace]) -> Self {
+        self.existing = workspaces
+            .iter()
+            .filter_map(|w| match &w.kind {
+                WorkspaceKind::Server { url } => {
+                    Some((url.clone(), normalize_email(&w.name).unwrap_or_default()))
+                }
+                WorkspaceKind::Local => None,
+            })
+            .collect();
+        self
+    }
+
+    /// Signing in again to a signed-out server workspace: straight to the
+    /// sign-in form for its server. The email is the caller's to fill in.
+    pub fn sign_in_again(address: ServerAddress, _email: &str) -> Self {
+        AddServerFlow {
+            step: ServerStep::Account,
+            address: Some(address),
+            plain_http_confirmed: true,
+            reauth: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn is_sign_in_again(&self) -> bool {
+        self.reauth
+    }
+
+    fn already_added(&self, email: &str) -> bool {
+        let base = self.address.as_ref().map(|a| a.base.as_str());
+        self.existing
+            .iter()
+            .any(|(u, e)| Some(u.as_str()) == base && e == email)
+    }
+
     /// "STEP 1 OF 2" over the dialog's title.
     pub fn step_label(&self) -> &'static str {
         match self.step {
@@ -243,7 +303,10 @@ impl AddServerFlow {
 
     /// Back to the address step (from the warning or the account step).
     pub fn back(&mut self) {
-        if !self.busy && matches!(self.step, ServerStep::ConfirmHttp | ServerStep::Account) {
+        if !self.reauth
+            && !self.busy
+            && matches!(self.step, ServerStep::ConfirmHttp | ServerStep::Account)
+        {
             self.step = ServerStep::Address;
             self.error = None;
             self.info = None;
@@ -327,7 +390,7 @@ impl AddServerFlow {
     }
 
     pub fn set_tab(&mut self, tab: AccountTab) {
-        if !self.busy && self.step == ServerStep::Account {
+        if !self.reauth && !self.busy && self.step == ServerStep::Account {
             self.tab = tab;
             self.error = None;
         }
@@ -356,6 +419,10 @@ impl AddServerFlow {
             self.error = Some("Enter your master password.".into());
             return None;
         }
+        if self.already_added(&email) {
+            self.error = Some(ALREADY_ADDED.into());
+            return None;
+        }
         self.error = None;
         self.busy = true;
         self.created = false;
@@ -377,6 +444,10 @@ impl AddServerFlow {
             self.error = Some(SyncError::BadEmail.user_message());
             return None;
         };
+        if self.already_added(&email) {
+            self.error = Some(ALREADY_ADDED.into());
+            return None;
+        }
         if let Err(issue) = check_new_password(password, confirm) {
             self.error = Some(password_issue_text(issue));
             return None;
@@ -568,9 +639,34 @@ pub fn device_name(hostname: &str) -> String {
 pub enum ResumeVerdict {
     /// Same unlock as when it started: store the new refresh token.
     Apply,
-    /// The workspace was locked (and maybe unlocked again) meanwhile: the
-    /// result belongs to an unlock that is over. Sign that session out.
+    /// The workspace was locked and unlocked again meanwhile, and no other
+    /// resume ran (one per workspace): the result is still the newest
+    /// session, so store it as well.
+    ApplyLate,
+    /// The workspace is locked now: the new refresh token cannot be stored.
+    /// Sign that session out.
     Stale,
+}
+
+/// What an unlocked server workspace needs when the data changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResumeStart {
+    /// Resume its session from the stored refresh token.
+    Start,
+    /// A resume from an earlier unlock is still running: show
+    /// "connecting" and let it finish.
+    ShowConnecting,
+    Nothing,
+}
+
+/// `status`: the workspace's sign-in state (`None` right after an
+/// unlock); `running`: a resume is in flight; `unlocked`.
+pub fn resume_start(status: Option<ServerStatus>, running: bool, unlocked: bool) -> ResumeStart {
+    match (unlocked, status, running) {
+        (true, None, false) => ResumeStart::Start,
+        (true, None, true) => ResumeStart::ShowConnecting,
+        _ => ResumeStart::Nothing,
+    }
 }
 
 /// Session resumes in flight, one per workspace at most. A refresh token is
@@ -600,8 +696,9 @@ impl ResumeTracker {
     /// The resume of `ws` ended; `current` is the workspace's unlock
     /// generation now (`None` while locked).
     pub fn finish(&mut self, ws: WorkspaceId, current: Option<u64>) -> ResumeVerdict {
-        match self.in_flight.remove(&ws) {
-            Some(g) if current == Some(g) => ResumeVerdict::Apply,
+        match (self.in_flight.remove(&ws), current) {
+            (Some(g), Some(c)) if g == c => ResumeVerdict::Apply,
+            (Some(_), Some(_)) => ResumeVerdict::ApplyLate,
             _ => ResumeVerdict::Stale,
         }
     }
