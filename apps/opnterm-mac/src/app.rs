@@ -21,13 +21,13 @@ use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
-    AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, SendTarget,
-    SettingsFile, SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind, TabStatus,
-    TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text, close_confirm_text,
+    AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, LockDecision,
+    SendTarget, SettingsFile, SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind,
+    TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text, close_confirm_text,
     connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row, forwards_elsewhere_line,
-    forwards_in_tunnel_line, forwards_line, forwards_to_start, lock_allowed, mismatch_replacement,
-    plan_send, send_summary, settings_path, should_check, startup, startup_error_text, status_line,
-    to_wire, update_confirm_text,
+    forwards_in_tunnel_line, forwards_line, forwards_to_start, lock_allowed, lock_decision,
+    mismatch_replacement, plan_send, send_summary, settings_path, should_check, startup,
+    startup_error_text, status_line, to_wire, update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
@@ -462,8 +462,8 @@ struct Shell {
     focused_tab: Option<TabId>,
     prefs: TerminalPrefs,
     auto_lock: AutoLock,
-    /// A lock waits for server work to finish (see `lock`).
-    lock_pending: bool,
+    /// Since when a lock waits for server work to finish (see `lock`).
+    lock_pending: Option<Instant>,
     _lock_timer: Task<()>,
     /// Sleep and screen-lock notifications from the system (none when the
     /// system offers none; the lock timer still notices a sleep on wake).
@@ -573,8 +573,12 @@ impl Shell {
                 let slept = sleep.observe(Instant::now(), SystemTime::now());
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
                     let woke = slept && AppSettings::get(cx).lock_on_sleep;
-                    if woke || shell.lock_pending || shell.auto_lock.should_lock(Instant::now()) {
-                        shell.lock(cx);
+                    if woke {
+                        shell.lock(true, cx);
+                    } else if shell.lock_pending.is_some()
+                        || shell.auto_lock.should_lock(Instant::now())
+                    {
+                        shell.lock(false, cx);
                     }
                 });
                 if alive.is_err() {
@@ -590,7 +594,8 @@ impl Shell {
             while event_rx.recv().await.is_ok() {
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
                     if AppSettings::get(cx).lock_on_sleep {
-                        shell.lock(cx);
+                        // Sleep or screen lock: never waits.
+                        shell.lock(true, cx);
                     }
                 });
                 if alive.is_err() {
@@ -617,7 +622,7 @@ impl Shell {
             focused_tab: None,
             prefs: settings.terminal_prefs(),
             auto_lock: AutoLock::new(settings.auto_lock()),
-            lock_pending: false,
+            lock_pending: None,
             _lock_timer: lock_timer,
             _system_events: system_events,
             _system_event_loop: system_event_loop,
@@ -720,8 +725,10 @@ impl Shell {
     /// Locks every vault: drops the keys and decrypted data and closes the
     /// dialogs that may hold them. Open sessions keep running; the sidebar
     /// shows "Vault locked" until the user unlocks.
-    fn lock(&mut self, cx: &mut Context<Self>) {
-        self.lock_pending = false;
+    /// `forced` (the computer sleeps or its screen locks): lock even while a
+    /// server call runs.
+    fn lock(&mut self, forced: bool, cx: &mut Context<Self>) {
+        let waiting_since = self.lock_pending.take();
         let setup_open = self.setup.as_ref().is_some_and(|s| s.upgrade().is_some())
             || self
                 .add_workspace
@@ -734,10 +741,23 @@ impl Shell {
             return;
         }
         // A server call may still rotate a refresh token that must be stored
-        // first: lock as soon as it is done (the lock timer retries).
-        if opnterm_ui::ServerSessions::lock_must_wait(cx) {
-            self.lock_pending = true;
-            return;
+        // first: an auto or manual lock waits for it (the lock timer
+        // retries), at most a minute; a forced lock signs those sessions out
+        // here so the next unlock does not reuse a token.
+        let waited = waiting_since.map_or(0, |t| t.elapsed().as_secs());
+        match lock_decision(
+            forced,
+            opnterm_ui::ServerSessions::lock_must_wait(cx),
+            waited,
+        ) {
+            LockDecision::Wait => {
+                self.lock_pending = Some(waiting_since.unwrap_or_else(Instant::now));
+                return;
+            }
+            LockDecision::Force => {
+                opnterm_ui::server_sessions::prepare_forced_lock(&self.data.clone(), cx)
+            }
+            LockDecision::Lock => {}
         }
         opnterm_ui::ServerSessions::clear(cx);
         self.data.update(cx, |d, cx| {
@@ -2020,7 +2040,7 @@ impl Render for Shell {
                 .track_focus(&self.focus)
                 .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
                 .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
-                .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(cx)))
+                .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
                 .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
                     this.show_add_workspace(false, cx)
                 }))

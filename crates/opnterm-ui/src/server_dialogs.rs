@@ -402,6 +402,13 @@ impl AddWorkspaceDialog {
             match saved {
                 Ok(()) => {
                     self.saved = true;
+                    // Signed in already (the password changed elsewhere):
+                    // end the session this one replaces.
+                    if let Some((old_client, old)) = ServerSessions::live(ws, cx) {
+                        drop(spawn_async(cx, async move {
+                            opnterm_sync::sign_out(&old_client, &old).await
+                        }));
+                    }
                     ServerSessions::insert(ws, LiveSession::new(client, session), cx);
                 }
                 Err(e) => {

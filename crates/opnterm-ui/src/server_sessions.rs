@@ -13,7 +13,7 @@ use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::WorkspaceKind;
 use opnterm_state::{
     AppData, ResumeStart, ResumeTracker, ResumeVerdict, ServerStatus, SessionLockState,
-    lock_must_wait, resume_start,
+    SettleAction, lock_must_wait, resume_start, settle_action,
 };
 use opnterm_sync::{
     Busy, HttpTransport, ServerAddress, ServerClient, Session, SharedSession, SyncError, logout,
@@ -33,6 +33,14 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    fn lock_state(&self) -> SessionLockState {
+        SessionLockState {
+            busy: self.session.is_busy(),
+            rotation: self.session.rotation(),
+            saved_rotation: self.saved_rotation,
+        }
+    }
+
     /// A session whose refresh token is already stored.
     pub fn new(client: Arc<Client>, session: Session) -> Self {
         LiveSession {
@@ -88,15 +96,7 @@ impl ServerSessions {
         let Some(s) = Self::get(cx) else {
             return false;
         };
-        let states: Vec<SessionLockState> = s
-            .live
-            .values()
-            .map(|l| SessionLockState {
-                busy: l.session.is_busy(),
-                rotation: l.session.rotation(),
-                saved_rotation: l.saved_rotation,
-            })
-            .collect();
+        let states: Vec<SessionLockState> = s.live.values().map(LiveSession::lock_state).collect();
         lock_must_wait(&states, s.resumes.any_running())
     }
 
@@ -121,38 +121,68 @@ impl ServerSessions {
 /// or, when the server ended the session, forgets it and shows the
 /// workspace as signed out.
 pub fn settle(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
-    let Some((signed_out, rotation, saved)) = ServerSessions::get(cx)
-        .and_then(|s| s.live.get(&ws))
-        .map(|l| {
-            (
-                l.session.is_signed_out(),
-                l.session.rotation(),
-                l.saved_rotation,
-            )
-        })
-    else {
+    let Some(l) = ServerSessions::get(cx).and_then(|s| s.live.get(&ws)) else {
         return;
     };
-    if signed_out {
-        ServerSessions::remove(ws, cx);
-        let _ = data.update(cx, |d, _| d.clear_server_session(ws));
-        set_status(data, ws, ServerStatus::SignedOut, cx);
-        return;
+    let state = l.lock_state();
+    let signed_out = l.session.is_signed_out();
+    let mut stored = None;
+    if settle_action(signed_out, state, None) == SettleAction::Store {
+        let token = l.session.refresh_token();
+        let record = data.read(cx).server_session(ws).ok().flatten();
+        let ok = record.is_some_and(|mut record| {
+            record.refresh_token = token;
+            data.update(cx, |d, _| d.save_server_session(ws, &record))
+                .is_ok()
+        });
+        stored = Some(ok);
     }
-    if rotation <= saved {
-        return;
-    }
-    let token = ServerSessions::live(ws, cx).map(|(_, s)| s.refresh_token());
-    let record = data.read(cx).server_session(ws).ok().flatten();
-    if let (Some(token), Some(mut record)) = (token, record) {
-        record.refresh_token = token;
-        if data
-            .update(cx, |d, _| d.save_server_session(ws, &record))
-            .is_ok()
-            && let Some(l) = cx.default_global::<ServerSessions>().live.get_mut(&ws)
-        {
-            l.saved_rotation = l.saved_rotation.max(rotation);
+    match settle_action(signed_out, state, stored) {
+        SettleAction::SignOut => sign_out_here(data, ws, cx),
+        SettleAction::Store | SettleAction::Keep => {
+            if stored == Some(true)
+                && let Some(l) = cx.default_global::<ServerSessions>().live.get_mut(&ws)
+            {
+                l.saved_rotation = l.saved_rotation.max(state.rotation);
+            }
         }
+    }
+}
+
+/// Ends the session of `ws` on this computer: the server is told in the
+/// background (best effort, after any refresh in flight), the session and
+/// its stored record are dropped, and the workspace shows signed out.
+fn sign_out_here(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
+    if let Some((client, shared)) = ServerSessions::live(ws, cx)
+        && !shared.is_signed_out()
+    {
+        drop(spawn_async(cx, async move {
+            opnterm_sync::sign_out(&client, &shared).await
+        }));
+    }
+    ServerSessions::remove(ws, cx);
+    let _ = data.update(cx, |d, _| d.clear_server_session(ws));
+    set_status(data, ws, ServerStatus::SignedOut, cx);
+}
+
+/// Before a forced lock (sleep, screen lock, or a lock that waited too
+/// long): every workspace whose session still has work in flight, an
+/// unstored refresh token or a resume running is signed out here, so its
+/// next unlock does not resume with a token that may already be used.
+/// "Sign in again" recovers it.
+pub fn prepare_forced_lock(data: &Entity<AppData>, cx: &mut App) {
+    let Some(s) = ServerSessions::get(cx) else {
+        return;
+    };
+    let mut todo: Vec<WorkspaceId> = s
+        .live
+        .iter()
+        .filter(|(_, l)| l.lock_state().unsettled())
+        .map(|(ws, _)| *ws)
+        .collect();
+    todo.extend(s.resumes.running());
+    for ws in todo {
+        sign_out_here(data, ws, cx);
     }
 }
 
