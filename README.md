@@ -456,27 +456,64 @@ the public `https://` address everywhere:
 7. On your other computers: **Add workspace… → Connect to a server**, the server URL,
    then **Sign in** with your email, master password and a code.
 
-### Upgrade and back up
+### Upgrade, back up and restore
 
 - **Upgrade:** run the same one-liner again (or `--yes` for no questions). It keeps
   `data/` and `.env`, including the secret key, pulls the new image and restarts the
   server. By hand: `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
   `latest`).
-- **Back up:** stop the server, copy **both** `data/` (the database) and `.env`, and
-  start it again:
+- **Back up:** the server backs itself up. In OpnTerm, as an admin, open
+  **Settings > Workspaces > Backups**:
+  1. **Create the backup key** and store it somewhere safe, apart from the backups
+     (a password manager is ideal). It is shown once. Every backup is encrypted with
+     it, and no backup can be restored without it.
+  2. **Set up** where and when: the server's backup folder or an SFTP server, daily
+     or weekly at an hour you choose (UTC), and how many backups to keep. Changing
+     this asks for your master password.
+  3. **Back up now** makes one at once; the list shows the backups kept.
+
+  Each backup is one file (`opnterm-backup-<date>.obak`) holding a consistent copy
+  of the database **and** the server's secret key, encrypted (XChaCha20-Poly1305) so
+  that the NAS or SFTP server it is kept on can't read it. The server keeps running
+  while it backs up.
+
+  **Where backups go:**
+  - **The server's backup folder**, `backups/` in the install directory by default.
+    To keep them on a NAS, mount its SMB or NFS share on the server's machine and
+    point the installer at it, for example:
+
+    ```sh
+    sudo mount -t cifs //nas.lan/backups /mnt/nas-opnterm \
+      -o credentials=/root/.nas-credentials,uid=10001,gid=10001,dir_mode=0700,file_mode=0600
+    deploy/install.sh --backup-dir /mnt/nas-opnterm
+    ```
+
+    (Add it to `/etc/fstab` so it is mounted after a reboot.) The container itself
+    can't mount shares; it stays read-only with no capabilities.
+  - **An SFTP server.** The OpnTerm server signs in with its own SSH key: copy the
+    public key shown in the backup settings into that account's
+    `~/.ssh/authorized_keys`. Press **Check host key**, compare the fingerprint with
+    the SFTP server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), then
+    save; backups stop if that key ever changes. No password is stored. (SCP is not
+    offered: OpenSSH itself has moved to SFTP.)
+
+- **Restore** (on the same machine or a new one; on a new one, run the installer
+  first). Copy the backup file to the machine, then:
 
   ```sh
-  cd /opt/opnterm
-  docker compose stop
-  sudo tar czf ~/opnterm-backup.tar.gz data .env
-  docker compose start
+  deploy/install.sh --restore /path/to/opnterm-backup-20261201T030000Z.obak
   ```
 
-  You need both. Never lose or change `OPNTERM_SECRET_KEY`: it seals everyone's
-  two-factor secrets, and with another key nobody with two-factor turned on can sign
-  in. To restore, put `data/` and `.env` back in the install directory and run the
-  installer again.
+  It stops the server, asks for the backup key, checks the whole backup before
+  changing anything, replaces the database (the old one is kept next to it in
+  `data/`), puts the backup's secret key into `.env` and starts the server again.
+  To only check that a backup and key are good:
+  `docker compose run --rm opnterm-server restore --check /backups/<file>`.
+
+  Backing up by hand still works: stop the server and copy **both** `data/` and
+  `.env`. Never lose or change `OPNTERM_SECRET_KEY`: it seals everyone's two-factor
+  secrets, and with another key nobody with two-factor turned on can sign in.
 
 ### Good to know
 

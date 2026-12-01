@@ -369,6 +369,11 @@ defaults → app defaults.
     paste into the app. Invites are single use, 7 days.
   - `opnterm-server --healthcheck` probes `/healthz` on localhost (the image has
     no shell or curl); successful health probes are not logged.
+  - **Backups** (added 2026-12-01, `docs/superpowers/plans/2026-12-01-server-backup.md`):
+    scheduled or on-demand encrypted backups of the database and the server secret,
+    to the backup folder (`OPNTERM_BACKUP_DIR`, which may be a mounted SMB/NFS share)
+    or an SFTP server with a pinned host key; restore with `opnterm-server restore`
+    / `install.sh --restore`, never over the network.
 - **Accounts:**
   - Email plus the master-password-derived auth hash.
   - **The first user to register becomes admin**, through a one-time setup link
