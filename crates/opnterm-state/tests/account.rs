@@ -391,3 +391,59 @@ fn invite_links_are_checked() {
     assert!(invite_link_view(&format!("{URL}/invite/{tok}\u{202e}x"), URL).is_err());
     assert!(invite_link_view(&format!("ftp://x.example.com/invite/{tok}"), URL).is_err());
 }
+
+#[test]
+fn forced_locks_do_not_wait() {
+    // Auto-lock and ⌘L wait for server work, at most a minute.
+    assert_eq!(lock_decision(false, false, 0), LockDecision::Lock);
+    assert_eq!(lock_decision(false, true, 0), LockDecision::Wait);
+    assert_eq!(lock_decision(false, true, 59), LockDecision::Wait);
+    assert_eq!(
+        lock_decision(false, true, LOCK_DEFER_MAX_SECS),
+        LockDecision::Force
+    );
+    // Sleep and screen lock never wait.
+    assert_eq!(lock_decision(true, true, 0), LockDecision::Force);
+    assert_eq!(lock_decision(true, false, 0), LockDecision::Lock);
+    // A forced lock signs out exactly the sessions with unfinished work.
+    let idle = SessionLockState {
+        busy: false,
+        rotation: 1,
+        saved_rotation: 1,
+    };
+    assert!(!idle.unsettled());
+    assert!(SessionLockState { busy: true, ..idle }.unsettled());
+    assert!(
+        SessionLockState {
+            rotation: 2,
+            ..idle
+        }
+        .unsettled()
+    );
+}
+
+#[test]
+fn failed_token_save_does_not_block_locking() {
+    // The session whose token could not be stored is signed out and
+    // dropped (settle), so nothing is left to wait for.
+    let unsaved = SessionLockState {
+        busy: false,
+        rotation: 3,
+        saved_rotation: 2,
+    };
+    assert!(lock_must_wait(&[unsaved], false));
+    assert_eq!(settle_action(false, unsaved, None), SettleAction::Store);
+    assert_eq!(
+        settle_action(false, unsaved, Some(false)),
+        SettleAction::SignOut,
+        "a failed save signs the session out instead of keeping it unsaved"
+    );
+    // Signed out, it is dropped: nothing is left to hold the lock.
+    assert!(!lock_must_wait(&[], false));
+    let saved = SessionLockState {
+        saved_rotation: 3,
+        ..unsaved
+    };
+    assert_eq!(settle_action(false, saved, None), SettleAction::Keep);
+    assert_eq!(settle_action(true, saved, None), SettleAction::SignOut);
+}

@@ -421,10 +421,7 @@ pub struct SessionLockState {
 /// and the next unlock would send the used one again, which revokes the
 /// session), or a session resume in flight.
 pub fn lock_must_wait(sessions: &[SessionLockState], resume_running: bool) -> bool {
-    resume_running
-        || sessions
-            .iter()
-            .any(|s| s.busy || s.rotation > s.saved_rotation)
+    resume_running || sessions.iter().any(SessionLockState::unsettled)
 }
 
 /// An invite link as the admin sees it.
@@ -463,4 +460,64 @@ pub fn invite_link_view(url: &str, workspace_url: &str) -> Result<InviteLinkView
         url: clean,
         warning,
     })
+}
+
+impl SessionLockState {
+    /// A call runs, or a rotated refresh token is not stored yet.
+    pub fn unsettled(&self) -> bool {
+        self.busy || self.rotation > self.saved_rotation
+    }
+}
+
+/// What to do with a live session after a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettleAction {
+    /// Nothing new to store.
+    Keep,
+    /// Store the rotated refresh token now (then `saved_rotation` follows).
+    Store,
+    /// Sign the session out and drop it: the server ended it, or its new
+    /// refresh token could not be stored (kept, it would hold the lock off
+    /// for good and could not be resumed).
+    SignOut,
+}
+
+/// `stored`: the result of storing the rotated token (`None` before
+/// trying, `Some(false)` when it failed or there is no record).
+pub fn settle_action(signed_out: bool, s: SessionLockState, stored: Option<bool>) -> SettleAction {
+    if signed_out || stored == Some(false) {
+        SettleAction::SignOut
+    } else if s.rotation > s.saved_rotation && stored.is_none() {
+        SettleAction::Store
+    } else {
+        SettleAction::Keep
+    }
+}
+
+/// The longest an auto-lock or a manual lock waits for server work.
+pub const LOCK_DEFER_MAX_SECS: u64 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LockDecision {
+    /// Nothing to wait for: lock.
+    Lock,
+    /// Wait for server work (the lock timer tries again).
+    Wait,
+    /// Lock now anyway; the sessions with unfinished work are signed out
+    /// (their record cleared), so the next unlock never resumes with a
+    /// refresh token that may already be used.
+    Force,
+}
+
+/// `forced`: the computer sleeps or its screen locks (never waits);
+/// `must_wait`: [`lock_must_wait`]; `waited_secs`: how long this lock has
+/// been waiting.
+pub fn lock_decision(forced: bool, must_wait: bool, waited_secs: u64) -> LockDecision {
+    if !must_wait {
+        LockDecision::Lock
+    } else if forced || waited_secs >= LOCK_DEFER_MAX_SECS {
+        LockDecision::Force
+    } else {
+        LockDecision::Wait
+    }
 }

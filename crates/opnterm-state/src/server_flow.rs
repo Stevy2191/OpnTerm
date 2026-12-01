@@ -693,6 +693,11 @@ impl ResumeTracker {
         self.in_flight.contains_key(&ws)
     }
 
+    /// The workspaces with a resume in flight.
+    pub fn running(&self) -> Vec<WorkspaceId> {
+        self.in_flight.keys().copied().collect()
+    }
+
     /// Any resume in flight (locking waits for it).
     pub fn any_running(&self) -> bool {
         !self.in_flight.is_empty()
