@@ -24,6 +24,7 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
                 LaunchedEffect(Unit) { state.reloadHosts() }
                 HostsScreen(state)
             }
+            Screen.Snippets -> SnippetsScreen(state)
             is Screen.Terminal -> {
                 val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
                 val open = sessions.find { it.id == screen.sessionId }

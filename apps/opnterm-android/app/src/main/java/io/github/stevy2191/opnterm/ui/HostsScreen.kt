@@ -32,6 +32,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -72,6 +73,8 @@ fun HostsScreen(state: AppState) {
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<HostInfo?>(null) }
     var overflow by remember { mutableStateOf(false) }
+    var choosingAutoLock by remember { mutableStateOf(false) }
+    val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
     val update by state.updater.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
 
@@ -84,6 +87,19 @@ fun HostsScreen(state: AppState) {
                     Box {
                         IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
                         DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+                            DropdownMenuItem(text = { Text("Snippets") }, onClick = {
+                                overflow = false
+                                state.go(Screen.Snippets)
+                            })
+                            DropdownMenuItem(text = { Text("Lock now") }, onClick = {
+                                overflow = false
+                                state.lock()
+                            })
+                            DropdownMenuItem(
+                                text = { Text("Auto-lock: " + AppState.autoLockLabel(autoLock).lowercase()) },
+                                onClick = { overflow = false; choosingAutoLock = true },
+                            )
+                            HorizontalDivider()
                             if (state.updater.supported) {
                                 DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
                                     overflow = false
@@ -174,6 +190,9 @@ fun HostsScreen(state: AppState) {
             onDismiss = { adding = false; editing = null },
             onSave = { input -> state.saveHost(input) { adding = false; editing = null } },
         )
+    }
+    if (choosingAutoLock) {
+        AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
     }
     deleting?.let { h ->
         AlertDialog(
@@ -332,4 +351,39 @@ private fun UpdateBanner(state: AppState, update: UpdateState) {
             }
         }
     }
+}
+
+@Composable
+private fun AutoLockDialog(current: Int, onChoose: (Int) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Lock the vault") },
+        text = {
+            Column {
+                Text(
+                    "When OpnTerm has been in the background this long. Open sessions keep running either way.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                AppState.AUTO_LOCK_CHOICES.forEach { minutes ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onChoose(minutes) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = minutes == current, onClick = { onChoose(minutes) })
+                        Text(AppState.autoLockLabel(minutes))
+                    }
+                }
+                if (current == 0) {
+                    Text(
+                        "With auto-lock off, anyone who picks up your unlocked phone can open your hosts and saved " +
+                            "passwords. Android may still close OpnTerm in the background; then it asks to unlock again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+    )
 }

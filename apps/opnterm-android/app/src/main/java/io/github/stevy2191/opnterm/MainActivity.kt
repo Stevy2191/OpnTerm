@@ -34,7 +34,9 @@ class MainActivity : FragmentActivity() {
 
                 override fun onStart(owner: LifecycleOwner) {
                     val away = SystemClock.elapsedRealtime() - backgroundSince
-                    if (backgroundSince != 0L && away > AUTO_LOCK_MS) state.autoLock()
+                    val minutes = state.autoLockMinutes.value
+                    // 0: the user turned auto-lock off.
+                    if (backgroundSince != 0L && minutes > 0 && away > minutes * 60_000L) state.autoLock()
                 }
             },
         )
@@ -55,8 +57,4 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private companion object {
-        /** Lock the vault after 5 minutes in the background. */
-        const val AUTO_LOCK_MS = 5 * 60 * 1000L
-    }
 }

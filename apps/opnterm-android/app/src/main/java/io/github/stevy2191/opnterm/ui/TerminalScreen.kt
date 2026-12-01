@@ -146,6 +146,10 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         // Terminal
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+            SnippetsPanel(state, open, visible = snippetsOpen) {
+                snippetsOpen = false
+                view.showKeyboard()
+            }
             if (status is SessionStatus.Closed) {
                 Surface(
                     Modifier.align(Alignment.BottomCenter).padding(12.dp),
@@ -166,12 +170,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     }
 
     prompts.firstOrNull()?.let { p -> PromptDialog(open, p) }
-    if (snippetsOpen) {
-        SnippetsSheet(state, open) {
-            snippetsOpen = false
-            view.showKeyboard()
-        }
-    }
+
 }
 
 /** Esc, Ctrl, Alt, Tab, arrows and symbols that soft keyboards hide. */

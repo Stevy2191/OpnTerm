@@ -1,32 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.stevy2191.opnterm.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,24 +55,98 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.session.OpenSession
 import io.github.stevy2191.opnterm.session.SessionStatus
 import uniffi.opnterm_mobile.SnippetInfo
 import uniffi.opnterm_mobile.SnippetInput
 
-/**
- * The snippets list for a terminal: tap to send (asking for `{placeholders}`
- * first), long-press to edit or delete, + to add.
- */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+private const val EMPTY_HINT =
+    "No snippets yet. Tap New to save a command you send often. Use {name} for a value you're " +
+        "asked for when sending, like  int {port}."
+
+/** The full Snippets screen, from the host list's menu: add, edit, delete. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SnippetsSheet(state: AppState, current: OpenSession, onDismiss: () -> Unit) {
+fun SnippetsScreen(state: AppState) {
+    val snippets by state.snippets.collectAsStateWithLifecycle()
+    val error by state.error.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    var editing by remember { mutableStateOf<SnippetInfo?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
+    LaunchedEffect(Unit) { state.reloadSnippets() }
+    BackHandler { state.go(Screen.Hosts) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Snippets") },
+                navigationIcon = {
+                    IconButton(onClick = { state.go(Screen.Hosts) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New snippet") }
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                placeholder = { Text("Search snippets") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
+            if (snippets.isEmpty()) {
+                Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+            }
+            Text(
+                "Send them from a terminal with the </> button.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
+                items(filtered(snippets, query), key = { it.id }) { sn ->
+                    SnippetRow(
+                        sn,
+                        onClick = { editing = sn },
+                        menu = listOf("Edit" to { editing = sn }, "Delete" to { deleting = sn }),
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                }
+            }
+        }
+    }
+    if (adding || editing != null) {
+        SnippetEditor(
+            snippet = editing,
+            onDismiss = { adding = false; editing = null },
+            onSave = { input -> state.saveSnippet(input) { adding = false; editing = null } },
+        )
+    }
+    deleting?.let { sn -> DeleteSnippetDialog(sn, onDelete = { state.deleteSnippet(sn.id) }) { deleting = null } }
+}
+
+/**
+ * The snippet panel that slides in from the right over a terminal: tap a
+ * snippet to send it (asking for `{placeholders}` first).
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boolean, onClose: () -> Unit) {
     val snippets by state.snippets.collectAsStateWithLifecycle()
     val open by state.sessions.sessions.collectAsStateWithLifecycle()
     val error by state.error.collectAsStateWithLifecycle()
@@ -62,78 +155,73 @@ fun SnippetsSheet(state: AppState, current: OpenSession, onDismiss: () -> Unit) 
     var editing by remember { mutableStateOf<SnippetInfo?>(null) }
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
-    LaunchedEffect(Unit) { state.reloadSnippets() }
-
+    LaunchedEffect(visible) { if (visible) state.reloadSnippets() }
+    if (visible) BackHandler { onClose() }
     val connected = open.filter { it.status.value == SessionStatus.Connected }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Snippets", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { adding = true }) {
-                    Icon(Icons.Filled.Add, null)
-                    Text("New")
+    fun send(sn: SnippetInfo) {
+        if (sn.placeholders.isEmpty() && connected.count { it.id != current.id } == 0) {
+            val problem = state.sendSnippet(sn, emptyMap(), listOf(current))
+            if (problem == null) onClose() else state.showError(problem)
+        } else {
+            sending = sn
+        }
+    }
+
+    // Dim the terminal behind; a tap outside closes the panel.
+    AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.matchParentSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.4f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
+        )
+    }
+    AnimatedVisibility(
+        visible,
+        enter = slideInHorizontally { it },
+        exit = slideOutHorizontally { it },
+        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+    ) {
+        Surface(
+            Modifier.fillMaxHeight().widthIn(min = 260.dp, max = 340.dp),
+            tonalElevation = 4.dp,
+            shadowElevation = 12.dp,
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Snippets", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { adding = true }) {
+                        Icon(Icons.Filled.Add, null)
+                        Text("New")
+                    }
+                    IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close snippets") }
                 }
-            }
-            if (snippets.size > 6) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    placeholder = { Text("Search snippets") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                )
-            }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (snippets.isEmpty()) {
-                Text(
-                    "No snippets yet. Tap New to save a command you send often. Use {name} for a value " +
-                        "you're asked for when sending, like  int {port}.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 16.dp),
-                )
-            }
-            val shown = snippets.filter {
-                query.isBlank() || it.name.contains(query.trim(), true) || it.body.contains(query.trim(), true)
-            }
-            LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                items(shown, key = { it.id }) { sn ->
-                    var menu by remember { mutableStateOf(false) }
-                    Box {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = {
-                                        if (sn.placeholders.isEmpty() && connected.size <= 1) {
-                                            state.sendSnippet(sn, emptyMap(), listOf(current))?.let { state.showError(it) }
-                                                ?: onDismiss()
-                                        } else {
-                                            sending = sn
-                                        }
-                                    },
-                                    onLongClick = { menu = true },
-                                )
-                                .padding(vertical = 10.dp),
-                        ) {
-                            Text(sn.name)
-                            Text(
-                                sn.body.lineSequence().take(2).joinToString("\n"),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Send") }, onClick = { menu = false; sending = sn })
-                            DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; editing = sn })
-                            DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; deleting = sn })
-                        }
+                if (snippets.size > 6) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        placeholder = { Text("Search") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    )
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (snippets.isEmpty()) {
+                    Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(filtered(snippets, query), key = { it.id }) { sn ->
+                        SnippetRow(
+                            sn,
+                            onClick = { send(sn) },
+                            menu = listOf("Send" to { sending = sn }, "Edit" to { editing = sn }, "Delete" to { deleting = sn }),
+                        )
+                        HorizontalDivider()
                     }
                 }
+                TextButton(onClick = { onClose(); state.go(Screen.Snippets) }) { Text("Manage snippets") }
             }
         }
     }
@@ -148,7 +236,7 @@ fun SnippetsSheet(state: AppState, current: OpenSession, onDismiss: () -> Unit) 
                 val problem = state.sendSnippet(sn, values, targets)
                 if (problem == null) {
                     sending = null
-                    onDismiss()
+                    onClose()
                 } else {
                     state.showError(problem)
                 }
@@ -162,14 +250,55 @@ fun SnippetsSheet(state: AppState, current: OpenSession, onDismiss: () -> Unit) 
             onSave = { input -> state.saveSnippet(input) { adding = false; editing = null } },
         )
     }
-    deleting?.let { sn ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete “${sn.name}”?") },
-            confirmButton = { TextButton(onClick = { state.deleteSnippet(sn.id); deleting = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
+    deleting?.let { sn -> DeleteSnippetDialog(sn, onDelete = { state.deleteSnippet(sn.id) }) { deleting = null } }
+}
+
+private fun filtered(list: List<SnippetInfo>, query: String) = list.filter {
+    query.isBlank() || it.name.contains(query.trim(), true) || it.body.contains(query.trim(), true)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SnippetRow(
+    sn: SnippetInfo,
+    onClick: () -> Unit,
+    menu: List<Pair<String, () -> Unit>>,
+    modifier: Modifier = Modifier,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = { open = true })
+                .padding(vertical = 10.dp),
+        ) {
+            Text(sn.name)
+            Text(
+                sn.body.lineSequence().take(2).joinToString("\n"),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            menu.forEach { (label, action) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { open = false; action() })
+            }
+        }
     }
+}
+
+@Composable
+private fun DeleteSnippetDialog(sn: SnippetInfo, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete “${sn.name}”?") },
+        confirmButton = { TextButton(onClick = { onDelete(); onDismiss() }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -233,7 +362,7 @@ private fun SnippetEditor(snippet: SnippetInfo?, onDismiss: () -> Unit, onSave: 
                 )
                 Text(
                     "One command per line; each is sent with Enter. {name} asks for a value when sending; " +
-                        "{{name}} sends the braces as typed. Snippets sync with your computers once the server is set up.",
+                        "{{name}} sends the braces as typed.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -23,6 +23,7 @@ sealed interface Screen {
     data class Recovery(val recoveryKey: String, val password: String) : Screen
     data object Unlock : Screen
     data object Hosts : Screen
+    data object Snippets : Screen
     data class Terminal(val sessionId: Long) : Screen
 }
 
@@ -42,6 +43,17 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private val _snippets = MutableStateFlow<List<SnippetInfo>>(emptyList())
     val snippets: StateFlow<List<SnippetInfo>> = _snippets.asStateFlow()
+
+    private val uiPrefs = app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
+
+    /** Lock the vault after this long in the background; 0 = never. */
+    private val _autoLockMinutes = MutableStateFlow(uiPrefs.getInt(KEY_AUTO_LOCK, DEFAULT_AUTO_LOCK))
+    val autoLockMinutes: StateFlow<Int> = _autoLockMinutes.asStateFlow()
+
+    fun setAutoLock(minutes: Int) {
+        uiPrefs.edit().putInt(KEY_AUTO_LOCK, minutes).apply()
+        _autoLockMinutes.value = minutes
+    }
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -184,5 +196,20 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun showError(message: String) {
         _error.value = message
+    }
+
+    companion object {
+        private const val KEY_AUTO_LOCK = "auto_lock_minutes"
+        const val DEFAULT_AUTO_LOCK = 5
+
+        /** The choices offered, in minutes; 0 = never. */
+        val AUTO_LOCK_CHOICES = listOf(1, 5, 15, 60, 0)
+
+        fun autoLockLabel(minutes: Int) = when (minutes) {
+            0 -> "Never"
+            1 -> "After 1 minute"
+            60 -> "After 1 hour"
+            else -> "After $minutes minutes"
+        }
     }
 }
