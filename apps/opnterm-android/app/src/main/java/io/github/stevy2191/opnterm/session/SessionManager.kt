@@ -90,11 +90,15 @@ class SessionManager(private val context: Context, private val core: Core) {
 
     fun get(id: Long): OpenSession? = _sessions.value.find { it.id == id }
 
-    /** Disconnects (if still open) and forgets the session. */
+    /**
+     * Disconnects (if still open) and forgets the session. The Rust object
+     * is not destroyed here: a terminal view on screen may still hold it for
+     * a last layout or draw (calls on a disconnected session do nothing).
+     * UniFFI frees it once nothing refers to it.
+     */
     fun close(id: Long) {
         val s = get(id) ?: return
         s.session?.disconnect()
-        s.session?.destroy()
         s.session = null
         _sessions.update { list -> list.filterNot { it.id == id } }
         updateService()
