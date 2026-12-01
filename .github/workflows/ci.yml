@@ -269,6 +269,44 @@ jobs:
             | grep -qx opnterm-server:ci-upgrade
           curl -fsS http://localhost:18740/healthz | grep -qx ok
           curl -fsS http://localhost:18740/v1/info | jq -e '.setup_needed == true'
+      - name: Back up to the backup folder, then restore with install.sh
+        run: |
+          api() { curl -fsS -H 'OpnTerm-Api: 1' -H 'Content-Type: application/json' "$@"; }
+          base=http://localhost:18740
+          # The upgrade restarted the server, which replaced the setup token.
+          token=$(sed -n 's/^ *setup link: .*\/setup\///p' "$RUNNER_TEMP/install-2.log" | tail -n 1)
+          test -n "$token"
+          # Random bytes stand in for the app's vault: the server stores them as is.
+          b64() { head -c "$1" /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '='; }
+          key=$(b64 32)
+          api -d "{\"email\":\"admin@example.com\",\"auth_key\":\"$key\",\"salt\":\"$(b64 16)\",
+                   \"kdf\":{\"m_kib\":64,\"t\":1,\"p\":1},\"vault_header\":\"$(b64 64)\",
+                   \"setup_token\":\"$token\",\"invite_token\":null,\"device_name\":\"ci\"}" \
+            "$base/v1/register" >/dev/null
+          at=$(api -d "{\"email\":\"admin@example.com\",\"auth_key\":\"$key\",\"device_name\":\"ci\"}" \
+            "$base/v1/login" | jq -r .access_token)
+          auth=(-H "Authorization: Bearer $at")
+          api "${auth[@]}" -X PUT -d "{\"settings\":{\"schedule\":{\"every\":\"daily\",\"hour\":3},
+            \"keep\":3,\"target\":{\"kind\":\"local\"}},\"current_auth_key\":\"$key\"}" \
+            "$base/v1/admin/backup" | jq -e '.local_available == true'
+          bkey=$(api "${auth[@]}" -d "{\"current_auth_key\":\"$key\"}" "$base/v1/admin/backup/key" | jq -r .key)
+          api "${auth[@]}" -d '{}' "$base/v1/admin/backup/run" >/dev/null
+          for _ in $(seq 30); do
+            st=$(api "${auth[@]}" "$base/v1/admin/backup")
+            [ "$(jq -r .running <<<"$st")" = false ] && [ "$(jq -r .last_run.ok <<<"$st")" != null ] && break
+            sleep 1
+          done
+          jq -e '.last_run.ok == true and (.backups | length) == 1' <<<"$st"
+          file=$(jq -r .last_run.file <<<"$st")
+          sudo test -s "$DIR/backups/$file"
+          if sudo grep -q admin@example.com "$DIR/backups/$file"; then exit 1; fi
+          OPNTERM_BACKUP_KEY=$bkey deploy/install.sh --yes --dir "$DIR" --restore "$DIR/backups/$file" 2>&1 \
+            | tee "$RUNNER_TEMP/restore.log"
+          grep -q 'Restored' "$RUNNER_TEMP/restore.log"
+          sudo ls "$DIR/data" | grep -q 'before-restore'
+          curl -fsS http://localhost:18740/v1/info | jq -e '.setup_needed == false'
+          api -d "{\"email\":\"admin@example.com\",\"auth_key\":\"$key\",\"device_name\":\"ci\"}" \
+            "$base/v1/login" | jq -e '.status == "ok"'
       - name: Server logs
         if: failure()
         run: docker compose --project-directory "$DIR" -f "$DIR/compose.yml" logs --no-color || true

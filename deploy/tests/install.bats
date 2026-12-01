@@ -288,3 +288,123 @@ esac'
     [ -z "$(env_get "$f" OPNTERM_NONE)" ]
     [ -z "$(env_get "$BATS_TEST_TMPDIR/missing" OPNTERM_PORT)" ]
 }
+
+# ------------------------------------------------------------------ backups
+
+@test "parse_args reads --backup-dir and --restore and makes them absolute" {
+    cd "$BATS_TEST_TMPDIR"
+    parse_args --backup-dir=/mnt/nas/opnterm --restore b.obak
+    [ "$OPT_BACKUP_DIR" = /mnt/nas/opnterm ]
+    [ "$OPT_RESTORE" = "$BATS_TEST_TMPDIR/b.obak" ]
+    run parse_args --restore
+    [ "$status" -eq 2 ]
+}
+
+@test "first install makes the backup folder; --backup-dir is kept in .env across re-runs" {
+    stub_docker_ok
+    as_root() { echo "as_root $*" >>"$STUB_LOG"; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -d "$dir/backups" ]
+    [ "$(stat -c %a "$dir/backups")" = 700 ]
+    grep -q "as_root chown 10001:10001 $dir/backups" "$STUB_LOG"
+    [[ $output == *"Backups: $dir/backups."* ]]
+    run grep -q OPNTERM_BACKUP_DIR "$dir/.env"
+    [ "$status" -eq 1 ]
+    local nas=$BATS_TEST_TMPDIR/nas
+    export SETUP_NEEDED=false
+    run main --yes --dir "$dir" --backup-dir "$nas"
+    [ "$status" -eq 0 ]
+    grep -qx "OPNTERM_BACKUP_DIR=$nas" "$dir/.env"
+    [ -d "$nas" ]
+    run main --yes --dir "$dir"
+    [ "$status" -eq 0 ]
+    grep -qx "OPNTERM_BACKUP_DIR=$nas" "$dir/.env"
+    [ "$(grep -c '^OPNTERM_BACKUP_DIR=' "$dir/.env")" = 1 ]
+}
+
+@test "a backup folder that can't be handed over only warns" {
+    stub_docker_ok
+    as_root() {
+        echo "as_root $*" >>"$STUB_LOG"
+        [[ $1 != chown || $3 != *nas ]]
+    }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir" --backup-dir "$BATS_TEST_TMPDIR/nas"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"uid=10001,gid=10001"* ]]
+}
+
+# as_root for the restore tests: run it (install without changing owners).
+restore_as_root() {
+    as_root() {
+        echo "as_root $*" >>"$STUB_LOG"
+        if [[ $1 == install ]]; then
+            cp "${@: -2:1}" "${@: -1}"
+        elif [[ $1 != chown && $1 != chmod ]]; then
+            "$@"
+        fi
+    }
+}
+
+@test "--restore stops the server, restores, puts the backup's secret in .env and starts it" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir"
+    [ "$status" -eq 0 ]
+    echo 'OPNTERM_TRUSTED_PROXIES=10.0.0.0/8' >>"$dir/.env"
+    restore_as_root
+    # The container's restore writes the backup's secret key into data/.
+    stub docker 'case "$*" in
+  *" run "*) printf restoredSecretKey123 >"'"$dir"'/data/restored-secret-key"; [ -f "'"$dir"'/data/.restore-input.obak" ] || exit 9 ;;
+  *" ps "*) echo cid123 ;;
+  inspect*) echo healthy ;;
+esac
+exit 0'
+    echo backup >"$BATS_TEST_TMPDIR/b.obak"
+    export OPNTERM_BACKUP_KEY=AAAA
+    run main --yes --dir "$dir" --restore "$BATS_TEST_TMPDIR/b.obak"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Restored."* ]]
+    grep -qx 'OPNTERM_SECRET_KEY=restoredSecretKey123' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=10.0.0.0/8' "$dir/.env"
+    [ "$(stat -c %a "$dir/.env")" = 600 ]
+    [ ! -e "$dir/data/restored-secret-key" ]
+    [ ! -e "$dir/data/.restore-input.obak" ]
+    grep -q "compose .* stop opnterm-server" "$STUB_LOG"
+    grep -q "compose .* run --rm --no-deps -e OPNTERM_BACKUP_KEY -T opnterm-server restore --force /data/.restore-input.obak" "$STUB_LOG"
+    grep -q "compose .* up -d" "$STUB_LOG"
+}
+
+@test "a failed restore keeps the secret, cleans up, restarts and exits 1" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir"
+    local secret
+    secret=$(grep '^OPNTERM_SECRET_KEY=' "$dir/.env")
+    restore_as_root
+    stub docker 'case "$*" in *" run "*) exit 1 ;; esac; exit 0'
+    echo backup >"$BATS_TEST_TMPDIR/b.obak"
+    export OPNTERM_BACKUP_KEY=AAAA
+    run main --yes --dir "$dir" --restore "$BATS_TEST_TMPDIR/b.obak"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ $output == *"unchanged"* ]]
+    [ "$(grep '^OPNTERM_SECRET_KEY=' "$dir/.env")" = "$secret" ]
+    [ ! -e "$dir/data/.restore-input.obak" ]
+    grep -q "compose .* up -d" "$STUB_LOG"
+}
+
+@test "--restore needs an existing install" {
+    stub_docker_ok
+    run main --yes --dir "$BATS_TEST_TMPDIR/none" --restore /tmp/x.obak
+    [ "$status" -eq 1 ]
+    [[ $output == *"Install it first"* ]]
+}

@@ -29,6 +29,8 @@ OPT_PORT=""
 OPT_IMAGE=""
 OPT_YES=0
 OPT_PULL=1
+OPT_BACKUP_DIR=""
+OPT_RESTORE=""
 
 # Docker and Compose commands (set by check_docker; may be prefixed by sudo).
 DOCKER=(docker)
@@ -47,10 +49,22 @@ Usage: install.sh [options]
                 (needs --url on a first install)
   --image REF   run this image instead of ghcr.io/stevy2191/opnterm-server
   --no-pull     do not pull the image (use one that is already local)
+  --backup-dir PATH
+                folder on this host for the server's local backups (default
+                <install dir>/backups). For a NAS, mount its SMB or NFS share
+                first and give the mount point; uid 10001 must be able to
+                write there (CIFS: mount with uid=10001,gid=10001)
+  --restore FILE
+                restore a backup into the existing install: stops the server,
+                asks for the backup key (or reads OPNTERM_BACKUP_KEY), checks
+                the whole backup, replaces the database (the old one is kept
+                in data/), puts the backup's secret key in .env and starts
+                the server again
   -h, --help    show this help
 
 Re-running upgrades in place: the data directory and .env (with the secret
 key) are kept, and settings not given on the command line keep their values.
+Backups are set up in the app: Settings > Workspaces > Backups (admins).
 USAGE
 }
 
@@ -72,17 +86,19 @@ die() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --dir | --url | --port | --image)
+            --dir | --url | --port | --image | --backup-dir | --restore)
                 [[ $# -ge 2 && -n $2 ]] || die 2 "$1 needs a value (see --help)"
                 case $1 in
                     --dir) OPT_DIR=$2 ;;
                     --url) OPT_URL=$2 ;;
                     --port) OPT_PORT=$2 ;;
                     --image) OPT_IMAGE=$2 ;;
+                    --backup-dir) OPT_BACKUP_DIR=$2 ;;
+                    --restore) OPT_RESTORE=$2 ;;
                 esac
                 shift 2
                 ;;
-            --dir=* | --url=* | --port=* | --image=*)
+            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=*)
                 local name=${1%%=*} value=${1#*=}
                 [[ -n $value ]] || die 2 "$name needs a value (see --help)"
                 parse_args "$name" "$value"
@@ -111,6 +127,12 @@ parse_args() {
     fi
     if [[ -n $OPT_DIR && $OPT_DIR != /* ]]; then
         OPT_DIR=$PWD/$OPT_DIR
+    fi
+    if [[ -n $OPT_BACKUP_DIR && $OPT_BACKUP_DIR != /* ]]; then
+        OPT_BACKUP_DIR=$PWD/$OPT_BACKUP_DIR
+    fi
+    if [[ -n $OPT_RESTORE && $OPT_RESTORE != /* ]]; then
+        OPT_RESTORE=$PWD/$OPT_RESTORE
     fi
     return 0
 }
@@ -339,7 +361,7 @@ compose() {
     shift
     # .env decides the port, image and version: ignore same-named shell variables,
     # which compose would otherwise prefer when interpolating compose.yml.
-    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_VERSION \
+    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
         "${COMPOSE[@]}" --project-directory "$dir" -f "$dir/compose.yml" "$@"
 }
 
@@ -392,10 +414,11 @@ prepare_dir() {
     done
 }
 
-# write_env FILE url secret port version image: write .env (0600), keeping any
-# other KEY=value lines a previous .env had (e.g. OPNTERM_TRUSTED_PROXIES).
+# write_env FILE url secret port version image [backup_dir]: write .env (0600),
+# keeping any other KEY=value lines a previous .env had (e.g.
+# OPNTERM_TRUSTED_PROXIES, and OPNTERM_BACKUP_DIR unless a new one is given).
 write_env() {
-    local file=$1 url=$2 secret=$3 port=$4 version=$5 image=$6 tmp
+    local file=$1 url=$2 secret=$3 port=$4 version=$5 image=$6 backup_dir=${7:-} tmp
     tmp=$(mktemp "$file.XXXXXX")
     chmod 600 "$tmp"
     {
@@ -408,9 +431,14 @@ write_env() {
         if [[ -n $image ]]; then
             printf 'OPNTERM_IMAGE=%s\n' "$image"
         fi
+        if [[ -n $backup_dir ]]; then
+            printf 'OPNTERM_BACKUP_DIR=%s\n' "$backup_dir"
+        fi
         if [[ -r $file ]]; then
+            local skip='OPNTERM_PUBLIC_URL|OPNTERM_SECRET_KEY|OPNTERM_PORT|OPNTERM_VERSION|OPNTERM_IMAGE'
+            [[ -z $backup_dir ]] || skip="$skip|OPNTERM_BACKUP_DIR"
             grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$file" |
-                grep -vE '^(OPNTERM_PUBLIC_URL|OPNTERM_SECRET_KEY|OPNTERM_PORT|OPNTERM_VERSION|OPNTERM_IMAGE)=' || true
+                grep -vE "^($skip)=" || true
         fi
     } >"$tmp"
     mv -f "$tmp" "$file"
@@ -434,11 +462,15 @@ services:
       # data in /data; OPNTERM_PORT in .env is the port published on the host.
       OPNTERM_PORT: "8740"
       OPNTERM_DATA: /data
+      # Backups the server keeps locally go here; OPNTERM_BACKUP_DIR in .env is
+      # the folder on the host (a mounted SMB or NFS share works).
+      OPNTERM_BACKUP_DIR: /backups
     ports:
       - "${OPNTERM_PORT:-8740}:8740"
     volumes:
-      # Must be writable by uid 10001 (install.sh sets this up).
+      # Both must be writable by uid 10001 (install.sh sets this up).
       - ./data:/data
+      - ${OPNTERM_BACKUP_DIR:-./backups}:/backups
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -466,6 +498,67 @@ prepare_data() {
         chmod 700 "$data" 2>/dev/null || as_root chmod 700 "$data"
         as_root chown "$SERVER_UID:$SERVER_UID" "$data"
     fi
+}
+
+# prepare_backups DIR: the local backup folder (OPNTERM_BACKUP_DIR in .env,
+# else DIR/backups), owned by the server's uid. Prints its path. On a mounted
+# share chown may be refused: then say how to mount it instead.
+prepare_backups() {
+    local dir=$1 backups owner
+    backups=$(env_get "$dir/.env" OPNTERM_BACKUP_DIR)
+    backups=${backups:-$dir/backups}
+    [[ $backups == /* ]] || backups=$dir/${backups#./}
+    [[ -d $backups ]] || mkdir -p "$backups" 2>/dev/null || as_root mkdir -p "$backups"
+    owner=$(stat -c %u "$backups" 2>/dev/null || stat -f %u "$backups")
+    if [[ $owner != "$SERVER_UID" ]]; then
+        if ! { chmod 700 "$backups" 2>/dev/null || as_root chmod 700 "$backups"; } ||
+            ! as_root chown "$SERVER_UID:$SERVER_UID" "$backups"; then
+            warn "could not hand $backups to uid $SERVER_UID. If it is a mounted share, mount it so uid $SERVER_UID can write (CIFS: uid=$SERVER_UID,gid=$SERVER_UID,dir_mode=0700,file_mode=0600)."
+        fi
+    fi
+    printf '%s\n' "$backups"
+}
+
+# restore_backup DIR FILE: put a backup back into the install in DIR.
+restore_backup() {
+    local dir=$1 file=$2 env=$1/.env inside=.restore-input.obak ok=0 secret_file new_secret
+    [[ -f $env && -f $dir/compose.yml ]] ||
+        die "no OpnTerm server installed in $dir. Install it first (install.sh), then restore into it."
+    [[ -f $file ]] || as_root test -f "$file" || die "no such backup file: $file"
+    say "Stopping the server..."
+    compose "$dir" stop "$SERVICE"
+    # The container runs as uid $SERVER_UID and can only read its data dir.
+    as_root install -m 600 -o "$SERVER_UID" -g "$SERVER_UID" "$file" "$dir/data/$inside"
+    local run=(run --rm --no-deps -e OPNTERM_BACKUP_KEY)
+    if [[ -n ${OPNTERM_BACKUP_KEY:-} ]]; then
+        compose "$dir" "${run[@]}" -T "$SERVICE" restore --force "/data/$inside" && ok=1
+    elif have_tty; then
+        compose "$dir" "${run[@]}" "$SERVICE" restore --force "/data/$inside" </dev/tty && ok=1
+    else
+        say "No terminal to ask for the backup key on: set OPNTERM_BACKUP_KEY."
+    fi
+    as_root rm -f "$dir/data/$inside"
+    if ((!ok)); then
+        say "The restore did not finish; the server's data is unchanged. Starting it again."
+        compose "$dir" up -d
+        exit 1
+    fi
+    secret_file=$dir/data/restored-secret-key
+    if as_root test -f "$secret_file"; then
+        new_secret=$(as_root cat "$secret_file")
+        (
+            umask 077
+            write_env "$env" "$(env_get "$env" OPNTERM_PUBLIC_URL)" "$new_secret" \
+                "$(env_get "$env" OPNTERM_PORT)" "$(env_get "$env" OPNTERM_VERSION)" \
+                "$(env_get "$env" OPNTERM_IMAGE)"
+        )
+        as_root rm -f "$secret_file"
+        say "Put the backup's secret key in $env (it replaced the previous one)."
+    fi
+    compose "$dir" up -d
+    wait_healthy "$dir" "$(env_get "$env" OPNTERM_PORT)"
+    echo
+    echo "Restored. Sign in from OpnTerm as before; the previous database is kept in $dir/data."
 }
 
 # -------------------------------------------------------------- health, info
@@ -554,6 +647,11 @@ main() {
         prepare_dir "$dir"
     fi
 
+    if [[ -n $OPT_RESTORE ]]; then
+        restore_backup "$dir" "$OPT_RESTORE"
+        return 0
+    fi
+
     if [[ -f $env ]]; then
         upgrade=1
         say "Found an existing install in $dir: upgrading it (data and secret key are kept)."
@@ -607,11 +705,13 @@ main() {
     prepare_dir "$dir"
     (
         umask 077
-        write_env "$env" "$url" "$secret" "$port" "$version" "$image"
+        write_env "$env" "$url" "$secret" "$port" "$version" "$image" "$OPT_BACKUP_DIR"
     )
     compose_yml >"$dir/compose.yml.new"
     mv -f "$dir/compose.yml.new" "$dir/compose.yml"
     prepare_data "$dir"
+    local backups
+    backups=$(prepare_backups "$dir")
     say "Wrote $dir/compose.yml and $dir/.env."
 
     if ((OPT_PULL)); then
@@ -654,6 +754,7 @@ main() {
     echo
     echo "Cloudflare Tunnel: point a public hostname at http://$host:$port"
     echo "(or http://localhost:$port when cloudflared runs on this host). WebSockets are on by default."
+    echo "Backups: $backups. Turn them on in OpnTerm: Settings > Workspaces > Backups."
     echo "Re-run this script any time to upgrade; $dir/data and $dir/.env are kept."
 }
 
