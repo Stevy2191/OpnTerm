@@ -12,7 +12,8 @@ use uuid::Uuid;
 pub const RECORD_FORMAT: u16 = 1;
 
 /// Migrations, indexed by `PRAGMA user_version` (entry `n` upgrades n -> n+1).
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE workspaces(
         id BLOB PRIMARY KEY,
         name TEXT NOT NULL,
@@ -30,7 +31,31 @@ const MIGRATIONS: &[&str] = &["
         deleted INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX records_workspace_kind ON records(workspace, kind);
-"];
+",
+    "
+    UPDATE records SET updated_at = updated_at * 1000;
+    CREATE TABLE accounts(
+        id BLOB PRIMARY KEY,
+        url TEXT NOT NULL,
+        email TEXT NOT NULL,
+        vault_header TEXT NOT NULL,
+        session BLOB
+    );
+    ALTER TABLE workspaces ADD COLUMN account BLOB;
+    CREATE TABLE sync_state(
+        workspace BLOB NOT NULL,
+        record_id BLOB NOT NULL,
+        synced_version INTEGER NOT NULL,
+        base BLOB NOT NULL,
+        PRIMARY KEY(workspace, record_id)
+    );
+    CREATE TABLE sync_meta(
+        account BLOB PRIMARY KEY,
+        server_revision INTEGER NOT NULL,
+        last_sync INTEGER
+    );
+",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -77,8 +102,12 @@ pub enum RecordKind {
     WorkspaceDefaults,
     Snippet,
     /// The sign-in of a server workspace (its refresh token). Device-local:
-    /// never part of the snapshot, exports, or (3.2) what sync uploads.
+    /// never part of the snapshot, exports, or what sync uploads.
     ServerSession,
+    /// A losing copy kept after a sync clash. Device-local like `ServerSession`.
+    SyncConflict,
+    /// A workspace's synced name; deleting it deletes the workspace.
+    WorkspaceInfo,
 }
 
 impl RecordKind {
@@ -91,6 +120,39 @@ impl RecordKind {
             Self::WorkspaceDefaults => "workspace_defaults",
             Self::Snippet => "snippet",
             Self::ServerSession => "server_session",
+            Self::SyncConflict => "sync_conflict",
+            Self::WorkspaceInfo => "workspace_info",
+        }
+    }
+
+    /// Every kind, so tests can check each one is classified on purpose.
+    pub const ALL: [RecordKind; 9] = [
+        Self::Folder,
+        Self::Host,
+        Self::Credential,
+        Self::KnownHost,
+        Self::WorkspaceDefaults,
+        Self::Snippet,
+        Self::ServerSession,
+        Self::SyncConflict,
+        Self::WorkspaceInfo,
+    ];
+
+    pub fn parse(s: &str) -> Option<RecordKind> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    /// The sync allowlist: only these kinds ever leave the device.
+    pub fn is_synced(self) -> bool {
+        match self {
+            Self::Folder
+            | Self::Host
+            | Self::Credential
+            | Self::KnownHost
+            | Self::WorkspaceDefaults
+            | Self::Snippet
+            | Self::WorkspaceInfo => true,
+            Self::ServerSession | Self::SyncConflict => false,
         }
     }
 }
@@ -216,6 +278,42 @@ impl Store {
             ));
         }
         Ok(out)
+    }
+
+    /// Links a workspace to its server account (`None` for Local).
+    pub fn set_workspace_account(
+        &self,
+        ws: WorkspaceId,
+        account: Option<Uuid>,
+    ) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE workspaces SET account = ?1 WHERE id = ?2",
+            params![
+                account.map(|a| a.as_bytes().to_vec()),
+                ws.0.as_bytes().as_slice()
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Corrupt(format!("unknown workspace {}", ws.0)));
+        }
+        Ok(())
+    }
+
+    /// The server account a workspace belongs to; `None` for Local ones.
+    pub fn workspace_account(&self, ws: WorkspaceId) -> Result<Option<Uuid>, StoreError> {
+        let blob: Option<Option<Vec<u8>>> = self
+            .conn
+            .query_row(
+                "SELECT account FROM workspaces WHERE id = ?1",
+                params![ws.0.as_bytes().as_slice()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match blob {
+            None => Err(StoreError::Corrupt(format!("unknown workspace {}", ws.0))),
+            Some(None) => Ok(None),
+            Some(Some(b)) => Ok(Some(uuid_from_blob(&b)?)),
+        }
     }
 
     pub(crate) fn tx(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {

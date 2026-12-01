@@ -40,10 +40,11 @@ pub struct WorkspaceRepo<'a> {
     pub workspace: WorkspaceId,
 }
 
-fn now() -> i64 {
+/// Milliseconds since the epoch (record `updated_at`; sync compares them).
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -87,7 +88,7 @@ impl WorkspaceRepo<'_> {
                 version as i64,
                 RECORD_FORMAT,
                 ct,
-                now()
+                now_ms()
             ],
         )?;
         if changed == 0 {
@@ -230,7 +231,7 @@ impl WorkspaceRepo<'_> {
             params![
                 version as i64,
                 ct,
-                now(),
+                now_ms(),
                 id.as_bytes().as_slice(),
                 self.ws_blob().as_slice()
             ],

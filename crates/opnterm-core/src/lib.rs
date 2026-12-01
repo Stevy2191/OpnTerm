@@ -15,6 +15,7 @@ pub mod secret;
 pub mod server_session;
 pub mod session;
 pub mod store;
+pub mod sync_store;
 pub mod words;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
