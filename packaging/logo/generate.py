@@ -10,7 +10,7 @@ copper to verdigris, with a >_ prompt. Writes:
   packaging/logo/opnterm-wordmark.svg    icon + "OpnTerm"
   apps/opnterm-android/.../drawable/ic_logo.xml           top-bar logo
   apps/opnterm-android/.../drawable/ic_launcher_*.xml     adaptive icon layers
-  apps/opnterm-android/.../mipmap-anydpi/ic_launcher.xml
+  apps/opnterm-android/.../mipmap-anydpi-v26/ic_launcher.xml
 
 PNGs, the macOS .icns and the Linux sizes are rendered from the SVG by
 packaging/logo/render.sh.
@@ -191,4 +191,4 @@ if __name__ == "__main__":
     write(f"{res}/drawable/ic_launcher_background.xml", adaptive_background())
     write(f"{res}/drawable/ic_launcher_foreground.xml", adaptive_foreground())
     write(f"{res}/drawable/ic_launcher_monochrome.xml", adaptive_foreground(mono=True))
-    write(f"{res}/mipmap-anydpi/ic_launcher.xml", ADAPTIVE)
+    write(f"{res}/mipmap-anydpi-v26/ic_launcher.xml", ADAPTIVE)

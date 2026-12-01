@@ -9,6 +9,10 @@
     <issue id="all">
         <ignore path="build/generated/**" />
     </issue>
+    <!-- aapt2 files adaptive icons under -v26 whatever minSdk is. -->
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
     <issue id="NewApi">
         <ignore regexp="java.lang.ref.Cleaner" />
     </issue>
