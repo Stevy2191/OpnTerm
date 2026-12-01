@@ -35,6 +35,9 @@ even when a session is started on one: switch to `main` first
 
 Cloud sessions cannot push tags themselves, so always release through the workflow.
 
+The workflow also publishes the server image `ghcr.io/stevy2191/opnterm-server:X.Y.Z` (and
+`:latest`, not for a pre-release) for amd64 and arm64, after the GitHub Release is out.
+
 Releases are signed: the workflow refuses to run without the `MINISIGN_SECRET_KEY`
 repository secret (the secret half of `packaging/release-signing.pub`), and the app
 refuses updates whose `SHA256SUMS.minisig` does not verify against that key.
@@ -51,3 +54,8 @@ cargo test --workspace
 
 Use conventional commit messages (`feat:`, `fix:`, `docs:`, `chore:`). Every source file
 starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+
+Exception: the server, `apps/opnterm-server`, is AGPL-3.0-or-later. Its files start with
+`// SPDX-License-Identifier: AGPL-3.0-or-later`, and the server's shell, YAML and
+Dockerfile files (`deploy/`) with `# SPDX-License-Identifier: AGPL-3.0-or-later`.
+Everything else stays GPL-3.0-or-later.
