@@ -434,6 +434,45 @@ defaults → app defaults.
   so an account over quota can always get back under. Pull pages stop at 500 items
   or 3 MiB of ciphertext (at least one item); a push holds at most 500 items and
   6 MiB of body. Nothing per item is logged.
+- **Client side as built in 3.2:**
+  - *Accounts.* An account (server user id) holds any number of workspaces; the app
+    keeps an `accounts` row per account (url, email, cached vault header, the sign-in
+    sealed with the account key under AAD = account id). The workspaces of an account
+    share its vault (one unlock, one lock), its sign-in and its status. A 3.1 server
+    workspace moves to an account row on first unlock (its `ServerSession` record is
+    moved and deleted). Several accounts can be signed in side by side; the sidebar
+    groups workspaces per account and has an account switcher (All, each account,
+    Local; Cmd-Shift-A).
+  - *Envelope.* Each record is sent as `{w: workspace, k: kind, f: format, x: deleted,
+    t: updated ms, d: payload}`, sealed with `encrypt_item(id, version)`. The client
+    refuses an item that does not open for its id and version, a newer format, a kind
+    outside the allowlist (`folder`, `host`, `credential`, `known_host`,
+    `workspace_defaults`, `snippet`, `workspace_info`), or an item naming a Local or
+    another account's workspace.
+  - *Local state.* Client store schema 2: `sync_state` (per record: version agreed
+    with the server and that sealed envelope as merge base), `sync_meta` (per
+    account: pulled up to which server revision). Dirtiness is derived from versions.
+    Record timestamps are milliseconds. A save lays the model over the stored JSON,
+    so fields a newer app wrote survive an older app's edit.
+  - *Merge.* Three-way, field by field for plain objects; arrays, scalars, enum
+    variants, `credential.kind` and the `credential`, `jump_host`, `forwards`,
+    `remote_forwards` settings are taken whole. A missing key is "unchanged". On a
+    same-field clash the later `t` wins (ties: the server's) and the losing version
+    becomes a conflict notice on the device that found the clash (the other device
+    never sees one); an edit beats a delete.
+  - *Round.* A step machine: pull pages (each applied in one transaction; a record
+    changed here is merged and stays dirty on the server's version as its new base),
+    then push in batches of at most 500 items / 3 MiB (a conflict is merged and pushed
+    once more; an accepted push never overwrites a newer local edit). Items written
+    by a newer app stop the round ("update OpnTerm") rather than being skipped. The
+    app runs each step on its UI thread and each request on its runtime, holding the
+    session's busy guard (locking waits). Between pull and push it adds the account's
+    workspaces it lacks and drops an empty never-synced one in their favour (the 3.1
+    upgrade), and gives each workspace a `workspace_info` record (id = UUIDv5 of the
+    workspace id) so names sync.
+  - *When.* On unlock or sign-in, about 2 s after a change made here, every 60 s; one
+    round per account at a time; 5 s / 30 s / 120 s backoff after errors; offline is
+    not an error. The HTTP response cap is 8 MiB (a full pull page).
 
 ### 6.7 Gateway (phase 4)
 - **One WebSocket** (`wss://<server>/v1/gateway`), authenticated with the access
