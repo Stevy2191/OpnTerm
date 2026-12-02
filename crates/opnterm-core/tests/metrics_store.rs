@@ -255,3 +255,19 @@ fn activity_keeps_newest_500() {
     let few = store.recent_activity(3).unwrap();
     assert_eq!(few, all[..3].to_vec());
 }
+
+#[test]
+fn samples_saved_together() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, _vault) = setup(&store);
+    let (a, b) = (HostId::new(), HostId::new());
+    let first = sample(a, 1, "/");
+    store.save_sample(ws.id, a, &first).unwrap();
+    let (a2, b1) = (sample(a, 2, "/data"), sample(b, 3, "/"));
+    store.save_samples(ws.id, &[(a, &a2), (b, &b1)]).unwrap();
+    let mut got: Vec<Sample> = store.samples(ws.id).unwrap();
+    got.sort_by_key(|s| s.at_ms);
+    assert_eq!(got, vec![a2, b1]);
+    store.save_samples::<Sample>(ws.id, &[]).unwrap();
+    assert_eq!(store.samples::<Sample>(ws.id).unwrap().len(), 2);
+}

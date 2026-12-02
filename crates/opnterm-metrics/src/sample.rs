@@ -52,3 +52,43 @@ pub fn newer<'a>(a: &'a HostSample, b: &'a HostSample) -> &'a HostSample {
         }
     }
 }
+
+/// Why a check or a metrics probe did not produce a sample. Carries no
+/// text: nothing from the host (output, prompts, addresses) ends up here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProbeError {
+    /// Signing in needs the user: a password or keyboard-interactive
+    /// answer, an unknown host key, a proxy command not approved yet.
+    NeedsSignIn,
+    /// The host presented a different key than the one trusted.
+    HostKeyChanged,
+    /// The host (or a jump host) could not be reached.
+    Unreachable,
+    /// Anything else: the command timed out, no common algorithm, …
+    Failed,
+}
+
+impl ProbeError {
+    /// The status to show for this failure, when it says something about
+    /// the host (a network failure is left to the up/down check).
+    pub fn status(self) -> Option<HostStatus> {
+        match self {
+            Self::NeedsSignIn => Some(HostStatus::NeedsSignIn),
+            Self::HostKeyChanged => Some(HostStatus::HostKeyChanged),
+            Self::Unreachable | Self::Failed => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NeedsSignIn => "needs sign-in once",
+            Self::HostKeyChanged => "host key changed",
+            Self::Unreachable => "unreachable",
+            Self::Failed => "the probe failed",
+        })
+    }
+}
+
+impl std::error::Error for ProbeError {}

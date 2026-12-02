@@ -27,8 +27,10 @@ use opnterm_ssh::forward::{ForwardStream, Forwards};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
 
+pub mod never_prompt;
 pub mod proxy;
 pub mod tunnel;
+pub use never_prompt::{NeverPrompt, probe_error};
 use tokio::sync::mpsc;
 pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};
 

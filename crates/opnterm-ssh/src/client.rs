@@ -521,6 +521,12 @@ impl SshClient {
         }
     }
 
+    /// Whether the connection has ended (see [`Self::closed`]), without
+    /// waiting.
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
     /// Disconnects politely. Open shells end with `Closed`. Takes `&self`
     /// so a connection shared with port forwards can still be closed.
     pub async fn close(&self) {

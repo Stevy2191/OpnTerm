@@ -64,6 +64,31 @@ impl Store {
         Ok(())
     }
 
+    /// Stores several latest samples of `ws` in one transaction (each as
+    /// [`Store::save_sample`] would). Nothing is written if one fails.
+    pub fn save_samples<T: Serialize>(
+        &self,
+        ws: WorkspaceId,
+        samples: &[(HostId, &T)],
+    ) -> Result<(), StoreError> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let tx = self.tx()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO host_metrics(workspace, host, sample) VALUES (?1, ?2, ?3)",
+            )?;
+            for (host, sample) in samples {
+                let json = serde_json::to_string(sample)
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                stmt.execute(params![blob(ws.0), blob(host.0), json])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The latest sample of every host of `ws`. A row that does not read as
     /// `T` (corrupt, or written by a newer version) is skipped, so one bad
     /// row never hides the others.

@@ -6,6 +6,7 @@
 pub mod account_dialogs;
 pub mod backup_dialogs;
 pub mod chrome;
+pub mod collector_runner;
 pub mod connector;
 pub mod credentials;
 pub mod dialogs;

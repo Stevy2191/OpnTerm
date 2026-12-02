@@ -568,6 +568,10 @@ impl Shell {
             }),
         ];
         let tunnels = Tunnels::new(cx);
+        opnterm_ui::collector_runner::CollectorRunner::set_approvals(
+            crate::prompter::approvals(),
+            cx,
+        );
         let settings = AppSettings::get(cx);
         // Locks the vaults once the auto-lock delay passes without input,
         // and right after a sleep (if Settings say so) in case the system's
@@ -599,6 +603,8 @@ impl Shell {
                 cx.background_executor().timer(SYNC_TICK).await;
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
                     opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
+                    // Dashboard checks: start what is due, follow (un)locks.
+                    opnterm_ui::collector_runner::collector_tick(&shell.data.clone(), cx);
                     for r in opnterm_ui::sync_runner::SyncRunner::take_removed(cx) {
                         shell.workspace_removed(&r.name, &r.hosts, true, cx);
                     }
@@ -784,6 +790,8 @@ impl Shell {
             LockDecision::Lock => {}
         }
         opnterm_ui::ServerSessions::clear(cx);
+        // Dashboard checks stop and close their connections at once.
+        opnterm_ui::collector_runner::CollectorRunner::stop(cx);
         self.data.update(cx, |d, cx| {
             if d.lock_all() {
                 cx.notify();

@@ -29,7 +29,7 @@ pub fn init_approvals(data_dir: &std::path::Path) {
 }
 
 /// The approvals (none, kept in memory, before [`init_approvals`]).
-fn approvals() -> Arc<Approvals> {
+pub(crate) fn approvals() -> Arc<Approvals> {
     APPROVED
         .get_or_init(|| Arc::new(Approvals::in_memory()))
         .clone()

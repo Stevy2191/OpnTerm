@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 
 opnterm-core = { path = "../opnterm-core" }
+opnterm-metrics = { path = "../opnterm-metrics" }
 opnterm-vault = { path = "../opnterm-vault" }
 opnterm-highlight = { path = "../opnterm-highlight" }
 opnterm-proto = { path = "../opnterm-proto" }
