@@ -480,6 +480,16 @@ struct Shell {
     update: Option<UpdateInfo>,
     /// How far "Update now" has got.
     update_phase: UpdatePhase,
+    /// How this copy of OpnTerm was installed (found by the update check),
+    /// or why it cannot update itself.
+    install_target: Option<Result<install::Target, String>>,
+    /// An update downloaded and verified in the background, waiting for
+    /// "Restart now" / "Install now" (or, on macOS, for OpnTerm to quit).
+    prepared: Option<install::Prepared>,
+    /// The banner was closed ("later"); Settings still shows the update.
+    banner_closed: bool,
+    /// Installs a prepared macOS update when OpnTerm quits.
+    _install_on_quit: Subscription,
     /// The first-run setup dialog while it is open; locking waits for it.
     setup: Option<WeakEntity<SetupDialog>>,
     /// The Add workspace dialog while it is open; locking waits while it
@@ -684,6 +694,17 @@ impl Shell {
             _system_event_loop: system_event_loop,
             update: None,
             update_phase: UpdatePhase::Available,
+            install_target: None,
+            prepared: None,
+            banner_closed: false,
+            _install_on_quit: cx.on_app_quit(|shell: &mut Shell, _| {
+                if let Some(p) = shell.prepared.take().filter(|p| p.applies_on_quit())
+                    && let Err(e) = install::apply(p)
+                {
+                    update::log_failure(&e);
+                }
+                async {}
+            }),
             setup: None,
             add_workspace: None,
             sidebar_w: AppSettings::get(cx).sidebar_width(),
@@ -956,7 +977,9 @@ impl Shell {
 
     /// Asks GitHub for the latest release and shows the banner when it is
     /// newer. `manual` (Settings > Check now) also reports the outcome in
-    /// Settings and brings back a banner that was closed.
+    /// Settings and brings back a banner that was closed. With "Install
+    /// updates automatically" on, a newer release is downloaded and
+    /// verified right away.
     fn run_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
         if manual {
             if cx
@@ -968,10 +991,20 @@ impl Shell {
             cx.set_global(UpdateCheck(CheckStatus::Checking));
         }
         let this = cx.weak_entity();
+        let check = async {
+            let info = update::fetch_latest().await?;
+            // On Linux this asks the package managers, so not on the main
+            // thread.
+            let target = tokio::task::spawn_blocking(install::current_target)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((info, target))
+        };
         cx.global::<Runtime>()
-            .spawn_bridged(cx, update::fetch_latest(), move |result, cx| match result {
-                Ok(info) => {
+            .spawn_bridged(cx, check, move |result, cx| match result {
+                Ok((info, target)) => {
                     AppSettings::update(cx, |s| s.set_last_update_check(update::now()));
+                    let auto = AppSettings::get(cx).auto_update;
                     let tag = info.version.clone();
                     let banner = update::banner_for(env!("CARGO_PKG_VERSION"), info);
                     if manual {
@@ -981,16 +1014,22 @@ impl Shell {
                         }));
                     }
                     let _ = this.update(cx, |shell, cx| {
-                        // A check never interrupts an update in progress.
+                        // A check never interrupts an update in progress
+                        // or one that is ready.
                         if matches!(
                             shell.update_phase,
                             UpdatePhase::Available | UpdatePhase::Failed(_)
                         ) && (banner.is_some() || !manual)
                         {
+                            shell.install_target = Some(target);
                             shell.update = banner;
+                            shell.banner_closed = false;
                             shell.update_phase = UpdatePhase::Available;
                             shell.publish_update(cx);
                             cx.notify();
+                            if auto && shell.update.is_some() && shell.installable() {
+                                shell.run_update(true, cx);
+                            }
                         }
                     });
                 }
@@ -1004,17 +1043,35 @@ impl Shell {
             .detach();
     }
 
+    /// Whether "Update now" can install the offered release here.
+    fn installable(&self) -> bool {
+        match (&self.update, &self.install_target) {
+            (Some(info), Some(Ok(target))) => info.installable(target.kind),
+            _ => false,
+        }
+    }
+
     /// Shows the current offer and progress in Settings.
     fn publish_update(&self, cx: &mut Context<Self>) {
-        let offer = self.update.clone().map(|u| (u, self.update_phase.clone()));
+        let offer = self.update.clone().map(|info| opnterm_ui::PendingUpdate {
+            info,
+            phase: self.update_phase.clone(),
+            installable: self.installable(),
+        });
         cx.set_global(opnterm_ui::UpdateOffer(offer));
     }
 
-    /// "Update now": asks first when sessions are open (restarting closes
-    /// them), then downloads and installs.
+    fn set_update_phase(&mut self, phase: UpdatePhase, cx: &mut Context<Self>) {
+        self.update_phase = phase;
+        self.publish_update(cx);
+        cx.notify();
+    }
+
+    /// "Update now", "Restart now" or "Install now": asks first when
+    /// sessions are open (restarting closes them), then installs.
     fn start_update(&mut self, cx: &mut Context<Self>) {
         match update_confirm_text(self.host_tabs.len()) {
-            None => self.run_update(cx),
+            None => self.run_update(false, cx),
             Some(body) => {
                 let this = cx.weak_entity();
                 let view = cx.new(|cx| {
@@ -1023,7 +1080,7 @@ impl Shell {
                         body,
                         "Update now",
                         move |cx| {
-                            this.update(cx, |shell, cx| shell.run_update(cx))
+                            this.update(cx, |shell, cx| shell.run_update(false, cx))
                                 .map_err(|_| "The window is gone.".to_string())
                         },
                         cx,
@@ -1034,9 +1091,11 @@ impl Shell {
         }
     }
 
-    /// Downloads and installs the release in the banner, then restarts.
-    /// Progress and errors show in the banner.
-    fn run_update(&mut self, cx: &mut Context<Self>) {
+    /// Downloads and verifies the offered release, then installs it and
+    /// restarts, or (`auto`) keeps it ready to install. An update already
+    /// ready is installed straight away. Progress and errors show in
+    /// Settings.
+    fn run_update(&mut self, auto: bool, cx: &mut Context<Self>) {
         let Some(info) = self.update.clone() else {
             return;
         };
@@ -1046,35 +1105,59 @@ impl Shell {
         ) {
             return;
         }
-        let bundle = match install::current_bundle() {
-            Ok(b) => b,
-            Err(e) => {
-                self.update_phase = UpdatePhase::Failed(e);
-                self.publish_update(cx);
-                cx.notify();
-                return;
+        if let Some(prepared) = self.prepared.take() {
+            self.apply_update(prepared, cx);
+            return;
+        }
+        let target = match self.install_target.clone() {
+            Some(Ok(t)) => t,
+            Some(Err(e)) => return self.set_update_phase(UpdatePhase::Failed(e), cx),
+            None => {
+                let e = "check for updates first".to_string();
+                return self.set_update_phase(UpdatePhase::Failed(e), cx);
             }
         };
-        self.update_phase = UpdatePhase::Downloading(None);
-        self.publish_update(cx);
-        cx.notify();
+        self.set_update_phase(UpdatePhase::Downloading(None), cx);
         let (tx, progress) = async_channel::bounded(8);
         let done = cx
             .global::<Runtime>()
-            .spawn_channel(install::download_and_install(info, bundle, tx));
+            .spawn_channel(install::prepare(info, target, tx));
         cx.spawn(async move |this, cx| {
-            // The progress channel closes when the install task finishes.
+            // The progress channel closes when the download task finishes.
             while let Ok(p) = progress.recv().await {
                 let phase = match p {
                     install::Progress::Downloading(f) => UpdatePhase::Downloading(f),
                     install::Progress::Installing => UpdatePhase::Installing,
                 };
-                let _ = this.update(cx, |shell, cx| {
-                    shell.update_phase = phase;
-                    shell.publish_update(cx);
-                    cx.notify();
-                });
+                let _ = this.update(cx, |shell, cx| shell.set_update_phase(phase, cx));
             }
+            let result = done
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the update stopped unexpectedly".into()));
+            let _ = this.update(cx, |shell, cx| match result {
+                Ok(prepared) if auto => {
+                    let on_quit = prepared.applies_on_quit();
+                    shell.prepared = Some(prepared);
+                    shell.set_update_phase(UpdatePhase::Ready { on_quit }, cx);
+                }
+                Ok(prepared) => shell.apply_update(prepared, cx),
+                Err(e) => shell.set_update_phase(UpdatePhase::Failed(e), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Puts a prepared update in place (on Linux the system asks for the
+    /// administrator password), then restarts.
+    fn apply_update(&mut self, prepared: install::Prepared, cx: &mut Context<Self>) {
+        self.set_update_phase(UpdatePhase::Installing, cx);
+        let done = cx.global::<Runtime>().spawn_channel(async move {
+            tokio::task::spawn_blocking(move || install::apply(prepared))
+                .await
+                .map_err(|e| e.to_string())?
+        });
+        cx.spawn(async move |this, cx| {
             let result = done
                 .recv()
                 .await
@@ -1082,16 +1165,10 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 match result.and_then(|app| install::restart_after_exit(&app)) {
                     Ok(()) => {
-                        shell.update_phase = UpdatePhase::Restarting;
-                        shell.publish_update(cx);
-                        cx.notify();
+                        shell.set_update_phase(UpdatePhase::Restarting, cx);
                         cx.quit();
                     }
-                    Err(e) => {
-                        shell.update_phase = UpdatePhase::Failed(e);
-                        shell.publish_update(cx);
-                        cx.notify();
-                    }
+                    Err(e) => shell.set_update_phase(UpdatePhase::Failed(e), cx),
                 }
             });
         })
@@ -2285,6 +2362,10 @@ impl Render for Shell {
         if snippets_open {
             self.sync_snippets(cx);
         }
+        let installable = self.installable();
+        let banner = (self.update.clone())
+            .filter(|_| !self.banner_closed)
+            .map(|u| update_banner(u, &self.update_phase, installable, &theme, cx));
         let root =
             div()
                 .track_focus(&self.focus)
@@ -2441,11 +2522,7 @@ impl Render for Shell {
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .children(
-                                    self.update
-                                        .clone()
-                                        .map(|u| update_banner(u, &self.update_phase, &theme, cx)),
-                                )
+                                .children(banner)
                                 .child(div().flex().flex_1().min_h_0().child(PaneView::new(
                                     self.workbench.clone(),
                                     self.content.clone(),
@@ -2462,9 +2539,12 @@ impl Render for Shell {
 
 /// The update banner: "OpnTerm 0.2.0 is available. Update now · View
 /// release", then the download and install progress, or why it failed.
+/// "Update now" shows where this copy can be updated from inside OpnTerm
+/// (`installable`).
 fn update_banner(
     u: UpdateInfo,
     phase: &UpdatePhase,
+    installable: bool,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
@@ -2474,6 +2554,13 @@ fn update_banner(
         UpdatePhase::Downloading(_) | UpdatePhase::Installing | UpdatePhase::Restarting
     );
     let failed = matches!(phase, UpdatePhase::Failed(_));
+    let primary = match phase {
+        _ if busy || !installable => None,
+        UpdatePhase::Ready { on_quit: true } => Some("Restart now"),
+        UpdatePhase::Ready { on_quit: false } => Some("Install now"),
+        UpdatePhase::Failed(_) => Some("Try again"),
+        _ => Some("Update now"),
+    };
     let link = |id: &'static str, label: &'static str| {
         div()
             .id(id)
@@ -2507,15 +2594,10 @@ fn update_banner(
                 .when(failed, |d| d.text_color(theme.danger))
                 .child(banner_text(&u.version, phase)),
         )
-        // Linux packages update through the system's package manager, so
-        // only macOS installs in place.
-        .when(!busy && u.installable() && cfg!(target_os = "macos"), |d| {
+        .when_some(primary, |d, label| {
             d.child(
-                link(
-                    "update-now",
-                    if failed { "Try again" } else { "Update now" },
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.start_update(cx))),
+                link("update-now", label)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_update(cx))),
             )
         })
         .when(!busy, |d| {
@@ -2533,10 +2615,10 @@ fn update_banner(
                     .text_color(theme.text_muted)
                     .cursor_pointer()
                     .child("\u{2715}")
+                    // Later: the update stays in Settings (and a prepared
+                    // macOS update still installs when OpnTerm quits).
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.update = None;
-                        this.update_phase = UpdatePhase::Available;
-                        this.publish_update(cx);
+                        this.banner_closed = true;
                         cx.notify();
                     })),
             )

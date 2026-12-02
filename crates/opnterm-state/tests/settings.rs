@@ -27,6 +27,7 @@ fn settings_round_trip_and_defaults() {
     s.auto_lock_minutes = 1;
     s.lock_on_sleep = false;
     s.option_as_meta = false;
+    s.auto_update = true;
     s.set_last_update_check(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000));
     SettingsFile::new(s.clone()).save(&path).unwrap();
     let back = SettingsFile::load(&path);
@@ -65,6 +66,8 @@ fn settings_parse_is_lenient_and_keeps_unknown_fields() {
     assert_eq!(f.settings.terminal_size, Some(15.0));
     assert!(!f.settings.plain_wording, "wrong type → default");
     assert!(!f.settings.update_check);
+    // Automatic updates are off unless turned on.
+    assert!(!f.settings.auto_update);
     // A file from before the setting existed: on.
     assert!(f.settings.lock_on_sleep);
     assert!(

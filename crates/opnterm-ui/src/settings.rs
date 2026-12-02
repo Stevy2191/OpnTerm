@@ -355,7 +355,17 @@ impl Global for UpdateCheck {}
 /// got; set by the app whenever either changes, shown in Settings > General
 /// so updating never needs the window behind Settings.
 #[derive(Clone, Debug, Default)]
-pub struct UpdateOffer(pub Option<(opnterm_state::UpdateInfo, opnterm_state::UpdatePhase)>);
+pub struct UpdateOffer(pub Option<PendingUpdate>);
+
+/// A newer release and where installing it stands.
+#[derive(Clone, Debug)]
+pub struct PendingUpdate {
+    pub info: opnterm_state::UpdateInfo,
+    pub phase: opnterm_state::UpdatePhase,
+    /// Whether "Update now" can install it on this copy of OpnTerm; else
+    /// only "View release" is offered.
+    pub installable: bool,
+}
 
 impl Global for UpdateOffer {}
 
@@ -753,6 +763,18 @@ impl SettingsView {
                 ),
                 theme,
             ))
+            .child(Self::row(
+                "Install updates automatically",
+                Some(if cfg!(target_os = "macos") {
+                    "Downloads a new release in the background and installs it when OpnTerm quits."
+                } else {
+                    "Downloads and verifies a new release in the background; installing it asks for the administrator password."
+                }),
+                switch("auto-update", s.auto_update, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.auto_update = !s.auto_update),
+                )),
+                theme,
+            ))
             .child({
                 let status = cx
                     .try_global::<UpdateCheck>()
@@ -790,37 +812,41 @@ impl SettingsView {
             )))
     }
 
-    /// "OpnTerm 0.3.0 is available" with Update now (macOS) or View release
-    /// (Linux, where the package manager updates it), then the download
+    /// "OpnTerm 0.3.0 is available" with Update now (where this copy can
+    /// be updated from inside OpnTerm) and View release, then the download
     /// and install progress.
     fn update_row(&self, cx: &mut Context<Self>, theme: &Theme) -> Option<gpui::Div> {
-        let (info, phase) = cx.try_global::<UpdateOffer>()?.0.clone()?;
+        use opnterm_state::UpdatePhase;
+        let PendingUpdate {
+            info,
+            phase,
+            installable,
+        } = cx.try_global::<UpdateOffer>()?.0.clone()?;
         let busy = matches!(
             phase,
-            opnterm_state::UpdatePhase::Downloading(_)
-                | opnterm_state::UpdatePhase::Installing
-                | opnterm_state::UpdatePhase::Restarting
+            UpdatePhase::Downloading(_) | UpdatePhase::Installing | UpdatePhase::Restarting
         );
-        let failed = matches!(phase, opnterm_state::UpdatePhase::Failed(_));
         let text = opnterm_state::banner_text(&info.version, &phase);
         let url = info.url.clone();
-        let control = if busy {
-            div()
-        } else if cfg!(target_os = "macos") && info.installable() {
-            div().flex().child(
-                button(
-                    "settings-update-now",
-                    if failed { "Try again" } else { "Update now" },
-                    ButtonKind::Primary,
-                    theme,
-                )
-                .h(px(30.0))
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::InstallUpdate), cx)
-                }),
-            )
-        } else {
-            div().flex().child(
+        let primary = match phase {
+            _ if busy || !installable => None,
+            UpdatePhase::Ready { on_quit: true } => Some("Restart now"),
+            UpdatePhase::Ready { on_quit: false } => Some("Install now"),
+            UpdatePhase::Failed(_) => Some("Try again"),
+            _ => Some("Update now"),
+        };
+        let mut control = div().flex().gap(px(8.0));
+        if let Some(label) = primary {
+            control = control.child(
+                button("settings-update-now", label, ButtonKind::Primary, theme)
+                    .h(px(30.0))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::InstallUpdate), cx)
+                    }),
+            );
+        }
+        if !busy {
+            control = control.child(
                 button(
                     "settings-view-release",
                     "View release",
@@ -829,8 +855,8 @@ impl SettingsView {
                 )
                 .h(px(30.0))
                 .on_click(move |_, _, cx| cx.open_url(&url)),
-            )
-        };
+            );
+        }
         Some(Self::row("Update", Some(&text), control, theme))
     }
 

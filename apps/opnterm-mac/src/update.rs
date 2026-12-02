@@ -58,11 +58,7 @@ mod tests {
         UpdateInfo {
             version: v.into(),
             url: "https://example.invalid/r".into(),
-            notes: String::new(),
-            dmg: None,
-            apk: None,
-            checksums: None,
-            checksums_sig: None,
+            ..UpdateInfo::default()
         }
     }
 
