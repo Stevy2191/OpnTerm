@@ -255,3 +255,68 @@ fn reorder_inside_alphabetical_rejected() {
     assert_eq!(plan.parent, Some(az.id));
     assert!(plan.order_key > b.order_key);
 }
+
+#[test]
+fn host_rows_show_user_at_address() {
+    let w = ws("Home", WorkspaceKind::Local);
+    let cred = Credential {
+        id: opnterm_core::ids::CredentialId::new(),
+        workspace: w.id,
+        name: "netadmin".into(),
+        username: "netadmin".into(),
+        domain: None,
+        kind: CredentialKind::AskEveryTime,
+    };
+    let mut net = folder(w.id, None, "Network", SortMode::Custom, 1);
+    net.defaults.credential = CredentialChoice::Saved(cred.id);
+    // Inherits the folder's credential; default port.
+    let sw = host(w.id, Some(net.id), "core-sw-01", "10.0.0.2", 1);
+    // Its own user, and a port that is not SSH's default.
+    let mut lab = host(w.id, None, "lab", "192.168.1.70", 2);
+    lab.port = Some(2222);
+    lab.settings.credential = CredentialChoice::Own(Box::new(Credential {
+        id: opnterm_core::ids::CredentialId::new(),
+        workspace: w.id,
+        name: String::new(),
+        username: "sysadmin".into(),
+        domain: None,
+        kind: CredentialKind::AskEveryTime,
+    }));
+    // No user anywhere; IPv6 with a port gets brackets.
+    let mut v6 = host(w.id, None, "v6", "fd00::5", 3);
+    v6.port = Some(2200);
+    // Port 22 written out is still the default.
+    let mut p22 = host(w.id, None, "p22", "web.example.net", 4);
+    p22.port = Some(22);
+    let snap = WorkspaceSnapshot {
+        folders: vec![net],
+        hosts: vec![sw, lab, v6, p22],
+        credentials: vec![cred],
+        known_hosts: Vec::new(),
+        snippets: Vec::new(),
+    };
+    let lines: Vec<String> = snap
+        .hosts
+        .iter()
+        .map(|h| host_address_line(h, &snap, &w))
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            "netadmin@10.0.0.2",
+            "sysadmin@192.168.1.70:2222",
+            "[fd00::5]:2200",
+            "web.example.net",
+        ]
+    );
+    // The rows carry it, and searching part of an IP finds the host.
+    let rows = build_rows(&[view(&w, snap)], "1.70", &HashSet::new());
+    let found: Vec<String> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Host { address, .. } => Some(address.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found, vec!["sysadmin@192.168.1.70:2222"]);
+}

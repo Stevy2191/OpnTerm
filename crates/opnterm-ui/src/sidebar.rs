@@ -82,6 +82,9 @@ pub struct DraggedRow {
     label: SharedString,
 }
 
+/// A host row is two lines: the name and, below it, where it points.
+const HOST_ROW_H: f32 = 42.0;
+
 struct DragPreview(SharedString);
 
 impl Render for DragPreview {
@@ -1171,6 +1174,7 @@ impl SidebarView {
                 depth,
                 name,
                 protocol,
+                address,
             } => {
                 let (hid, node) = (*id, NodeRef::Host(*id));
                 let selected = self.selected == Some((w, node));
@@ -1182,10 +1186,9 @@ impl SidebarView {
                 let row = div()
                     .id(("host", index))
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .h(px(30.0))
+                    .flex_col()
+                    .justify_center()
+                    .h(px(HOST_ROW_H))
                     .pl(indent(*depth))
                     .pr(px(8.0))
                     .rounded(px(6.0))
@@ -1193,60 +1196,77 @@ impl SidebarView {
                     .cursor(CursorStyle::PointingHand)
                     .when(selected, |d| d.bg(theme.accent_soft))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
-                    // The full name when it does not fit.
-                    .tooltip(tooltip(name.clone()))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                    .children(
-                        self.tunnels
-                            .get(&hid)
-                            .and_then(|t| tunnel_glyph(t.mark, theme)),
-                    )
-                    // A fixed column, so the buttons line up whatever the
-                    // protocol's name.
+                    // The full name and address when they do not fit.
+                    .tooltip(tooltip(format!("{name}\n{address}")))
+                    // The name, protocol and buttons on top; where the host
+                    // points below, across the row's whole width.
                     .child(
                         div()
                             .flex()
-                            .justify_end()
-                            .w(px(40.0))
-                            .flex_shrink_0()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(protocol_label(*protocol)),
-                    )
-                    .children(status.map(|c| crate::chrome::status_dot(c, 7.0, theme)))
-                    // Open a terminal, or (SSH) the Files tab, in one click.
-                    .child(
-                        row_button(("host-term", index), theme)
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                            .children(
+                                self.tunnels
+                                    .get(&hid)
+                                    .and_then(|t| tunnel_glyph(t.mark, theme)),
+                            )
+                            // A fixed column, so the buttons line up whatever the
+                            // protocol's name.
                             .child(
                                 div()
-                                    .font_family(theme.mono_font.clone())
-                                    .text_size(px(10.5))
-                                    .child(">_"),
+                                    .flex()
+                                    .justify_end()
+                                    .w(px(40.0))
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child(protocol_label(*protocol)),
                             )
-                            .tooltip(tooltip("Open a terminal"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected = Some((w, node));
-                                cx.emit(SidebarEvent::OpenHost(w, hid));
-                                cx.notify();
-                            })),
+                            .children(status.map(|c| crate::chrome::status_dot(c, 7.0, theme)))
+                            // Open a terminal, or (SSH) the Files tab, in one click.
+                            .child(
+                                row_button(("host-term", index), theme)
+                                    .child(
+                                        div()
+                                            .font_family(theme.mono_font.clone())
+                                            .text_size(px(10.5))
+                                            .child(">_"),
+                                    )
+                                    .tooltip(tooltip("Open a terminal"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.selected = Some((w, node));
+                                        cx.emit(SidebarEvent::OpenHost(w, hid));
+                                        cx.notify();
+                                    })),
+                            )
+                            // Telnet hosts have no Files tab; keep the >_ buttons
+                            // lined up.
+                            .when(*protocol != Protocol::Ssh, |d| {
+                                d.child(div().w(px(22.0)).flex_shrink_0())
+                            })
+                            .when(*protocol == Protocol::Ssh, |d| {
+                                d.child(
+                                    row_button(("host-files", index), theme)
+                                        .child(folder_glyph(theme.text_muted))
+                                        .tooltip(tooltip("Open files (SFTP)"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.selected = Some((w, node));
+                                            cx.emit(SidebarEvent::OpenFiles(w, hid));
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     )
-                    // Telnet hosts have no Files tab; keep the >_ buttons
-                    // lined up.
-                    .when(*protocol != Protocol::Ssh, |d| {
-                        d.child(div().w(px(22.0)).flex_shrink_0())
-                    })
-                    .when(*protocol == Protocol::Ssh, |d| {
-                        d.child(
-                            row_button(("host-files", index), theme)
-                                .child(folder_glyph(theme.text_muted))
-                                .tooltip(tooltip("Open files (SFTP)"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.selected = Some((w, node));
-                                    cx.emit(SidebarEvent::OpenFiles(w, hid));
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(address.clone()),
+                    )
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         this.selected = Some((w, node));
                         this.menu = None;
