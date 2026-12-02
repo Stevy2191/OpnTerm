@@ -30,6 +30,13 @@ impl SyncRunner {
             .and_then(|r| r.driver.status(a).cloned())
     }
 
+    /// Items the last round could not upload.
+    pub fn rejected(a: AccountId, cx: &App) -> Vec<(uuid::Uuid, opnterm_proto::ErrorCode)> {
+        cx.try_global::<SyncRunner>()
+            .map(|r| r.driver.rejected(a).to_vec())
+            .unwrap_or_default()
+    }
+
     pub fn is_running(a: AccountId, cx: &App) -> bool {
         cx.try_global::<SyncRunner>()
             .is_some_and(|r| r.driver.is_running(a))

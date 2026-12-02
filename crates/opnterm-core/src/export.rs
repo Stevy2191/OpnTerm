@@ -134,7 +134,33 @@ pub fn export(
         None if opts.include_secrets => return Err(ExportError::PassphraseRequired),
         None => None,
     };
+    let bundle = export_bundle(snapshot, selection, opts.include_secrets);
+    let json = serde_json::to_vec(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
 
+    let mut out = Vec::with_capacity(HEADER_LEN + json.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+    match passphrase {
+        Some(p) => {
+            out.push(FLAG_ENCRYPTED);
+            out.extend_from_slice(&seal_with_passphrase(p.expose(), &json));
+        }
+        None => {
+            out.push(0);
+            out.extend_from_slice(&json);
+        }
+    }
+    Ok(out)
+}
+
+/// What [`export`] writes, in memory (`include_secrets`: keep passwords
+/// and keys). Copying between workspaces of this computer uses it
+/// directly, so nothing is written to disk.
+pub fn export_bundle(
+    snapshot: &WorkspaceSnapshot,
+    selection: &Selection,
+    include_secrets: bool,
+) -> ExportBundle {
     let whole = selection.folders.is_empty() && selection.hosts.is_empty();
     let (mut folders, mut hosts): (Vec<Folder>, Vec<Host>) = if whole {
         (snapshot.folders.clone(), snapshot.hosts.clone())
@@ -211,7 +237,7 @@ pub fn export(
     };
 
     let mut needs_secret = Vec::new();
-    if !opts.include_secrets {
+    if !include_secrets {
         for c in &mut credentials {
             strip_credential(c, &mut needs_secret);
         }
@@ -223,7 +249,7 @@ pub fn export(
         }
     }
 
-    let bundle = ExportBundle {
+    ExportBundle {
         format: FORMAT_VERSION,
         app_version: crate::VERSION.to_owned(),
         folders,
@@ -237,23 +263,7 @@ pub fn export(
         } else {
             Vec::new()
         },
-    };
-    let json = serde_json::to_vec(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
-
-    let mut out = Vec::with_capacity(HEADER_LEN + json.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
-    match passphrase {
-        Some(p) => {
-            out.push(FLAG_ENCRYPTED);
-            out.extend_from_slice(&seal_with_passphrase(p.expose(), &json));
-        }
-        None => {
-            out.push(0);
-            out.extend_from_slice(&json);
-        }
     }
-    Ok(out)
 }
 
 pub fn read_export(bytes: &[u8], passphrase: Option<&str>) -> Result<ExportBundle, ExportError> {

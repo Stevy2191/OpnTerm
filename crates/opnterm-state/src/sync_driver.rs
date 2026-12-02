@@ -44,6 +44,8 @@ struct Entry {
     retry_at: Option<i64>,
     signed_out: bool,
     status: Option<SyncStatus>,
+    /// Items the last round could not upload, and why.
+    rejected: Vec<(uuid::Uuid, opnterm_proto::ErrorCode)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,7 +148,8 @@ impl SyncDriver {
             return;
         }
         match r {
-            Ok(_) => {
+            Ok(report) => {
+                e.rejected = report.rejected.clone();
                 e.errors = 0;
                 e.retry_at = None;
                 e.status = Some(SyncStatus::Idle { last: Some(now) });
@@ -172,6 +175,11 @@ impl SyncDriver {
         self.accounts.get(&a).and_then(|e| e.status.as_ref())
     }
 
+    /// Items the last round could not upload (they stay here, unsynced).
+    pub fn rejected(&self, a: AccountId) -> &[(uuid::Uuid, opnterm_proto::ErrorCode)] {
+        self.accounts.get(&a).map_or(&[], |e| e.rejected.as_slice())
+    }
+
     pub fn is_running(&self, a: AccountId) -> bool {
         self.accounts.get(&a).is_some_and(|e| e.running)
     }
@@ -189,14 +197,14 @@ pub fn sync_dot(server: Option<ServerStatus>, sync: Option<&SyncStatus>) -> (Sta
     match (server, sync) {
         (None, _) => (StatusTone::Neutral, "Locked".into()),
         (Some(ServerStatus::SignedOut), _) => {
-            (StatusTone::Bad, "Signed out \u{2014} sign in again".into())
+            (StatusTone::Bad, "Signed out - sign in again".into())
         }
         (Some(ServerStatus::Connecting), _) | (_, Some(SyncStatus::Syncing)) => {
             (StatusTone::Busy, "Syncing\u{2026}".into())
         }
         (Some(ServerStatus::Offline), _) | (_, Some(SyncStatus::Offline)) => (
             StatusTone::Neutral,
-            "Offline \u{2014} changes will sync when the server is reachable".into(),
+            "Offline - changes will sync when the server is reachable".into(),
         ),
         (_, Some(SyncStatus::Error(m))) => (StatusTone::Bad, m.clone()),
         (_, Some(SyncStatus::NeedsTabsClosed)) => (
@@ -222,4 +230,27 @@ pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Why an item stays here, for Settings.
+pub fn rejected_text(code: opnterm_proto::ErrorCode) -> &'static str {
+    match code {
+        opnterm_proto::ErrorCode::PayloadTooLarge => "too large to sync",
+        opnterm_proto::ErrorCode::QuotaExceeded => {
+            "over the server\u{2019}s limit for your account"
+        }
+        _ => "refused by the server",
+    }
+}
+
+/// Why a conflict notice was kept, for Settings.
+pub fn conflict_reason_text(reason: opnterm_core::sync_store::ConflictReason) -> &'static str {
+    match reason {
+        opnterm_core::sync_store::ConflictReason::BothEdited => {
+            "changed on two devices; this version lost"
+        }
+        opnterm_core::sync_store::ConflictReason::DeletedElsewhere => {
+            "deleted on another device; your edit was kept"
+        }
+    }
 }

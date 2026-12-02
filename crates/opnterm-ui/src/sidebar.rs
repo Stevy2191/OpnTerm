@@ -1268,7 +1268,7 @@ impl SidebarView {
                             .text_color(theme.accent)
                             .cursor(CursorStyle::PointingHand)
                             .child("Sign in")
-                            .tooltip(tooltip("Signed out \u{2014} sign in again"))
+                            .tooltip(tooltip("Signed out - sign in again"))
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SidebarEvent::SignInAgain(first))
                             })),

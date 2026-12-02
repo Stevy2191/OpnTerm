@@ -425,6 +425,26 @@ impl WorkspaceRepo<'_> {
         Ok(v)
     }
 
+    /// Puts a conflict notice's losing copy back as a new local version
+    /// (it then syncs). A lost deletion deletes the record again.
+    pub fn restore_conflict(&self, notice_id: Uuid) -> Result<(), StoreError> {
+        let notice = self
+            .conflicts()?
+            .into_iter()
+            .find(|(id, _)| *id == notice_id)
+            .map(|(_, n)| n)
+            .ok_or_else(|| StoreError::Corrupt("no such conflict notice".into()))?;
+        let kind = RecordKind::parse(&notice.kind)
+            .filter(|k| k.is_synced())
+            .ok_or_else(|| StoreError::Corrupt("a notice of a kind that does not sync".into()))?;
+        if notice.lost_payload.is_null() {
+            self.delete(notice.record_id)?;
+        } else {
+            self.save(kind, notice.record_id, &notice.lost_payload)?;
+        }
+        self.dismiss_conflict(notice_id)
+    }
+
     /// Removes a notice for good (it is device-local, so no tombstone).
     pub fn dismiss_conflict(&self, id: Uuid) -> Result<(), StoreError> {
         self.store.conn.execute(

@@ -14,14 +14,16 @@ use gpui::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::*, px,
 };
+use opnterm_core::export::{Selection, export_bundle, preview_import};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::WorkspaceKind;
+use opnterm_core::sync_store::ConflictReason;
 use opnterm_core::words::THIS_COMPUTER;
 use opnterm_proto::{AdminSettings, AdminUser, BackupStatus, CreateInviteResponse, ErrorCode};
 use opnterm_state::{
-    AppData, ServerStatus, StatusTone, account_state_text, admin_forbidden, admin_rows,
-    backup_rows, backup_summary, invite_expiry_text, invite_link_view, schedule_text,
-    server_version_text, target_text,
+    AppData, ServerStatus, StatusTone, SyncStatus, account_state_text, admin_forbidden, admin_rows,
+    backup_rows, backup_summary, clock, conflict_reason_text, invite_expiry_text, invite_link_view,
+    rejected_text, schedule_text, server_version_text, target_text,
 };
 use opnterm_sync::{
     ServerAddress, SyncError, admin_backup_run, admin_backup_status, admin_create_invite,
@@ -30,10 +32,12 @@ use opnterm_sync::{
 
 use crate::account_dialogs::{ServerPasswordDialog, TwoFactorDialog, TwoFactorOffDialog};
 use crate::backup_dialogs::{BackupKeyDialog, BackupSettingsDialog, OnStatus};
+use crate::dialogs::ConfirmDialog;
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
 use crate::server_dialogs::AddWorkspaceDialog;
 use crate::server_sessions::{ServerSessions, client_for, retry, session_call};
+use crate::sync_runner::{SyncRunner, sync_now};
 use crate::theme::Theme;
 use crate::vault_dialogs::UnlockDialog;
 use crate::widgets::{ButtonKind, button, caption, disabled, error_text, pill, switch};
@@ -105,6 +109,19 @@ fn row(label: &str, note: Option<String>, control: impl IntoElement, theme: &The
                 .children(note.map(|n| caption(n, theme))),
         )
         .child(div().flex_shrink_0().flex().child(control))
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+fn small_i(
+    id: (&'static str, usize),
+    label: &str,
+    kind: ButtonKind,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, label.to_string(), kind, theme).h(px(30.0))
 }
 
 fn small(
@@ -723,6 +740,7 @@ impl WorkspacesPane {
                 .children(status_control),
             theme,
         ));
+        out = out.child(self.sync_group(ws, signed_in, cx, theme));
         let need = |b: gpui::Stateful<gpui::Div>| if signed_in && !busy { b } else { disabled(b) };
         let totp_on = user.as_ref().is_some_and(|u| u.totp_enabled);
         let totp_button = if totp_on {
@@ -810,6 +828,241 @@ impl WorkspacesPane {
             out = out.child(caption(b, theme).pt(px(8.0)));
         }
         out
+    }
+
+    /// Sync: its state with "Sync now", the conflict notices (Restore /
+    /// Dismiss), items that could not be uploaded, and "Copy from Local".
+    fn sync_group(
+        &mut self,
+        ws: WorkspaceId,
+        signed_in: bool,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let mut out = div().flex().flex_col();
+        let Some(a) = self.data.read(cx).account_of(ws) else {
+            return out;
+        };
+        let status = SyncRunner::status(a, cx);
+        let (count, conflicts, rejected, locals) = {
+            let d = self.data.read(cx);
+            let rejected: Vec<String> = SyncRunner::rejected(a, cx)
+                .into_iter()
+                .map(|(id, code)| format!("{} - {}", d.record_label(a, id), rejected_text(code)))
+                .collect();
+            let locals: Vec<(WorkspaceId, String, bool)> = d
+                .workspaces()
+                .iter()
+                .filter(|w| matches!(w.kind, WorkspaceKind::Local))
+                .map(|w| (w.id, w.name.clone(), d.is_unlocked(w.id)))
+                .collect();
+            (
+                d.synced_count(a),
+                d.conflicts(ws).unwrap_or_default(),
+                rejected,
+                locals,
+            )
+        };
+        let state = match &status {
+            Some(SyncStatus::Syncing) => "Syncing\u{2026}".to_string(),
+            Some(SyncStatus::Offline) => {
+                "Offline - changes will sync when the server is reachable".into()
+            }
+            Some(SyncStatus::Error(m)) => m.clone(),
+            Some(SyncStatus::NeedsTabsClosed) => {
+                "A workspace deleted on another device still has tabs open here.".into()
+            }
+            Some(SyncStatus::Idle { last: Some(t) }) => format!("Synced at {}", clock(*t)),
+            Some(SyncStatus::Idle { last: None }) | None if signed_in => "Not synced yet".into(),
+            _ => "Syncs while signed in".into(),
+        };
+        let running = SyncRunner::is_running(a, cx);
+        let button = small("sync-now", "Sync now", ButtonKind::Secondary, theme);
+        let button = if signed_in && !running {
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                sync_now(&this.data.clone(), a, cx);
+                cx.notify();
+            }))
+        } else {
+            disabled(button)
+        };
+        out = out.child(row(
+            "Sync",
+            Some(format!(
+                "{state} \u{b7} {count} item{} on the server",
+                if count == 1 { "" } else { "s" }
+            )),
+            button,
+            theme,
+        ));
+        if !conflicts.is_empty() {
+            let n_conflicts = conflicts.len();
+            let mut list = div().flex().flex_col();
+            for (i, (id, n)) in conflicts.into_iter().enumerate() {
+                let restore_label = match n.reason {
+                    ConflictReason::BothEdited => "Restore",
+                    ConflictReason::DeletedElsewhere => "Delete",
+                };
+                list = list.child(row(
+                    &n.label,
+                    Some(format!(
+                        "{} \u{b7} {}",
+                        conflict_reason_text(n.reason),
+                        clock(n.at)
+                    )),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(
+                            small_i(
+                                ("conflict-restore", i),
+                                restore_label,
+                                ButtonKind::Secondary,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let r = this.data.update(cx, |d, cx| {
+                                        let r = d.restore_conflict(ws, id);
+                                        cx.notify();
+                                        r
+                                    });
+                                    this.error = r.err().map(|e| e.to_string());
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            small_i(("conflict-dismiss", i), "Dismiss", ButtonKind::Ghost, theme)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let r = this.data.update(cx, |d, cx| {
+                                        let r = d.dismiss_conflict(ws, id);
+                                        cx.notify();
+                                        r
+                                    });
+                                    this.error = r.err().map(|e| e.to_string());
+                                    cx.notify();
+                                })),
+                        ),
+                    theme,
+                ));
+            }
+            out = out
+                .child(
+                    div()
+                        .pt(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format!("Conflicts ({n_conflicts})")),
+                )
+                .child(caption(
+                    "Both devices changed the same thing; the later change was kept. \
+                     Restore puts this version back.",
+                    theme,
+                ))
+                .child(list);
+        }
+        if !rejected.is_empty() {
+            out = out.child(row(
+                "Not synced",
+                Some(format!(
+                    "{} - kept on {THIS_COMPUTER} only.",
+                    rejected.join("; ")
+                )),
+                div(),
+                theme,
+            ));
+        }
+        for (i, (local, name, unlocked)) in locals.into_iter().enumerate() {
+            let control = if unlocked {
+                small_i(
+                    ("copy-local", i),
+                    "Copy\u{2026}",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_from_local(local, ws, cx)))
+            } else {
+                small_i(
+                    ("copy-local-unlock", i),
+                    theme.strings.get("unlock", false),
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let data = this.data.clone();
+                    let view = cx.new(|cx| UnlockDialog::new(data, local, cx));
+                    this.show(view, cx);
+                }))
+            };
+            out = out.child(row(
+                &format!("Copy from {name}"),
+                Some(format!(
+                    "Copies its folders, hosts, credentials, snippets and host keys into this \
+                     workspace, where they sync. {name} stays as it is."
+                )),
+                control,
+                theme,
+            ));
+        }
+        out
+    }
+
+    /// "Copy from Local…": what will be copied, then the copy.
+    fn copy_from_local(
+        &mut self,
+        source: WorkspaceId,
+        target: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        let (preview, name, target_name) = {
+            let d = self.data.read(cx);
+            let (Some(src), Some(dst)) = (d.snapshot(source), d.snapshot(target)) else {
+                return;
+            };
+            let bundle = export_bundle(src, &Selection::default(), true);
+            (
+                preview_import(&bundle, dst),
+                d.workspace(source)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_default(),
+                d.workspace(target)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_default(),
+            )
+        };
+        let body = format!(
+            "{} folder{}, {} host{}, {} credential{} and {} snippet{} from {name} into \
+             {target_name}. {name} is left as it is; delete it when you are happy.",
+            preview.folders,
+            plural(preview.folders),
+            preview.hosts,
+            plural(preview.hosts),
+            preview.credentials,
+            plural(preview.credentials),
+            preview.snippets,
+            plural(preview.snippets),
+        );
+        let data = self.data.clone();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("Copy from {name}?"),
+                body,
+                "Copy",
+                move |cx| {
+                    data.update(cx, |d, cx| {
+                        let r = d.copy_from_local(source, target, &Selection::default());
+                        cx.notify();
+                        r
+                    })
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+                },
+                cx,
+            )
+            .safe()
+        });
+        self.show(view, cx);
     }
 
     fn admin_group(

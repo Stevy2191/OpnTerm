@@ -10,7 +10,8 @@ use std::path::Path;
 
 use opnterm_core::accounts::{AccountRow, open_session, seal_session};
 use opnterm_core::export::{
-    ConflictPolicy, ExportBundle, ExportError, ImportPreview, apply_import,
+    ConflictPolicy, ExportBundle, ExportError, ImportPreview, Selection, apply_import,
+    export_bundle,
 };
 use opnterm_core::ids::{AccountId, FolderId, SnippetId, WorkspaceId};
 use opnterm_core::model::{
@@ -613,9 +614,83 @@ impl AppData {
         Ok(())
     }
 
-    /// The account's conflict notices, by workspace.
+    /// The workspace's conflict notices, newest first.
     pub fn conflicts(&self, ws: WorkspaceId) -> Result<Vec<(Uuid, ConflictNotice)>, DataError> {
         Ok(self.repo(ws)?.conflicts()?)
+    }
+
+    /// Writes a notice's losing copy back (it then syncs) and drops the
+    /// notice.
+    pub fn restore_conflict(&mut self, ws: WorkspaceId, notice: Uuid) -> Result<(), DataError> {
+        self.write(ws, |r| r.restore_conflict(notice))
+    }
+
+    pub fn dismiss_conflict(&mut self, ws: WorkspaceId, notice: Uuid) -> Result<(), DataError> {
+        self.repo(ws)?.dismiss_conflict(notice)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// What Settings calls a record of the account: its name, else "an
+    /// item".
+    pub fn record_label(&self, a: AccountId, id: Uuid) -> String {
+        for ws in self.workspaces_of(a) {
+            let Some(s) = self.snapshot(ws) else { continue };
+            let name = s
+                .hosts
+                .iter()
+                .find(|h| h.id.0 == id)
+                .map(|h| h.name.clone())
+                .or_else(|| {
+                    s.folders
+                        .iter()
+                        .find(|f| f.id.0 == id)
+                        .map(|f| f.name.clone())
+                })
+                .or_else(|| {
+                    s.credentials
+                        .iter()
+                        .find(|c| c.id.0 == id)
+                        .map(|c| c.name.clone())
+                })
+                .or_else(|| {
+                    s.snippets
+                        .iter()
+                        .find(|x| x.id.0 == id)
+                        .map(|x| x.name.clone())
+                });
+            if let Some(n) = name {
+                return n;
+            }
+        }
+        "an item".into()
+    }
+
+    /// How many records of the account the server holds (Settings).
+    pub fn synced_count(&self, a: AccountId) -> u64 {
+        self.store.synced_count(&self.workspaces_of(a)).unwrap_or(0)
+    }
+
+    /// Copies the hosts of Local workspace `source` (all of it, or the
+    /// selection) into server workspace `target`, with their folders,
+    /// credentials (secrets included), snippets and host keys. New ids;
+    /// references follow; a host that clashes with one already there is
+    /// kept as a second one. Nothing is written to disk and `source` is
+    /// left as it is.
+    pub fn copy_from_local(
+        &mut self,
+        source: WorkspaceId,
+        target: WorkspaceId,
+        selection: &Selection,
+    ) -> Result<ImportPreview, DataError> {
+        if self.account_of(source).is_some() || self.account_of(target).is_none() {
+            return Err(DataError::Store(StoreError::Corrupt(
+                "copy from a Local workspace into a server workspace".into(),
+            )));
+        }
+        let snap = self.snapshot(source).ok_or(DataError::Locked)?;
+        let bundle = export_bundle(snap, selection, true);
+        self.import(target, bundle, None, ConflictPolicy::KeepBoth, true)
     }
 
     // ----- per workspace (server workspaces act on their account) -----
