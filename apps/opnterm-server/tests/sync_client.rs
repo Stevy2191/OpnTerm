@@ -672,3 +672,55 @@ fn new_device_gets_all_workspaces() {
         );
     });
 }
+
+#[test]
+fn create_rename_and_delete_a_workspace_reach_every_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (me, _) = first_admin(&s).await;
+        let mut a = Device::from(&s.base, me, "Mac A");
+        let home = a.only_ws();
+        a.data.save_host(&host(home, "nas", "10.0.0.1")).unwrap();
+        let work = a.data.create_server_workspace(a.account, "Work").unwrap();
+        a.data.save_host(&host(work, "jira", "10.1.0.1")).unwrap();
+        a.sync(&s.base).await.unwrap();
+        let mut b = Device::from(
+            &s.base,
+            sign_in_again(&s.base, EMAIL, "Mac B").await,
+            "Mac B",
+        );
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(b.data.workspace(work).unwrap().name, "Work");
+
+        // Renamed on B, it is renamed on A.
+        b.data.rename_workspace(work, "Office").unwrap();
+        b.sync(&s.base).await.unwrap();
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.data.workspace(work).unwrap().name, "Office");
+
+        // Deleted on A, it is gone on B with everything in it.
+        a.data.delete_workspace(work).unwrap();
+        a.sync(&s.base).await.unwrap();
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(a.ws(), vec![home]);
+        assert_eq!(b.ws(), vec![home]);
+        assert!(
+            b.data
+                .store()
+                .workspaces()
+                .unwrap()
+                .iter()
+                .all(|(w, _)| w.id != work)
+        );
+        assert_eq!(b.hosts(home)[0].name, "nas");
+        // A new device never sees it.
+        let mut c = Device::from(
+            &s.base,
+            sign_in_again(&s.base, EMAIL, "Mac C").await,
+            "Mac C",
+        );
+        c.sync(&s.base).await.unwrap();
+        assert_eq!(c.ws(), vec![home]);
+    });
+}

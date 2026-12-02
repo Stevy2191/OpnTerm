@@ -824,6 +824,22 @@ impl WorkspacesPane {
                 }),
                 theme,
             ));
+        out = out.child(row(
+            "Remove from this computer",
+            Some(
+                "Signs out and removes this account and all its workspaces from this computer \
+                 only. The server keeps everything; sign in again to get them back."
+                    .into(),
+            ),
+            small(
+                "acct-remove",
+                "Remove\u{2026}",
+                ButtonKind::Secondary,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.remove_account(ws, cx))),
+            theme,
+        ));
         if let Some(b) = self.busy {
             out = out.child(caption(b, theme).pt(px(8.0)));
         }
@@ -1006,6 +1022,41 @@ impl WorkspacesPane {
             ));
         }
         out
+    }
+
+    /// "Remove from this computer": signs the account out here and drops
+    /// it with its workspaces (local only).
+    fn remove_account(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let Some(a) = self.data.read(cx).account_of(ws) else {
+            return;
+        };
+        let email = self
+            .data
+            .read(cx)
+            .account(a)
+            .map(|r| r.email.clone())
+            .unwrap_or_default();
+        let data = self.data.clone();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("Remove {email} from this computer?"),
+                "Its workspaces disappear from this computer. Your other computers and the \
+                 server keep them.",
+                "Remove",
+                move |cx| {
+                    crate::server_sessions::sign_out_here(&data, a, cx);
+                    data.update(cx, |d, cx| {
+                        let r = d.remove_account(a);
+                        cx.notify();
+                        r
+                    })
+                    .map_err(|e| e.to_string())
+                },
+                cx,
+            )
+        });
+        self.selected = None;
+        self.show(view, cx);
     }
 
     /// "Copy from Local…": what will be copied, then the copy.

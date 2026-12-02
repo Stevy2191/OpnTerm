@@ -470,6 +470,13 @@ defaults → app defaults.
     workspaces it lacks and drops an empty never-synced one in their favour (the 3.1
     upgrade), and gives each workspace a `workspace_info` record (id = UUIDv5 of the
     workspace id) so names sync.
+  - *Workspaces.* Created, renamed and deleted on any device. A server workspace's
+    name is its `workspace_info` record; deleting the workspace deletes every record
+    and then that name. It disappears at once and leaves the store once a round has
+    pushed the deletion (a deleted name in the store marks it, so this survives a
+    restart); a device that pulls the deleted name closes the workspace's tabs, says
+    so and removes it. Local workspaces never sync. "Remove from this computer" drops
+    an account and its workspaces on one device only.
   - *When.* On unlock or sign-in, about 2 s after a change made here, every 60 s; one
     round per account at a time; 5 s / 30 s / 120 s backoff after errors; offline is
     not an error. The HTTP response cap is 8 MiB (a full pull page).

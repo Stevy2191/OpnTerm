@@ -540,6 +540,12 @@ if you don't want to wait.
   are combined. If both changed the same field, the later change wins and the other
   version is kept as a conflict notice in Settings > Workspaces, where **Restore** puts
   it back. An edit beats a delete.
+- **Workspaces:** an account can hold several workspaces (Home, Lab, ...). Use the
+  **+** next to an account in the sidebar (or **Add workspace**) for a new one, and a
+  workspace's menu to rename or delete it: that happens on every computer of the
+  account. Local workspaces can be created, renamed and deleted the same way and never
+  leave the computer. **Remove from this computer** in Settings > Workspaces takes an
+  account off one computer only; the server keeps everything.
 - **Copy from Local:** Settings > Workspaces > your server workspace > **Copy from
   Local** copies the folders, hosts, credentials, snippets and host keys of a Local
   workspace into the server workspace (new copies; the Local workspace is left as it

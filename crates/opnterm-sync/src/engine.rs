@@ -461,7 +461,6 @@ impl Round {
         let mut seen = HashSet::new();
         let mut batch = Vec::new();
         let mut notices = Vec::new();
-        let mut infos = Vec::new();
         let mut last = self.report.server_revision;
         for item in &page.items {
             if !seen.insert(item.id) || item.revision <= last {
@@ -470,15 +469,6 @@ impl Round {
             last = item.revision;
             let remote = Self::open_item(store, vault, item)?;
             let ws = WorkspaceId(remote.workspace);
-            if remote.kind == RecordKind::WorkspaceInfo.as_str() {
-                let name = remote
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get("name"))
-                    .and_then(|n| n.as_str())
-                    .map(str::to_string);
-                infos.push((ws, if remote.deleted { None } else { name }));
-            }
             let local = store.record(item.id).map_err(store_err)?;
             if let Some(l) = &local
                 && l.workspace != ws
@@ -531,7 +521,7 @@ impl Round {
         for a in &batch {
             self.report.touch(a.record.workspace);
         }
-        self.report.workspace_infos.extend(infos);
+        self.note_infos(&batch);
         self.save_notices(store, notices)?;
         Ok(revision)
     }
@@ -613,7 +603,31 @@ impl Round {
             }
         }
         store.apply(&batch, None).map_err(store_err)?;
+        self.note_infos(&batch);
         self.save_notices(store, notices)
+    }
+
+    /// Workspace names this device just took from the server (applied, not
+    /// skipped), as they are now here.
+    fn note_infos(&mut self, batch: &[Applied]) {
+        for a in batch {
+            let r = &a.record;
+            // Not this device's own accepted push, nor a merge still to push.
+            if r.kind != RecordKind::WorkspaceInfo
+                || r.version != a.synced_version
+                || a.only_if_version.is_some()
+            {
+                continue;
+            }
+            let name = (!r.deleted)
+                .then(|| serde_json::from_slice::<serde_json::Value>(&r.payload).ok())
+                .flatten()
+                .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+            let entry = (r.workspace, if r.deleted { None } else { name });
+            if !self.report.workspace_infos.contains(&entry) {
+                self.report.workspace_infos.push(entry);
+            }
+        }
     }
 }
 

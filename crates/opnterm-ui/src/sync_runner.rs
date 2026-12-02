@@ -8,7 +8,7 @@
 
 use gpui::{App, Entity, Global};
 use opnterm_core::ids::AccountId;
-use opnterm_state::{AppData, ServerStatus, SyncDriver, SyncStatus, now_ms};
+use opnterm_state::{AppData, RemovedWorkspace, ServerStatus, SyncDriver, SyncStatus, now_ms};
 use opnterm_sync::{
     NetRequest, NetResponse, Round, RoundReport, SyncError, pull_items, push_items,
 };
@@ -19,6 +19,9 @@ use crate::server_sessions::{ServerSessions, settle};
 #[derive(Default)]
 pub struct SyncRunner {
     driver: SyncDriver,
+    /// Workspaces deleted on another device, for the window to close
+    /// their tabs and say so.
+    removed: Vec<RemovedWorkspace>,
 }
 
 impl Global for SyncRunner {}
@@ -40,6 +43,17 @@ impl SyncRunner {
     pub fn is_running(a: AccountId, cx: &App) -> bool {
         cx.try_global::<SyncRunner>()
             .is_some_and(|r| r.driver.is_running(a))
+    }
+
+    /// Workspaces removed by sync since the last call.
+    pub fn take_removed(cx: &mut App) -> Vec<RemovedWorkspace> {
+        if cx
+            .try_global::<SyncRunner>()
+            .is_none_or(|r| r.removed.is_empty())
+        {
+            return Vec::new();
+        }
+        std::mem::take(&mut cx.default_global::<SyncRunner>().removed)
     }
 
     fn driver(cx: &mut App) -> &mut SyncDriver {
@@ -94,13 +108,18 @@ pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {
 }
 
 fn finish(data: &Entity<AppData>, a: AccountId, r: Result<RoundReport, SyncError>, cx: &mut App) {
+    let mut r = r;
     if let Ok(report) = &r {
         let changed = report.changed.clone();
-        let _ = data.update(cx, |d, cx| {
+        let done = data.update(cx, |d, cx| {
             let r = d.sync_round_done(a, &changed);
             cx.notify();
             r
         });
+        match done {
+            Ok(removed) => cx.default_global::<SyncRunner>().removed.extend(removed),
+            Err(e) => r = Err(SyncError::Protocol(format!("local data: {e}"))),
+        }
     }
     SyncRunner::driver(cx).on_round_done(a, r.as_ref(), now_ms());
     data.update(cx, |_, cx| cx.notify());

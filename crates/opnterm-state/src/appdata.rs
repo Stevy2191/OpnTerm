@@ -17,7 +17,9 @@ use opnterm_core::ids::{AccountId, FolderId, SnippetId, WorkspaceId};
 use opnterm_core::model::{
     Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
 };
-use opnterm_core::repo::{KnownHostEntry, WorkspaceInfo, WorkspaceRepo, WorkspaceSnapshot};
+use opnterm_core::repo::{
+    KnownHostEntry, WorkspaceInfo, WorkspaceRepo, WorkspaceSnapshot, workspace_info_id,
+};
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::{Store, StoreError};
 use opnterm_core::sync_store::ConflictNotice;
@@ -28,6 +30,7 @@ use uuid::Uuid;
 use crate::library::subtree;
 use crate::server_flow::ServerStatus;
 use crate::sidebar::{AccountLabel, WorkspaceView, server_host};
+use crate::workspace_names::validate_workspace_name;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
@@ -36,6 +39,8 @@ pub enum DataError {
     Import(ExportError),
     /// The workspace is unknown or its vault is locked.
     Locked,
+    /// Not allowed (the text says why).
+    Invalid(String),
 }
 
 impl std::fmt::Display for DataError {
@@ -45,6 +50,7 @@ impl std::fmt::Display for DataError {
             Self::Vault(e) => e.fmt(f),
             Self::Import(e) => e.fmt(f),
             Self::Locked => f.write_str("the workspace is locked"),
+            Self::Invalid(t) => f.write_str(t),
         }
     }
 }
@@ -94,8 +100,20 @@ pub struct AppData {
     /// Accounts with a change made on this device since the sync driver
     /// last asked (sync's own writes do not count).
     changed_accounts: HashSet<AccountId>,
+    /// Server workspaces deleted on this device whose deletion has not
+    /// reached the server yet: hidden, kept until a round pushes it.
+    pending_delete: HashMap<WorkspaceId, (AccountId, Workspace)>,
     next_gen: u64,
     revision: u64,
+}
+
+/// A workspace deleted on another device and removed here (the app
+/// closes the tabs of its hosts and says so).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub hosts: Vec<opnterm_core::ids::HostId>,
 }
 
 /// A workspace of the account as the server knows it (its synced name).
@@ -127,12 +145,24 @@ impl AppData {
             headers.insert(w.id, h);
             workspaces.push(w);
         }
-        let ws_account = store
+        let ws_account: HashMap<WorkspaceId, AccountId> = store
             .workspace_accounts()?
             .into_iter()
             .filter_map(|(w, a)| Some((w, a?)))
             .collect();
         let accounts = store.accounts()?;
+        // A server workspace whose name record is deleted is on its way out.
+        let mut pending_delete = HashMap::new();
+        let mut kept = Vec::new();
+        for w in workspaces {
+            match ws_account.get(&w.id) {
+                Some(a) if store.workspace_info_deleted(w.id)? => {
+                    pending_delete.insert(w.id, (*a, w));
+                }
+                _ => kept.push(w),
+            }
+        }
+        let workspaces = kept;
         Ok(Self {
             store,
             workspaces,
@@ -146,6 +176,7 @@ impl AppData {
             unlock_gen: HashMap::new(),
             account_gen: HashMap::new(),
             changed_accounts: HashSet::new(),
+            pending_delete,
             next_gen: 0,
             revision: 0,
         })
@@ -283,6 +314,19 @@ impl AppData {
             .map(|w| w.id)
             .filter(|w| self.ws_account.get(w) == Some(&a))
             .collect()
+    }
+
+    /// The account's workspaces including those deleted here whose
+    /// deletion still has to be pushed.
+    fn sync_workspaces_of(&self, a: AccountId) -> Vec<WorkspaceId> {
+        let mut v = self.workspaces_of(a);
+        v.extend(
+            self.pending_delete
+                .iter()
+                .filter(|(_, (acct, _))| *acct == a)
+                .map(|(w, _)| *w),
+        );
+        v
     }
 
     /// (server base URL, email) of every account here, for refusing the
@@ -489,6 +533,19 @@ impl AppData {
             if self.workspace(r.id).is_some() {
                 continue;
             }
+            // Deleted here, but renamed on another device meanwhile (an
+            // edit beats a delete): it stays.
+            if let Some((acct, w)) = self.pending_delete.remove(&r.id) {
+                self.ws_account.insert(w.id, acct);
+                self.workspaces.push(w);
+                if self.is_account_unlocked(a) {
+                    self.reload(r.id)?;
+                    if let Some(g) = self.account_gen.get(&a) {
+                        self.unlock_gen.insert(r.id, *g);
+                    }
+                }
+                continue;
+            }
             let kind = WorkspaceKind::Server {
                 url: row.url.clone(),
             };
@@ -549,7 +606,7 @@ impl AppData {
                 store: &self.store,
                 vault,
                 account: a,
-                workspaces: self.workspaces_of(a),
+                workspaces: self.sync_workspaces_of(a),
             },
             vault,
         ))
@@ -575,6 +632,10 @@ impl AppData {
             .collect();
         self.adopt_remote_workspaces(a, &remote)?;
         for ws in self.workspaces_of(a) {
+            // Deleted (here or elsewhere): never named again.
+            if self.store.workspace_info_deleted(ws)? {
+                continue;
+            }
             let name = self
                 .workspace(ws)
                 .map(|w| w.name.clone())
@@ -587,13 +648,49 @@ impl AppData {
         Ok(())
     }
 
-    /// After a round: workspace names follow their synced records, and
+    /// After a round: workspaces deleted on another device go (returned,
+    /// so the app can close their tabs), deletions made here that reached
+    /// the server are finished, names follow their synced records, and
     /// changed workspaces are reloaded.
     pub fn sync_round_done(
         &mut self,
         a: AccountId,
         changed: &[WorkspaceId],
-    ) -> Result<(), DataError> {
+    ) -> Result<Vec<RemovedWorkspace>, DataError> {
+        let mut removed = Vec::new();
+        let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+        for ws in self.workspaces_of(a) {
+            if self.store.workspace_info_deleted(ws)? {
+                let w = self.workspace(ws).cloned().ok_or(DataError::Locked)?;
+                removed.push(RemovedWorkspace {
+                    id: ws,
+                    name: w.name.clone(),
+                    hosts: self
+                        .snapshot(ws)
+                        .map(|s| s.hosts.iter().map(|h| h.id).collect())
+                        .unwrap_or_default(),
+                });
+                self.workspaces.retain(|x| x.id != ws);
+                self.snapshots.remove(&ws);
+                self.unlock_gen.remove(&ws);
+                self.pending_delete.insert(ws, (a, w));
+                self.revision += 1;
+            }
+        }
+        let pending: Vec<WorkspaceId> = self
+            .pending_delete
+            .iter()
+            .filter(|(_, (acct, _))| *acct == a)
+            .map(|(w, _)| *w)
+            .collect();
+        for ws in pending {
+            if self.store.dirty_records(vault, &[ws])?.is_empty() {
+                self.store.remove_workspace(ws)?;
+                self.pending_delete.remove(&ws);
+                self.ws_account.remove(&ws);
+                self.headers.remove(&ws);
+            }
+        }
         for ws in self.workspaces_of(a) {
             let Ok(repo) = self.repo(ws) else { continue };
             if let Some(info) = repo.workspace_info()?
@@ -611,6 +708,135 @@ impl AppData {
                 self.reload(*ws)?;
             }
         }
+        Ok(removed)
+    }
+
+    // ----- managing workspaces -----
+
+    /// A new Local workspace (its own vault and master password), any time.
+    /// Derives the key on the calling thread; the app uses
+    /// [`AppData::add_workspace`] with a vault made on its runtime.
+    pub fn create_local_workspace(
+        &mut self,
+        name: &str,
+        password: &str,
+        kdf: KdfParams,
+    ) -> Result<(WorkspaceId, RecoveryKey), DataError> {
+        let name =
+            validate_workspace_name(name).map_err(|e| DataError::Invalid(e.text().into()))?;
+        self.create_workspace(&name, WorkspaceKind::Local, password, kdf)
+    }
+
+    /// A new workspace of an unlocked account; it syncs (offline, it
+    /// waits).
+    pub fn create_server_workspace(
+        &mut self,
+        a: AccountId,
+        name: &str,
+    ) -> Result<WorkspaceId, DataError> {
+        let name =
+            validate_workspace_name(name).map_err(|e| DataError::Invalid(e.text().into()))?;
+        if !self.is_account_unlocked(a) {
+            return Err(DataError::Locked);
+        }
+        let row = self.account(a).ok_or(DataError::Locked)?.clone();
+        let kind = WorkspaceKind::Server { url: row.url };
+        let ws =
+            self.insert_workspace_row(WorkspaceId::new(), &name, kind, row.vault_header, Some(a))?;
+        if let Some(g) = self.account_gen.get(&a) {
+            self.unlock_gen.insert(ws, *g);
+        }
+        self.write(ws, |r| {
+            r.save_workspace_info(&WorkspaceInfo { name: name.clone() })
+        })?;
+        Ok(ws)
+    }
+
+    /// Renames a workspace. A server workspace's name syncs (it must be
+    /// unlocked; offline the rename waits); a Local one's stays here.
+    pub fn rename_workspace(&mut self, ws: WorkspaceId, name: &str) -> Result<(), DataError> {
+        let name =
+            validate_workspace_name(name).map_err(|e| DataError::Invalid(e.text().into()))?;
+        if self.workspace(ws).is_none() {
+            return Err(DataError::Locked);
+        }
+        if self.account_of(ws).is_some() {
+            self.write(ws, |r| {
+                r.save_workspace_info(&WorkspaceInfo { name: name.clone() })
+            })?;
+        }
+        self.store.rename_workspace(ws, &name)?;
+        if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == ws) {
+            w.name = name;
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Deletes a workspace. Local: its row and every record, now, for
+    /// good. Server: every record and its name are deleted (that syncs, so
+    /// every device of the account removes it); it disappears here at once
+    /// and leaves the store once the deletion reached the server. The last
+    /// workspace of an account can go (the account stays signed in).
+    pub fn delete_workspace(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
+        if self.workspace(ws).is_none() {
+            return Err(DataError::Locked);
+        }
+        let Some(a) = self.account_of(ws) else {
+            return self.forget_workspace(ws);
+        };
+        if !self.store.workspace_ever_synced(ws)? {
+            // The server never heard of it.
+            if !self.is_account_unlocked(a) {
+                return Err(DataError::Locked);
+            }
+            return self.forget_workspace(ws);
+        }
+        let ids = self.store.live_synced_ids(ws)?;
+        let repo = self.repo(ws)?;
+        let info = workspace_info_id(ws);
+        // The name last, so a stop half-way leaves a workspace, not a
+        // deleted name over live records.
+        for id in ids.iter().filter(|id| **id != info) {
+            repo.delete(*id)?;
+        }
+        repo.delete(info)?;
+        // Make sure a deletion marker exists even if the name was never
+        // saved (it was, on any device that synced it).
+        if !self.store.workspace_info_deleted(ws)? {
+            repo.save_workspace_info(&WorkspaceInfo {
+                name: String::new(),
+            })?;
+            repo.delete(info)?;
+        }
+        self.note_change(ws);
+        let w = self.workspace(ws).cloned().ok_or(DataError::Locked)?;
+        self.workspaces.retain(|x| x.id != ws);
+        self.snapshots.remove(&ws);
+        self.unlock_gen.remove(&ws);
+        self.pending_delete.insert(ws, (a, w));
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Removes an account and all its workspaces from this computer only
+    /// (the server keeps everything; signing in again brings it back).
+    pub fn remove_account(&mut self, a: AccountId) -> Result<(), DataError> {
+        for ws in self.sync_workspaces_of(a) {
+            self.store.remove_workspace(ws)?;
+            self.pending_delete.remove(&ws);
+            self.workspaces.retain(|w| w.id != ws);
+            self.headers.remove(&ws);
+            self.ws_account.remove(&ws);
+            self.snapshots.remove(&ws);
+            self.unlock_gen.remove(&ws);
+        }
+        self.store.delete_account(a)?;
+        self.accounts.retain(|r| r.id != a);
+        self.account_vaults.remove(&a);
+        self.server_status.remove(&a);
+        self.account_gen.remove(&a);
+        self.revision += 1;
         Ok(())
     }
 

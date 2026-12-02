@@ -240,6 +240,40 @@ impl Store {
         Ok(found.iter().any(|k| kinds.contains(&k.as_str())))
     }
 
+    /// Whether the workspace's synced name record is deleted (the
+    /// workspace was deleted, here or on another device). Read from the
+    /// plain row columns: no key needed.
+    pub fn workspace_info_deleted(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT deleted FROM records WHERE workspace = ?1 AND kind = ?2",
+                params![
+                    ws.0.as_bytes().as_slice(),
+                    RecordKind::WorkspaceInfo.as_str()
+                ],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Ids of the workspace's live records of kinds that sync.
+    pub fn live_synced_ids(&self, ws: WorkspaceId) -> Result<Vec<uuid::Uuid>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind FROM records WHERE workspace = ?1 AND deleted = 0")?;
+        let rows: Vec<(Vec<u8>, String)> = stmt
+            .query_map(params![ws.0.as_bytes().as_slice()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .filter(|(_, k)| RecordKind::parse(k).is_some_and(RecordKind::is_synced))
+            .map(|(id, _)| uuid_from_blob(&id))
+            .collect()
+    }
+
     /// Whether anything of the workspace was ever agreed with the server.
     pub fn workspace_ever_synced(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
         Ok(self

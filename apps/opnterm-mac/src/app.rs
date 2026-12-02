@@ -599,6 +599,9 @@ impl Shell {
                 cx.background_executor().timer(SYNC_TICK).await;
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
                     opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
+                    for r in opnterm_ui::sync_runner::SyncRunner::take_removed(cx) {
+                        shell.workspace_removed(&r.name, &r.hosts, true, cx);
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1462,6 +1465,11 @@ impl Shell {
             SidebarEvent::StartTunnels(ws, host) => self.start_tunnel(*ws, *host, cx),
             SidebarEvent::StopTunnels(host) => self.stop_tunnel(*host, cx),
             SidebarEvent::AddWorkspace => self.show_add_workspace(false, cx),
+            SidebarEvent::WorkspaceRemoved {
+                name,
+                hosts,
+                elsewhere,
+            } => self.workspace_removed(name, hosts, *elsewhere, cx),
             SidebarEvent::SignInAgain(ws) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
                 if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals, *ws, cx) {
@@ -2085,6 +2093,40 @@ impl Shell {
         } else if active.is_none() {
             self.focus.focus(window, cx);
             self.focused_tab = None;
+        }
+    }
+
+    /// A workspace is gone: its hosts' tabs close and their tunnels stop
+    /// (they would point at hosts that no longer exist).
+    fn workspace_removed(
+        &mut self,
+        name: &str,
+        hosts: &[HostId],
+        elsewhere: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs: Vec<_> = self
+            .workbench
+            .read(cx)
+            .tabs()
+            .filter(|t| match t.kind {
+                TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) => hosts.contains(&h),
+                TabKind::Local => false,
+            })
+            .map(|t| t.id)
+            .collect();
+        self.update(cx, |w| {
+            for t in tabs {
+                w.close(t);
+            }
+        });
+        for h in hosts {
+            self.stop_tunnel(*h, cx);
+        }
+        if elsewhere {
+            let notice = format!("{name} was deleted on another device.");
+            self.sidebar
+                .update(cx, |s, cx| s.set_notice(Some(notice), cx));
         }
     }
 

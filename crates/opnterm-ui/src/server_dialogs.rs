@@ -639,8 +639,8 @@ fn interrupted() -> SyncError {
 // ----- rendering -----
 
 fn choice_card(
-    id: &'static str,
-    heading: &'static str,
+    id: impl Into<gpui::ElementId>,
+    heading: impl Into<gpui::SharedString>,
     text: &'static str,
     selected: bool,
     theme: &Theme,
@@ -663,7 +663,11 @@ fn choice_card(
                 .border_color(theme.border)
                 .hover(|s| s.border_color(theme.accent))
         })
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(heading.into()),
+        )
         .child(
             div()
                 .text_size(px(12.0))
@@ -729,6 +733,39 @@ impl AddWorkspaceDialog {
         let busy = self.flow.busy;
         match step {
             ServerStep::Choose | ServerStep::Address | ServerStep::ConfirmHttp => {
+                // A new workspace in an account signed in here.
+                let accounts: Vec<(opnterm_core::ids::AccountId, String)> = {
+                    let d = self.data.read(cx);
+                    d.accounts()
+                        .iter()
+                        .filter(|a| d.is_account_unlocked(a.id))
+                        .map(|a| (a.id, a.email.clone()))
+                        .collect()
+                };
+                if step == ServerStep::Choose && !self.flow.is_sign_in_again() {
+                    for (i, (a, email)) in accounts.into_iter().enumerate() {
+                        body = body.child(
+                            choice_card(
+                                ("choose-account", i),
+                                format!("New workspace in {email}"),
+                                "Syncs to every computer signed in to this account",
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.emit(Dismissed);
+                                    crate::sidebar::new_workspace_dialog(
+                                        &this.data.clone(),
+                                        &this.modals.clone(),
+                                        a,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        );
+                    }
+                }
                 body = body.child(
                     div()
                         .flex()

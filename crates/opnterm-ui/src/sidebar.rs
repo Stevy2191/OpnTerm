@@ -55,6 +55,13 @@ pub enum SidebarEvent {
     StopTunnels(HostId),
     /// Add a workspace (local or a server account).
     AddWorkspace,
+    /// A workspace is gone (deleted here or on another device): close the
+    /// tabs of its hosts. `elsewhere`: say so.
+    WorkspaceRemoved {
+        name: String,
+        hosts: Vec<HostId>,
+        elsewhere: bool,
+    },
     /// Sign in again to a signed-out server workspace.
     SignInAgain(WorkspaceId),
 }
@@ -701,6 +708,112 @@ impl SidebarView {
         }
     }
 
+    fn rename_workspace(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
+        let Some(name) = self.data.read(cx).workspace(w).map(|x| x.name.clone()) else {
+            return;
+        };
+        let data = self.data.clone();
+        let view = cx.new(|cx| {
+            NameDialog::new(
+                "Rename workspace",
+                "Rename",
+                &name,
+                move |name, cx| {
+                    data.update(cx, |d, cx| {
+                        let r = d.rename_workspace(w, &name);
+                        cx.notify();
+                        r
+                    })
+                    .map_err(|e| e.to_string())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Deletes a workspace after a confirmation: a server workspace is
+    /// removed from every computer of the account; a Local one is gone for
+    /// good, so its name must be typed.
+    fn delete_workspace(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
+        let (name, server, hosts) = {
+            let d = self.data.read(cx);
+            let Some(ws) = d.workspace(w) else { return };
+            (
+                ws.name.clone(),
+                d.account_of(w).is_some(),
+                d.snapshot(w)
+                    .map(|s| s.hosts.iter().map(|h| h.id).collect::<Vec<_>>())
+                    .unwrap_or_default(),
+            )
+        };
+        let data = self.data.clone();
+        let this = cx.entity().downgrade();
+        let done = move |name: String, hosts: Vec<HostId>, cx: &mut App| {
+            let _ = this.update(cx, |_, cx| {
+                cx.emit(SidebarEvent::WorkspaceRemoved {
+                    name,
+                    hosts,
+                    elsewhere: false,
+                })
+            });
+        };
+        if server {
+            let n = name.clone();
+            let view = cx.new(|cx| {
+                ConfirmDialog::new(
+                    format!("Delete {name}?"),
+                    "It is removed from every computer signed in to this account, with all \
+                     its folders, hosts, credentials and snippets. This can\u{2019}t be undone.",
+                    "Delete",
+                    move |cx| {
+                        data.update(cx, |d, cx| {
+                            let r = d.delete_workspace(w);
+                            cx.notify();
+                            r
+                        })
+                        .map_err(|e| e.to_string())?;
+                        done(n.clone(), hosts.clone(), cx);
+                        Ok(())
+                    },
+                    cx,
+                )
+            });
+            self.modals.update(cx, |m, cx| m.show(view, cx));
+        } else {
+            let title = format!(
+                "Delete {name} for good? Type its name to confirm (export it first to keep a copy)."
+            );
+            let view = cx.new(|cx| {
+                NameDialog::new(
+                    title,
+                    "Delete",
+                    "",
+                    move |typed, cx| {
+                        if typed != name {
+                            return Err("Type the workspace\u{2019}s name exactly.".into());
+                        }
+                        data.update(cx, |d, cx| {
+                            let r = d.delete_workspace(w);
+                            cx.notify();
+                            r
+                        })
+                        .map_err(|e| e.to_string())?;
+                        done(name.clone(), hosts.clone(), cx);
+                        Ok(())
+                    },
+                    cx,
+                )
+            });
+            self.modals.update(cx, |m, cx| m.show(view, cx));
+        }
+    }
+
+    /// A new workspace in a signed-in account.
+    pub fn new_server_workspace(&mut self, a: AccountId, cx: &mut Context<Self>) {
+        new_workspace_dialog(&self.data, &self.modals, a, cx);
+    }
+
     fn edit_host(
         &mut self,
         w: WorkspaceId,
@@ -811,6 +924,8 @@ impl SidebarView {
             }
             (MenuItem::Credentials, MenuTarget::Workspace(w)) => self.credentials(w, cx),
             (MenuItem::AddWorkspace, _) => cx.emit(SidebarEvent::AddWorkspace),
+            (MenuItem::RenameWorkspace, MenuTarget::Workspace(w)) => self.rename_workspace(w, cx),
+            (MenuItem::DeleteWorkspace, MenuTarget::Workspace(w)) => self.delete_workspace(w, cx),
             _ => {}
         }
         cx.notify();
@@ -1275,6 +1390,26 @@ impl SidebarView {
                     )
                 },
             )
+            .when(self.data.read(cx).is_account_unlocked(account), |d| {
+                d.child(
+                    div()
+                        .id(("acct-new-ws", index))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.0))
+                        .rounded(px(5.0))
+                        .text_size(px(15.0))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
+                        .child("+")
+                        .tooltip(tooltip("New workspace in this account"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.new_server_workspace(account, cx)
+                        })),
+                )
+            })
             .into_any_element()
     }
 
@@ -1382,6 +1517,8 @@ impl SidebarView {
                     "Import SSH config\u{2026}".into(),
                 ),
                 (MenuItem::AddWorkspace, "Add workspace\u{2026}".into()),
+                (MenuItem::RenameWorkspace, "Rename workspace\u{2026}".into()),
+                (MenuItem::DeleteWorkspace, "Delete workspace\u{2026}".into()),
             ],
             MenuTarget::Node(_, NodeRef::Folder(_)) => vec![
                 (MenuItem::NewFolder, s.get("new_folder", false).into()),
@@ -1467,7 +1604,10 @@ impl SidebarView {
                     .rounded(px(5.0))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|s| s.bg(theme.accent_soft))
-                    .when(item == MenuItem::Delete, |d| d.text_color(theme.danger))
+                    .when(
+                        matches!(item, MenuItem::Delete | MenuItem::DeleteWorkspace),
+                        |d| d.text_color(theme.danger),
+                    )
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.run_menu(item, target, cx))),
             );
@@ -1502,6 +1642,8 @@ enum MenuItem {
     ImportSshConfig,
     Credentials,
     AddWorkspace,
+    RenameWorkspace,
+    DeleteWorkspace,
 }
 
 impl Render for SidebarView {
@@ -1816,4 +1958,32 @@ fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
             format!("{}\u{2026}", s.get("export", false)),
         ),
     ]
+}
+
+/// "New workspace" in account `a`: asks for a name, creates it (it syncs).
+pub fn new_workspace_dialog(
+    data: &Entity<AppData>,
+    modals: &Entity<ModalLayer>,
+    a: AccountId,
+    cx: &mut App,
+) {
+    let data = data.clone();
+    let view = cx.new(|cx| {
+        NameDialog::new(
+            "New workspace",
+            "Create",
+            "",
+            move |name, cx| {
+                data.update(cx, |d, cx| {
+                    let r = d.create_server_workspace(a, &name);
+                    cx.notify();
+                    r
+                })
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            },
+            cx,
+        )
+    });
+    modals.update(cx, |m, cx| m.show(view, cx));
 }
