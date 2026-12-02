@@ -282,6 +282,44 @@ impl RenderOnce for TabStrip {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(crate::ToggleSnippets), cx);
             });
+        // Opens (or brings back) the window's Dashboard (also View ›
+        // Dashboard, ⌘0 / Ctrl+Shift+0), so a closed Dashboard is one
+        // click away.
+        let on_dashboard = active
+            .and_then(|a| tabs.iter().find(|t| t.id == a))
+            .is_some_and(|t| t.kind == TabKind::Dashboard);
+        let dash_shortcut = if cfg!(target_os = "macos") {
+            "\u{2318}0"
+        } else {
+            "Ctrl+Shift+0"
+        };
+        let dashboard = div()
+            .id("dashboard-open")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(m::TAB_HEIGHT - 6.0))
+            .mb(px(3.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .text_size(px(12.5))
+            .text_color(if on_dashboard {
+                theme.accent
+            } else {
+                theme.text_muted
+            })
+            .when(on_dashboard, |d| d.bg(theme.bg_panel))
+            .hover(|s| s.text_color(theme.text))
+            .child(div().text_size(px(11.0)).child("\u{25a6}"))
+            .child("Dashboard")
+            .tooltip(crate::widgets::tooltip(format!(
+                "Dashboard ({dash_shortcut})"
+            )))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(crate::OpenDashboard), cx);
+            });
         strip
             .child(
                 div()
@@ -301,6 +339,7 @@ impl RenderOnce for TabStrip {
                     }),
             )
             .child(div().flex_1())
+            .child(dashboard)
             .child(snippets)
     }
 }
