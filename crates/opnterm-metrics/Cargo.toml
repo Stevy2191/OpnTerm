@@ -10,6 +10,9 @@ publish = false
 [dependencies]
 serde.workspace = true
 opnterm-core = { path = "../opnterm-core" }
+tokio = { workspace = true, features = ["net", "time", "rt", "macros"] }
 
 [dev-dependencies]
 serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+uuid.workspace = true

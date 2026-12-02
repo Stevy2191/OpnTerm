@@ -121,6 +121,10 @@ pub struct HostSettings {
     /// Offer the saved SSH password at sudo prompts (Enter fills it). Added
     /// in 0.2.3; older records inherit.
     pub sudo_autofill: Inheritable<bool>,
+    /// Collect status and metrics for the Dashboard (SSH hosts sign in
+    /// with the saved credential, never prompting). Added with the
+    /// Dashboard; older records inherit, and the app default is on.
+    pub metrics: Inheritable<bool>,
     /// SSH port forwards, started with the host's terminal tab. Only a
     /// host's own list counts: folders and the workspace do not pass
     /// forwards down (two hosts would want the same ports). Added after 0.2.3;
@@ -164,6 +168,8 @@ pub struct HostSettingsRecord {
     pub tmux: Inheritable<bool>,
     #[serde(default = "inherit")]
     pub sudo_autofill: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub metrics: Inheritable<bool>,
     #[serde(default)]
     pub forwards: Vec<PortForward>,
     /// Always written (empty when there are none): a missing key only
@@ -206,6 +212,7 @@ impl From<HostSettingsRecord> for HostSettings {
             log_session: r.log_session,
             tmux: r.tmux,
             sudo_autofill: r.sudo_autofill,
+            metrics: r.metrics,
             forwards,
             start_tunnels: r.start_tunnels,
             jump_host: r.jump_host,
@@ -240,6 +247,7 @@ impl From<HostSettings> for HostSettingsRecord {
             log_session: s.log_session,
             tmux: s.tmux,
             sudo_autofill: s.sudo_autofill,
+            metrics: s.metrics,
             forwards,
             remote_forwards,
             start_tunnels: s.start_tunnels,
@@ -266,6 +274,7 @@ impl Default for HostSettings {
             log_session: Inheritable::Inherit,
             tmux: Inheritable::Inherit,
             sudo_autofill: Inheritable::Inherit,
+            metrics: Inheritable::Inherit,
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Inherit,
@@ -297,6 +306,7 @@ impl HostSettings {
             log_session: Inheritable::Value(false),
             tmux: Inheritable::Value(false),
             sudo_autofill: Inheritable::Value(false),
+            metrics: Inheritable::Value(true),
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Value(None),

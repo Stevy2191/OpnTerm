@@ -4,10 +4,14 @@
 //!
 //! GUI-free so the server can reuse it unchanged.
 
+pub mod attention;
 pub mod probe;
 pub mod sample;
+pub mod status;
 
+pub use attention::{Attention, attention};
 pub use probe::{
     Container, ContainerState, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult, parse_probe,
 };
 pub use sample::{HostSample, HostStatus, SampleSource, newer};
+pub use status::{CHECK_TIMEOUT, CheckError, NEXT_ADDRESS_DELAY, tcp_check, tcp_check_addrs};

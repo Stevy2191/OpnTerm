@@ -178,6 +178,8 @@ pub struct ConnectPlan {
     pub tmux: bool,
     /// Offer the SSH password at sudo prompts.
     pub sudo_autofill: bool,
+    /// Collect Dashboard status and metrics.
+    pub metrics: bool,
     /// The hosts to connect through, first hop first, or why not.
     pub jumps: Result<Vec<JumpHop>, JumpError>,
 }
@@ -250,6 +252,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         log_session: settings.log_session.value,
         tmux: settings.tmux.value,
         sudo_autofill: settings.sudo_autofill.value,
+        metrics: settings.metrics.value,
         jumps: jump_hops(host, snap, ws),
         settings,
     }

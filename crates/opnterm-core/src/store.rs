@@ -55,6 +55,24 @@ const MIGRATIONS: &[&str] = &[
         last_sync INTEGER
     );
 ",
+    // Device-local Dashboard data (see `metrics_store.rs`): never synced,
+    // never in a snapshot or an export.
+    "
+    CREATE TABLE host_metrics(
+        workspace BLOB NOT NULL,
+        host BLOB NOT NULL,
+        sample TEXT NOT NULL,
+        PRIMARY KEY(workspace, host)
+    );
+    CREATE TABLE activity(
+        id INTEGER PRIMARY KEY,
+        workspace BLOB,
+        host BLOB,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        detail TEXT
+    );
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

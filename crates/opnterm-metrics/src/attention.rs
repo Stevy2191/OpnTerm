@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! "Needs attention": the fixed thresholds of the Dashboard (owner
+//! decision 4 of the Dashboard plan).
+//!
+//! - **Down** only after two failed checks in a row: the sample is `Down`
+//!   and so is the host's previous sample.
+//! - **CPU** ≥ 90 % for 5 minutes: see [`attention`] for the exact rule.
+//! - **Memory** ≥ 90 %, any **disk** ≥ 90 % (≥ 95 % critical).
+//! - A **container** `unhealthy`, `restarting` or exited with a non-zero code.
+//! - **Needs sign-in once** and **host key changed**.
+//!
+//! Percentages are floored: 89.9 % is 89 %, not 90 %.
+
+use crate::probe::{ContainerState, DockerState};
+use crate::sample::{HostSample, HostStatus};
+
+/// Threshold for CPU, memory and disks, in percent.
+pub const HIGH_PERCENT: u8 = 90;
+/// A disk at or above this is shown as critical.
+pub const CRITICAL_DISK_PERCENT: u8 = 95;
+/// How long CPU must stay high.
+pub const CPU_WINDOW_MS: i64 = 5 * 60 * 1000;
+/// The CPU reading that opens the window may be at most this old: the
+/// window plus the longest metrics interval (600 s). An older one (the
+/// laptop slept) proves nothing about the minutes in between.
+pub const CPU_ANCHOR_MAX_AGE_MS: i64 = CPU_WINDOW_MS + 10 * 60 * 1000;
+
+/// One reason a host needs attention.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attention {
+    Down,
+    CpuHigh,
+    MemHigh,
+    DiskHigh {
+        mount: String,
+        percent: u8,
+        critical: bool,
+    },
+    Container {
+        name: String,
+        state: ContainerState,
+    },
+    NeedsSignIn,
+    HostKeyChanged,
+}
+
+/// `used / total` in whole percent, floored and capped at 100; `None` for
+/// an empty total.
+fn percent(used: u64, total: u64) -> Option<u8> {
+    if total == 0 {
+        return None;
+    }
+    let p = (used as u128 * 100 / total as u128).min(100);
+    Some(p as u8)
+}
+
+fn cpu(s: &HostSample) -> Option<f32> {
+    s.probe.as_ref().and_then(|p| p.cpu_percent)
+}
+
+fn cpu_high(c: f32) -> bool {
+    c.floor() >= f32::from(HIGH_PERCENT)
+}
+
+/// What needs attention for `sample`, given earlier samples of the host.
+///
+/// `history` may hold samples of other hosts and the current sample itself;
+/// only the same host's samples taken before `sample.at_ms` count.
+///
+/// The probe thresholds (CPU, memory, disks, containers) apply only to a
+/// sample whose status is `Up`: a down or unreachable sample may still
+/// carry the last probe for display, and must not raise stale alerts.
+///
+/// CPU rule (precise): consider the CPU readings (samples with a
+/// `cpu_percent`) of the host, plus the current one. With `T` the current
+/// sample's `at_ms`, CPU is high when
+/// - the current reading is ≥ 90 %, and
+/// - there is an earlier reading taken at or before `T − 5 min` (the
+///   *anchor*, the latest such reading), no older than `T − 15 min`
+///   ([`CPU_ANCHOR_MAX_AGE_MS`]), and
+/// - the anchor and every reading after it are ≥ 90 %.
+///
+/// So the history must cover the whole 5 minutes before the sample, and a
+/// single reading below 90 % inside the window clears it. The result
+/// depends only on the samples, never on when it is evaluated: `now_ms`
+/// is accepted for callers (and later rules) but not used by these rules.
+pub fn attention(sample: &HostSample, history: &[HostSample], now_ms: i64) -> Vec<Attention> {
+    let _ = now_ms;
+    let mut earlier: Vec<&HostSample> = history
+        .iter()
+        .filter(|h| h.host == sample.host && h.at_ms < sample.at_ms)
+        .collect();
+    earlier.sort_by_key(|h| h.at_ms);
+
+    let mut out = Vec::new();
+    match sample.status {
+        HostStatus::Down => {
+            if earlier.last().is_some_and(|p| p.status == HostStatus::Down) {
+                out.push(Attention::Down);
+            }
+        }
+        HostStatus::NeedsSignIn => out.push(Attention::NeedsSignIn),
+        HostStatus::HostKeyChanged => out.push(Attention::HostKeyChanged),
+        HostStatus::Up | HostStatus::NotSupported | HostStatus::Unknown => {}
+    }
+
+    if sample.status != HostStatus::Up {
+        return out;
+    }
+    let Some(probe) = &sample.probe else {
+        return out;
+    };
+
+    if cpu(sample).is_some_and(cpu_high) && cpu_held(&earlier, sample.at_ms) {
+        out.push(Attention::CpuHigh);
+    }
+    if let Some(m) = &probe.mem
+        && percent(m.used_kib, m.total_kib).is_some_and(|p| p >= HIGH_PERCENT)
+    {
+        out.push(Attention::MemHigh);
+    }
+    for d in &probe.disks {
+        if let Some(p) = percent(d.used_kib, d.total_kib)
+            && p >= HIGH_PERCENT
+        {
+            out.push(Attention::DiskHigh {
+                mount: d.mount.clone(),
+                percent: p,
+                critical: p >= CRITICAL_DISK_PERCENT,
+            });
+        }
+    }
+    if let DockerState::Containers(list) = &probe.docker {
+        for c in list {
+            let bad = match c.state {
+                ContainerState::Unhealthy | ContainerState::Restarting => true,
+                ContainerState::Exited(code) => code != 0,
+                ContainerState::Running
+                | ContainerState::Healthy
+                | ContainerState::Paused
+                | ContainerState::Other => false,
+            };
+            if bad {
+                out.push(Attention::Container {
+                    name: c.name.clone(),
+                    state: c.state,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Whether the earlier CPU readings (sorted by time) keep CPU high over the
+/// whole window ending at the current sample's time `at_ms` (see
+/// [`attention`]).
+fn cpu_held(earlier: &[&HostSample], at_ms: i64) -> bool {
+    let readings: Vec<(i64, f32)> = earlier
+        .iter()
+        .filter_map(|s| cpu(s).map(|c| (s.at_ms, c)))
+        .collect();
+    let window_start = at_ms - CPU_WINDOW_MS;
+    let Some(anchor) = readings.iter().rposition(|(at, _)| *at <= window_start) else {
+        return false;
+    };
+    if readings[anchor].0 < at_ms - CPU_ANCHOR_MAX_AGE_MS {
+        return false;
+    }
+    readings[anchor..].iter().all(|(_, c)| cpu_high(*c))
+}

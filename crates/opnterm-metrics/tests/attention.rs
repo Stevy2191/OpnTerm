@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::ids::HostId;
+use opnterm_metrics::{
+    Attention, Container, ContainerState, Disk, DockerState, HostSample, HostStatus, Mem,
+    ProbeResult, SampleSource, attention,
+};
+use uuid::Uuid;
+
+const MIN: i64 = 60_000;
+const NOW: i64 = 1_800_000_000_000;
+
+fn host() -> HostId {
+    HostId(Uuid::from_u128(1))
+}
+
+fn status(at_ms: i64, status: HostStatus) -> HostSample {
+    HostSample {
+        host: host(),
+        at_ms,
+        source: SampleSource::App,
+        status,
+        rtt_ms: None,
+        probe: None,
+    }
+}
+
+fn with_probe(at_ms: i64, probe: ProbeResult) -> HostSample {
+    HostSample {
+        probe: Some(probe),
+        rtt_ms: Some(3),
+        ..status(at_ms, HostStatus::Up)
+    }
+}
+
+fn cpu(at_ms: i64, percent: f32) -> HostSample {
+    with_probe(
+        at_ms,
+        ProbeResult {
+            cpu_percent: Some(percent),
+            ..Default::default()
+        },
+    )
+}
+
+fn mem(used_kib: u64, total_kib: u64) -> ProbeResult {
+    ProbeResult {
+        mem: Some(Mem {
+            total_kib,
+            used_kib,
+            swap_total_kib: 0,
+            swap_used_kib: 0,
+        }),
+        ..Default::default()
+    }
+}
+
+fn disks(list: &[(&str, u64, u64)]) -> ProbeResult {
+    ProbeResult {
+        disks: list
+            .iter()
+            .map(|(m, used, total)| Disk {
+                mount: m.to_string(),
+                total_kib: *total,
+                used_kib: *used,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn now(probe: ProbeResult) -> Vec<Attention> {
+    attention(&with_probe(NOW, probe), &[], NOW)
+}
+
+/// CPU readings every minute from `from_min` minutes ago up to now (the
+/// last one is the current sample), all at `percent` unless overridden.
+fn cpu_series(from_min: i64, percent: f32) -> Vec<HostSample> {
+    (0..=from_min)
+        .rev()
+        .map(|m| cpu(NOW - m * MIN, percent))
+        .collect()
+}
+
+fn cpu_alert(series: &[HostSample]) -> bool {
+    cpu_alert_at(series, NOW)
+}
+
+/// Like [`cpu_alert`], evaluated at `now_ms` (possibly late).
+fn cpu_alert_at(series: &[HostSample], now_ms: i64) -> bool {
+    let (current, history) = series.split_last().unwrap();
+    attention(current, history, now_ms).contains(&Attention::CpuHigh)
+}
+
+#[test]
+fn attention_thresholds() {
+    // Healthy host: nothing.
+    assert!(now(ProbeResult::default()).is_empty());
+    assert!(attention(&status(NOW, HostStatus::Up), &[], NOW).is_empty());
+
+    // Memory: 89.99 % is 89 (floored), 90 % alerts.
+    assert!(now(mem(8999, 10_000)).is_empty());
+    assert_eq!(now(mem(9000, 10_000)), vec![Attention::MemHigh]);
+    assert!(now(mem(0, 0)).is_empty(), "no total, no alert");
+
+    // Disks: 89 % nothing, 90 % warns, 94.99 % warns, 95 % is critical.
+    assert!(now(disks(&[("/", 8999, 10_000)])).is_empty());
+    assert_eq!(
+        now(disks(&[
+            ("/", 9000, 10_000),
+            ("/boot", 9499, 10_000),
+            ("/srv/data", 9500, 10_000),
+            ("/home", 10, 10_000),
+        ])),
+        vec![
+            Attention::DiskHigh {
+                mount: "/".into(),
+                percent: 90,
+                critical: false
+            },
+            Attention::DiskHigh {
+                mount: "/boot".into(),
+                percent: 94,
+                critical: false
+            },
+            Attention::DiskHigh {
+                mount: "/srv/data".into(),
+                percent: 95,
+                critical: true
+            },
+        ]
+    );
+
+    // Containers: unhealthy, restarting and a non-zero exit; a clean exit,
+    // running, healthy and paused are fine.
+    let c = |name: &str, state| Container {
+        name: name.into(),
+        state,
+    };
+    let probe = ProbeResult {
+        docker: DockerState::Containers(vec![
+            c("web", ContainerState::Healthy),
+            c("db", ContainerState::Unhealthy),
+            c("job", ContainerState::Exited(0)),
+            c("crash", ContainerState::Exited(137)),
+            c("loop", ContainerState::Restarting),
+            c("idle", ContainerState::Paused),
+            c("plain", ContainerState::Running),
+        ]),
+        ..Default::default()
+    };
+    assert_eq!(
+        now(probe),
+        vec![
+            Attention::Container {
+                name: "db".into(),
+                state: ContainerState::Unhealthy
+            },
+            Attention::Container {
+                name: "crash".into(),
+                state: ContainerState::Exited(137)
+            },
+            Attention::Container {
+                name: "loop".into(),
+                state: ContainerState::Restarting
+            },
+        ]
+    );
+
+    // Sign-in and host key.
+    assert_eq!(
+        attention(&status(NOW, HostStatus::NeedsSignIn), &[], NOW),
+        vec![Attention::NeedsSignIn]
+    );
+    assert_eq!(
+        attention(&status(NOW, HostStatus::HostKeyChanged), &[], NOW),
+        vec![Attention::HostKeyChanged]
+    );
+
+    // CPU: needs every reading of the last 5 minutes at 90 % or more.
+    assert!(cpu_alert(&cpu_series(5, 90.0)), "exactly 5 minutes at 90 %");
+    assert!(cpu_alert(&cpu_series(10, 99.0)));
+    assert!(!cpu_alert(&cpu_series(5, 89.9)), "89.9 % is 89 %");
+    assert!(
+        !cpu_alert(&cpu_series(4, 99.0)),
+        "only 4 minutes of history"
+    );
+    assert!(!cpu_alert(&[cpu(NOW, 100.0)]), "a single reading");
+    let mut dip = cpu_series(5, 95.0);
+    dip[3].probe.as_mut().unwrap().cpu_percent = Some(50.0);
+    assert!(!cpu_alert(&dip), "one low reading inside the window");
+    let mut low_now = cpu_series(5, 95.0);
+    low_now
+        .last_mut()
+        .unwrap()
+        .probe
+        .as_mut()
+        .unwrap()
+        .cpu_percent = Some(80.0);
+    assert!(!cpu_alert(&low_now), "current reading low");
+    // A low reading before the anchor (6 minutes ago) does not matter.
+    let mut old_low = cpu_series(6, 95.0);
+    old_low[0].probe.as_mut().unwrap().cpu_percent = Some(10.0);
+    assert!(cpu_alert(&old_low));
+    // Status-only samples in between carry no CPU figure and are ignored.
+    let mut mixed = cpu_series(5, 92.0);
+    mixed.insert(2, status(NOW - 3 * MIN - 30_000, HostStatus::Up));
+    assert!(cpu_alert(&mixed));
+    // The anchor must be recent: one reading 2 hours ago (laptop slept) and
+    // one now prove nothing about the minutes in between.
+    assert!(!cpu_alert(&[cpu(NOW - 120 * MIN, 99.0), cpu(NOW, 99.0)]));
+    // Readings ten minutes apart (the longest metrics interval) still count.
+    assert!(cpu_alert(&[cpu(NOW - 10 * MIN, 99.0), cpu(NOW, 99.0)]));
+    // Other hosts' samples do not fill the window.
+    let mut other = cpu(NOW - 6 * MIN, 99.0);
+    other.host = HostId(Uuid::from_u128(2));
+    assert!(!cpu_alert(&[other, cpu(NOW, 99.0)]));
+
+    // The window is measured from the sample, not from when it is checked:
+    // one minute of high readings checked 4 minutes later is still one
+    // minute.
+    let short = [cpu(NOW - MIN, 95.0), cpu(NOW, 95.0)];
+    assert!(!cpu_alert_at(&short, NOW + 4 * MIN));
+    assert!(!cpu_alert_at(&short, NOW + 60 * MIN));
+    // Readings ten minutes apart give the same answer checked on time or 9
+    // minutes late.
+    let spaced = [cpu(NOW - 10 * MIN, 99.0), cpu(NOW, 99.0)];
+    assert!(cpu_alert_at(&spaced, NOW));
+    assert!(cpu_alert_at(&spaced, NOW + 9 * MIN));
+    let too_far = [cpu(NOW - 16 * MIN, 99.0), cpu(NOW, 99.0)];
+    assert!(!cpu_alert_at(&too_far, NOW));
+    assert!(!cpu_alert_at(&too_far, NOW + 9 * MIN));
+}
+
+#[test]
+fn probe_thresholds_need_an_up_sample() {
+    // A sample that is not Up but still carries the last probe (for
+    // display) raises no probe alerts.
+    let full = ProbeResult {
+        cpu_percent: Some(99.0),
+        disks: vec![Disk {
+            mount: "/".into(),
+            total_kib: 100,
+            used_kib: 99,
+        }],
+        docker: DockerState::Containers(vec![Container {
+            name: "db".into(),
+            state: ContainerState::Unhealthy,
+        }]),
+        ..mem(99, 100)
+    };
+    let history: Vec<HostSample> = (1..=6).rev().map(|m| cpu(NOW - m * MIN, 99.0)).collect();
+    let up = with_probe(NOW, full.clone());
+    assert_eq!(attention(&up, &history, NOW).len(), 4, "all four when Up");
+    for status in [
+        HostStatus::Down,
+        HostStatus::Unknown,
+        HostStatus::NotSupported,
+        HostStatus::NeedsSignIn,
+        HostStatus::HostKeyChanged,
+    ] {
+        let s = HostSample {
+            status,
+            ..up.clone()
+        };
+        let got = attention(&s, &history, NOW);
+        assert!(
+            got.iter().all(|a| matches!(
+                a,
+                Attention::Down | Attention::NeedsSignIn | Attention::HostKeyChanged
+            )),
+            "{status:?}: {got:?}"
+        );
+    }
+    // A Down sample after a Down one: only Down.
+    let mut down_hist = history.clone();
+    down_hist.push(status(NOW - 30_000, HostStatus::Down));
+    let down = HostSample {
+        status: HostStatus::Down,
+        ..up
+    };
+    assert_eq!(attention(&down, &down_hist, NOW), vec![Attention::Down]);
+}
+
+#[test]
+fn down_needs_two_failures() {
+    let down = |at| status(at, HostStatus::Down);
+    let up = |at| status(at, HostStatus::Up);
+    // The first failed check alone is not enough.
+    assert!(attention(&down(NOW), &[], NOW).is_empty());
+    assert!(attention(&down(NOW), &[up(NOW - 30_000)], NOW).is_empty());
+    // Two in a row.
+    assert_eq!(
+        attention(&down(NOW), &[down(NOW - 30_000)], NOW),
+        vec![Attention::Down]
+    );
+    // The previous sample is the latest earlier one, whatever the order of
+    // the history: here it was up, so this is only the first failure.
+    assert!(attention(&down(NOW), &[up(NOW - 30_000), down(NOW - 60_000)], NOW).is_empty());
+    assert!(attention(&down(NOW), &[down(NOW - 60_000), up(NOW - 30_000)], NOW).is_empty());
+    assert_eq!(
+        attention(&down(NOW), &[down(NOW - 30_000), up(NOW - 60_000)], NOW),
+        vec![Attention::Down]
+    );
+    // The current sample inside the history does not count as its own
+    // predecessor, and later samples are ignored.
+    assert!(attention(&down(NOW), &[down(NOW), down(NOW + 30_000)], NOW).is_empty());
+    // Another host's failure does not count.
+    let mut other = down(NOW - 30_000);
+    other.host = HostId(Uuid::from_u128(2));
+    assert!(attention(&down(NOW), &[other], NOW).is_empty());
+    // Up again: nothing.
+    assert!(attention(&up(NOW), &[down(NOW - 30_000), down(NOW - 60_000)], NOW).is_empty());
+}

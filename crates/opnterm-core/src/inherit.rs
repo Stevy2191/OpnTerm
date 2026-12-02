@@ -41,6 +41,8 @@ pub struct EffectiveSettings {
     pub log_session: Sourced<bool>,
     pub tmux: Sourced<bool>,
     pub sudo_autofill: Sourced<bool>,
+    /// Collect Dashboard status and metrics for the host.
+    pub metrics: Sourced<bool>,
     /// The host to connect through, if any (see [`crate::jump`]).
     pub jump_host: Sourced<Option<HostId>>,
     /// The command that carries the connection, if any (ProxyCommand).
@@ -59,6 +61,7 @@ pub enum InheritField {
     LogSession,
     Tmux,
     SudoAutofill,
+    Metrics,
     JumpHost,
     ProxyCommand,
 }
@@ -146,6 +149,7 @@ pub fn resolve(
         log_session: pick(&layers, |s| &s.log_session),
         tmux: pick(&layers, |s| &s.tmux),
         sudo_autofill: pick(&layers, |s| &s.sudo_autofill),
+        metrics: pick(&layers, |s| &s.metrics),
         jump_host: pick(&layers, |s| &s.jump_host),
         proxy_command: pick(&layers, |s| &s.proxy_command),
     }
@@ -176,6 +180,7 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::LogSession => s.log_session = Inheritable::Inherit,
         InheritField::Tmux => s.tmux = Inheritable::Inherit,
         InheritField::SudoAutofill => s.sudo_autofill = Inheritable::Inherit,
+        InheritField::Metrics => s.metrics = Inheritable::Inherit,
         InheritField::JumpHost => s.jump_host = Inheritable::Inherit,
         InheritField::ProxyCommand => s.proxy_command = Inheritable::Inherit,
     }

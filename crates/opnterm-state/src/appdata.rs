@@ -13,7 +13,7 @@ use opnterm_core::export::{
     ConflictPolicy, ExportBundle, ExportError, ImportPreview, Selection, apply_import,
     export_bundle,
 };
-use opnterm_core::ids::{AccountId, FolderId, SnippetId, WorkspaceId};
+use opnterm_core::ids::{AccountId, FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_core::model::{
     Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
 };
@@ -1226,7 +1226,20 @@ impl AppData {
 
     /// Deletes one record (host, folder or credential) of `ws`.
     pub fn delete(&mut self, ws: WorkspaceId, id: Uuid) -> Result<(), DataError> {
-        self.write(ws, |r| r.delete(id))
+        self.write(ws, |r| r.delete(id))?;
+        // A deleted host's Dashboard sample goes too (a no-op for other ids).
+        self.forget_samples(ws, &[HostId(id)]);
+        Ok(())
+    }
+
+    /// Drops the device-local Dashboard samples of deleted hosts. A failure
+    /// only leaves a stale sample behind, so it never fails the delete.
+    fn forget_samples(&self, ws: WorkspaceId, hosts: &[HostId]) {
+        for h in hosts {
+            if let Err(e) = self.store.delete_samples_for_host(ws, *h) {
+                eprintln!("opnterm: could not forget a deleted host's metrics: {e}");
+            }
+        }
     }
 
     /// Deletes a folder with every folder and host inside it.
@@ -1247,6 +1260,8 @@ impl AppData {
                 r.delete(f.0)?;
             }
             Ok(())
-        })
+        })?;
+        self.forget_samples(ws, &hosts);
+        Ok(())
     }
 }

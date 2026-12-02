@@ -4638,6 +4638,8 @@ dependencies = [
  "opnterm-core",
  "serde",
  "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
