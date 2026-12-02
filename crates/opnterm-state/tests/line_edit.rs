@@ -123,3 +123,52 @@ fn multiline_home_end_stay_on_the_line() {
     e.set("new");
     assert_eq!((e.cursor(), e.selection()), (3, None));
 }
+
+fn ml(text: &str, cursor: usize) -> LineEdit {
+    let mut e = LineEdit::multiline(text);
+    e.move_to(cursor, false);
+    e
+}
+
+#[test]
+fn up_and_down_keep_the_column() {
+    // "abcdef\nxy\nlmnopq": cursor after "abcd" (column 4).
+    let mut e = ml("abcdef\nxy\nlmnopq", 4);
+    e.move_down(false);
+    // "xy" is shorter: end of that line.
+    assert_eq!(e.cursor(), 9);
+    e.move_down(false);
+    // Back to column 4 on the third line ("lmno|pq").
+    assert_eq!(e.cursor(), 14);
+    e.move_up(false);
+    e.move_up(false);
+    assert_eq!(e.cursor(), 4);
+}
+
+#[test]
+fn up_on_first_line_goes_to_start_down_on_last_to_end() {
+    let mut e = ml("abc\ndef", 2);
+    e.move_up(false);
+    assert_eq!(e.cursor(), 0);
+    let mut e = ml("abc\ndef", 5);
+    e.move_down(false);
+    assert_eq!(e.cursor(), 7);
+}
+
+#[test]
+fn down_onto_empty_last_line() {
+    // After Enter the last line is empty.
+    let mut e = ml("curl x\n", 3);
+    e.move_down(false);
+    assert_eq!(e.cursor(), 7);
+}
+
+#[test]
+fn shift_up_down_extends_the_selection() {
+    let mut e = ml("abc\ndef", 1);
+    e.move_down(true);
+    assert_eq!(e.selection(), Some((1, 5)));
+    e.move_up(true);
+    assert_eq!(e.selection(), None);
+    assert_eq!(e.cursor(), 1);
+}

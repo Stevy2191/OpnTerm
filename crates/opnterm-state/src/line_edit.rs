@@ -13,6 +13,10 @@ pub struct LineEdit {
     cursor: usize,
     anchor: Option<usize>,
     multiline: bool,
+    /// Up/Down remember the column they aim for while passing shorter
+    /// lines: `(cursor after that move, column)`. Stale once the cursor
+    /// moves any other way.
+    goal: Option<(usize, usize)>,
 }
 
 impl LineEdit {
@@ -190,6 +194,43 @@ impl LineEdit {
     /// To the end of the line (the whole text when single-line).
     pub fn move_end(&mut self, extend: bool) {
         self.move_to(self.line_end(self.cursor), extend);
+    }
+
+    /// Up one line, keeping the column where it can (multi-line text). On
+    /// the first line, to the start of the text.
+    pub fn move_up(&mut self, extend: bool) {
+        let start = self.line_start(self.cursor);
+        if start == 0 {
+            return self.move_to(0, extend);
+        }
+        let column = self.goal_column(start);
+        let prev_start = self.line_start(start - 1);
+        let prev_len = start - 1 - prev_start;
+        self.move_to(prev_start + column.min(prev_len), extend);
+        self.goal = Some((self.cursor, column));
+    }
+
+    /// Down one line, keeping the column where it can (multi-line text). On
+    /// the last line, to the end of the text.
+    pub fn move_down(&mut self, extend: bool) {
+        let end = self.line_end(self.cursor);
+        if end >= self.len() {
+            return self.move_to(self.len(), extend);
+        }
+        let column = self.goal_column(self.line_start(self.cursor));
+        let next_start = end + 1;
+        let next_len = self.line_end(next_start) - next_start;
+        self.move_to(next_start + column.min(next_len), extend);
+        self.goal = Some((self.cursor, column));
+    }
+
+    /// The column Up/Down aim for: the remembered one while the cursor is
+    /// still where the last Up/Down left it, else the current column.
+    fn goal_column(&self, line_start: usize) -> usize {
+        match self.goal {
+            Some((at, column)) if at == self.cursor => column,
+            _ => self.cursor - line_start,
+        }
     }
 
     pub fn left(&mut self) {

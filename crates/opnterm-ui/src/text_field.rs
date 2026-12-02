@@ -8,10 +8,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Render, SharedString, Styled, StyledText, TextLayout, Window,
-    div, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
+    HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, StyledText,
+    TextLayout, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use opnterm_state::LineEdit;
 
@@ -265,6 +265,8 @@ impl TextField {
             "right" => self.edit.move_right(shift, word),
             "home" | "up" if !self.multiline => self.edit.move_to(0, shift),
             "end" | "down" if !self.multiline => self.edit.move_to(self.edit.len(), shift),
+            "up" => self.edit.move_up(shift),
+            "down" => self.edit.move_down(shift),
             "home" => self.edit.move_home(shift),
             "end" => self.edit.move_end(shift),
             "enter" if self.multiline => {
@@ -366,12 +368,44 @@ impl Render for TextField {
                         .child(self.placeholder.clone()),
                 )
         } else if self.multiline {
+            // The caret is painted where the cursor really is, from the text's
+            // own layout (works with line breaks and wrapped lines).
+            let cursor_byte = shown_text
+                .char_indices()
+                .nth(self.edit.cursor())
+                .map_or(shown_text.len(), |(i, _)| i);
+            let text = run(shown_text, 0);
+            let layout = text.layout().clone();
+            let show_caret = focused && selection.is_none();
+            let color = theme.accent;
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .child(div().child(run(shown_text, 0)))
-                .child(caret)
+                .w_full()
+                .child(text)
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            if !show_caret {
+                                return;
+                            }
+                            if let Some(p) = layout.position_for_index(cursor_byte) {
+                                let h = layout.line_height();
+                                window.paint_quad(fill(
+                                    Bounds::new(point(p.x - px(0.75), p.y), size(px(1.5), h)),
+                                    color,
+                                ));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
         } else {
             let cursor = self.edit.cursor();
             let split = shown_text
