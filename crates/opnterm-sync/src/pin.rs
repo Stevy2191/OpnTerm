@@ -212,6 +212,7 @@ mod tests {
             secret: Secret::None,
             known_hosts: vec![],
             jump: None,
+            algorithms: vec![],
         }
     }
 

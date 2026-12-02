@@ -75,7 +75,7 @@ pub enum Event {
 }
 
 #[derive(Debug)]
-enum Input {
+pub(crate) enum Input {
     Data(Vec<u8>),
     Resize(TermSize),
     Close,
@@ -89,6 +89,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn new(input: mpsc::UnboundedSender<Input>) -> Session {
+        Session { input }
+    }
+
     pub fn send(&self, data: Vec<u8>) {
         let _ = self.input.unbounded_send(Input::Data(data));
     }
@@ -333,7 +337,7 @@ impl Conn {
     }
 }
 
-fn ssh_error(hop: &str, e: SshError) -> String {
+pub(crate) fn ssh_error(hop: &str, e: SshError) -> String {
     match e {
         SshError::HostKeyMismatch { expected, got } => format!(
             "The host key of {hop} has changed (expected {expected}, got {got}). Someone \
@@ -561,31 +565,66 @@ pub async fn open_sftp(
     keepalive(&conn, hop.keepalive_secs);
     Ok(SftpConn {
         remote,
-        conn,
+        backing: Backing::Direct(conn),
         note,
         name: hop.name.clone(),
     })
 }
 
-/// SFTP on its own SSH connection (see [`open_sftp`]).
+/// SFTP for the Files tab: on its own SSH connection from the tab (see
+/// [`open_sftp`]), or on a session the server runs
+/// ([`crate::server::open_sftp`]).
 pub struct SftpConn {
     pub remote: opnterm_ssh::sftp::Remote,
-    conn: Rc<Conn>,
+    backing: Backing,
     note: CloseNote,
     name: String,
 }
 
+enum Backing {
+    Direct(Rc<Conn>),
+    /// A Files session on the server, ended when the tab closes.
+    Server {
+        net: Net,
+        id: uuid::Uuid,
+    },
+}
+
 impl SftpConn {
+    pub(crate) fn on_server(
+        remote: opnterm_ssh::sftp::Remote,
+        net: Net,
+        id: uuid::Uuid,
+        note: CloseNote,
+        name: String,
+    ) -> SftpConn {
+        SftpConn {
+            remote,
+            backing: Backing::Server { net, id },
+            note,
+            name,
+        }
+    }
+
+    /// Whether the server runs it.
+    pub fn on_the_server(&self) -> bool {
+        matches!(self.backing, Backing::Server { .. })
+    }
+
     /// Why the connection is gone, once it is.
     pub fn closed(&self) -> Option<String> {
-        if !self.conn.handle.is_closed() {
-            return None;
-        }
-        let why = self
-            .note
-            .borrow()
-            .clone()
-            .or_else(|| lock(&self.conn.shared.ended).clone());
+        let why = match &self.backing {
+            Backing::Direct(conn) => {
+                if !conn.handle.is_closed() {
+                    return None;
+                }
+                self.note
+                    .borrow()
+                    .clone()
+                    .or_else(|| lock(&conn.shared.ended).clone())
+            }
+            Backing::Server { .. } => Some(self.note.borrow().clone()?),
+        };
         Some(match why {
             Some(r) => format!("Disconnected from {}: {r}.", self.name),
             None => format!("{} closed the connection.", self.name),
@@ -595,7 +634,12 @@ impl SftpConn {
     /// Ends SFTP and the connection.
     pub async fn close(&self) {
         self.remote.close().await;
-        self.conn.close().await;
+        match &self.backing {
+            Backing::Direct(conn) => conn.close().await,
+            Backing::Server { net, id } => {
+                let _ = opnterm_sync::end_server_session(&net.client, &net.shared, *id).await;
+            }
+        }
     }
 }
 

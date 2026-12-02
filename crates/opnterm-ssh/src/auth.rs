@@ -140,9 +140,9 @@ pub async fn authenticate<H: client::Handler>(
             let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
             Ok(handle.authenticate_publickey(user, key).await?.success())
         }
-        #[cfg(not(feature = "native"))]
+        #[cfg(not(feature = "client"))]
         SshAuth::Agent { .. } => Err(SshError::Io("an SSH agent can't be used here".into())),
-        #[cfg(feature = "native")]
+        #[cfg(feature = "client")]
         SshAuth::Agent { socket } => {
             use russh::keys::agent::AgentIdentity;
             use russh::keys::agent::client::AgentClient;

@@ -4,6 +4,7 @@
 //!
 //! GUI-free so the server can reuse it unchanged.
 
+pub mod api;
 pub mod attention;
 pub mod probe;
 pub mod sample;

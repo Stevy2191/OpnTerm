@@ -10,6 +10,7 @@ pub const API_VERSION: u32 = 1;
 /// Sent by the client on every /v1 request except GET /v1/info.
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 
+pub mod level2;
 pub mod server_sessions;
 
 pub mod paths {
@@ -57,6 +58,74 @@ pub mod paths {
     pub const SERVER_SESSIONS_HANDOFF: &str = "/v1/server-sessions/handoff";
     /// `GET`: the newest server-session events (admins).
     pub const ADMIN_SERVER_SESSIONS_LOG: &str = "/v1/admin/server-sessions-log";
+    /// `POST` a [`super::server_sessions::StartRequest`]: start a session
+    /// from a handoff.
+    pub const SERVER_SESSIONS_START: &str = "/v1/server-sessions/start";
+    /// `GET`: this account's sessions running on the server.
+    pub const SERVER_SESSIONS_RUNNING: &str = "/v1/server-sessions/running";
+    /// `GET` with `?ticket=`: the WebSocket of one attachment. Like
+    /// [`RELAY`], it needs no `OpnTerm-Api` header.
+    pub const SERVER_SESSIONS_ATTACH: &str = "/v1/server-sessions/attach";
+
+    /// `GET`: the credentials kept on the server
+    /// ([`super::level2::StoredList`]).
+    pub const SERVER_SESSIONS_STORED: &str = "/v1/server-sessions/stored";
+    /// `GET`: this account's tunnels on the server.
+    pub const SERVER_SESSIONS_TUNNELS: &str = "/v1/server-sessions/tunnels";
+    /// `GET` the account's scheduled snippets; `POST` a new one.
+    pub const SERVER_SESSIONS_SCHEDULES: &str = "/v1/server-sessions/schedules";
+    /// `GET`: every account's tunnels (admins).
+    pub const ADMIN_TUNNELS: &str = "/v1/admin/tunnels";
+    /// `GET`: the latest status and metrics the server collected, with
+    /// what needs attention (`opnterm_metrics::api::ServerMetrics`).
+    pub const METRICS: &str = "/v1/metrics";
+
+    /// `PUT` a [`super::level2::StoreRequest`]: keep the host's credential;
+    /// `DELETE`: forget it (and its tunnels, schedules and metrics).
+    pub fn server_sessions_stored(host: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/stored/{host}")
+    }
+
+    /// `PUT` a [`super::level2::TunnelRequest`]: the host's tunnels.
+    pub fn server_sessions_tunnels(host: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/tunnels/{host}")
+    }
+
+    /// `PUT` a [`super::level2::ScheduleRequest`], or `DELETE`.
+    pub fn server_sessions_schedule(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/schedules/{id}")
+    }
+
+    /// `POST`: run a scheduled snippet now.
+    pub fn server_sessions_schedule_run(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/schedules/{id}/run")
+    }
+
+    /// `GET`: a scheduled snippet's last runs.
+    pub fn server_sessions_schedule_runs(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/schedules/{id}/runs")
+    }
+
+    /// `PUT` a [`super::level2::PublishRequest`] (admins).
+    pub fn admin_tunnel_publish(id: impl std::fmt::Display) -> String {
+        format!("/v1/admin/tunnels/{id}/publish")
+    }
+
+    /// `GET` with `?since=` (Unix ms): a host's samples, oldest first.
+    pub fn metrics_history(host: impl std::fmt::Display) -> String {
+        format!("/v1/metrics/{host}")
+    }
+
+    /// `DELETE`: end a running session.
+    pub fn server_session(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/running/{id}")
+    }
+
+    /// `POST` a [`super::server_sessions::TicketRequest`]: a ticket to
+    /// attach to a running session.
+    pub fn server_session_ticket(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/running/{id}/ticket")
+    }
 
     /// `DELETE`: withdraw a handoff no session has used.
     pub fn server_sessions_handoff(id: impl std::fmt::Display) -> String {
@@ -491,6 +560,9 @@ pub enum ErrorCode {
     /// The bundle was sealed to a sessions key the server does not have
     /// (it changed): check the key again.
     SessionsKeyChanged,
+    /// The account (or the server) has as many server sessions running as
+    /// the server allows.
+    ServerSessionsBusy,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -520,6 +592,7 @@ impl ErrorCode {
             Self::RelayBusy => 429,
             Self::ServerSessionsOff => 403,
             Self::SessionsKeyChanged => 409,
+            Self::ServerSessionsBusy => 429,
             Self::Unknown => 500,
         }
     }

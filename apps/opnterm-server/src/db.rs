@@ -156,6 +156,74 @@ CREATE TABLE server_sessions_log (
 );
 CREATE INDEX server_sessions_log_at ON server_sessions_log(at);
 ",
+    // 7: level 2 of server sessions. A kept credential is the sealed bundle
+    // the app sent (only the sessions key opens it); snippet bodies and
+    // run output are encrypted with a key derived from the sessions key.
+    // Everything hangs off the kept credential, so deleting it (or the
+    // account) deletes the rest.
+    "
+CREATE TABLE stored_credentials (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    bundle TEXT NOT NULL,
+    key_fp TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    address TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    metrics INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    PRIMARY KEY (user_id, host)
+);
+CREATE TABLE server_tunnels (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    to_host TEXT NOT NULL,
+    to_port INTEGER NOT NULL,
+    port INTEGER NOT NULL UNIQUE,
+    published INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (user_id, host) REFERENCES stored_credentials(user_id, host)
+        ON DELETE CASCADE
+);
+CREATE INDEX server_tunnels_host ON server_tunnels(user_id, host);
+CREATE TABLE scheduled_snippets (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    name TEXT NOT NULL,
+    body BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    next_run INTEGER,
+    created INTEGER NOT NULL,
+    FOREIGN KEY (user_id, host) REFERENCES stored_credentials(user_id, host)
+        ON DELETE CASCADE
+);
+CREATE INDEX scheduled_snippets_due ON scheduled_snippets(enabled, next_run);
+CREATE TABLE snippet_runs (
+    id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL REFERENCES scheduled_snippets(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    exit INTEGER,
+    error TEXT,
+    output BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX snippet_runs_schedule ON snippet_runs(schedule_id, at);
+CREATE TABLE metrics_samples (
+    user_id TEXT NOT NULL,
+    host TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    sample TEXT NOT NULL,
+    FOREIGN KEY (user_id, host) REFERENCES stored_credentials(user_id, host)
+        ON DELETE CASCADE
+);
+CREATE INDEX metrics_samples_host ON metrics_samples(user_id, host, at_ms);
+",
 ];
 
 /// The newest schema version this server knows.
@@ -389,9 +457,9 @@ mod tests {
         let path = dir.path().join("x.db");
         {
             let c = Connection::open(&path).unwrap();
-            c.pragma_update(None, "user_version", 7).unwrap();
+            c.pragma_update(None, "user_version", 8).unwrap();
             assert!(
-                MIGRATIONS.len() < 7,
+                MIGRATIONS.len() < 8,
                 "raise this to a version past the newest"
             );
         }
@@ -400,8 +468,8 @@ mod tests {
         assert!(matches!(
             e,
             DbError::NewerFormat {
-                found: 7,
-                supported: 6
+                found: 8,
+                supported: 7
             }
         ));
         assert!(e.to_string().contains("newer"));

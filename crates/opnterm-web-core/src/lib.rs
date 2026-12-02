@@ -6,7 +6,7 @@
 //!
 //! - [`FetchTransport`]: the sync API over the browser's `fetch`, with the
 //!   same rules as the apps' transport (API version header, no redirects,
-//!   15 s timeout, size cap).
+//!   15 s timeout (60 s to start a server session), size cap).
 //! - [`account`]: sign-in, sync, lock and unlock.
 //! - [`cache`]: the encrypted items, kept between visits.
 //! - [`view`]: the decrypted vault as the page shows it.
@@ -21,6 +21,8 @@
 //! - `relay` and `session` (WebAssembly only): SSH and Telnet through the
 //!   server's relay, with host keys checked in the tab; SFTP for the Files
 //!   tab on a connection of its own.
+//! - `server` (WebAssembly only): sessions the server runs for hosts set
+//!   to server sessions, attached to from the tab.
 //! - `transfer` (WebAssembly only): uploads from picked or dropped files
 //!   and streamed downloads.
 
@@ -41,6 +43,8 @@ pub mod panes;
 pub mod passkey;
 #[cfg(target_arch = "wasm32")]
 pub mod relay;
+#[cfg(target_arch = "wasm32")]
+pub mod server;
 #[cfg(target_arch = "wasm32")]
 pub mod session;
 #[cfg(target_arch = "wasm32")]

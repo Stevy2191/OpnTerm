@@ -11,8 +11,10 @@ publish = false
 # Sockets, files, the tokio runtime, SFTP and port forwarding (the apps).
 # Off for the web client, which brings its own transport and ring.
 default = ["native"]
-native = [
-    "russh/default",
+native = ["client", "russh/default"]
+# The client over tokio without picking a crypto backend: the server's
+# sessions use it with `ring` (it builds on musl with no extra toolchain).
+client = [
     "sftp",
     "tokio/net",
     "tokio/rt",

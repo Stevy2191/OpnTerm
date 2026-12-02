@@ -64,7 +64,55 @@ pub fn router(state: State) -> Router {
             "/v1/server-sessions/handoff/{id}",
             axum::routing::delete(sessions::withdraw),
         )
+        .route(paths::SERVER_SESSIONS_START, post(sessions::live::start))
+        .route(paths::SERVER_SESSIONS_RUNNING, get(sessions::live::list))
+        .route(
+            "/v1/server-sessions/running/{id}",
+            axum::routing::delete(sessions::live::end),
+        )
+        .route(
+            "/v1/server-sessions/running/{id}/ticket",
+            post(sessions::attach::ticket),
+        )
+        .route(
+            paths::SERVER_SESSIONS_ATTACH,
+            get(sessions::attach::connect),
+        )
         .route(paths::ADMIN_SERVER_SESSIONS_LOG, get(sessions::read_log))
+        // Level 2: kept credentials, tunnels, monitoring, schedules.
+        .route(paths::SERVER_SESSIONS_STORED, get(sessions::stored::list))
+        .route(
+            "/v1/server-sessions/stored/{host}",
+            axum::routing::put(sessions::stored::put).delete(sessions::stored::delete),
+        )
+        .route(paths::SERVER_SESSIONS_TUNNELS, get(sessions::tunnels::list))
+        .route(
+            "/v1/server-sessions/tunnels/{host}",
+            axum::routing::put(sessions::tunnels::put),
+        )
+        .route(paths::ADMIN_TUNNELS, get(sessions::tunnels::admin_list))
+        .route(
+            "/v1/admin/tunnels/{id}/publish",
+            axum::routing::put(sessions::tunnels::admin_publish),
+        )
+        .route(
+            paths::SERVER_SESSIONS_SCHEDULES,
+            get(sessions::schedules::list).post(sessions::schedules::create),
+        )
+        .route(
+            "/v1/server-sessions/schedules/{id}",
+            axum::routing::put(sessions::schedules::update).delete(sessions::schedules::delete),
+        )
+        .route(
+            "/v1/server-sessions/schedules/{id}/run",
+            post(sessions::schedules::run_now),
+        )
+        .route(
+            "/v1/server-sessions/schedules/{id}/runs",
+            get(sessions::schedules::runs),
+        )
+        .route(paths::METRICS, get(sessions::monitor::latest))
+        .route("/v1/metrics/{host}", get(sessions::monitor::history))
         .route(
             "/v1/admin/users/{id}/server-sessions",
             axum::routing::put(sessions::set_allowed),
@@ -91,9 +139,13 @@ pub fn router(state: State) -> Router {
 /// Every `/v1/*` request except `GET /v1/info` must send `OpnTerm-Api: 1`.
 async fn require_api_version(req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    // The relay's WebSocket can't carry the header (browsers set no headers
-    // on a WebSocket); its ticket was asked for with it.
-    if path.starts_with("/v1/") && path != paths::INFO && path != paths::RELAY {
+    // The WebSockets can't carry the header (browsers set no headers on a
+    // WebSocket); their tickets were asked for with it.
+    if path.starts_with("/v1/")
+        && path != paths::INFO
+        && path != paths::RELAY
+        && path != paths::SERVER_SESSIONS_ATTACH
+    {
         let expected = API_VERSION.to_string();
         let ok = req
             .headers()

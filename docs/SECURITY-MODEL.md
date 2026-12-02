@@ -119,12 +119,35 @@ server unreachable they unlock, edit and connect directly from their own copy.
     permission away.
   - **Credential kept on the server (level 2):** the server also keeps the
     credential, sealed with its own key, so it can connect when none of your devices
-    is on. Someone who takes over the running server, or gets its database and its
-    sessions key together, can use those credentials.
+    is on: to run your tunnels, check the host for the Dashboard and run your
+    scheduled snippets. Someone who takes over the running server, or gets its
+    database and its sessions key together, can use those credentials. The
+    database alone (or a backup) holds them only sealed, and your scheduled
+    snippets and their output only encrypted, with keys derived from the sessions
+    key that is never in it. Forgetting a host, losing the permission, a disabled
+    account or the admin turning level 2 off deletes all of it.
+- **Tunnels the server runs** listen on the server's container network only,
+  unless the admin publishes one on a port of the server's host. A published
+  tunnel has no sign-in of its own: anyone who reaches that port reaches the
+  service behind it, as with `ssh -L` on a shared machine. The server only makes
+  local forwards to the address you give; no SOCKS proxy and no remote forwards.
+- **While a session runs.** The server holds the open connection and keeps the
+  terminal's screen and scrollback in its memory (never on disk) so you can attach
+  again from any of your devices. Only your account can see, attach to or end your
+  sessions. They end when the program in them exits, when you end them, after a
+  day nobody attaches, on a restart, and at once when the admin takes the
+  permission away or disables your account.
+- **Host keys stay your decision.** The server connects only to hosts whose key
+  your workspace already trusts. A key it hasn't seen trusted is checked by you on
+  your device first; a changed key is refused, as when you connect directly.
 - **Sealed to the server's own key.** The app seals each handoff to the server's
   sessions key (X25519, HKDF-SHA256 and XChaCha20-Poly1305, bound to your account,
   the host and the level), so a proxy or a copy of the traffic can't read it, and a
   bundle for one account or host can't be replayed for another.
+- **Anything else connects directly.** A login asked for when connecting, an SSH
+  agent, a proxy command or port forwards stay on your device: such hosts connect
+  directly, and the tab says why. So does every host while the server can't be
+  reached.
 - **The key is pinned.** Your device remembers the server's sessions key the first
   time it sees it and shows its fingerprint in **Settings > Workspaces**. If the
   server shows another key later, the app hands it nothing and says so, with both
@@ -139,3 +162,24 @@ server unreachable they unlock, edit and connect directly from their own copy.
   server could skip that check (see [The web client](#the-web-client)).
 - **Not yet reviewed by an outside party.** Server sessions need an external security
   review before they are used on servers other than the project's own.
+
+## If the server is taken over
+
+What someone gets who takes over an OpnTerm server, per setting of your hosts. A
+**copy** means the database or a backup (with the backup key) without the
+server's `.env`; **the running server** means they can run code on it, read its
+`.env` and its memory, and change what it sends. Each line adds to the ones
+above it.
+
+| | A copy of the database or a backup | The running server |
+|---|---|---|
+| **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times). With a backup and its backup key, also the server's secret key and so the two-factor secrets. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
+| **Hosts not set to server sessions** | Nothing about them beyond their encrypted items (and, for the web client, the relay log). | Nothing from the apps. Through the web client, the address, port, time and amount of traffic of each connection, and what a Telnet session carries. |
+| **Level 1 (server sessions)** | Nothing more: the credential, the session's screen and what is typed are never written (a test runs a session and checks every file). Only the log's metadata. | The credential of each host as a session starts, and everything those sessions show and everything typed in them. It can keep the credential and use it later, for as long as it stays valid on the host. |
+| **Level 2 (kept on the server)** | The kept hosts' address, port and protocol, their tunnels (where they go, which ports), their Dashboard samples (status, OS, uptime, load, memory, disks, containers) the names and timing of scheduled snippets, and when each run was, its exit status or why it failed. The credentials, the snippets' commands and their output only sealed: they open only with the sessions key, which is in `.env`, never in the database or backups. A copy of the whole disk with `.env` opens them all. | Every kept credential at any time, with none of your devices on: it can sign in to those hosts whenever it wants, run anything, and reach whatever their tunnels reach. |
+
+So: keep `.env` (the sessions key) apart from the database and its backups, use
+level 2 only for hosts where a credential on the server is acceptable (a dedicated
+user with only the rights the tunnels, checks and snippets need), and change a kept
+host's password or key if the server may have been taken over. Turning level 2 off
+deletes everything kept at once.

@@ -83,6 +83,17 @@ impl<T: Transport> ServerClient<T> {
         &self.transport
     }
 
+    /// Any authenticated call (the level 2 calls in [`crate::level2`]).
+    pub(crate) async fn authed<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        access: &str,
+    ) -> Result<R, SyncError> {
+        self.call(method, path, body, Some(access)).await
+    }
+
     async fn call<R: DeserializeOwned>(
         &self,
         method: Method,
@@ -316,6 +327,60 @@ impl<T: Transport> ServerClient<T> {
             )
             .await?;
         Ok(())
+    }
+
+    pub async fn start_server_session(
+        &self,
+        access: &str,
+        req: &ss::StartRequest,
+    ) -> Result<ss::StartResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::SERVER_SESSIONS_START,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn running_server_sessions(
+        &self,
+        access: &str,
+    ) -> Result<ss::RunningList, SyncError> {
+        self.call(
+            Method::Get,
+            paths::SERVER_SESSIONS_RUNNING,
+            None,
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn end_server_session(&self, access: &str, id: uuid::Uuid) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Delete,
+                &paths::server_session(id),
+                None,
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn server_session_ticket(
+        &self,
+        access: &str,
+        id: uuid::Uuid,
+        req: &ss::TicketRequest,
+    ) -> Result<ss::TicketResponse, SyncError> {
+        self.call(
+            Method::Post,
+            &paths::server_session_ticket(id),
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
     }
 
     pub async fn admin_set_server_sessions(

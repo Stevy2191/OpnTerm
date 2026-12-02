@@ -124,6 +124,11 @@ pub fn unix_ms() -> i64 {
     js_sys::Date::now() as i64
 }
 
+/// This browser's offset from UTC now, in minutes east.
+pub fn utc_offset_minutes() -> i16 {
+    -(js_sys::Date::new_0().get_timezone_offset() as i16)
+}
+
 /// Asks a yes/no question with the browser's own dialog.
 pub fn confirm(question: &str) -> bool {
     web_sys::window()

@@ -96,17 +96,26 @@ pub async fn put_settings(
             Ok(s)
         })
         .await?;
-    // A level turned off ends its handoffs at once.
+    // A level turned off ends its handoffs and its sessions at once.
     let policy = s.server_sessions.unwrap_or_default();
-    if !policy.per_session {
-        state
-            .handoffs
-            .forget_level(opnterm_proto::server_sessions::Level::PerSession);
+    for (on, level) in [
+        (
+            policy.per_session,
+            opnterm_proto::server_sessions::Level::PerSession,
+        ),
+        (policy.stored, opnterm_proto::server_sessions::Level::Stored),
+    ] {
+        if !on {
+            state.handoffs.forget_level(level);
+            state
+                .live
+                .end_level(level, "an admin turned server sessions off");
+        }
     }
+    // Level 2 off: everything kept is deleted (credentials, tunnels,
+    // schedules and their runs, metrics).
     if !policy.stored {
-        state
-            .handoffs
-            .forget_level(opnterm_proto::server_sessions::Level::Stored);
+        crate::sessions::stored::forget_all(&state).await?;
     }
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
@@ -232,6 +241,10 @@ pub async fn set_disabled(
         .await?;
     if disabled {
         state.handoffs.forget_user(&id_for_handoffs);
+        state
+            .live
+            .end_user(&id_for_handoffs, "the account was disabled");
+        crate::sessions::stored::forget_user(&state, &id_for_handoffs).await?;
     }
     tracing::info!("account {}", if disabled { "disabled" } else { "enabled" });
     Ok(Json(Empty {}))

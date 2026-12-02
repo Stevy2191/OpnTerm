@@ -19,7 +19,9 @@ use opnterm_web_core::core::files::{
 };
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::filetree::{FolderTree, check_name, replace_question, replaced};
+use opnterm_web_core::server;
 use opnterm_web_core::session::{self, Net, SftpConn};
+use opnterm_web_core::sync::server_run::fallback_note;
 use opnterm_web_core::transfer::{self, Saver};
 use wasm_bindgen::JsCast;
 
@@ -62,6 +64,7 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
             state: TabState::Connecting,
             tmux: None,
             files: true,
+            server: None,
         },
         place,
         |_| {},
@@ -105,6 +108,9 @@ struct Fx {
     ctx: Ctx,
     terms: Terms,
     phase: RwSignal<Phase>,
+    /// Where the connection runs, when it is not plain: on the server, or
+    /// from the tab because the server couldn't.
+    note: RwSignal<Option<String>>,
     home: RwSignal<String>,
     cwd: RwSignal<String>,
     entries: RwSignal<Vec<FileEntry>>,
@@ -135,6 +141,7 @@ impl Fx {
             ctx,
             terms,
             phase: RwSignal::new(Phase::Connecting),
+            note: RwSignal::new(None),
             home: RwSignal::new(String::new()),
             cwd: RwSignal::new(String::new()),
             entries: RwSignal::new(Vec::new()),
@@ -224,7 +231,23 @@ impl Fx {
         };
         let ask = page_ask(self.ctx, self.terms, self.workspace, self.id);
         leptos::task::spawn_local(async move {
-            let opened = session::open_sftp(&net, &p, ask).await;
+            let opened = if p.server_sessions.is_on() {
+                match server::open_sftp(&net, &p, ask.clone()).await {
+                    Ok(Ok(c)) => {
+                        self.note
+                            .set(Some("Runs on the server (server sessions).".into()));
+                        Ok(c)
+                    }
+                    Ok(Err(why)) => {
+                        self.note.set(Some(fallback_note(&why)));
+                        session::open_sftp(&net, &p, ask).await
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                self.note.set(None);
+                session::open_sftp(&net, &p, ask).await
+            };
             if !self.alive() {
                 if let Ok(c) = opened {
                     c.close().await;
@@ -916,6 +939,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         </Show>
                         <Show when=move || fx.error.get().is_some()>
                             <p class="err" role="alert">{move || fx.error.get()}</p>
+                        </Show>
+                        <Show when=move || fx.note.get().is_some()>
+                            <p class="muted small">{move || fx.note.get()}</p>
                         </Show>
                         <table class="ftable">
                             <thead>

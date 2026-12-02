@@ -478,3 +478,45 @@ fn failed_token_save_does_not_block_locking() {
     assert_eq!(settle_action(false, saved, None), SettleAction::Keep);
     assert_eq!(settle_action(true, saved, None), SettleAction::SignOut);
 }
+
+#[test]
+fn running_on_the_server_rows() {
+    use opnterm_proto::server_sessions::{Kind, Level, Protocol, Running};
+    use opnterm_state::{ago_text, running_row};
+    assert_eq!(ago_text(100, 90), "just now");
+    assert_eq!(ago_text(1000, 1000 - 300), "5 min ago");
+    assert_eq!(ago_text(10_000, 10_000 - 7200), "2 h ago");
+    assert_eq!(ago_text(200_000, 200_000 - 86_400), "1 day ago");
+    assert_eq!(ago_text(0, 10), "just now");
+    let mut r = Running {
+        id: uuid::Uuid::new_v4(),
+        host: uuid::Uuid::new_v4(),
+        level: Level::PerSession,
+        kind: Kind::Terminal,
+        protocol: Protocol::Ssh,
+        address: "10.0.0.5".into(),
+        port: 22,
+        started: 1000,
+        active: 1000,
+        viewers: 0,
+        title: Some(" vim ".into()),
+    };
+    let row = running_row(&r, Some("web"), 1000 + 120);
+    assert_eq!(row.name, "web");
+    assert_eq!(
+        row.details,
+        "vim \u{b7} started 2 min ago \u{b7} nobody attached"
+    );
+    assert!(row.can_attach);
+    // Not in this vault: where it connected, and End only.
+    r.viewers = 2;
+    let row = running_row(&r, None, 1000);
+    assert_eq!(row.name, "10.0.0.5:22");
+    assert!(row.details.ends_with("2 devices attached"));
+    assert!(!row.can_attach);
+    // Files sessions are not attached to as a terminal.
+    r.kind = Kind::Files;
+    let row = running_row(&r, Some("web"), 1000);
+    assert!(row.details.starts_with("Files"));
+    assert!(!row.can_attach);
+}

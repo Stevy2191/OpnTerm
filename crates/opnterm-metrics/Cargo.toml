@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 serde.workspace = true
-opnterm-core = { path = "../opnterm-core" }
+opnterm-core = { path = "../opnterm-core", default-features = false }
 tokio = { workspace = true, features = ["net", "time", "rt", "macros"] }
 
 [dev-dependencies]

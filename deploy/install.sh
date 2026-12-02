@@ -6,10 +6,14 @@
 #   curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh | bash
 #
 # Checks for Docker and Compose (never installs them), asks for the install
-# directory, public URL and port (checking the port is free), writes compose.yml
-# and .env, starts the server, waits for its health check and prints the
-# one-time admin setup link. Safe to re-run: it upgrades in place and keeps the
-# data directory and the secret key. Run with --help for the options.
+# directory, how people reach the server (your own reverse proxy or Cloudflare
+# Tunnel, Caddy set up here with automatic HTTPS, or plain HTTP for testing),
+# the public URL and port (checking ports are free) and the ports for tunnels
+# an admin publishes, writes compose.yml and .env, starts the server, waits for
+# its health check and prints the one-time admin setup link. Safe to re-run: it
+# upgrades in place, keeps the data directory and the secret keys, and asks
+# only what .env does not record yet. Everything else is set up in the app.
+# Run with --help for the options.
 #
 # The whole script is functions until the last line, so a download cut short
 # runs nothing.
@@ -31,6 +35,14 @@ OPT_YES=0
 OPT_PULL=1
 OPT_BACKUP_DIR=""
 OPT_RESTORE=""
+OPT_PROXY=""
+OPT_DOMAIN=""
+OPT_PUBLISH=""
+
+# The ports the server's tunnels listen on inside the container when
+# OPNTERM_TUNNELS_PORTS is not set (never published on this host).
+readonly DEFAULT_TUNNEL_PORTS=20000-20999
+readonly DEFAULT_PUBLISH_PORTS=21100-21109
 
 # Docker and Compose commands (set by check_docker; may be prefixed by sudo).
 DOCKER=(docker)
@@ -45,6 +57,17 @@ Usage: install.sh [options]
   --dir PATH    install directory (default /opt/opnterm)
   --url URL     public URL of the server, e.g. https://term.example.net
   --port N      port to publish on this host (default 8740)
+  --proxy own|caddy|http
+                how people reach the server: own = your reverse proxy or
+                Cloudflare Tunnel does HTTPS (the default with --yes);
+                caddy = run Caddy here with automatic HTTPS for --domain
+                (needs ports 80 and 443 and the domain's DNS pointing here);
+                http = plain HTTP on a trusted network, for testing
+  --domain NAME domain for --proxy caddy, e.g. term.example.net
+  --publish-ports RANGE|none
+                ports of this host an admin can publish server tunnels on,
+                e.g. 21100-21109 (at most 100 ports, 1024 or above); none
+                (the default with --yes) publishes nothing
   --yes         non-interactive: take the options above, ask nothing
                 (needs --url on a first install)
   --image REF   run this image instead of ghcr.io/stevy2191/opnterm-server
@@ -64,7 +87,9 @@ Usage: install.sh [options]
 
 Re-running upgrades in place: the data directory and .env (with the secret
 key) are kept, and settings not given on the command line keep their values.
-Backups are set up in the app: Settings > Workspaces > Backups (admins).
+Everything else is set up in the OpnTerm app as the admin (Settings >
+Workspaces): registration, two-factor, the web client, server sessions and
+who may use them, invites, backups and publishing tunnels.
 USAGE
 }
 
@@ -86,7 +111,7 @@ die() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --dir | --url | --port | --image | --backup-dir | --restore)
+            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports)
                 [[ $# -ge 2 && -n $2 ]] || die 2 "$1 needs a value (see --help)"
                 case $1 in
                     --dir) OPT_DIR=$2 ;;
@@ -95,10 +120,13 @@ parse_args() {
                     --image) OPT_IMAGE=$2 ;;
                     --backup-dir) OPT_BACKUP_DIR=$2 ;;
                     --restore) OPT_RESTORE=$2 ;;
+                    --proxy) OPT_PROXY=$2 ;;
+                    --domain) OPT_DOMAIN=$2 ;;
+                    --publish-ports) OPT_PUBLISH=$2 ;;
                 esac
                 shift 2
                 ;;
-            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=*)
+            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=*)
                 local name=${1%%=*} value=${1#*=}
                 [[ -n $value ]] || die 2 "$name needs a value (see --help)"
                 parse_args "$name" "$value"
@@ -125,6 +153,17 @@ parse_args() {
     if [[ -n $OPT_URL ]]; then
         OPT_URL=$(normalize_url "$OPT_URL") || die 2 "$(url_help)"
     fi
+    case $OPT_PROXY in
+        "" | own | caddy | http) ;;
+        *) die 2 "--proxy must be own, caddy or http, got '$OPT_PROXY'" ;;
+    esac
+    if [[ -n $OPT_DOMAIN ]]; then
+        valid_domain "$OPT_DOMAIN" || die 2 "--domain must be a domain name like term.example.net, got '$OPT_DOMAIN'"
+    fi
+    if [[ -n $OPT_PUBLISH && $OPT_PUBLISH != none ]]; then
+        valid_range "$OPT_PUBLISH" ||
+            die 2 "--publish-ports must be none or a range like $DEFAULT_PUBLISH_PORTS (1024 or above, at most 100 ports), got '$OPT_PUBLISH'"
+    fi
     if [[ -n $OPT_DIR && $OPT_DIR != /* ]]; then
         OPT_DIR=$PWD/$OPT_DIR
     fi
@@ -139,6 +178,27 @@ parse_args() {
 
 valid_port() {
     [[ $1 =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
+}
+
+# A domain name with at least one dot (what Caddy gets a certificate for).
+valid_domain() {
+    local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    [[ ${#1} -le 253 && $1 =~ ^$label(\.$label)+$ ]]
+}
+
+# A port range "A-B" or one port, 1024 or above, at most 100 ports.
+valid_range() {
+    [[ $1 =~ ^([0-9]{4,5})(-([0-9]{4,5}))?$ ]] || return 1
+    local lo=$((10#${BASH_REMATCH[1]})) hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+    ((lo >= 1024 && hi <= 65535 && lo <= hi && hi - lo < 100))
+}
+
+# ranges_overlap A B: two ranges ("A-B" or one port) share a port.
+ranges_overlap() {
+    local a=$1 b=$2
+    [[ $a == *-* ]] || a=$a-$a
+    [[ $b == *-* ]] || b=$b-$b
+    ((10#${a%-*} <= 10#${b#*-} && 10#${b%-*} <= 10#${a#*-}))
 }
 
 url_help() {
@@ -188,6 +248,58 @@ ask_url() {
             return 0
         fi
         say "$(url_help)."
+    done
+}
+
+# How people reach the server: own, caddy or http.
+ask_proxy() {
+    local answer
+    say ""
+    say "How will people reach this server?"
+    say "  1) Through my own reverse proxy or Cloudflare Tunnel (it does HTTPS)"
+    say "  2) Set up Caddy here with automatic HTTPS (needs a domain whose DNS points"
+    say "     at this host, and ports 80 and 443 free and reachable)"
+    say "  3) Plain HTTP on this network only (testing)"
+    while true; do
+        answer=$(ask "Choice" 1)
+        case $answer in
+            1) echo own && return 0 ;;
+            2) echo caddy && return 0 ;;
+            3) echo http && return 0 ;;
+        esac
+        say "Enter 1, 2 or 3."
+    done
+}
+
+ask_domain() {
+    local default=$1 domain
+    while true; do
+        domain=$(ask "Domain for this server (its DNS must point here), e.g. term.example.net" "$default")
+        if valid_domain "$domain"; then
+            printf '%s\n' "$domain"
+            return 0
+        fi
+        say "Enter a domain name like term.example.net."
+    done
+}
+
+# Ports for tunnels an admin publishes; prints the range, or nothing for none.
+ask_publish() {
+    local default=$1 range
+    say ""
+    say "Server tunnels (like ssh -L, run by the server) are reachable only from its Docker"
+    say "network. An admin can publish one on a port of this host, from a range mapped now."
+    say "Nothing listens on these ports until one is published. Enter 'none' to skip."
+    while true; do
+        range=$(ask "Ports for published tunnels" "${default:-none}")
+        if [[ $range == none ]]; then
+            return 0
+        fi
+        if valid_range "$range"; then
+            printf '%s\n' "$range"
+            return 0
+        fi
+        say "Enter none, or a range like $DEFAULT_PUBLISH_PORTS (1024 or above, at most 100 ports)."
     done
 }
 
@@ -291,6 +403,20 @@ next_free_port() {
     return 1
 }
 
+# range_in_use RANGE: succeeds when a port of it is taken, printing which.
+range_in_use() {
+    local range=$1 used p
+    [[ $range == *-* ]] || range=$range-$range
+    used=$(used_ports)
+    for ((p = 10#${range%-*}; p <= 10#${range#*-}; p++)); do
+        if grep -qx "$p" <<<"$used"; then
+            printf '%s\n' "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # choose_port PORT [own-port]: loop until a free port is chosen and print it.
 # own-port is the port our running server already publishes (an upgrade), which
 # counts as free. With --yes a taken port is an error (exit 2).
@@ -362,6 +488,7 @@ compose() {
     # .env decides the port, image and version: ignore same-named shell variables,
     # which compose would otherwise prefer when interpolating compose.yml.
     env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
+        -u OPNTERM_HTTP_BIND -u COMPOSE_PROFILES \
         "${COMPOSE[@]}" --project-directory "$dir" -f "$dir/compose.yml" "$@"
 }
 
@@ -377,6 +504,24 @@ env_get() {
         v=${v:1:${#v}-2}
     fi
     printf '%s' "$v"
+}
+
+# env_has FILE KEY: the file has a KEY= line (even with an empty value).
+env_has() {
+    [[ -r $1 ]] && grep -qE "^$2=" "$1"
+}
+
+# env_set FILE KEY VALUE: set KEY=VALUE in an env file (0600), replacing any
+# KEY= lines.
+env_set() {
+    local file=$1 key=$2 value=$3 tmp
+    tmp=$(mktemp "$file.XXXXXX")
+    chmod 600 "$tmp"
+    {
+        grep -vE "^$key=" "$file" 2>/dev/null || true
+        printf '%s=%s\n' "$key" "$value"
+    } >"$tmp"
+    mv -f "$tmp" "$file"
 }
 
 new_secret() {
@@ -459,15 +604,27 @@ ensure_sessions_key() {
     say "Generated a server sessions key (OPNTERM_SESSIONS_KEY in $file). Keep a copy apart from your backups."
 }
 
-# The compose file; identical to deploy/compose.yml (a test checks this), so
-# curl | bash works without the repository.
+# compose_yml [RANGE]: the compose file. Without RANGE identical to
+# deploy/compose.yml (a test checks this), so curl | bash works without the
+# repository; with RANGE it also publishes those ports for tunnels.
 compose_yml() {
+    compose_base | awk -v r="${1:-}" '
+        { print }
+        r != "" && index($0, "OPNTERM_PORT:-8740}:8740") {
+            print "      # Tunnels an admin publishes (OPNTERM_TUNNELS_PUBLISHED_PORTS in .env;"
+            print "      # install.sh writes this line). Nothing listens on them until then."
+            print "      - \"" r ":" r "\""
+        }'
+}
+
+compose_base() {
     cat <<'COMPOSE'
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # OpnTerm server. install.sh writes this file and .env next to it; re-run
-# install.sh to upgrade. Settings live in .env (keep it private: it holds
-# OPNTERM_SECRET_KEY, which must never change once the server has users).
+# install.sh to upgrade (edits here are lost then). Settings live in .env (keep
+# it private: it holds OPNTERM_SECRET_KEY, which must never change once the
+# server has users); most are set in the app instead (Settings > Workspaces).
 services:
   opnterm-server:
     image: ${OPNTERM_IMAGE:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}
@@ -481,7 +638,9 @@ services:
       # the folder on the host (a mounted SMB or NFS share works).
       OPNTERM_BACKUP_DIR: /backups
     ports:
-      - "${OPNTERM_PORT:-8740}:8740"
+      # OPNTERM_HTTP_BIND is 127.0.0.1 behind the bundled Caddy, so the server
+      # is reached only through Caddy's HTTPS.
+      - "${OPNTERM_HTTP_BIND:-0.0.0.0}:${OPNTERM_PORT:-8740}:8740"
     volumes:
       # Both must be writable by uid 10001 (install.sh sets this up).
       - ./data:/data
@@ -500,7 +659,48 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  # HTTPS in front of the server, with a Let's Encrypt certificate for the
+  # domain in ./Caddyfile. Runs only with COMPOSE_PROFILES=caddy in .env
+  # (install.sh: "Set up Caddy here"). WebSockets pass through by themselves.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    depends_on:
+      opnterm-server:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+
+volumes:
+  # Caddy's certificates and state.
+  caddy_data:
+  caddy_config:
 COMPOSE
+}
+
+# caddyfile DOMAIN: the Caddyfile for the bundled Caddy.
+caddyfile() {
+    cat <<CADDY
+# Written by install.sh (re-run it to change the domain). Caddy gets and renews
+# a Let's Encrypt certificate for this domain by itself.
+$1 {
+    reverse_proxy opnterm-server:8740
+}
+CADDY
 }
 
 # The data directory, owned by the server's uid inside the container.
@@ -675,14 +875,46 @@ main() {
         say "Found an existing install in $dir: upgrading it (data and secret key are kept)."
     fi
 
-    # Public URL: --url, else the existing one, else ask.
+    # How people reach it: --proxy, else what .env recorded, else ask (with
+    # --yes: own, as installs before this question).
+    local proxy domain=""
+    proxy=${OPT_PROXY:-$(env_get "$env" OPNTERM_PROXY)}
+    if [[ -z $proxy ]]; then
+        if ((OPT_YES)); then
+            proxy=own
+        else
+            proxy=$(ask_proxy)
+        fi
+    fi
+
+    # Public URL: Caddy's comes from its domain; else --url, else the
+    # existing one, else ask.
     url=$OPT_URL
-    if [[ -z $url ]]; then
+    if [[ $proxy == caddy ]]; then
+        domain=$OPT_DOMAIN
+        if [[ -z $domain ]]; then
+            local was=${url:-$(env_get "$env" OPNTERM_PUBLIC_URL)}
+            was=${was#https://}
+            was=${was%%[:/]*}
+            valid_domain "$was" || was=""
+            if ((OPT_YES)); then
+                domain=$was
+                [[ -n $domain ]] || die 2 "--proxy caddy needs --domain"
+            else
+                domain=$(ask_domain "$was")
+            fi
+        fi
+        url=https://$domain
+    elif [[ -z $url ]]; then
         url=$(env_get "$env" OPNTERM_PUBLIC_URL)
         if [[ -n $url ]]; then
             url=$(normalize_url "$url") || url=""
         fi
-        if ((OPT_YES)); then
+        if [[ -z $url && $proxy == http ]]; then
+            local p=${OPT_PORT:-$(env_get "$env" OPNTERM_PORT)}
+            url="http://$(this_host):${p:-$DEFAULT_PORT}"
+            ((OPT_YES)) || url=$(ask_url "$url")
+        elif ((OPT_YES)); then
             [[ -n $url ]] || die 2 "--yes needs --url on a first install"
         else
             url=$(ask_url "$url")
@@ -710,6 +942,52 @@ main() {
     fi
     port=$(choose_port "$((10#$port))" "$own_port")
 
+    # Caddy needs 80 and 443 (unless it is ours, already running).
+    if [[ $proxy == caddy ]] && ! { ((upgrade)) &&
+        [[ -n $(compose "$dir" ps -q --status running caddy 2>/dev/null) ]]; }; then
+        local taken owner
+        for taken in 80 443; do
+            if owner=$(port_in_use "$taken"); then
+                die 2 "port $taken is already in use${owner:+ by $owner}; Caddy needs 80 and 443. Free them, or choose your own reverse proxy (--proxy own)."
+            fi
+        done
+    fi
+
+    # Ports for published tunnels: --publish-ports, else what .env recorded,
+    # else ask (with --yes: none).
+    local publish tunnels
+    if [[ -n $OPT_PUBLISH ]]; then
+        publish=$OPT_PUBLISH
+        [[ $publish != none ]] || publish=""
+    elif env_has "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS; then
+        publish=$(env_get "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS)
+    elif ((OPT_YES)); then
+        publish=""
+    else
+        publish=$(ask_publish "$DEFAULT_PUBLISH_PORTS")
+    fi
+    if [[ -n $publish ]]; then
+        valid_range "$publish" ||
+            die 2 "OPNTERM_TUNNELS_PUBLISHED_PORTS in $env must be a range like $DEFAULT_PUBLISH_PORTS (1024 or above, at most 100 ports), got '$publish'"
+        tunnels=$(env_get "$env" OPNTERM_TUNNELS_PORTS)
+        tunnels=${tunnels:-$DEFAULT_TUNNEL_PORTS}
+        if ranges_overlap "$publish" "$tunnels"; then
+            die 2 "published tunnel ports $publish overlap the server's own tunnel ports $tunnels; choose another range"
+        fi
+        if ranges_overlap "$publish" "$port"; then
+            die 2 "published tunnel ports $publish include the server's port $port; choose another range"
+        fi
+        # Ours, if the running server already publishes them.
+        local mapped=""
+        if ((upgrade)) && [[ -f $dir/compose.yml ]] && grep -qF "\"$publish:$publish\"" "$dir/compose.yml" &&
+            [[ -n $(compose "$dir" ps -q --status running "$SERVICE" 2>/dev/null) ]]; then
+            mapped=1
+        fi
+        if [[ -z $mapped ]] && taken=$(range_in_use "$publish"); then
+            die 2 "port $taken (in the published tunnel ports $publish) is already in use; choose another range with --publish-ports"
+        fi
+    fi
+
     # Secrets: never rotate an existing key (sealed TOTP secrets depend on it).
     secret=$(env_get "$env" OPNTERM_SECRET_KEY)
     if [[ -z $secret ]]; then
@@ -725,9 +1003,25 @@ main() {
         umask 077
         write_env "$env" "$url" "$secret" "$port" "$version" "$image" "$OPT_BACKUP_DIR"
         ensure_sessions_key "$env"
+        env_set "$env" OPNTERM_PROXY "$proxy"
+        env_set "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS "$publish"
+        if [[ $proxy == caddy ]]; then
+            env_set "$env" COMPOSE_PROFILES caddy
+            env_set "$env" OPNTERM_HTTP_BIND 127.0.0.1
+        else
+            env_set "$env" COMPOSE_PROFILES ""
+            env_set "$env" OPNTERM_HTTP_BIND 0.0.0.0
+        fi
     )
-    compose_yml >"$dir/compose.yml.new"
+    compose_yml "$publish" >"$dir/compose.yml.new"
     mv -f "$dir/compose.yml.new" "$dir/compose.yml"
+    if [[ $proxy == caddy ]]; then
+        caddyfile "$domain" >"$dir/Caddyfile.new"
+        mv -f "$dir/Caddyfile.new" "$dir/Caddyfile"
+    elif ((upgrade)); then
+        # Caddy chosen before, not now: stop it.
+        compose "$dir" --profile caddy rm -sf caddy >/dev/null 2>&1 || true
+    fi
     prepare_data "$dir"
     local backups
     backups=$(prepare_backups "$dir")
@@ -738,6 +1032,10 @@ main() {
     fi
     compose "$dir" up -d --remove-orphans
     wait_healthy "$dir" "$port"
+    if [[ $proxy == caddy ]]; then
+        # Caddy reads its Caddyfile only when it starts.
+        compose "$dir" restart caddy >/dev/null 2>&1 || true
+    fi
 
     local host link
     host=$(this_host)
@@ -771,9 +1069,28 @@ main() {
             ;;
     esac
     echo
-    echo "Cloudflare Tunnel: point a public hostname at http://$host:$port"
-    echo "(or http://localhost:$port when cloudflared runs on this host). WebSockets are on by default."
-    echo "Backups: $backups. Turn them on in OpnTerm: Settings > Workspaces > Backups."
+    case $proxy in
+        caddy)
+            echo "Caddy serves https://$domain and gets its certificate on the first visit:"
+            echo "the domain's DNS must point at this host and ports 80 and 443 must reach it."
+            echo "The server itself listens on 127.0.0.1:$port only."
+            ;;
+        http)
+            echo "Plain HTTP: use it only on a trusted network. Re-run with --proxy caddy or"
+            echo "--proxy own to put HTTPS in front."
+            ;;
+        *)
+            echo "Cloudflare Tunnel or your reverse proxy: point it at http://$host:$port"
+            echo "(or http://localhost:$port when it runs on this host). WebSockets are on by default."
+            ;;
+    esac
+    if [[ -n $publish ]]; then
+        echo "Published tunnels: ports $publish of this host (nothing listens until an admin publishes one)."
+    fi
+    echo
+    echo "Set up the rest in the OpnTerm app, signed in as the admin (Settings > Workspaces):"
+    echo "registration and invites, two-factor, the web client, server sessions and who may"
+    echo "use them, backups (to $backups or a share) and publishing tunnels."
     echo "Re-run this script any time to upgrade; $dir/data and $dir/.env are kept."
 }
 

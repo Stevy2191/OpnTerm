@@ -1,16 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server sessions (option 2), phase S1: the server's sessions key, who may
-//! use server sessions, and the level 1 handoff.
+//! Server sessions (option 2): the server's sessions key, who may use
+//! server sessions, the level 1 handoff, and the sessions themselves
+//! ([`live`]: started from a handoff, kept running, attached to with
+//! [`attach`]).
 //!
 //! An app that starts a server session for a host it opted in seals the
 //! host's address, credential and trusted host keys to the sessions key and
 //! posts the bundle here. The server opens it and keeps it **in memory
-//! only**, for a few minutes, until a session uses it (phase S2) or it is
-//! withdrawn or expires. Nothing secret is written to the database or the
-//! log; the log keeps who handed over which host and when.
+//! only**, for a few minutes, until a session uses it (which forgets it
+//! once signed in) or it is withdrawn or expires. Nothing secret is written
+//! to the database or the log; the log keeps who handed over which host,
+//! and which sessions ran, when.
 //!
 //! The private key comes from `OPNTERM_SESSIONS_KEY` (or its `_FILE`), never
 //! from the database, so backups can't open bundles.
+
+pub mod attach;
+mod connect;
+pub mod live;
+pub mod monitor;
+pub mod schedules;
+mod screen;
+pub mod stored;
+pub mod tunnels;
+mod work;
 
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::error::AppError;
@@ -38,25 +51,82 @@ const LOG_KEEP_SECS: i64 = 90 * 24 * 60 * 60;
 const LOG_KEEP_ROWS: i64 = 10_000;
 const LOG_PAGE: i64 = 200;
 
-/// The server's X25519 key pair for server sessions.
+/// The server's X25519 key pair for server sessions, and the key derived
+/// from it that encrypts level 2 data at rest (snippet bodies and output).
 pub struct SessionsKey {
     secret: Zeroizing<[u8; 32]>,
+    data: Zeroizing<[u8; 32]>,
     pub public: [u8; 32],
     pub fingerprint: String,
 }
 
+const DATA_INFO: &[u8] = b"opnterm server sessions data at rest v1";
+
 impl SessionsKey {
     pub fn new(secret: Zeroizing<[u8; 32]>) -> SessionsKey {
         let public = ss::public_key(&secret);
+        let mut data = Zeroizing::new([0u8; 32]);
+        hkdf::Hkdf::<sha2::Sha256>::new(None, secret.as_ref())
+            .expand(DATA_INFO, data.as_mut())
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
         SessionsKey {
             fingerprint: ss::fingerprint(&public),
             secret,
+            data,
             public,
         }
     }
 
     fn open(&self, b: &SealedBundle) -> Result<Target, ss::SealError> {
         ss::open(&self.secret, b)
+    }
+
+    /// `target` sealed again, to this key (rotating the sessions key).
+    fn reseal(&self, b: &SealedBundle, target: &Target) -> Result<SealedBundle, ss::SealError> {
+        ss::seal(&self.public, b.user, b.host, b.level, now(), target)
+    }
+
+    /// Encrypts `plain` at rest; `context` (the row's id and column) is
+    /// bound to it, so it can't be moved to another row.
+    pub(crate) fn seal_data(&self, context: &str, plain: &[u8]) -> Vec<u8> {
+        use chacha20poly1305::aead::{Aead, Payload};
+        use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+        let nonce_bytes = crate::crypto::random_bytes::<24>();
+        let nonce = XNonce::try_from(&nonce_bytes[..]).expect("24-byte nonce");
+        let ct = XChaCha20Poly1305::new((&*self.data).into())
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plain,
+                    aad: context.as_bytes(),
+                },
+            )
+            .expect("XChaCha20Poly1305 encryption cannot fail for in-memory input");
+        let mut out = Vec::with_capacity(24 + ct.len());
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ct);
+        out
+    }
+
+    /// [`Self::seal_data`] undone; `None` for another key, row or change.
+    pub(crate) fn open_data(&self, context: &str, sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        use chacha20poly1305::aead::{Aead, Payload};
+        use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+        if sealed.len() < 24 + 16 {
+            return None;
+        }
+        let (nonce, ct) = sealed.split_at(24);
+        let nonce = XNonce::try_from(nonce).ok()?;
+        XChaCha20Poly1305::new((&*self.data).into())
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: ct,
+                    aad: context.as_bytes(),
+                },
+            )
+            .ok()
+            .map(Zeroizing::new)
     }
 }
 
@@ -93,8 +163,8 @@ impl Handoffs {
         m.insert(id, h);
     }
 
-    /// Removes the account's handoff `id`; whether there was one.
-    fn withdraw(&self, user: &str, id: Uuid) -> Option<Handoff> {
+    /// Removes the account's handoff `id` and returns it.
+    pub(crate) fn withdraw(&self, user: &str, id: Uuid) -> Option<Handoff> {
         let mut m = self.map.lock().expect("handoffs lock");
         if m.get(&id).is_some_and(|h| h.user == user) {
             m.remove(&id)
@@ -136,12 +206,14 @@ impl Handoffs {
     }
 }
 
-/// Forgets expired handoffs every 30 seconds, for as long as the server runs.
+/// Forgets expired handoffs, and ends idle sessions and those no longer
+/// allowed, every 30 seconds, for as long as the server runs.
 pub fn spawn_sweeper(state: State) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {
             tick.tick().await;
+            live::sweep(&state).await;
             let gone = state.handoffs.sweep(now());
             for h in gone {
                 let _ = log(
@@ -150,7 +222,7 @@ pub fn spawn_sweeper(state: State) {
                     h.host,
                     h.level,
                     "expired",
-                    Some(&h.target),
+                    place(&h.target),
                     None,
                 )
                 .await;
@@ -174,23 +246,29 @@ fn level_name(l: Level) -> &'static str {
     }
 }
 
+/// Where a target connects, for the log.
+pub(crate) fn place(t: &Target) -> Option<(String, u16)> {
+    Some((t.address.clone(), t.port))
+}
+
 /// One line in the log: metadata only (the target's address and port, never
 /// its credential).
-async fn log(
+pub(crate) async fn log(
     state: &State,
     user: &str,
     host: Uuid,
     level: Level,
     event: &'static str,
-    target: Option<&Target>,
+    place: Option<(String, u16)>,
     detail: Option<String>,
 ) -> Result<(), AppError> {
+    let (address, port) = place.unzip();
     let row = (
         user.to_string(),
         host.to_string(),
         level_name(level),
-        target.map(|t| t.address.clone()),
-        target.map(|t| t.port),
+        address,
+        port,
     );
     state
         .db
@@ -217,7 +295,7 @@ async fn log(
 }
 
 /// Whether the account may use server sessions at `level` here.
-async fn permitted(state: &State, uid: &str, level: Level) -> Result<bool, AppError> {
+pub(crate) async fn permitted(state: &State, uid: &str, level: Level) -> Result<bool, AppError> {
     let uid = uid.to_string();
     let (policy, allowed) = state
         .db
@@ -316,9 +394,8 @@ pub async fn handoff(
         ));
     }
     if bundle.level == Level::Stored {
-        // Phase S3 keeps level 2 credentials; until then nothing is stored.
         return Err(AppError::bad_request(
-            "this server version does not keep credentials yet",
+            "a level 2 credential is kept with PUT /v1/server-sessions/stored/{host}",
         ));
     }
     let target = key.open(&bundle).map_err(|_| {
@@ -335,7 +412,7 @@ pub async fn handoff(
         bundle.host,
         bundle.level,
         "handoff",
-        Some(&target),
+        place(&target),
         None,
     )
     .await?;
@@ -373,7 +450,7 @@ pub async fn withdraw(
         h.host,
         h.level,
         "withdrawn",
-        Some(&h.target),
+        place(&h.target),
         None,
     )
     .await?;
@@ -406,6 +483,10 @@ pub async fn set_allowed(
     }
     if !req.allowed {
         state.handoffs.forget_user(&id);
+        state
+            .live
+            .end_user(&id, "an admin took server sessions away from your account");
+        stored::forget_user(&state, &id).await?;
     }
     tracing::info!(
         "server sessions {} for an account",
@@ -482,6 +563,7 @@ mod tests {
                 secret: Secret::None,
                 known_hosts: vec![],
                 jump: None,
+                algorithms: vec![],
             },
             expires,
         }

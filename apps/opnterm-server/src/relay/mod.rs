@@ -112,7 +112,7 @@ impl Bucket {
 }
 
 pub struct Relay {
-    config: RelayConfig,
+    pub(crate) config: RelayConfig,
     policy: policy::Policy,
     tickets: Mutex<HashMap<[u8; 32], Ticket>>,
     counts: Mutex<Counts>,
@@ -154,6 +154,11 @@ impl Relay {
             buckets: Mutex::new(HashMap::new()),
             shutdown,
         }
+    }
+
+    /// Turns true when the server starts stopping.
+    pub(crate) fn stopping(&self) -> watch::Receiver<bool> {
+        self.shutdown.clone()
     }
 
     fn busy_for(&self, uid: &str) -> Option<&'static str> {
@@ -209,7 +214,7 @@ impl Relay {
 }
 
 /// `host` as given, if it is a plausible host name or IP address.
-fn clean_host(host: &str) -> Option<&str> {
+pub(crate) fn clean_host(host: &str) -> Option<&str> {
     let h = host.trim();
     let h = h
         .strip_prefix('[')
@@ -224,7 +229,11 @@ fn clean_host(host: &str) -> Option<&str> {
 
 /// The addresses `host:port` resolves to that the policy allows, or why
 /// there are none.
-async fn resolve(relay: &Relay, host: &str, port: u16) -> Result<Vec<SocketAddr>, AppError> {
+pub(crate) async fn resolve(
+    relay: &Relay,
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, AppError> {
     let refused = |m: String| AppError::Told(ErrorCode::RelayRefused, m);
     let found: Vec<SocketAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
@@ -360,7 +369,7 @@ pub struct TicketQuery {
 }
 
 /// The origin (`scheme://host[:port]`) of the public URL.
-fn origin_of(url: &str) -> &str {
+pub(crate) fn origin_of(url: &str) -> &str {
     let after = url.find("://").map_or(0, |i| i + 3);
     match url[after..].find('/') {
         Some(i) => &url[..after + i],
@@ -448,7 +457,7 @@ async fn run(state: State, socket: WebSocket, ticket: Option<Ticket>) {
     log_end(&state, log_id, Some(addr), up, down, &outcome).await;
 }
 
-fn connect_error(e: &std::io::Error) -> String {
+pub(crate) fn connect_error(e: &std::io::Error) -> String {
     use std::io::ErrorKind as K;
     match e.kind() {
         K::ConnectionRefused => "the connection was refused".into(),

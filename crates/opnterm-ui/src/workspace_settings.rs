@@ -5,6 +5,8 @@
 //! admins, the server's settings, invites and users. Calls run on the app's
 //! tokio runtime; errors are shown with `SyncError::user_message`.
 
+mod level2;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -19,12 +21,13 @@ use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::WorkspaceKind;
 use opnterm_core::sync_store::ConflictReason;
 use opnterm_core::words::THIS_COMPUTER;
+use opnterm_proto::server_sessions::RunningList;
 use opnterm_proto::{AdminSettings, AdminUser, BackupStatus, CreateInviteResponse, ErrorCode};
 use opnterm_state::{
     AppData, ServerStatus, StatusTone, SyncStatus, account_state_text, admin_forbidden, admin_rows,
     backup_rows, backup_summary, clock, conflict_reason_text, invite_expiry_text, invite_link_view,
-    pin_sessions_key, rejected_text, schedule_text, server_version_text, sessions_key_view,
-    target_text,
+    pin_sessions_key, rejected_text, running_row, schedule_text, server_version_text,
+    sessions_key_view, target_text,
 };
 use opnterm_sync::{
     ServerAddress, SyncError, admin_backup_run, admin_backup_status, admin_create_invite,
@@ -77,6 +80,12 @@ pub struct WorkspacesPane {
     admin: HashMap<WorkspaceId, AdminView>,
     /// The server-sessions status per server workspace (`None`: asking).
     sessions: HashMap<WorkspaceId, Option<Result<opnterm_proto::server_sessions::Status, String>>>,
+    /// "Running on the server" per server workspace (`None`: asking).
+    running: HashMap<WorkspaceId, Option<Result<RunningList, String>>>,
+    /// "Kept on the server" (level 2) per server workspace.
+    kept: HashMap<WorkspaceId, level2::KeptState>,
+    /// Admin: every account's tunnels on the server.
+    admin_tunnels: HashMap<WorkspaceId, level2::AdminTunnelsState>,
     /// A long call is running (its text is shown).
     busy: Option<&'static str>,
     note: Option<String>,
@@ -150,6 +159,9 @@ impl WorkspacesPane {
             versions: HashMap::new(),
             admin: HashMap::new(),
             sessions: HashMap::new(),
+            running: HashMap::new(),
+            kept: HashMap::new(),
+            admin_tunnels: HashMap::new(),
             busy: None,
             note: None,
             error: None,
@@ -264,6 +276,147 @@ impl WorkspacesPane {
             });
         })
         .detach();
+    }
+
+    fn load_running(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
+        if self.running.contains_key(&ws) && !force {
+            return;
+        }
+        let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
+            opnterm_sync::running_server_sessions(&client, &shared).await
+        }) else {
+            return;
+        };
+        self.running.insert(ws, None);
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())))
+                .map_err(|e| e.user_message());
+            let _ = this.update(cx, |this, cx| {
+                this.running.insert(ws, Some(r));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "End": asks first, then ends the session on the server.
+    fn end_running(
+        &mut self,
+        ws: WorkspaceId,
+        id: uuid::Uuid,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let data = self.data.clone();
+        let pane = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("End the session on {name}?"),
+                "What runs in it stops, on every device attached to it.".to_string(),
+                "End session",
+                move |cx| {
+                    let rx = session_call(&data, ws, cx, move |client, shared| async move {
+                        opnterm_sync::end_server_session(&client, &shared, id).await
+                    })
+                    .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
+                    let pane = pane.clone();
+                    cx.spawn(async move |cx| {
+                        let r = rx.recv().await;
+                        let _ = pane.update(cx, |this, cx| {
+                            if let Ok(Err(e)) = r {
+                                this.error = Some(e.user_message());
+                            }
+                            this.load_running(ws, true, cx);
+                        });
+                    })
+                    .detach();
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.show(view, cx);
+    }
+
+    /// "Running on the server" (signed in, while there are any).
+    fn running_group(
+        &mut self,
+        ws: WorkspaceId,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> Option<gpui::Div> {
+        let allowed = matches!(self.sessions.get(&ws), Some(Some(Ok(st))) if st.allowed);
+        if !allowed {
+            return None;
+        }
+        self.load_running(ws, false, cx);
+        let list = match self.running.get(&ws)? {
+            None => return None,
+            Some(Err(e)) => {
+                return Some(row(
+                    "Running on the server",
+                    Some(e.clone()),
+                    small("run-retry", "Try again", ButtonKind::Secondary, theme).on_click(
+                        cx.listener(move |this, _, _, cx| this.load_running(ws, true, cx)),
+                    ),
+                    theme,
+                ));
+            }
+            Some(Ok(l)) => l.clone(),
+        };
+        let now = chrono::Utc::now().timestamp();
+        let snapshot = self.data.read(cx).snapshot(ws).cloned();
+        let name_of = |host: uuid::Uuid| {
+            snapshot.as_ref().and_then(|s| {
+                s.hosts
+                    .iter()
+                    .find(|h| h.id.0 == host)
+                    .map(|h| h.name.clone())
+            })
+        };
+        let mut out = div().flex().flex_col().child(row(
+            "Running on the server",
+            Some(format!(
+                "{} of {} running. A terminal nobody attaches to for {} h ends by itself; \
+                 closing a tab leaves its session running.",
+                list.sessions.len(),
+                list.max_per_user,
+                list.idle_secs / 3600
+            )),
+            small("run-refresh", "Refresh", ButtonKind::Secondary, theme)
+                .on_click(cx.listener(move |this, _, _, cx| this.load_running(ws, true, cx))),
+            theme,
+        ));
+        for (i, r) in list.sessions.iter().enumerate() {
+            let name = name_of(r.host);
+            let v = running_row(r, name.as_deref(), now);
+            let (id, host) = (r.id, opnterm_core::ids::HostId(r.host));
+            let end_name = v.name.clone();
+            let control = div()
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .children(v.can_attach.then(|| {
+                    small_i(("run-attach", i), "Attach", ButtonKind::Secondary, theme).on_click(
+                        cx.listener(move |_, _, window, cx| {
+                            crate::server_sessions::AttachRequest::set(ws, host, id, cx);
+                            window.dispatch_action(Box::new(crate::AttachServerSession), cx);
+                        }),
+                    )
+                }))
+                .child(
+                    small_i(("run-end", i), "End\u{2026}", ButtonKind::Secondary, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.end_running(ws, id, end_name.clone(), cx)
+                        }),
+                    ),
+                );
+            out = out.child(row(&v.name, Some(v.details), control, theme));
+        }
+        Some(out)
     }
 
     fn pinned_key(&self, ws: WorkspaceId, cx: &App) -> Option<[u8; 32]> {
@@ -928,6 +1081,8 @@ impl WorkspacesPane {
         ));
         if signed_in {
             out = out.children(self.sessions_row(ws, cx, theme));
+            out = out.children(self.running_group(ws, cx, theme));
+            out = out.children(self.kept_group(ws, cx, theme));
         }
         out = out.child(self.sync_group(ws, signed_in, cx, theme));
         let need = |b: gpui::Stateful<gpui::Div>| if signed_in && !busy { b } else { disabled(b) };
@@ -1545,6 +1700,14 @@ impl WorkspacesPane {
                             .map(|w| div().text_size(px(12.0)).text_color(theme.warning).child(w)),
                     ),
             );
+        }
+        let kept_on = a
+            .settings
+            .as_ref()
+            .and_then(|s| s.server_sessions)
+            .is_some_and(|p| p.stored);
+        if kept_on {
+            g = g.child(self.admin_tunnels_group(ws, cx, theme));
         }
         if let Some(b) = self.backup_group(ws, &host, loading, cx, theme) {
             g = g.child(b);

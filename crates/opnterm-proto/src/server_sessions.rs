@@ -93,6 +93,11 @@ pub struct Target {
     /// The host to connect through, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Box<Target>>,
+    /// The SSH algorithms the app allows for this host, by their names in
+    /// the app's settings (`opnterm_core::algorithms::SshAlgorithm`). Empty:
+    /// the modern defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub algorithms: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,12 +164,206 @@ pub struct SealedBundle {
 }
 
 /// `POST /v1/server-sessions/handoff` answers with the handoff's id, which
-/// a session start uses (phase S2).
+/// [`StartRequest`] uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffResponse {
     pub handoff: Uuid,
     /// Unix seconds.
     pub expires_at: i64,
+}
+
+/// The largest terminal the server keeps a screen for.
+pub const MAX_COLS: u16 = 1000;
+pub const MAX_ROWS: u16 = 500;
+
+/// How long an attach ticket can be used, from when it was issued.
+pub const TICKET_TTL_SECS: u64 = 30;
+
+/// WebSocket close codes of an attachment (besides 1000, 1001 and the
+/// relay's `CLOSE_REFUSED` for a ticket that is unknown, used or expired).
+pub mod close {
+    /// The session ended (its reason is the close reason and the last
+    /// [`super::Notice::Ended`]).
+    pub const ENDED: u16 = 4010;
+    /// This viewer could not keep up and missed output: attach again.
+    pub const TOO_SLOW: u16 = 4011;
+    /// The sign-in that attached ended (signed out or account disabled).
+    pub const SIGNED_OUT: u16 = 4012;
+    /// The session has as many viewers as the server allows.
+    pub const FULL: u16 = 4013;
+}
+
+/// A terminal size, in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Size {
+    /// Within what the server keeps (at least 2 x 1).
+    pub fn clamped(self) -> Size {
+        Size {
+            cols: self.cols.clamp(2, MAX_COLS),
+            rows: self.rows.clamp(1, MAX_ROWS),
+        }
+    }
+}
+
+/// What a session runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A shell (or a command) in a terminal, kept on the server.
+    Terminal,
+    /// Only SFTP, for a Files tab. It ends a minute after its last viewer
+    /// leaves.
+    Files,
+}
+
+/// `POST /v1/server-sessions/start`: start a session from a handoff, which
+/// it uses up, or (level 2) with the credential the server keeps for
+/// `stored` (a host id). Exactly one of the two.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<Uuid>,
+    pub kind: Kind,
+    /// The terminal size (terminals).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
+    /// Run this instead of the login shell (SSH terminals), e.g. to attach
+    /// to a tmux session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// How a start went. Refusals by the server itself (server sessions off,
+/// too many sessions, an address it may not connect to) are API errors
+/// instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StartResponse {
+    Started {
+        session: Running,
+    },
+    /// The host showed a key the app did not hand over: ask the person
+    /// (as when connecting directly), then hand it over again with that
+    /// key trusted.
+    HostKeyUnknown {
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint: String,
+        /// Key types already trusted for this host: not empty is suspicious
+        /// (see `opnterm_ssh::known_hosts::HostKeyStatus::Unknown`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        other_key_types: Vec<String>,
+    },
+    /// The host showed another key than the trusted one.
+    HostKeyChanged {
+        host: String,
+        port: u16,
+        expected: String,
+        got: String,
+    },
+    /// Connecting or signing in failed (`message` says why, for people).
+    Failed {
+        message: String,
+    },
+}
+
+/// A session running on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub id: Uuid,
+    /// The host's id in the encrypted vault (the app shows its name).
+    pub host: Uuid,
+    pub level: Level,
+    pub kind: Kind,
+    pub protocol: Protocol,
+    /// The address and port the server connected to (the host's, also
+    /// behind jump hosts).
+    pub address: String,
+    pub port: u16,
+    /// Unix seconds.
+    pub started: i64,
+    /// When someone last attached, left or typed, Unix seconds.
+    pub active: i64,
+    /// Devices attached now.
+    pub viewers: u32,
+    /// The terminal's title, as the host set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// `GET /v1/server-sessions/running`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningList {
+    pub sessions: Vec<Running>,
+    /// Sessions an account may have running at once.
+    pub max_per_user: u32,
+    /// A terminal nobody has attached to for this long ends, in seconds.
+    pub idle_secs: u64,
+}
+
+/// What an attachment carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// The terminal: output and input as binary messages, [`Control`] and
+    /// [`Notice`] as text.
+    Terminal,
+    /// An SFTP channel on the session's connection, as binary messages
+    /// both ways.
+    Sftp,
+}
+
+/// `POST /v1/server-sessions/running/{id}/ticket`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketRequest {
+    pub purpose: Purpose,
+    /// The viewer's terminal size (terminals): the session takes it before
+    /// sending the screen, so the screen fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
+}
+
+/// A one-time ticket for `GET /v1/server-sessions/attach?ticket=`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketResponse {
+    pub ticket: String,
+    pub expires_in: u64,
+}
+
+impl std::fmt::Debug for TicketResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TicketResponse")
+            .field("ticket", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+/// Text messages a terminal viewer sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Control {
+    /// The viewer's terminal changed size: the session follows the viewer
+    /// that resized last.
+    Resize { cols: u16, rows: u16 },
+}
+
+/// Text messages the server sends a terminal viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Notice {
+    /// First, before the screen: the session as it is now.
+    Attached { session: Running },
+    /// The session ended, why in plain words. Last.
+    Ended { reason: String },
 }
 
 /// One line of the server-sessions log (metadata only).
@@ -175,7 +374,8 @@ pub struct LogEntry {
     pub email: String,
     pub host: Uuid,
     pub level: Level,
-    /// `handoff`, `withdrawn`, `expired`, `refused`.
+    /// `handoff`, `withdrawn`, `expired`, `refused`, `started`, `failed`,
+    /// `ended`.
     pub event: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,

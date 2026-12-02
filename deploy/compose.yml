@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # OpnTerm server. install.sh writes this file and .env next to it; re-run
-# install.sh to upgrade. Settings live in .env (keep it private: it holds
-# OPNTERM_SECRET_KEY, which must never change once the server has users).
+# install.sh to upgrade (edits here are lost then). Settings live in .env (keep
+# it private: it holds OPNTERM_SECRET_KEY, which must never change once the
+# server has users); most are set in the app instead (Settings > Workspaces).
 services:
   opnterm-server:
     image: ${OPNTERM_IMAGE:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}
@@ -16,7 +17,9 @@ services:
       # the folder on the host (a mounted SMB or NFS share works).
       OPNTERM_BACKUP_DIR: /backups
     ports:
-      - "${OPNTERM_PORT:-8740}:8740"
+      # OPNTERM_HTTP_BIND is 127.0.0.1 behind the bundled Caddy, so the server
+      # is reached only through Caddy's HTTPS.
+      - "${OPNTERM_HTTP_BIND:-0.0.0.0}:${OPNTERM_PORT:-8740}:8740"
     volumes:
       # Both must be writable by uid 10001 (install.sh sets this up).
       - ./data:/data
@@ -35,3 +38,33 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  # HTTPS in front of the server, with a Let's Encrypt certificate for the
+  # domain in ./Caddyfile. Runs only with COMPOSE_PROFILES=caddy in .env
+  # (install.sh: "Set up Caddy here"). WebSockets pass through by themselves.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    depends_on:
+      opnterm-server:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+
+volumes:
+  # Caddy's certificates and state.
+  caddy_data:
+  caddy_config:

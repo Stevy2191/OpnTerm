@@ -11,9 +11,6 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Headers, Request, RequestInit, RequestRedirect, Response};
 
-/// Same as the apps' transport.
-const TIMEOUT_MS: u32 = 15_000;
-
 /// Talks to the server that served the page (same origin), so the browser's
 /// own TLS and origin rules apply and no other server can be reached.
 #[derive(Clone, Debug, Default)]
@@ -40,8 +37,9 @@ impl Transport for FetchTransport {
         let url = format!("{}{path}", self.base);
         let version = needs_version_header(path);
         let bearer = bearer.map(str::to_string);
+        let timeout_ms = opnterm_sync::request_timeout_secs(path) as u32 * 1000;
         // The page has a single thread, so the future never moves.
-        SendWrapper::new(send(method, url, version, body, bearer))
+        SendWrapper::new(send(method, url, version, body, bearer, timeout_ms))
     }
 }
 
@@ -63,6 +61,7 @@ async fn send(
     version: bool,
     body: Option<Value>,
     bearer: Option<String>,
+    timeout_ms: u32,
 ) -> Result<(u16, Value), SyncError> {
     let headers = Headers::new().map_err(network)?;
     if version {
@@ -84,7 +83,7 @@ async fn send(
     });
     // A redirect could carry the request (and the token) elsewhere.
     init.set_redirect(RequestRedirect::Error);
-    init.set_signal(Some(&AbortSignal::timeout_with_u32(TIMEOUT_MS)));
+    init.set_signal(Some(&AbortSignal::timeout_with_u32(timeout_ms)));
     if let Some(body) = body {
         headers
             .set("Content-Type", "application/json")

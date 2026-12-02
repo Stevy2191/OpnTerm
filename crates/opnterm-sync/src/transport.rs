@@ -97,6 +97,64 @@ impl HttpTransport {
     pub fn base(&self) -> &str {
         &self.base
     }
+
+    /// Opens the WebSocket at `path` (with its query) on the same terms as
+    /// API calls: the same address, TLS and HTTPS rules. The handshake is
+    /// a plain HTTP/1.1 upgrade on this client's connection.
+    pub async fn websocket(
+        &self,
+        path: &str,
+    ) -> Result<tokio_tungstenite::WebSocketStream<reqwest::Upgraded>, crate::attach::WsRefused>
+    {
+        use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+        use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+        use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+        let key = generate_key();
+        let res = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header(reqwest::header::CONNECTION, "Upgrade")
+            .header(reqwest::header::UPGRADE, "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", &key)
+            .send()
+            .await
+            .map_err(|e| crate::attach::WsRefused::Network(network_text(e)))?;
+        if res.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            return Err(crate::attach::WsRefused::Status(res.status().as_u16()));
+        }
+        let accept = res
+            .headers()
+            .get("Sec-WebSocket-Accept")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if accept.as_deref() != Some(derive_accept_key(key.as_bytes()).as_str()) {
+            return Err(crate::attach::WsRefused::Network(
+                "the server did not accept the WebSocket".into(),
+            ));
+        }
+        let io = res
+            .upgrade()
+            .await
+            .map_err(|e| crate::attach::WsRefused::Network(network_text(e)))?;
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(1024 * 1024);
+        Ok(
+            tokio_tungstenite::WebSocketStream::from_raw_socket(io, Role::Client, Some(config))
+                .await,
+        )
+    }
+}
+
+/// How long a request to `path` may take, in seconds: starting a server
+/// session connects to the host (through any jump hosts) and signs in
+/// first, so it gets longer.
+pub fn request_timeout_secs(path: &str) -> u64 {
+    if path == paths::SERVER_SESSIONS_START {
+        60
+    } else {
+        15
+    }
 }
 
 /// Whether `path` must carry the API version header (every `/v1` call
@@ -155,6 +213,7 @@ impl Transport for HttpTransport {
             req = req.json(&body);
         }
         let res = req
+            .timeout(Duration::from_secs(request_timeout_secs(path)))
             .send()
             .await
             .map_err(|e| SyncError::Network(network_text(e)))?;

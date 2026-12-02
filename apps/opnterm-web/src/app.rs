@@ -897,6 +897,10 @@ fn Vault() -> impl IntoView {
                     }
                     .into_any(),
                 }}
+                <Show when=move || ctx.section.get() == Section::Hosts>
+                    <crate::running::RunningOnServer />
+                    <crate::kept::KeptOnServer />
+                </Show>
                 {move || {
                     notes()
                         .into_iter()

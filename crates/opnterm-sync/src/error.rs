@@ -222,6 +222,11 @@ fn api_text(e: &ApiError) -> String {
         ErrorCode::SessionsKeyChanged => "The server\u{2019}s sessions key changed. Check it in \
              Settings before handing it anything."
             .into(),
+        ErrorCode::ServerSessionsBusy => format!(
+            "You have as many sessions running on the server as it allows. End one in \
+             \u{201c}Running on the server\u{201d} first. {}",
+            server_text(&e.message)
+        ),
         ErrorCode::Unknown => format!(
             "The server refused the request. Updating OpnTerm may help. The server said: \
              \u{201c}{}\u{201d}",

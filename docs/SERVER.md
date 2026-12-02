@@ -22,9 +22,23 @@ The script checks for Docker and Compose (and explains how to install them if th
 are missing; it never installs them itself), then asks:
 
 - the install directory (default `/opt/opnterm`),
-- the public URL people will use, for example `https://opnterm.example.net`,
+- how people reach the server:
+  1. through your own reverse proxy or Cloudflare Tunnel, which does HTTPS (see
+     [Behind Cloudflare Tunnel](#behind-cloudflare-tunnel-or-another-reverse-proxy)),
+  2. Caddy set up here with automatic HTTPS: give a domain whose DNS points at this
+     machine, with ports 80 and 443 free and reachable. Caddy gets and renews a
+     Let's Encrypt certificate by itself; the server's own port is then published
+     on `127.0.0.1` only, so everything goes through Caddy,
+  3. plain HTTP on this network, for testing,
+- the public URL people will use, for example `https://opnterm.example.net` (with
+  Caddy, it is `https://` and the domain),
 - the port to publish on this machine (default 8740). If the port is taken, it says
-  what is using it, suggests the next free one and asks again.
+  what is using it, suggests the next free one and asks again,
+- the ports for tunnels an admin publishes (default none; see
+  [Server sessions](#server-sessions)).
+
+On a re-run it asks only what `.env` doesn't record yet. Everything else is set up
+in the app afterwards (see [Where settings live](#where-settings-live)).
 
 It writes `/opt/opnterm/.env` (mode 0600, with a newly generated
 `OPNTERM_SECRET_KEY` and `OPNTERM_SESSIONS_KEY`, see
@@ -41,6 +55,9 @@ Options, for scripts or a second run:
 | `--url URL` | Public URL (required with `--yes` on a first install) |
 | `--port N` | Port to publish on this machine |
 | `--dir PATH` | Install directory |
+| `--proxy own\|caddy\|http` | How people reach the server (default `own` with `--yes`) |
+| `--domain NAME` | Domain for `--proxy caddy` |
+| `--publish-ports RANGE\|none` | Ports of this machine for published tunnels, e.g. `21100-21109` (at most 100); `none` (the default with `--yes`) maps none |
 | `--yes` | Ask nothing; take the options and the existing settings |
 | `--image REF` | Run this image instead of the one on GHCR (saved in `.env` as `OPNTERM_IMAGE`; delete that line to go back) |
 | `--no-pull` | Don't pull the image; use one that is already on this machine |
@@ -51,6 +68,27 @@ To pass options through the pipe: `curl -fsSL … | bash -s -- --url https://opn
 > private. Until the owner of this repository makes it public (GitHub → Packages →
 > opnterm-server → Package settings → Change visibility → Public), pulling it needs a
 > `docker login ghcr.io`. If you publish your own fork, do the same for your package.
+
+## Where settings live
+
+Only what Docker or the server needs before anyone can sign in is set in the
+terminal (by `install.sh`, recorded in `.env`). Everything else is set in the
+OpnTerm desktop app, signed in as the admin, under **Settings > Workspaces**, and
+takes effect at once with no restart.
+
+| In the app (admin, Settings > Workspaces) | In the terminal (`install.sh`, `.env`) |
+|---|---|
+| Registration open or by invite, invite links | Install directory, public URL, port |
+| Requiring two-factor | Reverse proxy choice (own, Caddy, plain HTTP) and Caddy's domain |
+| The web client on or off | Secret key and sessions key (generated once; never shown in the app) |
+| Server sessions (level 1) and kept credentials (level 2) | Ports for published tunnels (a Docker port mapping) |
+| Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
+| Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
+| Backups: on or off, when, where (this machine's folder or an SFTP server), the backup key | Restoring a backup (`--restore`) |
+| Publishing and unpublishing tunnels | Changing the sessions key (`OPNTERM_SESSIONS_KEY_PREVIOUS`) |
+
+The web client has no admin screens yet: the admin settings are in the desktop
+app only.
 
 ## Behind Cloudflare Tunnel (or another reverse proxy)
 
@@ -399,6 +437,11 @@ project's own.
   the line, `OPNTERM_SESSIONS_KEY_FILE` can name a file holding it (a Docker
   secret). It must differ from `OPNTERM_SECRET_KEY`, and it is never in the database
   or in backups (see [Back up](#upgrade-back-up-and-restore)).
+  To change it, put the old key in `OPNTERM_SESSIONS_KEY_PREVIOUS` next to the new
+  `OPNTERM_SESSIONS_KEY` and restart: what the server keeps (level 2) is sealed again
+  to the new key at start ("sealed N kept item(s) again"). Then remove the line.
+  Devices see the new key and refuse it until each user confirms it (they pinned
+  the old one).
 - **Two levels**, under **Settings > Workspaces** as an admin:
   - **Server sessions:** the credential is handed over when a session starts, kept
     only in the server's memory (for at most 5 minutes until the session starts),
@@ -409,10 +452,87 @@ project's own.
 - **Per account.** Turning a level on allows nobody yet: allow accounts one by one
   in the user list (**Allow server sessions**). Taking that away, disabling the
   account or turning a level off forgets what was handed over at once.
-- **The log.** Each handoff, refusal and expiry goes into a log of metadata only
-  (account, host id, level, address, port, time; never a credential or what a
-  session shows), kept for 90 days or 10,000 entries and included in backups. An
-  admin reads it through the API (`/v1/admin/server-sessions-log`).
+- **Running sessions.** The server connects to the host itself (SSH, also through
+  jump hosts, or Telnet) and keeps each terminal's screen and scrollback in memory.
+  Closing a tab or the app leaves the session running; **Running on the server**
+  (under the hosts in the web client, in **Settings > Workspaces** in the apps)
+  lists it with **Attach** and **End**. Several devices can be attached to one
+  session at once; the last one to resize sets its size. The Files tab of an
+  opted-in host runs SFTP through the server too. Sessions end with the program
+  in them, with **End**, when the server stops, and when the account loses the
+  permission. Nothing of a session is written to disk.
+- **What the server checks.** The relay's rules apply to the first connection
+  (`OPNTERM_RELAY_ALLOW`, `OPNTERM_RELAY_DENY`, `OPNTERM_RELAY_PORTS`, Telnet).
+  The server only connects to hosts whose key the workspace already trusts: a new
+  key is checked by you on your device first, and a changed one is refused.
+- **Limits**, in `.env`:
+
+  | Variable | Default | |
+  |---|---|---|
+  | `OPNTERM_SESSIONS_MAX_PER_USER` | `5` | sessions an account can have running |
+  | `OPNTERM_SESSIONS_MAX_TOTAL` | `50` | sessions on the whole server |
+  | `OPNTERM_SESSIONS_IDLE_HOURS` | `24` | a terminal nobody attaches to or types in for this long ends |
+  | `OPNTERM_SESSIONS_SCROLLBACK` | `2000` | lines of scrollback kept per terminal |
+
+  At most 8 devices attach to one session. A Files session ends a minute after
+  its tab closes.
+- **Known gap.** Attaching to a terminal that shows a full-screen program (vim,
+  top, less) draws that program's screen; when it exits, the shell's earlier
+  output above it is not drawn again on that device.
+- **Kept credentials (level 2).** For a host set to **Kept**, the app sends the
+  sealed credential each time it connects through the server, and the server keeps
+  it, still sealed, in its database (it opens it in memory only when it connects).
+  If the server has level 2 off but level 1 on, such hosts fall back to level 1.
+  **Kept on the server** (next to Running on the server) lists them with **Forget**.
+  Setting a host back from Kept does not delete what the server keeps (another
+  device may not have synced yet): its row says so, and **Forget** deletes it.
+  The server deletes everything kept for an account (credentials, tunnels,
+  scheduled snippets and their runs, metrics) when the account loses the
+  permission or is disabled, and everything for all accounts when an admin turns
+  level 2 off.
+- **Tunnels on the server.** A kept SSH host can have up to 16 tunnels (like
+  `ssh -L`: **Tunnels...** on the host's row), which the server runs on one
+  connection, with no device on and again after a restart; a failed one is tried
+  again after 30 seconds, then less often (at most every 5 minutes). Each listens
+  on a port the server picks from `OPNTERM_TUNNELS_PORTS`, on the container's
+  network only: other containers on its Docker network and the Docker host can
+  reach it, nothing outside. No SOCKS and no remote forwards.
+  An admin can **Publish** one (**Settings > Workspaces**, Tunnels on the server):
+  it moves to a free port of the published range. That range is mapped to the
+  server's host by Docker, so it is the one part set in the terminal: the
+  installer asks for it ("Ports for published tunnels", or `--publish-ports
+  21100-21109`), records it as `OPNTERM_TUNNELS_PUBLISHED_PORTS` and maps it in
+  `compose.yml`; re-run it with `--publish-ports none` to take it away. Nothing
+  listens on those ports until an admin publishes a tunnel. A published tunnel is
+  reachable by anyone who can reach that port, with no sign-in of its own: put it
+  behind a firewall or VPN unless the service behind it has its own.
+- **Monitoring.** For kept hosts with **Collect metrics** on, the server runs the
+  Dashboard's check every minute (SSH: status and metrics; Telnet: up or down),
+  keeps the samples 30 days (every one for a day, then one per 15 minutes) and
+  serves them to the apps, which show the server's sample when they haven't
+  checked the host themselves in the last 3 minutes. What needs attention is
+  shown in the apps as before. Alerts by webhook or email are planned for a later
+  release.
+- **Scheduled snippets.** Up to 20 per account, each on a kept SSH host, every so
+  many minutes (at least 5, at most a week) or daily at a time. Each run is one
+  command without a terminal, stopped after 5 minutes. The commands and each
+  run's output (the last 64 KiB, the last 20 runs, 7 days) are encrypted in the
+  database with a key derived from the sessions key. **Run now** and **Runs** are
+  on each row.
+- **Level 2 settings**, in `.env`:
+
+  | Variable | Default | |
+  |---|---|---|
+  | `OPNTERM_TUNNELS_PORTS` | `20000-20999` | ports tunnels listen on (container network only) |
+  | `OPNTERM_TUNNELS_PUBLISHED_PORTS` | none | ports for published tunnels; map them too. Must not overlap the above |
+  | `OPNTERM_TUNNELS_LOOPBACK_ONLY` | `false` | listen on 127.0.0.1 only (a server not in Docker) |
+  | `OPNTERM_SESSIONS_KEY_PREVIOUS` | none | the old sessions key, for one restart after changing it |
+- **The log.** Each handoff, refusal and expiry, each session started, failed
+  and ended, each credential kept or forgotten and each scheduled run, goes into a
+  log of metadata only (account, host id, level, address,
+  port, time; never a credential or what a session shows), kept for 90 days or
+  10,000 entries and included in backups. An admin reads it through the API
+  (`/v1/admin/server-sessions-log`).
 
 ## Good to know
 

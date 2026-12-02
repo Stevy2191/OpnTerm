@@ -22,6 +22,7 @@ fn target() -> Target {
             fingerprint_sha256: "SHA256:abc".into(),
         }],
         jump: None,
+        algorithms: vec![],
     }
 }
 

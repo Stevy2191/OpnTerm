@@ -63,7 +63,7 @@ pub fn close_text(code: u16, reason: &str) -> String {
 }
 
 /// The `ws(s)://` URL of `path` on the page's own server.
-fn ws_url(path: &str) -> Result<String, String> {
+pub(crate) fn ws_url(path: &str) -> Result<String, String> {
     let loc = web_sys::window().ok_or("no window")?.location();
     let proto = loc.protocol().map_err(|_| "no location")?;
     let host = loc.host().map_err(|_| "no location")?;

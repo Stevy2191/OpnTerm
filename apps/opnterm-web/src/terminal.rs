@@ -26,8 +26,11 @@ use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId, TabKind, TabStatus, 
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
 use opnterm_web_core::panes::{self, Rect};
+use opnterm_web_core::proto::server_sessions::Kind;
+use opnterm_web_core::server::{self, StartOutcome};
 use opnterm_web_core::session::{self, Ask, Event, Net, Session};
 use opnterm_web_core::ssh::known_hosts::HostKeyStatus;
+use opnterm_web_core::sync::server_run::fallback_note;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -113,6 +116,9 @@ pub struct Tab {
     pub tmux: Option<String>,
     /// A Files tab (SFTP) rather than a terminal.
     pub files: bool,
+    /// The session on the server this tab is attached to (server
+    /// sessions). Closing the tab leaves it running there.
+    pub server: Option<uuid::Uuid>,
 }
 
 type OnData = Closure<dyn FnMut(js_sys::Uint8Array)>;
@@ -587,6 +593,7 @@ pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, p
             state: TabState::Connecting,
             tmux: p.tmux_session.clone(),
             files: false,
+            server: None,
         };
         // The terminal view starts the connection once it is on the page.
         terms.add_tab(tab, place, |id| {
@@ -673,8 +680,14 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             terms.set_state(id, TabState::Closed(why));
         }
     });
+    let server = terms
+        .tabs
+        .get_untracked()
+        .iter()
+        .find(|t| t.id == id)
+        .and_then(|t| t.server);
     leptos::task::spawn_local(async move {
-        match session::open(&net, &p, size, ask, events).await {
+        match open_somewhere(&net, &p, size, ask, events, terms, id, server).await {
             Ok(s) => {
                 let still_open = terms
                     .live
@@ -706,6 +719,113 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                 terms.set_state(id, TabState::Closed(e));
             }
         }
+    });
+}
+
+fn set_server(terms: Terms, id: u32, server: Option<uuid::Uuid>) {
+    terms.tabs.update(|ts| {
+        if let Some(t) = ts.iter_mut().find(|t| t.id == id) {
+            t.server = server;
+        }
+    });
+}
+
+/// Opens tab `id`: attaches to its session on the server if it has one
+/// that still runs, starts one there for a host set to server sessions,
+/// or connects from the tab (also when the server can't run it, saying
+/// why). Nothing is printed into a terminal attached to the server: what
+/// it shows is the server's screen.
+#[allow(clippy::too_many_arguments)]
+async fn open_somewhere(
+    net: &Net,
+    p: &ConnectPlan,
+    size: TermSize,
+    ask: Rc<dyn session::Ask>,
+    events: Rc<dyn Fn(Event)>,
+    terms: Terms,
+    id: u32,
+    server: Option<uuid::Uuid>,
+) -> Result<session::Session, String> {
+    if let Some(sid) = server {
+        match server::attach(net, sid, size, events.clone()).await {
+            Ok((s, _)) => return Ok(s),
+            Err(e) => {
+                set_server(terms, id, None);
+                if !p.server_sessions.is_on() {
+                    return Err(format!(
+                        "The session on the server can\u{2019}t be attached to: {e}"
+                    ));
+                }
+                terms.with_term(id, |t| {
+                    t.say(&format!(
+                        "The session on the server can\u{2019}t be attached to ({e}). Starting \
+                         a new one."
+                    ))
+                });
+            }
+        }
+    }
+    if p.server_sessions.is_on() {
+        match server::start(net, p, Kind::Terminal, Some(size), &ask).await? {
+            StartOutcome::Running(r) => {
+                set_server(terms, id, Some(r.id));
+                return server::attach(net, r.id, size, events)
+                    .await
+                    .map(|(s, _)| s);
+            }
+            StartOutcome::Unavailable(why) => {
+                terms.with_term(id, |t| t.say(&fallback_note(&why)));
+            }
+        }
+    }
+    session::open(net, p, size, ask, events).await
+}
+
+/// Opens a tab attached to `session`, running on the server for `host`.
+pub fn attach_running(
+    ctx: Ctx,
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    session: uuid::Uuid,
+) {
+    let planned = ctx.with_workspace(workspace, |w| plan(w, host, &[]));
+    let p = match planned {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
+            ctx.error.set(Some(e.to_string()));
+            return;
+        }
+        None => {
+            ctx.error
+                .set(Some("The vault is busy. Try again in a moment.".into()));
+            return;
+        }
+    };
+    // Already open here: show that tab.
+    let open = terms
+        .tabs
+        .get_untracked()
+        .iter()
+        .find(|t| t.server == Some(session) && !matches!(t.state, TabState::Closed(_)))
+        .map(|t| t.id);
+    if let Some(id) = open {
+        terms.show(Some(id));
+        return;
+    }
+    ctx.error.set(None);
+    let tab = Tab {
+        id: 0,
+        title: p.target.name.clone(),
+        workspace,
+        host,
+        state: TabState::Connecting,
+        tmux: None,
+        files: false,
+        server: Some(session),
+    };
+    terms.add_tab(tab, Place::Here, |id| {
+        PENDING.with(|m| m.borrow_mut().insert(id, p));
     });
 }
 
@@ -929,6 +1049,7 @@ fn PaneStrip(pane: PaneId, rect: Rect) -> impl IntoView {
                     } else {
                         t.title.clone()
                     };
+                    let on_server = t.server.is_some();
                     let dot = match t.state {
                         TabState::Connecting => "dot busy",
                         TabState::Open => "dot ok",
@@ -960,6 +1081,14 @@ fn PaneStrip(pane: PaneId, rect: Rect) -> impl IntoView {
                             >
                                 <span class=dot></span>
                                 {title.clone()}
+                                {on_server.then(|| view! {
+                                    <span
+                                        class="tag-server"
+                                        title="Runs on the server: closing this tab leaves it running"
+                                    >
+                                        "Server"
+                                    </span>
+                                })}
                             </button>
                             <button
                                 class="tab-close"

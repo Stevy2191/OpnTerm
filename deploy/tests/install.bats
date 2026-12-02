@@ -425,3 +425,133 @@ exit 0'
     [ "$status" -eq 1 ]
     [[ $output == *"Install it first"* ]]
 }
+
+# ------------------------------------------ reverse proxy, published tunnels
+
+@test "parse_args reads --proxy, --domain and --publish-ports, and checks them" {
+    parse_args --proxy caddy --domain term.example.net --publish-ports 21100-21109
+    [ "$OPT_PROXY" = caddy ]
+    [ "$OPT_DOMAIN" = term.example.net ]
+    [ "$OPT_PUBLISH" = 21100-21109 ]
+    run parse_args --proxy nginx
+    [ "$status" -eq 2 ]
+    run parse_args --domain localhost
+    [ "$status" -eq 2 ]
+    run parse_args --publish-ports 80-90
+    [ "$status" -eq 2 ]
+    run parse_args --publish-ports 21000-21200
+    [ "$status" -eq 2 ]
+    parse_args --publish-ports none
+    [ "$OPT_PUBLISH" = none ]
+}
+
+@test "port ranges: valid and overlapping" {
+    valid_range 21100-21109
+    valid_range 30000
+    ! valid_range 21109-21100
+    ! valid_range 1000-1010
+    ! valid_range 21100-21200
+    ranges_overlap 20000-20999 20999-21005
+    ranges_overlap 8740 8700-8800
+    ! ranges_overlap 20000-20999 21100-21109
+}
+
+@test "compose_yml with a range publishes it, and stays as deploy/compose.yml without" {
+    run compose_yml 21100-21109
+    [[ $output == *'- "21100-21109:21100-21109"'* ]]
+    diff <(compose_yml "") "$REPO/deploy/compose.yml"
+}
+
+@test "a first install records its choices: own proxy and nothing published by default" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --port 8740 --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PROXY=own' "$dir/.env"
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=' "$dir/.env"
+    grep -qx 'COMPOSE_PROFILES=' "$dir/.env"
+    grep -qx 'OPNTERM_HTTP_BIND=0.0.0.0' "$dir/.env"
+    [ ! -e "$dir/Caddyfile" ]
+    [[ $output == *"Set up the rest in the OpnTerm app"* ]]
+    [ "$(stat -c %a "$dir/.env")" = 600 ]
+}
+
+@test "--proxy caddy writes the Caddyfile, binds the server to localhost and uses https" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --proxy caddy --domain term.example.net --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'COMPOSE_PROFILES=caddy' "$dir/.env"
+    grep -qx 'OPNTERM_HTTP_BIND=127.0.0.1' "$dir/.env"
+    grep -qx 'term.example.net {' "$dir/Caddyfile"
+    grep -q 'reverse_proxy opnterm-server:8740' "$dir/Caddyfile"
+    [[ $output == *"Caddy serves https://term.example.net"* ]]
+    # Re-run without flags: the choice and the domain are kept.
+    run main --yes --dir "$dir" --no-pull
+    [ "$status" -eq 0 ]
+    grep -qx 'COMPOSE_PROFILES=caddy' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+}
+
+@test "--proxy caddy needs a domain with --yes, and ports 80 and 443" {
+    stub_docker_ok
+    as_root() { :; }
+    run main --yes --proxy caddy --dir "$BATS_TEST_TMPDIR/a"
+    [ "$status" -eq 2 ]
+    [[ $output == *"--proxy caddy needs --domain"* ]]
+    fake_ss 443
+    run main --yes --proxy caddy --domain term.example.net --dir "$BATS_TEST_TMPDIR/b"
+    [ "$status" -eq 2 ]
+    [[ $output == *"port 443 is already in use"* ]]
+}
+
+@test "--proxy http without a URL uses this host's address" {
+    stub_docker_ok
+    as_root() { :; }
+    this_host() { echo box.lan; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --proxy http --port 8750 --dir "$dir"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PUBLIC_URL=http://box.lan:8750' "$dir/.env"
+    [[ $output == *"Plain HTTP"* ]]
+}
+
+@test "--publish-ports maps the range and records it; a re-run keeps it; none removes it" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir" --publish-ports 21100-21109
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=21100-21109' "$dir/.env"
+    grep -qF -- '- "21100-21109:21100-21109"' "$dir/compose.yml"
+    [[ $output == *"Published tunnels: ports 21100-21109"* ]]
+    # Re-run: kept, and the running server's own mapping counts as free.
+    fake_ss 21100
+    run main --yes --dir "$dir" --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qF -- '- "21100-21109:21100-21109"' "$dir/compose.yml"
+    run main --yes --dir "$dir" --no-pull --publish-ports none
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=' "$dir/.env"
+    cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
+}
+
+@test "published ports must be free and must not overlap the tunnel ports" {
+    stub_docker_ok
+    as_root() { :; }
+    fake_ss 21105
+    run main --yes --url https://term.example.net --dir "$BATS_TEST_TMPDIR/a" --publish-ports 21100-21109
+    [ "$status" -eq 2 ]
+    [[ $output == *"port 21105"*"already in use"* ]]
+    fake_ss
+    run main --yes --url https://term.example.net --dir "$BATS_TEST_TMPDIR/b" --publish-ports 20500-20509
+    [ "$status" -eq 2 ]
+    [[ $output == *"overlap"* ]]
+}

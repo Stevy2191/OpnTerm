@@ -128,7 +128,7 @@ impl SharedSession {
     }
 
     /// Notes a sign-out answer.
-    fn note<R>(&self, r: Result<R, SyncError>) -> Result<R, SyncError> {
+    pub(crate) fn note<R>(&self, r: Result<R, SyncError>) -> Result<R, SyncError> {
         if let Err(e) = &r
             && e.is_signed_out()
         {
@@ -478,6 +478,46 @@ pub async fn hand_off<T: Transport>(
 ) -> Result<opnterm_proto::server_sessions::HandoffResponse, SyncError> {
     let access = fresh_access(client, shared).await?;
     shared.note(client.hand_off(access.expose(), bundle).await)
+}
+
+/// Starts a session on the server from a handoff.
+pub async fn start_server_session<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    req: &opnterm_proto::server_sessions::StartRequest,
+) -> Result<opnterm_proto::server_sessions::StartResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.start_server_session(access.expose(), req).await)
+}
+
+/// This account's sessions running on the server.
+pub async fn running_server_sessions<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::server_sessions::RunningList, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.running_server_sessions(access.expose()).await)
+}
+
+/// Ends a session running on the server.
+pub async fn end_server_session<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: uuid::Uuid,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.end_server_session(access.expose(), id).await)
+}
+
+/// A one-time ticket to attach to a running session.
+pub async fn server_session_ticket<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: uuid::Uuid,
+    req: &opnterm_proto::server_sessions::TicketRequest,
+) -> Result<opnterm_proto::server_sessions::TicketResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.server_session_ticket(access.expose(), id, req).await)
 }
 
 /// Withdraws a handoff no session has used yet.

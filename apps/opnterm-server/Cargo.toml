@@ -34,6 +34,15 @@ totp-rs = { version = "6", default-features = false, features = ["std", "otpauth
 # SFTP backups. ring, not aws-lc-rs: builds on musl with no extra toolchain.
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "=3.0.1"
+# Server sessions: the apps' SSH and Telnet clients (ring, as above), and a
+# terminal emulator that keeps each session's screen and scrollback.
+opnterm-core = { path = "../../crates/opnterm-core", default-features = false }
+opnterm-metrics = { path = "../../crates/opnterm-metrics" }
+opnterm-ssh = { path = "../../crates/opnterm-ssh", default-features = false, features = ["client", "ring"] }
+opnterm-telnet = { path = "../../crates/opnterm-telnet" }
+alacritty_terminal.workspace = true
+bytes.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 

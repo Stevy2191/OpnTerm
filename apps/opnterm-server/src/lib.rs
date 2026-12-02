@@ -38,6 +38,19 @@ pub(crate) struct AppState {
     pub sessions_key: Option<sessions::SessionsKey>,
     /// Server-session handoffs, in memory only.
     pub handoffs: sessions::Handoffs,
+    /// Sessions running on the server.
+    pub live: sessions::live::Live,
+    /// Tickets to attach to them.
+    pub tickets: sessions::attach::Tickets,
+    /// The sessions key before a change (`OPNTERM_SESSIONS_KEY_PREVIOUS`):
+    /// what is kept sealed to it is sealed again at start.
+    pub sessions_key_previous: Option<sessions::SessionsKey>,
+    /// Tunnels the server runs (level 2).
+    pub tunnels: sessions::tunnels::Tunnels,
+    /// Monitoring of kept hosts (level 2).
+    pub monitor: sessions::monitor::Monitor,
+    /// Scheduled snippets running now (level 2).
+    pub runs: sessions::schedules::Runs,
 }
 
 pub(crate) fn now() -> i64 {
@@ -86,9 +99,30 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         relay: Arc::new(relay::Relay::new(config.relay.clone(), stop_rx)),
         sessions_key: config.sessions_key.clone().map(sessions::SessionsKey::new),
         handoffs: sessions::Handoffs::default(),
+        live: sessions::live::Live::new(config.sessions.clone()),
+        tickets: sessions::attach::Tickets::default(),
+        sessions_key_previous: config
+            .sessions_key_previous
+            .clone()
+            .map(sessions::SessionsKey::new),
+        tunnels: sessions::tunnels::Tunnels::new(config.sessions.clone()),
+        monitor: sessions::monitor::Monitor::default(),
+        runs: sessions::schedules::Runs::default(),
     });
     backups.spawn_scheduler();
     sessions::spawn_sweeper(state.clone());
+    match sessions::stored::rotate(&state).await {
+        Ok(0) => {}
+        Ok(n) => println!("sealed {n} kept item(s) again to the new sessions key"),
+        Err(e) => {
+            return Err(format!(
+                "could not seal kept items to the new sessions key: {e}"
+            ));
+        }
+    }
+    sessions::tunnels::start_all(&state).await;
+    sessions::monitor::spawn(state.clone());
+    sessions::schedules::spawn(state.clone());
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());
     let signal = shutdown_signal();
@@ -105,6 +139,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     .with_graceful_shutdown(shutdown)
     .await
     .map_err(|e| e.to_string())?;
+    state.live.end_all("the server stopped").await;
     state.db.checkpoint();
     tracing::info!("stopped");
     Ok(())

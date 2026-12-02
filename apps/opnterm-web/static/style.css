@@ -164,6 +164,11 @@ h2.warn { color: var(--err); }
   margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 500;
   border: 1px solid var(--accent); color: var(--accent); vertical-align: 1px;
 }
+.running-list { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 8px; }
+.running-list h3 { font-size: 13px; margin: 4px 0 6px; }
+.running { display: flex; flex-direction: column; gap: 2px; padding: 6px 4px; }
+.running .actions { display: flex; gap: 6px; margin-top: 4px; }
+.running .actions button { padding: 3px 9px; font-size: 12.5px; }
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
 .toolbar button { padding: 5px 10px; font-size: 13px; }
 .folder-line { display: flex; align-items: center; }
@@ -321,3 +326,13 @@ select.skin { width: auto; padding: 5px 8px; font-size: 13px; }
 .passkey-signin { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; }
 .passkey-signin p { margin: 0; }
 button.passkey-unlock { width: 100%; margin: 0 0 12px; }
+.kept-list .tunnels { list-style: none; margin: 2px 0 0; padding: 0 0 0 10px; }
+.kept-list .tunnel { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+.kept-list .tunnel button { padding: 2px 8px; font-size: 12px; }
+.kept-list .actions input { min-width: 0; flex: 1; font-size: 12.5px; }
+.kept-list .run-output { max-height: 240px; overflow: auto; margin: 4px 0; padding: 6px 8px; font-size: 12px; white-space: pre-wrap; background: var(--bg-input, rgba(127,127,127,.08)); border-radius: 6px; }
+.schedule-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.schedule-form h4 { margin: 0; font-size: 13px; }
+.schedule-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.schedule-form label.check { flex-direction: row; align-items: center; gap: 6px; }
+.schedule-form .actions { display: flex; gap: 6px; justify-content: flex-end; }

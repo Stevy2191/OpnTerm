@@ -351,6 +351,16 @@ impl SshClient {
             .map_err(|e| SshError::Io(format!("SFTP is not available: {e}")))
     }
 
+    /// Opens `subsystem` (such as `sftp`) on a new channel of this
+    /// connection, as a byte stream: for passing it on to someone else, who
+    /// speaks the subsystem's protocol (server sessions hand SFTP to the
+    /// device that attached).
+    pub async fn open_subsystem(&self, subsystem: &str) -> Result<ChannelStream, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        channel.request_subsystem(true, subsystem).await?;
+        Ok(channel.into_stream())
+    }
+
     /// Runs `command` on a new channel (no PTY) and returns its output and
     /// exit status. Output past `EXEC_MAX_BYTES` is dropped.
     pub async fn exec_output(&self, command: &str) -> Result<ExecOutput, SshError> {

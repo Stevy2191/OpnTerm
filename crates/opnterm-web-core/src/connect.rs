@@ -10,10 +10,11 @@ use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::HostId;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential, folder_chain, resolve};
 use opnterm_core::jump::jump_chain;
-use opnterm_core::model::{CredentialKind, Host, Protocol};
+use opnterm_core::model::{CredentialKind, Host, Protocol, ServerSessions};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_proto::RelayProtocol;
+use opnterm_proto::server_sessions::{self as ss, Target};
 
 /// How to sign in to one SSH host.
 #[derive(Clone)]
@@ -74,6 +75,10 @@ pub struct ConnectPlan {
     pub notes: Vec<String>,
     /// Which highlighting profile the terminal uses.
     pub device_profile: opnterm_core::model::DeviceProfile,
+    /// Whether the server runs this host's sessions (server sessions).
+    pub server_sessions: ServerSessions,
+    /// "Collect metrics" (level 2: the server collects them).
+    pub metrics: bool,
 }
 
 impl ConnectPlan {
@@ -87,6 +92,15 @@ impl ConnectPlan {
         self.tmux_session
             .as_deref()
             .map(opnterm_core::tmux::tmux_command)
+    }
+
+    /// The server sessions level this host asks for (level 2 only when
+    /// set so; the server may still fall back to level 1).
+    pub fn level(&self) -> ss::Level {
+        match self.server_sessions {
+            ServerSessions::Stored => ss::Level::Stored,
+            _ => ss::Level::PerSession,
+        }
     }
 
     /// Telnet straight from the relay: readable by the server.
@@ -239,7 +253,92 @@ pub fn plan(
         tmux_session,
         notes,
         device_profile: eff.device_profile.value.clone(),
+        server_sessions: eff.server_sessions.value,
+        metrics: eff.metrics.value,
     })
+}
+
+/// Whether `host` is set to keep its credential on the server (level 2),
+/// directly or from its folder or workspace.
+pub fn wants_kept(ws: &WorkspaceView, host: HostId) -> bool {
+    ws.host(host)
+        .is_some_and(|h| settings(ws, h).server_sessions.value == ServerSessions::Stored)
+}
+
+/// The trusted keys for one hop.
+fn keys_for(known: &[KnownHostEntry], hop: &Hop) -> Vec<ss::KnownKey> {
+    let mine: Vec<KnownHostEntry> = known
+        .iter()
+        .filter(|k| k.port == hop.port && k.host.eq_ignore_ascii_case(&hop.address))
+        .cloned()
+        .collect();
+    opnterm_sync::server_run::known_keys(&mine)
+}
+
+fn sealed_hop(
+    hop: &Hop,
+    protocol: ss::Protocol,
+    known: &[KnownHostEntry],
+    jump: Option<Target>,
+) -> Result<Target, String> {
+    let (username, secret) = match (&hop.login, protocol) {
+        (_, ss::Protocol::Telnet) => (String::new(), ss::Secret::None),
+        (Login::Password { username, password }, _) => (
+            username.clone(),
+            ss::Secret::Password {
+                password: zeroize::Zeroizing::new(password.expose().to_string()),
+            },
+        ),
+        (
+            Login::Key {
+                username,
+                pem,
+                passphrase,
+            },
+            _,
+        ) => (
+            username.clone(),
+            ss::Secret::Key {
+                private_key: zeroize::Zeroizing::new(pem.expose().to_string()),
+                passphrase: passphrase
+                    .as_ref()
+                    .map(|p| zeroize::Zeroizing::new(p.expose().to_string())),
+            },
+        ),
+        (Login::Ask { .. }, _) => {
+            return Err(format!(
+                "{} asks for its login when connecting, which the server can\u{2019}t do",
+                hop.name
+            ));
+        }
+    };
+    Ok(Target {
+        protocol,
+        address: hop.address.clone(),
+        port: hop.port,
+        username,
+        secret,
+        known_hosts: keys_for(known, hop),
+        jump: jump.map(Box::new),
+        algorithms: opnterm_sync::server_run::algorithm_names(&hop.policy),
+    })
+}
+
+impl ConnectPlan {
+    /// What the server needs to connect to this host by itself (server
+    /// sessions), or why it can't: a login asked for when connecting
+    /// can't be handed over. Only this host and its jump hosts are in it.
+    pub fn server_target(&self) -> Result<Target, String> {
+        let mut jump = None;
+        for h in &self.jumps {
+            jump = Some(sealed_hop(h, ss::Protocol::Ssh, &self.known_hosts, jump)?);
+        }
+        let protocol = match self.protocol {
+            RelayProtocol::Telnet => ss::Protocol::Telnet,
+            _ => ss::Protocol::Ssh,
+        };
+        sealed_hop(&self.target, protocol, &self.known_hosts, jump)
+    }
 }
 
 #[cfg(test)]
@@ -425,6 +524,68 @@ mod tests {
             plan(&w, bad, &[]).unwrap_err(),
             PlanError::Jump(_)
         ));
+    }
+
+    #[test]
+    fn what_the_server_gets_for_server_sessions() {
+        let mut w = ws();
+        let pw = |w: &WorkspaceView| {
+            own(
+                w,
+                CredentialKind::VaultPassword {
+                    password: Secret::from("pw"),
+                },
+            )
+        };
+        let bastion = add_host(&mut w, "bastion", Protocol::Ssh);
+        let switch = add_host(&mut w, "switch", Protocol::Telnet);
+        let other = add_host(&mut w, "other", Protocol::Ssh);
+        host_mut(&mut w, bastion).settings.credential = pw(&w);
+        host_mut(&mut w, switch).settings.jump_host = Inheritable::Value(Some(bastion));
+        host_mut(&mut w, switch).settings.server_sessions =
+            Inheritable::Value(ServerSessions::PerSession);
+        for (name, port) in [
+            ("bastion.lan", 22),
+            ("other.lan", 22),
+            ("bastion.lan", 2200),
+        ] {
+            w.known_hosts.push(KnownHostEntry {
+                host: name.into(),
+                port,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint_sha256: format!("SHA256:{name}{port}"),
+            });
+        }
+        let p = plan(&w, switch, &[]).unwrap();
+        assert_eq!(p.server_sessions, ServerSessions::PerSession);
+        let t = p.server_target().unwrap();
+        // The host, with the jump host it goes through: nothing else.
+        assert_eq!(
+            (t.protocol, t.address.as_str(), t.port),
+            (ss::Protocol::Telnet, "switch.lan", 23)
+        );
+        assert!(matches!(t.secret, ss::Secret::None));
+        let j = t.jump.as_deref().unwrap();
+        assert_eq!(
+            (j.address.as_str(), j.username.as_str()),
+            ("bastion.lan", "admin")
+        );
+        assert!(
+            matches!(&j.secret, ss::Secret::Password { password } if password.as_str() == "pw")
+        );
+        // Only the keys for that hop.
+        assert_eq!(j.known_hosts.len(), 1);
+        assert_eq!(j.known_hosts[0].fingerprint_sha256, "SHA256:bastion.lan22");
+        assert!(j.jump.is_none());
+        assert!(j.algorithms.contains(&"Ed25519".to_string()));
+        // Off by default; a login asked for when connecting can't be handed over.
+        let p = plan(&w, other, &[]).unwrap();
+        assert_eq!(p.server_sessions, ServerSessions::Off);
+        assert!(
+            p.server_target()
+                .unwrap_err()
+                .contains("asks for its login")
+        );
     }
 
     #[test]

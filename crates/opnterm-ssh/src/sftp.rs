@@ -8,20 +8,20 @@
 //! with progress and cancel. The web client runs [`Remote`] over its own
 //! connection. Remote paths are POSIX strings.
 
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 use std::path::Path;
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use opnterm_core::files::{FileEntry, FileKind};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::fs::File;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 use crate::client::SshClient;
 
 /// Bytes per read or write during a transfer.
@@ -59,7 +59,7 @@ fn plain(e: &str) -> String {
 }
 
 /// Reports bytes moved so far in a transfer.
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 pub type Progress<'a> = &'a (dyn Fn(u64) + Send + Sync);
 
 /// SFTP on one channel.
@@ -80,7 +80,7 @@ impl Remote {
             .map_err(|e| SftpError(format!("SFTP is not available: {e}")))
     }
 
-    #[cfg(feature = "native")]
+    #[cfg(feature = "client")]
     fn from_session(session: SftpSession) -> Remote {
         Remote { session }
     }
@@ -279,14 +279,14 @@ impl Remote {
 }
 
 /// A signed-in SFTP session and the connection it runs on.
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 pub struct Sftp {
     remote: Remote,
     /// Kept so the connection stays up; closed by [`Sftp::close`].
     client: tokio::sync::Mutex<Option<SshClient>>,
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 impl std::ops::Deref for Sftp {
     type Target = Remote;
 
@@ -295,8 +295,17 @@ impl std::ops::Deref for Sftp {
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "client")]
 impl Sftp {
+    /// SFTP on a connection held elsewhere (a session on the OpnTerm
+    /// server): closing it ends SFTP only.
+    pub fn over(remote: Remote) -> Sftp {
+        Sftp {
+            remote,
+            client: tokio::sync::Mutex::new(None),
+        }
+    }
+
     /// Starts SFTP on `client` (signed in).
     pub async fn open(client: SshClient) -> Result<Sftp, SftpError> {
         match client.open_sftp().await {
