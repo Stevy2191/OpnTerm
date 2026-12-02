@@ -76,6 +76,7 @@ fn sample(host: HostId, at: i64, status: HostStatus, p: Option<ProbeResult>) -> 
         status,
         rtt_ms: Some(3),
         probe: p,
+        issue: None,
     }
 }
 
@@ -805,4 +806,89 @@ fn age_and_bytes_text() {
     assert_eq!(bytes_text(3 * GIB + GIB / 10 + 1), "3.1 GiB");
     assert_eq!(bytes_text(1536 * GIB), "1.5 TiB");
     assert_eq!(bytes_text(0), "0.0 GiB");
+}
+
+#[test]
+fn hosts_without_metrics_show_as_up_down_only_with_the_reason() {
+    use opnterm_metrics::MetricsIssue;
+    let mut w = World::new();
+    let sw = w.add("switch", None, None);
+    // Earlier figures (busy for minutes), then the probe found a switch CLI.
+    for i in (2..12).rev() {
+        w.samples.push(sample(
+            sw,
+            NOW - i * 30_000,
+            HostStatus::Up,
+            Some(probe(99.0, 95, 95)),
+        ));
+    }
+    w.samples.push(HostSample {
+        issue: Some(MetricsIssue::NoUnixShell),
+        ..sample(sw, NOW - 1000, HostStatus::Up, None)
+    });
+    let build_now = |w: &World| {
+        build(
+            &w.scope(),
+            &w.hosts,
+            &w.samples,
+            &[],
+            NOW,
+            HostSort::Default,
+        )
+    };
+    let m = build_now(&w);
+    let r = &m.hosts[0];
+    // Like an up/down-only host: "Online", no figures, nothing to look at.
+    assert_eq!(r.badge, Badge::Reachable);
+    assert_eq!(r.badge.text(), "Online");
+    assert_eq!(r.coverage, Coverage::StatusOnly);
+    assert_eq!(
+        (r.cpu, r.mem, r.disk_total, r.uptime),
+        (None, None, None, None)
+    );
+    assert!(r.attention.is_empty());
+    assert!(m.attention.is_empty());
+    assert_eq!(m.summary.online, 1);
+    assert_eq!(r.issue, Some(MetricsIssue::NoUnixShell));
+    let why = r.explanation().unwrap();
+    assert!(why.contains("command-line interface"), "{why}");
+    assert!(why.starts_with("Up/down only"));
+
+    // Down (twice in a row) is still Down, with the same quiet reason.
+    for at in [NOW - 500, NOW - 100] {
+        w.samples.push(HostSample {
+            issue: Some(MetricsIssue::NoUnixShell),
+            ..sample(sw, at, HostStatus::Down, None)
+        });
+    }
+    let m = build_now(&w);
+    assert_eq!(m.hosts[0].badge, Badge::Down);
+    assert!(m.hosts[0].explanation().is_some());
+
+    // Each reason says something different, in plain words.
+    let texts: HashSet<&str> = [
+        MetricsIssue::NoUnixShell,
+        MetricsIssue::CommandRefused,
+        MetricsIssue::TimedOut,
+        MetricsIssue::NoCommonAlgorithm,
+        MetricsIssue::ProxyCommand,
+        MetricsIssue::BrokenRoute,
+        MetricsIssue::Other,
+    ]
+    .into_iter()
+    .map(opnterm_state::dashboard::issue_text)
+    .collect();
+    assert_eq!(texts.len(), 7);
+    assert!(
+        opnterm_state::dashboard::issue_text(MetricsIssue::NoCommonAlgorithm)
+            .contains("legacy SSH")
+    );
+
+    // Metrics turned off for it: plain up/down, nothing to explain.
+    w.hosts[0].coverage = Coverage::StatusOnly;
+    w.samples.truncate(w.samples.len() - 2);
+    let m = build_now(&w);
+    assert_eq!(m.hosts[0].badge, Badge::Reachable);
+    assert_eq!(m.hosts[0].issue, None);
+    assert_eq!(m.hosts[0].explanation(), None);
 }

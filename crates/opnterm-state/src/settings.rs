@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::dashboard::{DashboardPrefs, StartScreen};
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
+use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
 
 /// Version written by this build.
@@ -144,6 +145,8 @@ pub struct Settings {
     pub snippets_open: bool,
     /// Session logs start each line with the time.
     pub log_timestamps: bool,
+    /// When terminals show their scroll bar (Settings > Terminal).
+    pub scroll_bar: ScrollBarMode,
     /// Sidebar width in points (`None`: the default).
     pub sidebar_width: Option<f32>,
     /// The sidebar is hidden.
@@ -180,6 +183,7 @@ impl Default for Settings {
             files_grid: true,
             snippets_open: false,
             log_timestamps: false,
+            scroll_bar: TerminalPrefs::DEFAULT.scroll_bar,
             sidebar_width: None,
             sidebar_collapsed: false,
             sidebar_scope: SidebarScope::All,
@@ -208,6 +212,7 @@ impl Settings {
             font_family: self.terminal_font.clone(),
             font_size: self.terminal_size,
             log_timestamps: self.log_timestamps,
+            scroll_bar: self.scroll_bar,
         }
     }
 
@@ -248,6 +253,7 @@ const KNOWN: &[&str] = &[
     "files_grid",
     "snippets_open",
     "log_timestamps",
+    "scroll_bar",
     "sidebar_width",
     "sidebar_collapsed",
     "sidebar_scope",
@@ -311,6 +317,9 @@ impl SettingsFile {
             files_grid: flag("files_grid", d.files_grid),
             snippets_open: flag("snippets_open", d.snippets_open),
             log_timestamps: flag("log_timestamps", d.log_timestamps),
+            scroll_bar: get("scroll_bar")
+                .and_then(Value::as_str)
+                .map_or(d.scroll_bar, ScrollBarMode::from_key),
             sidebar_width: get("sidebar_width")
                 .and_then(Value::as_f64)
                 .map(|w| clamp_sidebar_width(w as f32)),
@@ -370,6 +379,7 @@ impl SettingsFile {
             "files_grid": s.files_grid,
             "snippets_open": s.snippets_open,
             "log_timestamps": s.log_timestamps,
+            "scroll_bar": s.scroll_bar.key(),
             "sidebar_width": s.sidebar_width,
             "sidebar_collapsed": s.sidebar_collapsed,
             "sidebar_scope": s.sidebar_scope.key(),

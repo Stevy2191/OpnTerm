@@ -65,3 +65,95 @@ referenced via `Saved` by exported items; known hosts when their host matches an
   `Skip` ignores it; `Replace` overwrites the existing host's content, keeping its id, folder and position;
   `KeepBoth` imports it as `<name> (imported)`.
 - Known hosts are imported as-is; the repository de-duplicates them.
+
+## `.opnbackup` app backup format (version 1.0)
+
+"Back up OpnTerm…" writes one file with everything needed to set OpnTerm up again on
+another computer. It is always encrypted.
+
+### File layout
+
+| Offset | Size | Meaning |
+|--------|------|---------|
+| 0 | 8 | Magic `OPNBKUP\0` |
+| 8 | 2 | Major version, `u16` big-endian (currently `1`) |
+| 10 | 2 | Minor version, `u16` big-endian (currently `0`) |
+| 12 | 1 | Flags. bit0 = encrypted, always set (a file without it is refused). Other bits reserved |
+| 13 | rest | `opnterm_vault::seal_with_passphrase_aad(passphrase, header, JSON)` |
+
+The body is sealed as an `.opnterm` file with secrets (`salt(16) || m_kib,t,p (3 x u32 BE)
+|| XChaCha20-Poly1305 ciphertext`, Argon2id key), except that the AAD is the 13-byte
+file header followed by the salt and parameters. Changing any header byte (version,
+flags) therefore makes decryption fail like a wrong passphrase.
+
+The passphrase must be at least 12 characters. Wrong passphrase or tampering gives
+`WrongPassphrase`; an `.opnterm` export given instead is recognised (`IsExportFile`).
+
+### Versions
+
+- A **newer minor** version only adds fields; readers ignore fields they do not know, and
+  missing optional fields take their defaults. Such a backup restores.
+- A **newer major** version is refused before asking for the passphrase (from the
+  header) and again after decrypting (from `format.major`), with "made by a newer
+  version of OpnTerm; update OpnTerm".
+- Each workspace's `bundle` is an `ExportBundle` (above); a bundle with a newer export
+  `format` is refused the same way.
+
+### JSON schema (`AppBackup`)
+
+```json
+{
+  "format": { "major": 1, "minor": 0 },
+  "app_version": "0.2.10",
+  "created_at": 1764633600,
+  "workspaces": [
+    { "name": "Home", "defaults": HostSettings, "bundle": ExportBundle }
+  ],
+  "server_accounts": [
+    { "email": "me@example.com", "server_url": "https://opnterm.example.com", "workspaces": ["Team"] }
+  ],
+  "settings": "<the settings.json text>",
+  "highlight_profiles": [ { "id": "my-switch", "toml": "<profile TOML>" } ],
+  "skins": [ { "id": "neon", "files": [ { "path": "skin.toml", "data": "<base64>" } ] } ]
+}
+```
+
+- `workspaces`: every **unlocked Local** workspace. `bundle` is the whole-workspace
+  export bundle **with secrets** (`needs_secret` is empty); `defaults` is the workspace's
+  default host settings (its references point at ids inside `bundle`).
+- `server_accounts`: server workspaces are not stored, only where to sign in again
+  (no tokens, no data).
+- `settings`: the settings file as JSON text (optional).
+- `highlight_profiles`: the user's own profiles (`<data>/highlight/*.toml`), not the
+  built-ins.
+- `skins`: each imported skin folder (`<data>/skins/<id>/`), every regular file by its
+  `/`-separated path relative to that folder, contents base64. A folder that breaks the
+  `.opnskin` package rules (at most 32 files, 10 MiB per file and 20 MiB in all, only
+  `skin.toml`, `strings.toml`, `LICENSE*` and `fonts/*.ttf|otf`, a valid `skin.toml`) is
+  left out, and the Back up dialog names it.
+- Never included: the vault master password, recovery key, vault headers, server
+  refresh tokens or sessions, Dashboard samples and activity, session logs.
+
+### Restore rules
+
+- A file over 512 MiB is refused before it is read.
+- Each workspace becomes a **new** Local workspace, imported with the rules above into
+  the empty workspace (new ids). If its contents cannot be imported, the new workspace
+  is deleted again and the error is shown; nothing half-filled is kept. A name already used here (ignoring case) becomes
+  `Name (restored)`, then `Name (restored 2)`, …; nothing is merged or overwritten.
+- The restored workspaces share one master password (one vault key and recovery key):
+  on a first launch (or when no Local workspace is unlocked) the one chosen for the
+  restore, otherwise that of an unlocked Local workspace. Changing the master password
+  of any of them changes it for all workspaces that share it, so the old password
+  unlocks none of them.
+- Host keys in the backup are trusted, in the restored workspaces only.
+- `defaults` are rewritten to the new credential and host ids (a reference to something
+  not in the bundle inherits again); forwards never start on their own.
+- A profile or skin whose id is already here is skipped (identical or not); a different
+  one with the same id is kept as it is here. Every skin is checked with the `.opnskin`
+  package rules (above; paths that are absolute, contain `..`, `\`, `:` or control
+  characters are refused) and installed like a package: a temporary folder renamed into
+  place, folders 0700, files 0600, never over an existing skin.
+- Settings are replaced only when the user ticks it (default on for a first launch). The
+  preview lists the security settings that would change (lock after inactivity, lock on
+  sleep, update check, automatic updates).

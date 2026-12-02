@@ -22,6 +22,7 @@ fn status(at_ms: i64, status: HostStatus) -> HostSample {
         status,
         rtt_ms: None,
         probe: None,
+        issue: None,
     }
 }
 

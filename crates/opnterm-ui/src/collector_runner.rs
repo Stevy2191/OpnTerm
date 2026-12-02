@@ -29,6 +29,15 @@
 //!   password or key, jump hosts, proxy command, algorithms or trusted
 //!   keys), or at the next unlock. A broken jump host setup is parked the
 //!   same way and shown as not supported.
+//! - **Hosts without metrics:** a host that signs in but gives no metrics
+//!   (SSH opens a switch or router command line rather than a Unix shell,
+//!   the command is refused or times out, no common SSH algorithm; see
+//!   [`opnterm_connect::run_probe`]) is shown as up/down only, with the
+//!   reason ([`MetricsIssue`]) kept on its samples for the row's tooltip.
+//!   Its metrics are parked for [`METRICS_RETRY_MS`] (unparked earlier when
+//!   its connection data changes, and at the next unlock a stored reason
+//!   parks it again), so it is not signed in to every minute. A network
+//!   failure never parks.
 //! - **Results** go to [`CollectorRunner::latest`], its subscribers and
 //!   observers of this global every time. They are stored as the host's
 //!   latest sample (device-local) when the status changes, a probe ran, or
@@ -53,16 +62,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{App, AsyncApp, BorrowAppContext, Entity, Global};
-use opnterm_connect::{Client, NeverPrompt, Target, open_client, probe_error};
+use opnterm_connect::{Client, NeverPrompt, Target, open_client, probe_error, run_probe};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::metrics_store::NewActivity;
 use opnterm_core::model::{Credential, CredentialKind, Host, Protocol, Route};
 use opnterm_metrics::{
-    CheckError, HostSample, HostStatus, PROBE_COMMAND, ProbeError, ProbeResult, SampleSource,
-    parse_probe, tcp_check,
+    CheckError, HostSample, HostStatus, MetricsIssue, ProbeError, ProbeResult, SampleSource,
+    tcp_check,
 };
 use opnterm_state::approvals::Approvals;
+use opnterm_state::collector::METRICS_RETRY_MS;
 use opnterm_state::dashboard::{Liveness, device_offline, offline_window_ms};
 use opnterm_state::{AppData, Collector, ConnectPlan, Job, Limits, Polled, connect_plan, now_ms};
 
@@ -351,6 +361,9 @@ impl CollectorRunner {
         let mut polled = Vec::new();
         let mut hosts = HashMap::new();
         let mut changed = Vec::new();
+        // Stored samples saying the host gives no metrics: not tried again
+        // at once after an unlock.
+        let mut no_metrics = Vec::new();
         for (ws, generation) in &unlocked {
             let (Some(w), Some(snap)) = (data.workspace(*ws), data.snapshot(*ws)) else {
                 continue;
@@ -412,6 +425,9 @@ impl CollectorRunner {
                             },
                         );
                         self.saved_at.insert(s.host, s.at_ms);
+                        if s.issue.is_some_and(MetricsIssue::lasting) {
+                            no_metrics.push(s.host);
+                        }
                         self.latest.insert(s.host, s);
                     }
                 }
@@ -426,6 +442,10 @@ impl CollectorRunner {
         let valid = hosts.iter().map(|(h, w)| (*h, w.token)).collect();
         self.hosts = hosts;
         self.collector.set_hosts(polled);
+        let now = now_ms();
+        for h in no_metrics {
+            self.collector.park_until(h, now + METRICS_RETRY_MS);
+        }
         // Its connection data changed (a new password, key, route…): one
         // more try.
         for h in changed {
@@ -762,7 +782,7 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
                 return;
             };
             let target = target(&plan);
-            spawn_async(cx, probe(host, w.token, target, kept, prompter))
+            spawn_async(cx, probe(host, w.token, w.routed, target, kept, prompter))
         }
     };
     let data = data.clone();
@@ -794,10 +814,12 @@ fn fail_now(job: Job, cx: &mut App) {
 
 /// Signs in (or reuses the kept connection) and runs the probe.
 /// Connections are closed in the background, so a hung disconnect never
-/// holds a probe slot.
+/// holds a probe slot. A routed host that gives no metrics keeps its
+/// connection all the same: it is what says the host is up.
 async fn probe(
     host: HostId,
     token: u64,
+    routed: bool,
     target: Target,
     kept: SharedKept,
     prompter: Arc<NeverPrompt>,
@@ -808,8 +830,16 @@ async fn probe(
     let reused = lock(&kept).get(host, token, &mut stale);
     stale.into_iter().for_each(close_later);
     if let Some(client) = reused {
-        match run_probe(&client).await {
+        match run_probe(&client, PROBE_TIMEOUT).await {
             Ok(p) => return Outcome::Probed(p),
+            // The output says it: no need to sign in again.
+            Err(ProbeError::NoUnixShell) => {
+                if !routed {
+                    lock(&kept).drop_client(host, &client);
+                    close_later(client);
+                }
+                return Outcome::Failed(ProbeError::NoUnixShell);
+            }
             Err(_) => {
                 lock(&kept).drop_client(host, &client);
                 close_later(client);
@@ -825,8 +855,12 @@ async fn probe(
         Err(_) => return Outcome::Failed(ProbeError::Unreachable),
     };
     let keep = lock(&kept).put(host, token, client.clone());
-    let result = run_probe(&client).await;
-    if !keep || result.is_err() {
+    let result = run_probe(&client, PROBE_TIMEOUT).await;
+    let alive = match &result {
+        Ok(_) => true,
+        Err(e) => routed && e.host_answered() && !client.is_closed(),
+    };
+    if !keep || !alive {
         lock(&kept).drop_client(host, &client);
         close_later(client);
     }
@@ -836,27 +870,19 @@ async fn probe(
     }
 }
 
-/// Runs the probe command on `client`. Only the parsed figures leave here.
-async fn run_probe(client: &Client) -> Result<ProbeResult, ProbeError> {
-    match tokio::time::timeout(PROBE_TIMEOUT, client.exec_output(PROBE_COMMAND)).await {
-        Ok(Ok(out)) => Ok(parse_probe(&String::from_utf8_lossy(&out.stdout))),
-        Ok(Err(_)) => Err(ProbeError::Unreachable),
-        Err(_) => Err(ProbeError::Failed),
-    }
-}
-
-/// Whether the probe found anything (a Linux host): otherwise metrics are
-/// not supported there.
-fn supported(p: &ProbeResult) -> bool {
-    p.uptime_secs.is_some() || p.load.is_some() || p.cpu_percent.is_some() || p.mem.is_some()
-}
-
 /// The sample to store for `outcome`, given the previous one. An up/down
 /// check keeps the last probe figures (the Dashboard keeps showing them);
 /// a "needs sign-in", "host key changed" or "not supported" stays until a
 /// probe succeeds, as long as metrics are collected for the host. For a
 /// routed host the probe is the only way to tell it is down, so a probe
 /// that cannot reach it says Down.
+///
+/// A host that answers but gives no metrics ([`ProbeError::issue`]) is up
+/// (its sign-in reached it), with no figures and the reason as its
+/// sample's `issue`; the reason stays on its up/down samples until a probe
+/// succeeds, so it keeps being shown as up/down only. A failure that says
+/// nothing about reaching the host (the proxy command, anything else)
+/// keeps the last up/down state, with the reason.
 fn sample_for(
     host: HostId,
     outcome: &Outcome,
@@ -865,9 +891,13 @@ fn sample_for(
     routed: bool,
     now: i64,
 ) -> Option<HostSample> {
-    let prev_probe = prev.and_then(|p| p.probe.clone());
+    let prev_issue = prev.and_then(|p| p.issue).filter(|_| wants_metrics);
+    // A host without metrics shows no (old) figures.
+    let prev_probe = prev
+        .and_then(|p| p.probe.clone())
+        .filter(|_| prev_issue.is_none());
     let prev_rtt = prev.and_then(|p| p.rtt_ms);
-    let (status, rtt_ms, probe) = match outcome {
+    let (status, rtt_ms, probe, issue) = match outcome {
         Outcome::Reached(rtt) => {
             let sticky = prev.map(|p| p.status).filter(|s| {
                 wants_metrics
@@ -882,20 +912,42 @@ fn sample_for(
                 sticky.unwrap_or(HostStatus::Up),
                 rtt.or(prev_rtt),
                 prev_probe,
+                prev_issue,
             )
         }
-        Outcome::Down(_) => (HostStatus::Down, None, prev_probe),
-        Outcome::Probed(p) => {
-            let status = if supported(p) {
-                HostStatus::Up
-            } else {
-                HostStatus::NotSupported
-            };
-            (status, prev_rtt, Some(p.clone()))
+        Outcome::Down(_) => (HostStatus::Down, None, prev_probe, prev_issue),
+        Outcome::Probed(p) if p.found_anything() => {
+            (HostStatus::Up, prev_rtt, Some(p.clone()), None)
         }
-        Outcome::Failed(ProbeError::Unreachable) if routed => (HostStatus::Down, None, prev_probe),
-        Outcome::Failed(e) => (e.status()?, prev_rtt, prev_probe),
-        Outcome::BrokenRoute => (HostStatus::NotSupported, None, prev_probe),
+        // Nothing recognised (the runner reports this as NoUnixShell).
+        Outcome::Probed(_) => (
+            HostStatus::Up,
+            prev_rtt,
+            None,
+            Some(MetricsIssue::NoUnixShell),
+        ),
+        Outcome::Failed(ProbeError::Unreachable) if routed => {
+            (HostStatus::Down, None, prev_probe, prev_issue)
+        }
+        Outcome::Failed(e) => match e.issue() {
+            Some(issue) if e.host_answered() => (HostStatus::Up, prev_rtt, None, Some(issue)),
+            Some(issue) => {
+                let status = match (e, prev.map(|p| p.status)) {
+                    // Routed through it: nothing was reached.
+                    (ProbeError::ProxyCommand, _) => HostStatus::Unknown,
+                    (_, Some(s @ (HostStatus::Up | HostStatus::Down))) => s,
+                    _ => HostStatus::Unknown,
+                };
+                (status, prev_rtt, None, Some(issue))
+            }
+            None => (e.status()?, prev_rtt, prev_probe, None),
+        },
+        Outcome::BrokenRoute => (
+            HostStatus::NotSupported,
+            None,
+            prev_probe,
+            Some(MetricsIssue::BrokenRoute),
+        ),
         Outcome::Unchecked => return None,
     };
     Some(HostSample {
@@ -906,6 +958,7 @@ fn sample_for(
         status,
         rtt_ms,
         probe,
+        issue,
     })
 }
 
@@ -944,7 +997,7 @@ fn keep(
     if !current {
         return Keep::Drop;
     }
-    let changed = prev.is_none_or(|p| p.status != sample.status);
+    let changed = prev.is_none_or(|p| p.status != sample.status || p.issue != sample.issue);
     let stale = saved_at.is_none_or(|t| sample.at_ms - t >= SAVE_EVERY_MS);
     if changed || probed || stale {
         Keep::Save
@@ -990,12 +1043,19 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
                 status: HostStatus::Unknown,
                 rtt_ms: None,
                 probe: None,
+                issue: None,
             }),
         };
         r.collector.done(job, result, now);
-        if matches!(outcome, Outcome::BrokenRoute) {
+        match outcome {
             // Nothing to try until the route is fixed (that unparks it).
-            r.collector.park(host);
+            Outcome::BrokenRoute => r.collector.park(host),
+            // Answers, but gives no metrics: not signed in to again for a
+            // while (sooner if its connection data changes).
+            Outcome::Failed(e) if e.lasting() => {
+                r.collector.park_until(host, now + METRICS_RETRY_MS)
+            }
+            _ => {}
         }
         let Some(sample) = sample else {
             return;
@@ -1020,13 +1080,11 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
         // probe that stopped at the credential (needs sign-in) or a broken
         // route can happen offline, and changes neither the log nor the
         // offline rule.
-        let says_updown = !matches!(
-            outcome,
-            Outcome::BrokenRoute
-                | Outcome::Failed(
-                    ProbeError::NeedsSignIn | ProbeError::HostKeyChanged | ProbeError::Failed
-                )
-        );
+        let says_updown = match outcome {
+            Outcome::BrokenRoute => false,
+            Outcome::Failed(e) => e == ProbeError::Unreachable || e.host_answered(),
+            _ => true,
+        };
         let st = r.down.entry(host).or_default();
         if says_updown && sample.status == HostStatus::Down {
             st.live.observe(&sample);
@@ -1086,6 +1144,7 @@ mod tests {
             status,
             rtt_ms: Some(4),
             probe: Some(probe()),
+            issue: None,
         }
     }
 
@@ -1173,6 +1232,7 @@ mod tests {
             .is_none()
         );
         assert!(sample_for(p.host, &Outcome::Unchecked, Some(&p), true, false, 10).is_none());
+        // Output with nothing we recognise: up/down only, and why.
         let s = sample_for(
             p.host,
             &Outcome::Probed(ProbeResult::default()),
@@ -1182,7 +1242,170 @@ mod tests {
             10,
         )
         .unwrap();
-        assert_eq!(s.status, HostStatus::NotSupported);
+        assert_eq!(s.status, HostStatus::Up);
+        assert_eq!(s.issue, Some(MetricsIssue::NoUnixShell));
+        assert_eq!(s.probe, None);
+    }
+
+    #[test]
+    fn hosts_without_metrics_are_up_down_only_with_the_reason() {
+        let p = prev(HostStatus::Up);
+        for (e, issue) in [
+            (ProbeError::NoUnixShell, MetricsIssue::NoUnixShell),
+            (ProbeError::CommandRefused, MetricsIssue::CommandRefused),
+            (ProbeError::TimedOut, MetricsIssue::TimedOut),
+            (
+                ProbeError::NoCommonAlgorithm,
+                MetricsIssue::NoCommonAlgorithm,
+            ),
+        ] {
+            for routed in [false, true] {
+                let s =
+                    sample_for(p.host, &Outcome::Failed(e), Some(&p), true, routed, 10).unwrap();
+                // It answered: up, no (old) figures, and why.
+                assert_eq!(s.status, HostStatus::Up, "{e:?}");
+                assert_eq!(s.issue, Some(issue));
+                assert_eq!(s.probe, None);
+                assert_eq!(s.rtt_ms, p.rtt_ms);
+            }
+        }
+        // The reason stays on the up/down samples that follow…
+        let s = sample_for(
+            p.host,
+            &Outcome::Failed(ProbeError::NoUnixShell),
+            Some(&p),
+            true,
+            false,
+            10,
+        )
+        .unwrap();
+        let up = sample_for(
+            p.host,
+            &Outcome::Reached(Some(2)),
+            Some(&s),
+            true,
+            false,
+            11,
+        )
+        .unwrap();
+        assert_eq!(up.status, HostStatus::Up);
+        assert_eq!(up.issue, Some(MetricsIssue::NoUnixShell));
+        assert_eq!(up.probe, None);
+        let down = sample_for(p.host, &Outcome::Down(false), Some(&up), true, false, 12).unwrap();
+        assert_eq!(down.status, HostStatus::Down);
+        assert_eq!(down.issue, Some(MetricsIssue::NoUnixShell));
+        let back = sample_for(
+            p.host,
+            &Outcome::Reached(None),
+            Some(&down),
+            true,
+            false,
+            13,
+        )
+        .unwrap();
+        assert_eq!(back.status, HostStatus::Up);
+        assert_eq!(back.issue, Some(MetricsIssue::NoUnixShell));
+        // …until metrics are turned off (pure up/down) or a probe works.
+        let off = sample_for(p.host, &Outcome::Reached(None), Some(&up), false, false, 14).unwrap();
+        assert_eq!(off.issue, None);
+        let ok = sample_for(
+            p.host,
+            &Outcome::Probed(probe()),
+            Some(&up),
+            true,
+            false,
+            15,
+        )
+        .unwrap();
+        assert_eq!(ok.status, HostStatus::Up);
+        assert_eq!(ok.issue, None);
+        assert!(ok.probe.is_some());
+
+        // A failure that says nothing about reaching the host keeps the
+        // up/down state, with the reason; the proxy command reached nothing.
+        let s = sample_for(
+            p.host,
+            &Outcome::Failed(ProbeError::Failed),
+            Some(&down),
+            true,
+            false,
+            16,
+        )
+        .unwrap();
+        assert_eq!(s.status, HostStatus::Down);
+        assert_eq!(s.issue, Some(MetricsIssue::Other));
+        let s = sample_for(
+            p.host,
+            &Outcome::Failed(ProbeError::ProxyCommand),
+            Some(&p),
+            true,
+            true,
+            16,
+        )
+        .unwrap();
+        assert_eq!(s.status, HostStatus::Unknown);
+        assert_eq!(s.issue, Some(MetricsIssue::ProxyCommand));
+        // Sign-in problems carry no issue.
+        let s = sample_for(
+            p.host,
+            &Outcome::Failed(ProbeError::NeedsSignIn),
+            Some(&up),
+            true,
+            false,
+            17,
+        )
+        .unwrap();
+        assert_eq!(s.status, HostStatus::NeedsSignIn);
+        assert_eq!(s.issue, None);
+    }
+
+    #[test]
+    fn which_failures_park_metrics() {
+        // Answers but gives no metrics: parked for a while.
+        for e in [
+            ProbeError::NoUnixShell,
+            ProbeError::CommandRefused,
+            ProbeError::TimedOut,
+            ProbeError::NoCommonAlgorithm,
+            ProbeError::ProxyCommand,
+        ] {
+            assert!(e.lasting(), "{e:?}");
+        }
+        // A network failure (or anything unknown) never parks: it is
+        // retried with the usual backoff.
+        assert!(!ProbeError::Unreachable.lasting());
+        assert!(!ProbeError::Failed.lasting());
+        // The reason stored across an unlock parks again only when lasting.
+        assert!(MetricsIssue::NoUnixShell.lasting());
+        assert!(!MetricsIssue::Other.lasting());
+        assert!(!MetricsIssue::BrokenRoute.lasting());
+    }
+
+    #[test]
+    fn a_new_reason_is_stored() {
+        let w = watched(1);
+        let old = prev(HostStatus::Up);
+        let new = HostSample {
+            at_ms: 31_000,
+            issue: Some(MetricsIssue::CommandRefused),
+            probe: None,
+            ..old.clone()
+        };
+        // Same status, stored recently, but now with a reason: stored, so
+        // it is not probed again after the next unlock.
+        assert_eq!(
+            keep(
+                &w,
+                Some(1),
+                Some(&w),
+                true,
+                &new,
+                Some(&old),
+                false,
+                Some(30_000)
+            ),
+            Keep::Save
+        );
     }
 
     #[test]

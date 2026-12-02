@@ -38,6 +38,14 @@ pub mod metrics {
     pub const TERMINAL_PADDING_Y: f32 = 14.0;
     /// Terminal line height as a multiple of the font size (mockup: 1.65).
     pub const TERMINAL_LINE_HEIGHT: f32 = 1.65;
+    /// The terminal scroll bar: its width, its width while hovered or
+    /// dragged, its gap to the pane's edges, and the strip along the right
+    /// edge that reacts to the pointer. All fit inside the right padding,
+    /// so the bar never changes the column count.
+    pub const SCROLL_BAR_WIDTH: f32 = 6.0;
+    pub const SCROLL_BAR_WIDTH_HOVER: f32 = 10.0;
+    pub const SCROLL_BAR_INSET: f32 = 3.0;
+    pub const SCROLL_BAR_ZONE: f32 = 16.0;
 }
 
 /// The active skin's tokens, as GPUI colors and sizes.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
 pub mod account;
+pub mod app_backup;
 pub mod appdata;
 pub mod approvals;
 pub mod backup;
@@ -23,6 +24,7 @@ pub mod profiles;
 pub mod prompts;
 pub mod reconnect;
 pub mod scan_import;
+pub mod scrollbar;
 pub mod server_flow;
 pub mod settings;
 pub mod sidebar;
@@ -41,6 +43,7 @@ pub mod update;
 pub mod vault_flow;
 pub mod workspace_names;
 pub use account::*;
+pub use app_backup::*;
 pub use appdata::*;
 pub use backup::*;
 pub use collector::{Collector, Job, Limits, Polled};

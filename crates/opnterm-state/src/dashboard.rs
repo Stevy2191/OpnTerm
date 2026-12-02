@@ -41,7 +41,7 @@ use opnterm_core::metrics_store::Activity;
 use opnterm_core::model::{Protocol, WorkspaceKind};
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
-pub use opnterm_metrics::{Attention, HostSample, HostStatus};
+pub use opnterm_metrics::{Attention, HostSample, HostStatus, MetricsIssue};
 use opnterm_metrics::{ContainerState, DockerState, ProbeResult, attention};
 use serde_json::{Value, json};
 
@@ -332,6 +332,10 @@ pub struct HostRow {
     /// `None` when fresh (or never seen); else how old the shown state is.
     pub age: Option<Duration>,
     pub attention: Vec<Attention>,
+    /// Why the host gives no metrics although they are collected for it
+    /// (a switch or router CLI, a refused command…): it is then shown as
+    /// up/down only, and this is the row's quiet explanation.
+    pub issue: Option<MetricsIssue>,
     /// Index in sidebar order.
     order: usize,
 }
@@ -348,6 +352,50 @@ impl HostRow {
 
     pub fn disk_percent(&self) -> Option<u8> {
         self.disk_total.and_then(|(u, t)| percent(u, t))
+    }
+
+    /// A plain-words note on the row's status for its tooltip: why a
+    /// host is up/down only, or what a sign-in problem needs. `None` when
+    /// there is nothing to explain.
+    pub fn explanation(&self) -> Option<&'static str> {
+        match (self.badge, self.issue) {
+            (Badge::SignIn, _) => Some(
+                "Sign in needed: connect once from the app. Background checks never ask for a password.",
+            ),
+            (Badge::HostKeyChanged, _) => Some(
+                "Host key changed: connect from the app to check the new key. Background checks never trust a new key.",
+            ),
+            (_, Some(issue)) => Some(issue_text(issue)),
+            (Badge::NotSupported, None) => {
+                Some("No metrics for this host. Up/down is still checked.")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Why a host is up/down only, in plain words.
+pub fn issue_text(issue: MetricsIssue) -> &'static str {
+    match issue {
+        MetricsIssue::NoUnixShell => {
+            "Up/down only: this device's SSH opens a command-line interface, not a Unix shell (common on switches and routers), so no metrics can be read."
+        }
+        MetricsIssue::CommandRefused => {
+            "Up/down only: the device refused to run a command over SSH, so no metrics can be read."
+        }
+        MetricsIssue::TimedOut => {
+            "Up/down only: signing in worked, but the metrics command did not finish in time."
+        }
+        MetricsIssue::NoCommonAlgorithm => {
+            "Up/down only: no SSH algorithm in common with this device. Turn on legacy SSH support for this host (host editor > Advanced) to collect metrics."
+        }
+        MetricsIssue::ProxyCommand => {
+            "No metrics: the proxy command cannot be used or could not start."
+        }
+        MetricsIssue::BrokenRoute => {
+            "No metrics: the jump hosts for this host cannot be worked out (deleted, not SSH, or a loop)."
+        }
+        MetricsIssue::Other => "Up/down only: the metrics check failed.",
     }
 }
 
@@ -825,13 +873,20 @@ pub fn build_from_history(
             };
         }
         let status = s.status;
+        // A host that gives no metrics (a switch CLI, a refused command…)
+        // is shown like an up/down-only host.
+        let issue = s.sample.and_then(|x| x.issue);
+        let coverage = match (h.coverage, issue) {
+            (Coverage::Metrics, Some(_)) => Coverage::StatusOnly,
+            (c, _) => c,
+        };
         let b = if last_known {
             Badge::LastKnown
         } else {
-            badge(h.coverage, status)
+            badge(coverage, status)
         };
         let figures = (b == Badge::Online
-            || (b == Badge::LastKnown && h.coverage == Coverage::Metrics))
+            || (b == Badge::LastKnown && coverage == Coverage::Metrics))
             .then(|| s.sample.and_then(|x| x.probe.as_ref()))
             .flatten();
         let mut row = HostRow {
@@ -840,7 +895,7 @@ pub fn build_from_history(
             name: h.name.clone(),
             address: h.address.clone(),
             protocol: h.protocol,
-            coverage: h.coverage,
+            coverage,
             status: status.unwrap_or(HostStatus::Unknown),
             badge: b,
             cpu: figures.and_then(|p| p.cpu_percent),
@@ -873,9 +928,10 @@ pub fn build_from_history(
                     .then(|| Duration::from_millis(age.max(0) as u64))
             }),
             attention: Vec::new(),
+            issue: issue.filter(|_| h.coverage == Coverage::Metrics),
             order: *order,
         };
-        if h.coverage != Coverage::NotChecked
+        if coverage != Coverage::NotChecked
             && !last_known
             && let Some(sample) = s.sample
         {
@@ -888,7 +944,7 @@ pub fn build_from_history(
                     .filter(|a| !matches!(a, Attention::Down))
                     // Up/down only: the probe thresholds do not apply.
                     .filter(|a| {
-                        h.coverage == Coverage::Metrics
+                        coverage == Coverage::Metrics
                             || matches!(a, Attention::NeedsSignIn | Attention::HostKeyChanged)
                     })
                     .collect()
@@ -1459,6 +1515,7 @@ mod tests {
             status,
             rtt_ms: None,
             probe: None,
+            issue: None,
         }
     }
 

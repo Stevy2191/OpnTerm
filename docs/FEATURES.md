@@ -55,6 +55,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   host key is unknown or changed, shows "Sign in needed" or "Host key changed", and
   OpnTerm stops trying it until its credentials change, so a wrong saved password
   can't lock the account.
+- Metrics need a Linux (Unix) shell over SSH. Switches and routers whose SSH opens a
+  vendor command line (or that refuse to run a command, time out, or need legacy SSH
+  algorithms) are detected automatically after one sign-in and shown as up/down only:
+  "Online" or "Down", no metrics, never in Needs attention. Hover the badge or name to
+  see why. OpnTerm signs in to such a host again only every 30 minutes (also across
+  restarts) or when its connection settings change. To skip even that one sign-in,
+  turn Collect metrics off on their folder (host editor > Advanced).
 - Status and metrics stay on this computer; nothing is sent to a server or synced.
   Offline, the Dashboard shows the last known values with their age.
 - Settings > General > On start, open: Dashboard (the default), Local shell or
@@ -173,7 +180,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   editor
 - Saved credentials, and folder defaults that hosts inherit (credential, terminal
   options, legacy SSH). The host editor shows where each value comes from.
-- Import and export of hosts and folders as `.opnterm` files
+- Import and export of hosts, folders and whole workspaces as `.opnterm` files, and a
+  full backup of the app (`.opnbackup`) to restore on a new computer
 - **Scan network**: find devices on a subnet (picked from your Mac's networks, or
   typed as `192.168.1.0/24` or `10.0.9.10-50`) and add the ones you tick as hosts.
   It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
@@ -236,9 +244,15 @@ you to approve sign-ins.
 
 ## Import and export
 
-- **Export** a whole workspace, or a single folder or host, from the sidebar's
-  context menu. The result is an `.opnterm` file with the folder tree, host settings,
-  folder defaults and known host keys.
+- **Export a whole workspace**: right-click the workspace's header in the sidebar (or
+  click its **+** button) and choose **Export workspace…**, or use
+  Shell > Export Workspace… for the current workspace. The file holds every folder,
+  host, credential, snippet and trusted host key of the workspace.
+- **Export** a single folder or host from its context menu. The result is an
+  `.opnterm` file with the folder tree, host settings, folder defaults and known host
+  keys.
+- **Import…** into a workspace from the same workspace menu (or Shell > Import
+  Hosts…), or into a folder from the folder's menu.
 - By default an export contains **no secrets**: credentials keep their name, username
   and type, and the importer marks them "needs secret".
 - Tick **Include passwords and keys** to add secrets. The whole file is then encrypted
@@ -253,4 +267,41 @@ you to approve sign-ins.
   trust is never imported.
 - The file format is versioned and documented in [docs/export-format.md](export-format.md),
   so other tools can read and write it. Newer versions of OpnTerm always import older files.
+
+### Back up and restore everything
+
+- **Back up OpnTerm…** (Shell menu, or Settings > General > Backup) writes one file,
+  `OpnTerm-backup-YYYY-MM-DD.opnbackup`, with every unlocked Local workspace (with its
+  passwords and keys, defaults, snippets and trusted host keys), your settings, your
+  highlighting profiles and your imported skins. It is always encrypted with a
+  passphrase you choose (at least 12 characters, typed twice), with the same Argon2id
+  and XChaCha20-Poly1305 encryption as an export. The file is written to a temporary
+  file first and then moved into place, so a failed backup never damages an earlier one.
+  A skin that breaks the skin-file rules is left out and named. A locked Local workspace is left out
+  and the dialog says so: unlock it first to include it.
+- Server workspaces are not copied into the backup: they come back when you sign in to
+  the server again. The backup lists each server account (email and server address) so
+  the restore can remind you where to sign in.
+- A backup never holds a master password, a recovery key, a server sign-in, Dashboard
+  history or session logs.
+- **Restore from Backup…** (Shell menu, or Settings > General > Backup) asks for the
+  file and its passphrase, then shows what it will add: workspaces, hosts, credentials,
+  snippets, profiles, skins and whether your settings will be replaced (a checkbox, off
+  by default; the preview lists the security settings that would change, such as the
+  auto-lock time). Each Local workspace in the backup becomes a **new** workspace; if one with
+  the same name is already here it is added as "Name (restored)", never merged or
+  overwritten. Profiles and skins are added unless one with the same id is already here.
+  Host keys from the backup are trusted, in the restored workspaces only. The restored
+  workspaces use the master password of an unlocked Local workspace on this computer
+  (or a new one you choose when there is none); changing that password later changes it
+  for all of them. Restored skins are checked like an imported skin file. Afterwards OpnTerm lists the server
+  accounts to sign in to.
+- **On a new computer**, the first-run window offers **Restore from a backup…** next to
+  creating a vault and connecting to a server: choose the master password (and store the
+  recovery key) as usual, then pick the backup and enter its passphrase. Replacing the
+  settings is on by default there.
+- The format is versioned (major.minor) and documented in
+  [docs/export-format.md](export-format.md#opnbackup-app-backup-format-version-10). A
+  backup from a newer minor version restores; one from a newer major version is refused
+  with a message to update OpnTerm.
 

@@ -151,6 +151,38 @@ pub fn read_package(bytes: &[u8]) -> Result<SkinPackage, PackageError> {
         }
         files.push((name, buf));
     }
+    check_files(files)
+}
+
+/// Checks a skin's files by the package rules (at most [`MAX_FILES`],
+/// size limits, safe paths, only [`ALLOWED`] names, `LICENSE*` and fonts,
+/// no duplicates, a valid `skin.toml`) and returns the package. Used for
+/// `.opnskin` files and for skins restored from a backup, so both obey the
+/// same rules. The id is a slug of the skin's name.
+pub fn check_files(files: Vec<(String, Vec<u8>)>) -> Result<SkinPackage, PackageError> {
+    if files.len() > MAX_FILES {
+        return Err(PackageError::TooManyFiles);
+    }
+    let mut seen = HashSet::new();
+    let mut total: u64 = 0;
+    for (name, data) in &files {
+        if !safe_path(name) {
+            return Err(PackageError::BadPath(name.clone()));
+        }
+        if !allowed_name(name) {
+            return Err(PackageError::UnknownFile(name.clone()));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(PackageError::BadPath(name.clone()));
+        }
+        if data.len() as u64 > MAX_FILE_BYTES {
+            return Err(PackageError::TooLarge(name.clone()));
+        }
+        total += data.len() as u64;
+        if total > MAX_TOTAL_BYTES {
+            return Err(PackageError::TooLarge(name.clone()));
+        }
+    }
     let text = |n: &str| -> Result<Option<String>, PackageError> {
         files
             .iter()
@@ -250,7 +282,10 @@ pub fn install(
     if target.exists() && !replace {
         return Err(PackageError::Exists(pkg.id.clone()));
     }
-    std::fs::create_dir_all(skins_dir).map_err(io)?;
+    if !skins_dir.exists() {
+        std::fs::create_dir_all(skins_dir).map_err(io)?;
+        private(skins_dir, 0o700).map_err(io)?;
+    }
     let tmp = skins_dir.join(format!(".installing-{}-{}", pkg.id, std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let result = (|| -> std::io::Result<()> {

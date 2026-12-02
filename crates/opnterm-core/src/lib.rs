@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod accounts;
 pub mod algorithms;
+pub mod backup;
 pub mod export;
 pub mod files;
 pub mod forward;

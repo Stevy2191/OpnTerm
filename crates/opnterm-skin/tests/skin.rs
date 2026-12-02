@@ -232,3 +232,57 @@ fn classic_keeps_the_original_cyan_look() {
     );
     assert_eq!(Builtin::from_key("classic"), Some(Builtin::Classic));
 }
+
+#[test]
+fn every_builtin_has_its_own_status_bar() {
+    let want = [
+        (Builtin::DefaultDark, StatusBarStyle::Forge),
+        (Builtin::DefaultLight, StatusBarStyle::Waveform),
+        (Builtin::Classic, StatusBarStyle::Lights),
+        (Builtin::Copper, StatusBarStyle::Current),
+        (Builtin::Steampunk, StatusBarStyle::Instruments),
+        (Builtin::Cursed, StatusBarStyle::Heartbeat),
+    ];
+    for (b, style) in want {
+        assert_eq!(builtin(b).skin.variants.status_bar, style, "{b:?}");
+    }
+    // No two built-ins share a traffic display.
+    let mut seen: Vec<StatusBarStyle> = builtins()
+        .iter()
+        .map(|b| builtin(*b).skin.variants.status_bar)
+        .collect();
+    let n = seen.len();
+    seen.sort_by_key(|s| s.key());
+    seen.dedup();
+    assert_eq!(seen.len(), n);
+}
+
+#[test]
+fn every_status_bar_value_parses() {
+    for style in StatusBarStyle::ALL {
+        let s = format!(
+            "{}\n[variants]\nstatus_bar = \"{}\"\n",
+            doc("0.1.0", GOOD),
+            style.key()
+        );
+        let skin = parse_skin(&s, None).unwrap().skin;
+        assert_eq!(skin.variants.status_bar, style);
+    }
+    // An unknown value is still refused, as before.
+    let bad = format!(
+        "{}\n[variants]\nstatus_bar = \"lava\"\n",
+        doc("0.1.0", GOOD)
+    );
+    assert!(parse_skin(&bad, None).is_err());
+}
+
+#[test]
+fn readme_lists_every_status_bar_style() {
+    let readme = include_str!("../README.md");
+    let docs = include_str!("../../../docs/CUSTOMIZING.md");
+    for style in StatusBarStyle::ALL {
+        let key = style.key();
+        assert!(readme.contains(&format!("`{key}`")), "README: {key}");
+        assert!(docs.contains(key), "CUSTOMIZING.md: {key}");
+    }
+}

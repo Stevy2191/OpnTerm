@@ -5,6 +5,7 @@
 
 pub mod account_dialogs;
 pub mod backup_dialogs;
+pub mod backup_restore;
 pub mod chrome;
 pub mod collector_runner;
 pub mod connector;
@@ -44,6 +45,10 @@ pub mod vault_dialogs;
 pub mod widgets;
 pub mod workspace_settings;
 
+pub use backup_restore::{
+    BackupDialog, RestoreDialog, export_workspace_dialog, open_backup, open_restore,
+    restore_in_progress,
+};
 pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};
 pub use dashboard::DashboardView;
@@ -75,7 +80,9 @@ pub use titlebar::TitleBar;
 pub use tmux_view::{RemoteTmux, RunDone, TmuxEvent, TmuxView};
 pub use transfer::{ExportDialog, ImportDialog};
 pub use tunnels_dialog::{TunnelsDialog, TunnelsEvent};
-pub use vault_dialogs::{ChangePasswordDialog, ConnectInstead, SetupDialog, UnlockDialog};
+pub use vault_dialogs::{
+    ChangePasswordDialog, ConnectInstead, RestoreInstead, SetupDialog, UnlockDialog,
+};
 
 gpui::actions!(
     opnterm,
@@ -106,6 +113,13 @@ gpui::actions!(
         LockVault,
         /// Import hosts from an `.opnterm` file.
         ImportHosts,
+        /// Export the current workspace (all of it) to an `.opnterm` file.
+        ExportWorkspace,
+        /// Back up everything (Local workspaces, settings, profiles, skins)
+        /// to one encrypted `.opnbackup` file.
+        BackUpOpnTerm,
+        /// Restore an `.opnbackup` file.
+        RestoreFromBackup,
         /// Find hosts on a subnet and add them.
         ScanNetwork,
         /// Add a workspace: local, or a server account.

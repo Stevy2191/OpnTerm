@@ -6,6 +6,10 @@
 //!
 //! The mockup's latency gauge shows traffic in instead: OpnTerm does not
 //! measure round-trip time yet.
+//!
+//! The other built-in skins' traffic displays are in [`flow`].
+
+pub mod flow;
 
 use gpui::{
     Bounds, Div, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Styled, canvas,

@@ -10,8 +10,8 @@ use std::path::Path;
 
 use opnterm_core::accounts::{AccountRow, open_session, seal_session};
 use opnterm_core::export::{
-    ConflictPolicy, ExportBundle, ExportError, ImportPreview, Selection, apply_import,
-    export_bundle,
+    ConflictPolicy, ExportBundle, ExportError, ImportMaps, ImportPreview, Selection, apply_import,
+    apply_import_mapped, export_bundle,
 };
 use opnterm_core::ids::{AccountId, FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_core::model::{
@@ -209,6 +209,28 @@ impl AppData {
         let id = self.insert_workspace_row(WorkspaceId::new(), name, kind, header, None)?;
         self.unlock_with(id, vault)?;
         Ok(id)
+    }
+
+    /// A new Local workspace with the same master password (and recovery
+    /// key) as the unlocked Local workspace `like`, left unlocked. Used to
+    /// restore several workspaces from a backup under one password. Other
+    /// new Local workspaces get their own vault; these share `like`'s
+    /// header, and [`AppData::set_vault_header`] changes the password of
+    /// every workspace sharing it.
+    pub fn add_local_workspace_like(
+        &mut self,
+        name: &str,
+        like: WorkspaceId,
+    ) -> Result<WorkspaceId, DataError> {
+        if self.account_of(like).is_some() {
+            return Err(DataError::Invalid(
+                "a server workspace\u{2019}s password cannot be shared".into(),
+            ));
+        }
+        let vault = self.local_vaults.get(&like).ok_or(DataError::Locked)?;
+        let header = self.headers.get(&like).ok_or(DataError::Locked)?.clone();
+        let vault = vault.duplicate();
+        self.add_workspace(name, WorkspaceKind::Local, vault, header)
     }
 
     fn insert_workspace_row(
@@ -988,8 +1010,27 @@ impl AppData {
                 }
             }
             None => {
+                // Local workspaces restored from one backup share a master
+                // password (the same key and recovery seal, see
+                // `add_local_workspace_like`): a new password applies to
+                // all of them, so the old one unlocks none.
+                let old = self.headers.get(&ws).cloned();
+                let siblings: Vec<WorkspaceId> = self
+                    .headers
+                    .iter()
+                    .filter(|(w, h)| {
+                        **w != ws
+                            && self.account_of(**w).is_none()
+                            && old.as_ref().is_some_and(|o| shares_local_key(o, h))
+                    })
+                    .map(|(w, _)| *w)
+                    .collect();
                 self.store.set_vault_header(ws, &header)?;
-                self.headers.insert(ws, header);
+                self.headers.insert(ws, header.clone());
+                for w in siblings {
+                    self.store.set_vault_header(w, &header)?;
+                    self.headers.insert(w, header.clone());
+                }
             }
         }
         self.revision += 1;
@@ -1224,6 +1265,22 @@ impl AppData {
         reloaded.map(|()| preview)
     }
 
+    /// [`AppData::import`], also returning where the file's records went
+    /// (a restore rewrites the workspace defaults with it).
+    pub fn import_mapped(
+        &mut self,
+        ws: WorkspaceId,
+        bundle: ExportBundle,
+        policy: ConflictPolicy,
+        trust_host_keys: bool,
+    ) -> Result<(ImportPreview, ImportMaps), DataError> {
+        let result = apply_import_mapped(bundle, &self.repo(ws)?, None, policy, trust_host_keys);
+        self.note_change(ws);
+        let reloaded = self.reload(ws);
+        let r = result.map_err(DataError::Import)?;
+        reloaded.map(|()| r)
+    }
+
     /// Deletes one record (host, folder or credential) of `ws`.
     pub fn delete(&mut self, ws: WorkspaceId, id: Uuid) -> Result<(), DataError> {
         self.write(ws, |r| r.delete(id))?;
@@ -1264,4 +1321,10 @@ impl AppData {
         self.forget_samples(ws, &hosts);
         Ok(())
     }
+}
+
+/// Whether two Local vault headers hold the same key: workspaces restored
+/// together share the recovery seal (a random nonce makes it unique).
+fn shares_local_key(a: &VaultHeader, b: &VaultHeader) -> bool {
+    a.format == b.format && !a.by_recovery.is_empty() && a.by_recovery == b.by_recovery
 }

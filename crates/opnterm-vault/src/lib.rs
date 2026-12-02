@@ -15,7 +15,9 @@ pub use aead::{item_aad, open, seal};
 pub use autolock::{AutoLock, SleepDetector};
 pub use header::{PasswordUnlocker, UnlockedVault, Unlocker, VaultHeader, create_vault};
 pub use kdf::{KdfParams, Key32, derive_key};
-pub use passphrase::{open_with_passphrase, seal_with_passphrase};
+pub use passphrase::{
+    open_with_passphrase, open_with_passphrase_aad, seal_with_passphrase, seal_with_passphrase_aad,
+};
 pub use recovery::RecoveryKey;
 pub use server::{
     AuthKey, ServerKeys, auth_key_for, create_server_vault, derive_auth_key, derive_server_keys,

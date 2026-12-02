@@ -28,6 +28,17 @@ pub struct UnlockedVault {
     pub(crate) account_key: Key32,
 }
 
+impl UnlockedVault {
+    /// A second handle to the same key. Workspaces restored from a backup
+    /// share one master password (and recovery key): each keeps its own
+    /// handle, as every workspace does.
+    pub fn duplicate(&self) -> UnlockedVault {
+        UnlockedVault {
+            account_key: Key32::from_bytes(*self.account_key.as_bytes()),
+        }
+    }
+}
+
 impl std::fmt::Debug for UnlockedVault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("UnlockedVault(<redacted>)")

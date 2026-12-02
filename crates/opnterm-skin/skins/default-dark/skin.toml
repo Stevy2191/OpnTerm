@@ -34,10 +34,12 @@ radius = 8.0
 "warning" = "#e8c25a"
 "danger" = "#f3a5a0"
 "danger.bg" = "#3a2424"
+# The forge's hottest glow in the status bar.
+"ember" = "#ff5a36"
 
 [variants]
 tab = "rect"
-status_bar = "plain"
+status_bar = "forge"
 button = "flat"
 section_header = "label"
 

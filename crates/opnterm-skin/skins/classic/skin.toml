@@ -37,7 +37,7 @@ radius = 8.0
 
 [variants]
 tab = "rect"
-status_bar = "plain"
+status_bar = "lights"
 button = "flat"
 section_header = "label"
 

@@ -4587,6 +4587,7 @@ dependencies = [
 name = "opnterm-core"
 version = "0.2.10"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "fractional_index",
  "opnterm-vault",
@@ -4753,6 +4754,7 @@ dependencies = [
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",
+ "opnterm-skin",
  "opnterm-sync",
  "opnterm-vault",
  "qrcode",

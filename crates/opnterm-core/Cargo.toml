@@ -13,6 +13,7 @@ serde.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 serde_json.workspace = true
+base64 = "0.22"
 rusqlite.workspace = true
 opnterm-vault = { path = "../opnterm-vault" }
 bytes.workspace = true

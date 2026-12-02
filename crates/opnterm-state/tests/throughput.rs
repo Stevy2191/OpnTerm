@@ -29,6 +29,21 @@ fn history_buckets_oldest_first() {
 }
 
 #[test]
+fn split_history_keeps_directions_apart() {
+    let t0 = Instant::now();
+    let mut m = ThroughputMeter::new(Duration::from_secs(5));
+    m.record(t0, 10, 0);
+    m.record(t0 + Duration::from_secs(2), 30, 2);
+    let h = m.history_split(t0 + Duration::from_secs(3), 5);
+    assert_eq!(
+        h,
+        [(0.0, 0.0), (10.0, 0.0), (0.0, 0.0), (30.0, 2.0), (0.0, 0.0)]
+    );
+    let total: Vec<f64> = h.iter().map(|(i, o)| i + o).collect();
+    assert_eq!(total, m.history(t0 + Duration::from_secs(3), 5));
+}
+
+#[test]
 fn gauge_fraction_log_scale() {
     assert_eq!(gauge_fraction(0.0), 0.0);
     assert_eq!(gauge_fraction(-5.0), 0.0);

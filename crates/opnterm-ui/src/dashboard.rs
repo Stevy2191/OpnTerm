@@ -16,6 +16,9 @@
 //!   CPU, memory and disk stay aligned whatever a host's status.
 //! - Nothing here signs in or asks anything: "Sign in needed" and "Host key
 //!   changed" only say so; connecting from the row's menu is the fix.
+//! - A host that answers but gives no metrics (a switch or router whose
+//!   SSH opens a vendor command line) is drawn as up/down only; the badge
+//!   and the name's tooltips say why ([`HostRow::explanation`]).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -912,7 +915,10 @@ impl DashboardView {
             .text_ellipsis()
             .font_weight(gpui::FontWeight::MEDIUM)
             .child(row.name.clone())
-            .tooltip(tooltip(row.name.clone()));
+            .tooltip(tooltip(match row.explanation() {
+                Some(why) => format!("{}\n{why}", row.name),
+                None => row.name.clone(),
+            }));
         let age = row
             .age
             .map(|a| pill(age_text(a), theme.text_muted, theme).flex_shrink_0());
@@ -981,11 +987,17 @@ impl DashboardView {
             .when(cols.uptime, |d| {
                 d.child(text_cell(row.uptime.map(uptime_text), col::UPTIME, theme))
             })
-            .child(div().w(px(cols.badge)).flex_shrink_0().flex().child(pill(
-                row.badge.text(),
-                badge_color,
-                theme,
-            )))
+            .child(
+                div()
+                    .id(("dash-badge", ix))
+                    .w(px(cols.badge))
+                    .flex_shrink_0()
+                    .flex()
+                    .child(pill(row.badge.text(), badge_color, theme))
+                    // Why a host is up/down only, or what a sign-in
+                    // problem needs: a quiet note, no text from the host.
+                    .when_some(row.explanation(), |d, why| d.tooltip(tooltip(why))),
+            )
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 this.selected = Some(host);
                 this.row_menu = None;

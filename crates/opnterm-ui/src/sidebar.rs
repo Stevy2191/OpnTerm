@@ -711,6 +711,13 @@ impl SidebarView {
         }
     }
 
+    /// Exports all of the current workspace (File > Export Workspace…).
+    pub fn export_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.current_workspace(cx) {
+            crate::backup_restore::export_workspace_dialog(&self.data, &self.modals, w, cx);
+        }
+    }
+
     fn rename_workspace(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
         let Some(name) = self.data.read(cx).workspace(w).map(|x| x.name.clone()) else {
             return;
@@ -912,6 +919,9 @@ impl SidebarView {
             }
             (MenuItem::Export, MenuTarget::Node(w, n)) => self.export(w, n, cx),
             (MenuItem::Import, MenuTarget::Workspace(w)) => self.import(w, None, cx),
+            (MenuItem::ExportWorkspace, MenuTarget::Workspace(w)) => {
+                crate::backup_restore::export_workspace_dialog(&self.data, &self.modals, w, cx)
+            }
             (MenuItem::ScanNetwork, MenuTarget::Workspace(w)) => self.scan_network(w, None, cx),
             (MenuItem::ImportSshConfig, MenuTarget::Workspace(w)) => {
                 self.import_ssh_config(w, None, cx)
@@ -1531,6 +1541,7 @@ impl SidebarView {
                     MenuItem::Import,
                     format!("{}\u{2026}", s.get("import", false)),
                 ),
+                (MenuItem::ExportWorkspace, "Export workspace\u{2026}".into()),
                 (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
                 (
                     MenuItem::ImportSshConfig,
@@ -1657,6 +1668,7 @@ enum MenuItem {
     Delete,
     FolderSettings,
     Export,
+    ExportWorkspace,
     Import,
     ScanNetwork,
     ImportSshConfig,

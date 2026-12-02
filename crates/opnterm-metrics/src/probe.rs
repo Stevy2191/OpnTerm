@@ -34,6 +34,17 @@ pub struct ProbeResult {
     pub docker: DockerState,
 }
 
+impl ProbeResult {
+    /// Whether the probe found anything (a Linux shell answered): without
+    /// uptime, load, CPU or memory, metrics are not supported there.
+    pub fn found_anything(&self) -> bool {
+        self.uptime_secs.is_some()
+            || self.load.is_some()
+            || self.cpu_percent.is_some()
+            || self.mem.is_some()
+    }
+}
+
 /// Memory figures in KiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mem {

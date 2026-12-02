@@ -6,7 +6,7 @@
 
 use bytes::Bytes;
 use gpui::{
-    App, AppContext, AsyncApp, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred, div, px,
@@ -46,6 +46,9 @@ use crate::terminal_element::TerminalElement;
 use crate::theme::Theme;
 use crate::{Copy, Find, Paste, ZoomIn, ZoomOut, ZoomReset};
 use opnterm_state::copied_note::{CopySource, copied_note};
+use opnterm_state::scrollbar::{
+    SCROLL_BAR_LINGER, ScrollBarMode, ScrollPos, TrackHit, bar_available, bar_visible,
+};
 
 /// How the session ended, as the banner shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +110,8 @@ const COPIED_NOTE_FOR: Duration = Duration::from_millis(1500);
 pub(crate) struct GridGeometry {
     pub origin: Point<Pixels>,
     pub cell: CellMetrics,
+    /// The whole terminal element, padding included.
+    pub bounds: Bounds<Pixels>,
 }
 
 pub struct TerminalView {
@@ -178,9 +183,18 @@ pub struct TerminalView {
     _quiet_timer: Task<()>,
     /// Bytes in and out per second, for the gauge and heartbeat status bars.
     meter: RefCell<ThroughputMeter>,
+    /// The pointer is over the scroll bar's strip.
+    bar_hover: bool,
+    /// The scroll bar's thumb is being dragged: where the press was (y) and
+    /// the offset then.
+    bar_drag: Option<(Pixels, usize)>,
+    /// "When scrolling": the bar stays up until then.
+    bar_until: Option<Instant>,
+    /// Repaints once when `bar_until` passes, so the bar hides.
+    _bar_timer: Task<()>,
 }
 
-/// What the gauge and heartbeat status bars show for a tab.
+/// What the status bars' traffic displays show for a tab.
 #[derive(Debug, Clone, Default)]
 pub struct Throughput {
     /// Bytes per second over the last few seconds.
@@ -188,6 +202,8 @@ pub struct Throughput {
     pub rate_out: f64,
     /// Bytes per second for each of the last 60 seconds, oldest first.
     pub history: Vec<f64>,
+    /// The same seconds split by direction: `(in, out)`.
+    pub history_split: Vec<(f64, f64)>,
 }
 
 /// Which profile a tab highlights with, and the compiled form of it.
@@ -310,6 +326,10 @@ impl TerminalView {
             alerted: false,
             _quiet_timer: Task::ready(()),
             meter: RefCell::new(ThroughputMeter::new(Duration::from_secs(5))),
+            bar_hover: false,
+            bar_drag: None,
+            bar_until: None,
+            _bar_timer: Task::ready(()),
         }
     }
 
@@ -834,6 +854,7 @@ impl TerminalView {
             rate_in,
             rate_out,
             history: m.history(now, 60),
+            history_split: m.history_split(now, 60),
         }
     }
 
@@ -1027,6 +1048,16 @@ impl TerminalView {
 
     /// Mouse moved anywhere in the window (registered by the element).
     pub(crate) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((y0, start)) = self.bar_drag {
+            if let Some(track) = self.bar_track() {
+                let dy = f32::from(position.y - y0);
+                let target = self
+                    .scroll_pos()
+                    .drag(f32::from(track.size.height), start, dy);
+                self.scroll_to_offset(target, cx);
+            }
+            return;
+        }
         if let Some((button, last)) = self.mouse_held {
             if let Some(cell) = self.viewport_cell(position)
                 && cell != last
@@ -1095,6 +1126,7 @@ impl TerminalView {
         }
         self.model.scroll(lines);
         self.extend_to(pos, cx);
+        self.note_scroll(cx);
         cx.notify();
         true
     }
@@ -1103,6 +1135,11 @@ impl TerminalView {
     /// selection goes to the clipboard.
     /// A mouse button went up anywhere in the window.
     pub(crate) fn mouse_up(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.bar_drag.take().is_some() {
+            self.note_scroll(cx);
+            cx.notify();
+            return;
+        }
         if let Some((button, _)) = self.mouse_held.take() {
             let m = gpui::Modifiers::default();
             self.report_mouse(button, MouseAction::Release, position, &m);
@@ -1181,10 +1218,131 @@ impl TerminalView {
         match wheel_action(lines, self.model.mode()) {
             WheelAction::Scrollback(n) => {
                 self.model.scroll(n);
+                self.note_scroll(cx);
                 cx.notify();
             }
             WheelAction::Send(bytes) => self.send_bytes(bytes),
             WheelAction::Nothing => {}
+        }
+    }
+
+    // ----- scroll bar -----
+
+    /// The scrollback as the scroll bar sees it.
+    pub(crate) fn scroll_pos(&self) -> ScrollPos {
+        ScrollPos {
+            history: self.model.history_size(),
+            rows: usize::from(self.size.rows),
+            offset: self.model.display_offset(),
+        }
+    }
+
+    /// Whether the bar can show at all (setting, scrollback, not on the
+    /// alternate screen).
+    fn bar_available(&self) -> bool {
+        bar_available(
+            self.prefs.scroll_bar,
+            self.model.history_size(),
+            self.model
+                .mode()
+                .contains(opnterm_term::TermMode::ALT_SCREEN),
+        )
+    }
+
+    /// Whether the bar is drawn now.
+    pub(crate) fn bar_shown(&self) -> bool {
+        let recent = self.bar_until.is_some_and(|t| Instant::now() < t);
+        bar_visible(
+            self.prefs.scroll_bar,
+            self.model.history_size(),
+            self.model
+                .mode()
+                .contains(opnterm_term::TermMode::ALT_SCREEN),
+            self.bar_wide() || recent,
+        )
+    }
+
+    /// Hovered or dragged: drawn wider, with its track.
+    pub(crate) fn bar_wide(&self) -> bool {
+        self.bar_hover || self.bar_drag.is_some()
+    }
+
+    /// The scroll bar's track in window coordinates (at its hover width).
+    pub(crate) fn bar_track(&self) -> Option<Bounds<Pixels>> {
+        use crate::theme::metrics as m;
+        let b = self.geometry?.bounds;
+        let inset = px(m::SCROLL_BAR_INSET);
+        let w = px(m::SCROLL_BAR_WIDTH_HOVER);
+        let h = (b.size.height - inset * 2.0).max(px(0.0));
+        Some(Bounds::new(
+            gpui::point(b.origin.x + b.size.width - inset - w, b.origin.y + inset),
+            gpui::size(w, h),
+        ))
+    }
+
+    /// The view was scrolled: "When scrolling" shows the bar for a moment.
+    /// One delayed repaint hides it again; no timer runs per frame.
+    fn note_scroll(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.scroll_bar != ScrollBarMode::WhenScrolling {
+            return;
+        }
+        self.bar_until = Some(Instant::now() + SCROLL_BAR_LINGER);
+        self._bar_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SCROLL_BAR_LINGER + Duration::from_millis(20))
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        });
+    }
+
+    /// Scrolls so the display offset is `target` lines up into history.
+    fn scroll_to_offset(&mut self, target: usize, cx: &mut Context<Self>) {
+        let now = self.model.display_offset();
+        if target != now {
+            let delta =
+                i64::try_from(target).unwrap_or(i64::MAX) - i64::try_from(now).unwrap_or(i64::MAX);
+            self.model
+                .scroll(i32::try_from(delta).unwrap_or(if delta > 0 {
+                    i32::MAX
+                } else {
+                    i32::MIN
+                }));
+        }
+        self.note_scroll(cx);
+        cx.notify();
+    }
+
+    /// A press on the scroll bar's strip: grabs the thumb, or pages toward
+    /// the press. It never reaches the program or starts a selection.
+    fn bar_down(&mut self, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // The terminal's own handler (which runs next) only takes focus.
+        self.overlay_click = true;
+        if !self.bar_available() {
+            return;
+        }
+        let Some(track) = self.bar_track() else {
+            return;
+        };
+        let pos = self.scroll_pos();
+        let y = f32::from(e.position.y - track.origin.y);
+        match pos.hit(f32::from(track.size.height), y) {
+            Some(TrackHit::Thumb) => {
+                self.bar_drag = Some((e.position.y, pos.offset));
+                cx.notify();
+            }
+            Some(hit) => self.scroll_to_offset(pos.page(hit), cx),
+            None => {}
+        }
+    }
+
+    fn bar_hovered(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.bar_hover != *hovered {
+            self.bar_hover = *hovered;
+            if !hovered {
+                // Linger a moment after the pointer leaves.
+                self.note_scroll(cx);
+            }
+            cx.notify();
         }
     }
 
@@ -1443,6 +1601,28 @@ impl Render for TerminalView {
             .overflow_hidden()
             .bg(theme.bg)
             .child(TerminalElement::new(view, focused));
+
+        // The scroll bar's strip along the right edge (inside the padding):
+        // hovering it shows and widens the bar, presses on it scroll and
+        // never reach the program or the selection. Painted by the element.
+        if self.bar_available() {
+            root = root.child(
+                div()
+                    .id("scroll-bar")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(crate::theme::metrics::SCROLL_BAR_ZONE))
+                    .cursor(CursorStyle::Arrow)
+                    .on_hover(cx.listener(Self::bar_hovered))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::bar_down))
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+            );
+        } else if self.bar_hover {
+            // The strip went away under the pointer (e.g. vim started).
+            self.bar_hover = false;
+        }
 
         // Overlay clicks must not start a selection, but still bubble up so
         // the pane gets focus. Child listeners run before the root's.

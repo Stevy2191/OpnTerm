@@ -43,6 +43,16 @@ pub struct PrepaintState {
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<Cursor>,
     line_height: Pixels,
+    bar: Option<ScrollBar>,
+}
+
+/// The scroll bar as painted: its track (shown while hovered), the thumb
+/// and Find matches marked on it.
+struct ScrollBar {
+    track: Option<(Bounds<Pixels>, Hsla)>,
+    marks: Vec<(Bounds<Pixels>, Hsla)>,
+    thumb: (Bounds<Pixels>, Hsla),
+    radius: Pixels,
 }
 
 fn rgb(c: Rgb) -> Hsla {
@@ -148,8 +158,16 @@ impl Element for TerminalElement {
             f32::from(bounds.size.height - pad.y * 2.0),
             cell,
         );
-        self.view
-            .update(cx, |v, _| v.set_layout(GridGeometry { origin, cell }, grid));
+        self.view.update(cx, |v, _| {
+            v.set_layout(
+                GridGeometry {
+                    origin,
+                    cell,
+                    bounds,
+                },
+                grid,
+            )
+        });
 
         let rows = self.view.read(cx).model.rows();
         let styles = self
@@ -249,12 +267,15 @@ impl Element for TerminalElement {
             None
         };
 
+        let bar = scroll_bar(v, &theme);
+
         PrepaintState {
             background: theme.bg,
             rects,
             lines,
             cursor,
             line_height: cell_h,
+            bar,
         }
     }
 
@@ -304,6 +325,17 @@ impl Element for TerminalElement {
                     window.paint_quad(outline(cur.bounds, text_color, gpui::BorderStyle::Solid));
                 }
             }
+            if let Some(bar) = &state.bar {
+                if let Some((b, c)) = bar.track {
+                    window.paint_quad(fill(b, c).corner_radii(bar.radius));
+                }
+                let (b, c) = bar.thumb;
+                window.paint_quad(fill(b, c).corner_radii(bar.radius));
+                // On top, so the match under the thumb still shows.
+                for (b, c) in &bar.marks {
+                    window.paint_quad(fill(*b, *c));
+                }
+            }
         });
 
         // Drag selection keeps tracking outside the element's bounds.
@@ -320,4 +352,56 @@ impl Element for TerminalElement {
             }
         });
     }
+}
+
+/// The scroll bar to paint, when it shows (see `TerminalView::bar_shown`).
+/// Narrow at the right edge; wider, with its track, while hovered or
+/// dragged. It sits in the right padding, over no text.
+fn scroll_bar(v: &TerminalView, theme: &Theme) -> Option<ScrollBar> {
+    if !v.bar_shown() {
+        return None;
+    }
+    let track = v.bar_track()?;
+    let pos = v.scroll_pos();
+    let h = f32::from(track.size.height);
+    let thumb = pos.thumb(h)?;
+    let wide = v.bar_wide();
+    let width = px(if wide {
+        m::SCROLL_BAR_WIDTH_HOVER
+    } else {
+        m::SCROLL_BAR_WIDTH
+    });
+    // Right-aligned in the track's (hover-width) column.
+    let x = track.origin.x + track.size.width - width;
+    let column = |top: f32, height: f32| {
+        Bounds::new(point(x, track.origin.y + px(top)), size(width, px(height)))
+    };
+    let marks = v
+        .search
+        .as_ref()
+        .map(|s| {
+            let active = s.active_match().map(|a| a.line);
+            let mut marks: Vec<_> = pos
+                .match_marks(h, s.matches.iter().map(|m| m.line))
+                .into_iter()
+                .map(|y| (column(y, 2.0), theme.warning))
+                .collect();
+            if let Some(line) = active {
+                let y = pos.line_y(h, line).floor();
+                marks.push((column(y, 2.0), theme.accent));
+            }
+            marks
+        })
+        .unwrap_or_default();
+    let thumb_color = if wide {
+        theme.text_muted.opacity(0.85)
+    } else {
+        theme.text_muted.opacity(0.55)
+    };
+    Some(ScrollBar {
+        track: wide.then(|| (column(0.0, h), theme.border.opacity(0.6))),
+        marks,
+        thumb: (column(thumb.top, thumb.height), thumb_color),
+        radius: width / 2.0,
+    })
 }

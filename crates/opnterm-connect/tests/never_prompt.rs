@@ -5,13 +5,24 @@
 //! The tests marked "needs docker" use the sshd fixtures of
 //! `tests/fixtures/compose.yml` (127.0.0.1:2222, and the keyboard-
 //! interactive-only server on 2224; opnterm / opnterm).
+//!
+//! The test marked "needs vendor-like sshds" also wants three copies of
+//! that sshd, same host key and user, started by hand:
+//!
+//! - 127.0.0.1:2240 with `ForceCommand` set to a script that prints
+//!   `% Invalid input detected at '^' marker.` (a switch CLI);
+//! - 127.0.0.1:2241 with `MaxSessions 0` (refuses every session channel);
+//! - 127.0.0.1:2242 with `ForceCommand /bin/false` (closes at once).
+//!
+//! e.g. `sshd -f sshd_config -o Port=2241 -o MaxSessions=0 -o PidFile=…`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use opnterm_connect::{
-    ConnectError, CredentialPrompter, NeverPrompt, Target, open_client, probe_error,
+    ConnectError, CredentialPrompter, ExecOutput, NeverPrompt, Target, exec_error, open_client,
+    probe_error, probe_output, run_probe,
 };
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::*;
@@ -258,6 +269,14 @@ fn never_prompts() {
         ),
         (
             ConnectError::Ssh(SshError::NoCommonAlgorithm("kex".into())),
+            ProbeError::NoCommonAlgorithm,
+        ),
+        (
+            ConnectError::ProxyCommand("not found".into()),
+            ProbeError::ProxyCommand,
+        ),
+        (
+            ConnectError::NotAvailableYet(Protocol::Rdp),
             ProbeError::Failed,
         ),
     ];
@@ -269,6 +288,58 @@ fn never_prompts() {
         ProbeError::HostKeyChanged.status(),
         Some(HostStatus::HostKeyChanged)
     );
+}
+
+#[test]
+fn probe_output_says_why_there_are_no_metrics() {
+    let out = |stdout: &str, stderr: &str, status: Option<u32>| ExecOutput {
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+        status,
+    };
+    // A Linux shell: figures.
+    let linux = probe_output(&out(
+        "@@uptime\n100.5 50.0\n@@load\n0.1 0.2 0.3 1/2 3\n@@end\n",
+        "",
+        Some(0),
+    ))
+    .unwrap();
+    assert_eq!(linux.uptime_secs, Some(100));
+    // A switch CLI answering the command with an error, on stdout or
+    // stderr; a non-Unix shell printing something else.
+    for (stdout, stderr) in [
+        ("% Invalid input detected at '^' marker.\n", ""),
+        ("", "% Unrecognized command\n"),
+        ("Welcome to EdgeSwitch\n(UBNT) >", ""),
+        (
+            "'LC_ALL' is not recognized as an internal or external command\r\n",
+            "",
+        ),
+    ] {
+        assert_eq!(
+            probe_output(&out(stdout, stderr, Some(1))),
+            Err(ProbeError::NoUnixShell),
+            "{stdout:?} {stderr:?}"
+        );
+    }
+    // Nothing at all: closed at once (with or without an exit status).
+    for status in [None, Some(1), Some(0)] {
+        assert_eq!(
+            probe_output(&out("", " \r\n", status)),
+            Err(ProbeError::CommandRefused)
+        );
+    }
+    // An exec error on a live connection: refused; on a dead one: the
+    // network (never parked).
+    let refused = SshError::Io("the server refused to run the command".into());
+    assert_eq!(exec_error(&refused, false), ProbeError::CommandRefused);
+    assert_eq!(exec_error(&refused, true), ProbeError::Unreachable);
+    assert_eq!(
+        exec_error(&SshError::Disconnected, false),
+        ProbeError::Unreachable
+    );
+    assert!(!ProbeError::Unreachable.lasting());
+    assert!(ProbeError::CommandRefused.lasting() && ProbeError::NoUnixShell.lasting());
 }
 
 #[test]
@@ -396,4 +467,39 @@ async fn keyboard_interactive_prompt_is_cancelled() {
     );
     assert!(counting.keyboard.load(Ordering::SeqCst) >= 1);
     assert_eq!(counting.verified.load(Ordering::SeqCst), 0);
+}
+
+/// Signs in to the fixture on `port` with its trusted key and runs the
+/// metrics probe as the Dashboard does.
+async fn probe_on(port: u16) -> Result<opnterm_metrics::ProbeResult, ProbeError> {
+    let key = fixture_key(port).await;
+    let (client, new_key) = open_client(
+        &target(port, password("opnterm"), vec![key]),
+        Arc::new(Counting::default()),
+    )
+    .await
+    .unwrap();
+    assert!(new_key.is_none());
+    let r = run_probe(&client, std::time::Duration::from_secs(10)).await;
+    client.close().await;
+    r
+}
+
+#[tokio::test]
+#[ignore = "needs vendor-like sshds"]
+async fn devices_without_a_unix_shell_say_why() {
+    // A Linux shell: figures.
+    let linux = probe_on(2222).await.unwrap();
+    assert!(linux.found_anything(), "{linux:?}");
+    // A switch CLI answering "% Invalid input": no Unix shell.
+    assert_eq!(probe_on(2240).await, Err(ProbeError::NoUnixShell));
+    // No session channels at all: the command is refused (the connection
+    // is alive, so not a network failure).
+    assert_eq!(probe_on(2241).await, Err(ProbeError::CommandRefused));
+    // The command closes at once with nothing: refused too.
+    assert_eq!(probe_on(2242).await, Err(ProbeError::CommandRefused));
+    for e in [ProbeError::NoUnixShell, ProbeError::CommandRefused] {
+        assert_eq!(e.status(), Some(HostStatus::NotSupported));
+        assert!(e.host_answered() && e.lasting());
+    }
 }

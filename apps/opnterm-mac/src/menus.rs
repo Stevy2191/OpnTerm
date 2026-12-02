@@ -8,10 +8,11 @@
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
-    AddWorkspace, CloseTab, Copy, Find, FocusDashboardFilter, FocusHostSearch, ImportHosts,
-    ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard, OpenFilesHere, OpenSettings,
-    OpenTmuxSessions, Paste, PreviousTab, Quit, ScanNetwork, SplitDown, SplitRight, SwitchAccount,
-    ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
+    AddWorkspace, BackUpOpnTerm, CloseTab, Copy, ExportWorkspace, Find, FocusDashboardFilter,
+    FocusHostSearch, ImportHosts, ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard,
+    OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, RestoreFromBackup,
+    ScanNetwork, SplitDown, SplitRight, SwitchAccount, ToggleSidebar, ToggleSnippets, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -128,8 +129,12 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Add Workspace\u{2026}", AddWorkspace),
                 MenuItem::separator(),
                 MenuItem::action("Import Hosts\u{2026}", ImportHosts),
+                MenuItem::action("Export Workspace\u{2026}", ExportWorkspace),
                 MenuItem::action("Scan Network for Hosts\u{2026}", ScanNetwork),
                 MenuItem::action("Import SSH Config\u{2026}", ImportSshConfig),
+                MenuItem::separator(),
+                MenuItem::action("Back Up OpnTerm\u{2026}", BackUpOpnTerm),
+                MenuItem::action("Restore from Backup\u{2026}", RestoreFromBackup),
             ],
         },
         Menu {
