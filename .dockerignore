@@ -9,6 +9,8 @@ target/
 .claude/
 docs/
 packaging/
+# ...except the app icons the web client's build copies in.
+!packaging/linux/icons/
 tests/
 deploy/
 dist/

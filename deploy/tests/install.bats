@@ -229,6 +229,10 @@ esac'
     grep -qx 'OPNTERM_PORT=8740' "$dir/.env"
     grep -qx 'OPNTERM_VERSION=latest' "$dir/.env"
     grep -qE '^OPNTERM_SECRET_KEY=[A-Za-z0-9+/]{43}=$' "$dir/.env"
+    # A server sessions key of its own, not the secret key.
+    grep -qE '^OPNTERM_SESSIONS_KEY=[A-Za-z0-9+/]{43}=$' "$dir/.env"
+    [ "$(env_get "$dir/.env" OPNTERM_SESSIONS_KEY)" != "$(env_get "$dir/.env" OPNTERM_SECRET_KEY)" ]
+    [[ $output == *"Keep a copy apart from your backups"* ]]
     run grep -q OPNTERM_IMAGE "$dir/.env"
     [ "$status" -eq 1 ]
     cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
@@ -244,8 +248,9 @@ esac'
     local dir=$BATS_TEST_TMPDIR/inst
     run main --yes --url https://term.example.net --port 8740 --dir "$dir"
     [ "$status" -eq 0 ]
-    local secret
+    local secret sessions
     secret=$(grep '^OPNTERM_SECRET_KEY=' "$dir/.env")
+    sessions=$(grep '^OPNTERM_SESSIONS_KEY=' "$dir/.env")
     echo 'OPNTERM_TRUSTED_PROXIES=173.245.48.0/20' >>"$dir/.env"
     export SETUP_NEEDED=false
     run main --yes --dir "$dir" --image opnterm-server:ci --no-pull
@@ -259,7 +264,19 @@ esac'
     grep -qx 'OPNTERM_IMAGE=opnterm-server:ci' "$dir/.env"
     grep -qx 'OPNTERM_TRUSTED_PROXIES=173.245.48.0/20' "$dir/.env"
     [ "$(grep -c '^OPNTERM_SECRET_KEY=' "$dir/.env")" = 1 ]
+    [ "$(grep '^OPNTERM_SESSIONS_KEY=' "$dir/.env")" = "$sessions" ]
+    [ "$(grep -c '^OPNTERM_SESSIONS_KEY=' "$dir/.env")" = 1 ]
+    [[ $output != *"Generated a server sessions key"* ]]
     [ "$(stat -c %a "$dir/.env")" = 600 ]
+}
+
+@test "a sessions key from a file (a Docker secret) is left alone" {
+    local f=$BATS_TEST_TMPDIR/env
+    printf '%s\n' 'OPNTERM_SESSIONS_KEY_FILE=/run/secrets/opnterm_sessions' >"$f"
+    run ensure_sessions_key "$f"
+    [ "$status" -eq 0 ]
+    run grep -c '^OPNTERM_SESSIONS_KEY=' "$f"
+    [ "$output" = 0 ]
 }
 
 @test "missing Docker: explains where to get it and exits 1" {

@@ -684,11 +684,14 @@ fn admin_endpoints_require_admin() {
         (st, &v),
         (
             200,
-            &json!({"registration_open": false, "require_2fa": false})
+            &json!({"registration_open": false, "require_2fa": false,
+                    "server_sessions": {"per_session": false, "stored": false}})
         )
     );
     let (st, v) = s.put_auth("/v1/admin/settings", &a, &settings);
-    assert_eq!((st, &v), (200, &settings));
+    let mut want = settings.clone();
+    want["server_sessions"] = json!({"per_session": false, "stored": false});
+    assert_eq!((st, &v), (200, &want));
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["registration_open"], true);
     let (st, _) = s.put_auth("/v1/admin/settings", &a, &json!({"registration_open": 1}));
@@ -736,6 +739,7 @@ fn invite_flow_end_to_end() {
                 "email",
                 "id",
                 "is_admin",
+                "server_sessions",
                 "totp_enabled"
             ]
         );

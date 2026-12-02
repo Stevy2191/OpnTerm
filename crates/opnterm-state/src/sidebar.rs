@@ -113,6 +113,9 @@ pub enum Row {
         depth: u8,
         name: String,
         protocol: Protocol,
+        /// Set to server sessions (its own setting or a folder's): the
+        /// "Server" badge.
+        badge: Option<&'static str>,
     },
 }
 
@@ -168,6 +171,7 @@ fn mark_chain(snap: &WorkspaceSnapshot, start: Option<FolderId>, out: &mut HashS
 
 struct Walk<'a> {
     snap: &'a WorkspaceSnapshot,
+    workspace: &'a opnterm_core::model::Workspace,
     filter: Option<&'a str>,
     visible: Option<HashSet<FolderId>>,
     expanded: &'a HashSet<FolderId>,
@@ -216,11 +220,22 @@ impl Walk<'_> {
                     {
                         continue;
                     }
+                    let chain = opnterm_core::inherit::folder_chain(&snap.folders, h.folder);
+                    let badge = opnterm_core::inherit::resolve(
+                        h,
+                        &chain,
+                        self.workspace,
+                        &snap.credentials,
+                    )
+                    .server_sessions
+                    .value
+                    .badge();
                     out.push(Row::Host {
                         id: hid,
                         depth,
                         name: h.name.clone(),
                         protocol: h.protocol,
+                        badge,
                     });
                 }
             }
@@ -295,6 +310,7 @@ pub fn build_rows(views: &[WorkspaceView], filter: &str, expanded: &HashSet<Fold
         });
         let mut walk = Walk {
             snap,
+            workspace: &v.workspace,
             filter,
             visible,
             expanded,

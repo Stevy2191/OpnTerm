@@ -226,6 +226,7 @@ fn server_session_and_conflicts_never_dirty() {
         user_id: Uuid::new_v4(),
         refresh_token: "secret-token".into(),
         device_name: "mac".into(),
+        sessions_key: None,
     })
     .unwrap();
     let id = repo

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 //! Skin format: tokens, variants, strings, contrast validation, built-in skins.
 pub mod contrast;
+#[cfg(feature = "package")]
 pub mod package;
 pub mod strings;
 pub mod tokens;
@@ -18,6 +19,7 @@ pub use variants::{
 pub use opnterm_highlight::Slot;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+#[cfg(feature = "package")]
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -259,6 +261,7 @@ pub fn parse_skin(skin_toml: &str, strings_toml: Option<&str>) -> Result<LoadedS
 }
 
 /// Load `skin.toml` (required) and `strings.toml` (optional) from a directory.
+#[cfg(feature = "package")]
 pub fn load_skin_dir(dir: &Path) -> Result<LoadedSkin, SkinError> {
     let skin_toml = std::fs::read_to_string(dir.join("skin.toml"))
         .map_err(|e| SkinError::Toml(format!("skin.toml: {e}")))?;

@@ -23,11 +23,13 @@ use opnterm_proto::{AdminSettings, AdminUser, BackupStatus, CreateInviteResponse
 use opnterm_state::{
     AppData, ServerStatus, StatusTone, SyncStatus, account_state_text, admin_forbidden, admin_rows,
     backup_rows, backup_summary, clock, conflict_reason_text, invite_expiry_text, invite_link_view,
-    rejected_text, schedule_text, server_version_text, target_text,
+    pin_sessions_key, rejected_text, schedule_text, server_version_text, sessions_key_view,
+    target_text,
 };
 use opnterm_sync::{
     ServerAddress, SyncError, admin_backup_run, admin_backup_status, admin_create_invite,
-    admin_set_disabled, admin_set_settings, admin_settings, admin_users, check_server, sign_out,
+    admin_set_disabled, admin_set_server_sessions, admin_set_settings, admin_settings, admin_users,
+    check_server, sign_out,
 };
 
 use crate::account_dialogs::{ServerPasswordDialog, TwoFactorDialog, TwoFactorOffDialog};
@@ -73,6 +75,8 @@ pub struct WorkspacesPane {
     /// "OpnTerm server 0.3.1" or why it is unknown, per server workspace.
     versions: HashMap<WorkspaceId, String>,
     admin: HashMap<WorkspaceId, AdminView>,
+    /// The server-sessions status per server workspace (`None`: asking).
+    sessions: HashMap<WorkspaceId, Option<Result<opnterm_proto::server_sessions::Status, String>>>,
     /// A long call is running (its text is shown).
     busy: Option<&'static str>,
     note: Option<String>,
@@ -145,6 +149,7 @@ impl WorkspacesPane {
             selected: None,
             versions: HashMap::new(),
             admin: HashMap::new(),
+            sessions: HashMap::new(),
             busy: None,
             note: None,
             error: None,
@@ -208,6 +213,186 @@ impl WorkspacesPane {
                     Err(_) => "not reachable".into(),
                 };
                 this.versions.insert(ws, text);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks the server about server sessions once (Refresh asks again), and
+    /// pins its key the first time it is seen.
+    fn load_sessions(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
+        if self.sessions.contains_key(&ws) && !force {
+            return;
+        }
+        let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
+            opnterm_sync::server_sessions(&client, &shared).await
+        }) else {
+            return;
+        };
+        self.sessions.insert(ws, None);
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let r = match r {
+                    Ok(st) => Ok(st),
+                    // An older server: no server sessions at all.
+                    Err(SyncError::Api(e)) if e.code == ErrorCode::NotFound => {
+                        Ok(opnterm_proto::server_sessions::Status {
+                            per_session: false,
+                            stored: false,
+                            allowed: false,
+                            key: None,
+                        })
+                    }
+                    Err(e) => Err(e.user_message()),
+                };
+                if let Ok(st) = &r {
+                    let pinned = this.pinned_key(ws, cx);
+                    if let Some(key) = sessions_key_view(pinned.as_ref(), st).pin {
+                        let saved = this.data.update(cx, |d, _| pin_sessions_key(d, ws, key));
+                        if let Err(e) = saved {
+                            this.error = Some(e);
+                        }
+                    }
+                }
+                this.sessions.insert(ws, Some(r));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pinned_key(&self, ws: WorkspaceId, cx: &App) -> Option<[u8; 32]> {
+        self.data
+            .read(cx)
+            .server_session(ws)
+            .ok()
+            .flatten()
+            .and_then(|r| r.sessions_key)
+    }
+
+    /// "Trust the new key": asks first, then pins it.
+    fn trust_key(&mut self, ws: WorkspaceId, key: [u8; 32], cx: &mut Context<Self>) {
+        let fp = opnterm_sync::pin::fingerprint(&key);
+        let data = self.data.clone();
+        let pane = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                "Trust the new sessions key?".to_string(),
+                format!(
+                    "The server now shows {fp}. Only trust it if your admin confirms they \
+                     changed the key. Hosts set to server sessions are handed to whoever holds \
+                     this key."
+                ),
+                "Trust it",
+                move |cx| {
+                    data.update(cx, |d, _| pin_sessions_key(d, ws, key))?;
+                    let _ = pane.update(cx, |this, cx| this.load_sessions(ws, true, cx));
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.show(view, cx);
+    }
+
+    /// The sessions-key row (signed in, server workspaces).
+    fn sessions_row(
+        &mut self,
+        ws: WorkspaceId,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> Option<gpui::Div> {
+        self.load_sessions(ws, false, cx);
+        let st = match self.sessions.get(&ws)? {
+            None => {
+                return Some(row(
+                    "Server sessions",
+                    Some("Checking\u{2026}".into()),
+                    div(),
+                    theme,
+                ));
+            }
+            Some(Err(e)) => {
+                return Some(row(
+                    "Server sessions",
+                    Some(e.clone()),
+                    small("sess-retry", "Try again", ButtonKind::Secondary, theme).on_click(
+                        cx.listener(move |this, _, _, cx| this.load_sessions(ws, true, cx)),
+                    ),
+                    theme,
+                ));
+            }
+            Some(Ok(st)) => st.clone(),
+        };
+        let v = sessions_key_view(self.pinned_key(ws, cx).as_ref(), &st);
+        let control = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .children(v.fingerprint.clone().map(|fp| {
+                div()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(12.0))
+                    .child(fp)
+            }))
+            .children(v.trust.map(|key| {
+                small(
+                    "sess-trust",
+                    "Trust the new key\u{2026}",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.trust_key(ws, key, cx)))
+            }));
+        let r = row(v.label, Some(v.note), control, theme);
+        Some(if v.trust.is_some() {
+            r.text_color(theme.warning)
+        } else {
+            r
+        })
+    }
+
+    fn set_user_sessions(
+        &mut self,
+        ws: WorkspaceId,
+        user: uuid::Uuid,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.admin.get(&ws).is_some_and(|a| a.loading) {
+            return;
+        }
+        let Some(rx) = session_call(&self.data, ws, cx, move |client, shared| async move {
+            admin_set_server_sessions(&client, &shared, user, allowed).await?;
+            admin_users(&client, &shared).await
+        }) else {
+            return;
+        };
+        self.admin.entry(ws).or_default().loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                let a = this.admin.entry(ws).or_default();
+                a.loading = false;
+                match r {
+                    Ok(u) => {
+                        a.users = u.users;
+                        a.error = None;
+                    }
+                    Err(e) => this.admin_failed(ws, e),
+                }
+                // Your own access may have changed.
+                this.load_sessions(ws, true, cx);
                 cx.notify();
             });
         })
@@ -719,6 +904,7 @@ impl WorkspacesPane {
                 small("acct-retry", "Try again", ButtonKind::Secondary, theme).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.versions.remove(&ws);
+                        this.sessions.remove(&ws);
                         retry(&this.data.clone(), ws, cx);
                     }),
                 ),
@@ -740,6 +926,9 @@ impl WorkspacesPane {
                 .children(status_control),
             theme,
         ));
+        if signed_in {
+            out = out.children(self.sessions_row(ws, cx, theme));
+        }
         out = out.child(self.sync_group(ws, signed_in, cx, theme));
         let need = |b: gpui::Stateful<gpui::Div>| if signed_in && !busy { b } else { disabled(b) };
         let totp_on = user.as_ref().is_some_and(|u| u.totp_enabled);
@@ -1174,6 +1363,8 @@ impl WorkspacesPane {
                                 AdminSettings {
                                     registration_open: !reg,
                                     require_2fa: tfa,
+                                    web_client: None,
+                                    server_sessions: None,
                                 },
                                 cx,
                             )
@@ -1195,6 +1386,8 @@ impl WorkspacesPane {
                                 AdminSettings {
                                     registration_open: reg,
                                     require_2fa: !tfa,
+                                    web_client: None,
+                                    server_sessions: None,
                                 },
                                 cx,
                             )
@@ -1202,6 +1395,88 @@ impl WorkspacesPane {
                     }),
                     theme,
                 ));
+            // None: the server has no web client files (or predates them).
+            if let Some(web) = s.web_client {
+                let url = self.url(ws, cx).unwrap_or_default();
+                g = g.child(row(
+                    "Web client",
+                    Some(format!(
+                        "Lets people use OpnTerm in a browser at {}/app/. Encryption still \
+                         happens on their device; the server never sees passwords or keys, \
+                         but it connects to their hosts for them and logs which ones.",
+                        url.trim_end_matches('/')
+                    )),
+                    switch("adm-web", web, !loading, theme).when(!loading, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_admin(
+                                ws,
+                                AdminSettings {
+                                    registration_open: reg,
+                                    require_2fa: tfa,
+                                    web_client: Some(!web),
+                                    server_sessions: None,
+                                },
+                                cx,
+                            )
+                        }))
+                    }),
+                    theme,
+                ));
+            }
+            // None: the server predates server sessions.
+            if let Some(p) = s.server_sessions {
+                let set = move |policy: opnterm_proto::server_sessions::Policy| AdminSettings {
+                    registration_open: reg,
+                    require_2fa: tfa,
+                    web_client: None,
+                    server_sessions: Some(policy),
+                };
+                g = g
+                    .child(row(
+                        "Server sessions",
+                        Some(
+                            "Lets users you allow have this server run SSH and Telnet sessions \
+                             for hosts they choose, so a session survives a closed browser. The \
+                             credential is handed over per session and forgotten when it \
+                             starts. Needs OPNTERM_SESSIONS_KEY."
+                                .into(),
+                        ),
+                        switch("adm-sess", p.per_session, !loading, theme).when(!loading, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                let policy = opnterm_proto::server_sessions::Policy {
+                                    per_session: !p.per_session,
+                                    // Level 2 needs level 1.
+                                    stored: p.stored && !p.per_session,
+                                };
+                                this.set_admin(ws, set(policy), cx)
+                            }))
+                        }),
+                        theme,
+                    ))
+                    .child(row(
+                        "Credentials kept on the server",
+                        Some(
+                            "Also lets allowed users have the server keep a host\u{2019}s \
+                             credential, so sessions start and reconnect without their device. \
+                             Someone who takes over the running server can use those \
+                             credentials."
+                                .into(),
+                        ),
+                        switch("adm-sess-2", p.stored, !loading && p.per_session, theme).when(
+                            !loading && p.per_session,
+                            |b| {
+                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                    let policy = opnterm_proto::server_sessions::Policy {
+                                        per_session: true,
+                                        stored: !p.stored,
+                                    };
+                                    this.set_admin(ws, set(policy), cx)
+                                }))
+                            },
+                        ),
+                        theme,
+                    ));
+            }
         }
         let invite_btn = small(
             "adm-invite",
@@ -1276,6 +1551,11 @@ impl WorkspacesPane {
         }
         let a = self.admin.get(&ws)?;
         let rows = admin_rows(&a.users, me.id);
+        let sessions_on = a
+            .settings
+            .as_ref()
+            .and_then(|s| s.server_sessions)
+            .is_some_and(|p| p.per_session || p.stored);
         let mut users = div().flex().flex_col().pt(px(10.0)).child(
             div()
                 .flex()
@@ -1290,6 +1570,7 @@ impl WorkspacesPane {
         );
         for (i, r) in rows.into_iter().enumerate() {
             let (id, action) = (r.id, r.action);
+            let (sess_label, sess_allow) = r.sessions_action;
             users = users.child(
                 div()
                     .flex()
@@ -1315,6 +1596,17 @@ impl WorkspacesPane {
                                 theme,
                             )),
                     )
+                    .when(sessions_on, |row| {
+                        let b = button(("adm-user-sess", i), sess_label, ButtonKind::Ghost, theme)
+                            .h(px(28.0));
+                        row.child(if loading {
+                            disabled(b)
+                        } else {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_user_sessions(ws, id, sess_allow, cx)
+                            }))
+                        })
+                    })
                     .children(action.map(|(label, disable)| {
                         let b = button(("adm-user", i), label, ButtonKind::Secondary, theme)
                             .h(px(28.0));

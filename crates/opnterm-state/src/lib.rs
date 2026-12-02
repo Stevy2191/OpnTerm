@@ -6,12 +6,12 @@ pub mod approvals;
 pub mod backup;
 pub mod collector;
 pub mod copied_note;
-pub mod credentials;
+pub use opnterm_core::credentials;
 pub mod dashboard;
 pub mod files;
 pub mod folder_settings;
 pub mod fonts;
-pub mod forms;
+pub use opnterm_core::forms;
 pub mod forwards;
 pub mod host_draft;
 pub mod library;
@@ -26,14 +26,20 @@ pub mod scan_import;
 pub mod server_flow;
 pub mod settings;
 pub mod sidebar;
-pub mod snippets;
+pub mod snippets {
+    //! Moved to `opnterm-core` (the web client shares it).
+    pub use opnterm_core::snippets::*;
+}
 pub mod ssh_config;
 pub mod ssh_config_import;
 pub mod status;
 pub mod sync_driver;
-pub mod tabs;
+pub mod tabs {
+    //! Moved to `opnterm-core` (the web client shares it).
+    pub use opnterm_core::tabs::*;
+}
 pub mod throughput;
-pub mod tmux;
+pub use opnterm_core::tmux;
 pub mod transfer;
 pub mod tunnels;
 pub mod unlock;

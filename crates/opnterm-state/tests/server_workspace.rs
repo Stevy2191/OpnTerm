@@ -20,6 +20,7 @@ fn session(token: &str) -> ServerSessionRecord {
         user_id: Uuid::new_v4(),
         refresh_token: Secret::from(token),
         device_name: "Mac".into(),
+        sessions_key: None,
     }
 }
 

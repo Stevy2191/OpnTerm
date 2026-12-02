@@ -324,9 +324,33 @@ pub fn apply_sign_in_again(
     if !data.is_unlocked(ws) {
         data.unlock_with(ws, vault).map_err(text)?;
     }
-    data.save_server_session(ws, record).map_err(text)?;
+    // Signing in again never replaces a pinned sessions key: a swapped key
+    // must be trusted by hand (see `pin_sessions_key`).
+    let mut record = record.clone();
+    if let Some(pinned) = data
+        .server_session(ws)
+        .ok()
+        .flatten()
+        .and_then(|r| r.sessions_key)
+    {
+        record.sessions_key = Some(pinned);
+    }
+    data.save_server_session(ws, &record).map_err(text)?;
     data.set_server_status(ws, ServerStatus::SignedIn);
     Ok(())
+}
+
+/// Pins the server's sessions key for the workspace's account: the first
+/// time this device sees it, or when the person trusts a new key after
+/// comparing fingerprints.
+pub fn pin_sessions_key(data: &mut AppData, ws: WorkspaceId, key: [u8; 32]) -> Result<(), String> {
+    let text = |e: crate::appdata::DataError| format!("The key could not be saved: {e}");
+    let mut record = data
+        .server_session(ws)
+        .map_err(text)?
+        .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
+    record.sessions_key = Some(key);
+    data.save_server_session(ws, &record).map_err(text)
 }
 
 /// A row of the admin's user list.
@@ -344,7 +368,12 @@ pub struct AdminUserRow {
     /// The button: its label and the `disabled` value it sets. `None` for
     /// yourself (the server refuses that too).
     pub action: Option<(&'static str, bool)>,
+    /// The server-sessions button: its label and the `allowed` value it
+    /// sets (shown only while the server offers a level).
+    pub sessions_action: (&'static str, bool),
 }
+
+pub use opnterm_sync::pin::{SessionsKeyView, sessions_key_view};
 
 fn date_text(unix: i64) -> String {
     chrono::DateTime::from_timestamp(unix, 0)
@@ -370,6 +399,9 @@ pub fn admin_rows(users: &[AdminUser], me: Uuid) -> Vec<AdminUserRow> {
             if u.disabled {
                 details.push("disabled");
             }
+            if u.server_sessions {
+                details.push("server sessions allowed");
+            }
             AdminUserRow {
                 id: u.id,
                 email: clean_text(&u.email),
@@ -382,6 +414,11 @@ pub fn admin_rows(users: &[AdminUser], me: Uuid) -> Vec<AdminUserRow> {
                 } else {
                     ("Disable", true)
                 }),
+                sessions_action: if u.server_sessions {
+                    ("Stop server sessions", false)
+                } else {
+                    ("Allow server sessions", true)
+                },
             }
         })
         .collect()

@@ -8,17 +8,18 @@ rust-version.workspace = true
 publish = false
 
 [features]
+# The app's SQLite store as a sync target ([`AccountStore`]). Off for the
+# web client, which keeps synced items elsewhere.
+default = ["store"]
+store = ["opnterm-core/sqlite"]
 # Test helpers for other crates' tests (a recording transport and the
 # leak check). Never enabled in the app.
 test-util = ["dep:base64"]
 
 [dependencies]
-opnterm-proto = { path = "../opnterm-proto" }
+opnterm-proto = { path = "../opnterm-proto", features = ["seal"] }
 opnterm-vault = { path = "../opnterm-vault" }
-opnterm-core = { path = "../opnterm-core" }
-# rustls only (no OpenSSL), the platform's root certificates; same as the
-# app's update check.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+opnterm-core = { path = "../opnterm-core", default-features = false }
 tokio = { workspace = true, features = ["rt"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -26,6 +27,14 @@ url = "2"
 uuid.workspace = true
 zeroize.workspace = true
 base64 = { version = "0.22", optional = true }
+# Wall-clock time that also works in a browser (std's panics there).
+web-time = "1"
+
+# The browser uses its own fetch transport (opnterm-web-core).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# rustls only (no OpenSSL), the platform's root certificates; same as the
+# app's update check.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

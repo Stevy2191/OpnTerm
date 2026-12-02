@@ -19,6 +19,7 @@ pub use passphrase::{open_with_passphrase, seal_with_passphrase};
 pub use recovery::RecoveryKey;
 pub use server::{
     AuthKey, ServerKeys, auth_key_for, create_server_vault, derive_auth_key, derive_server_keys,
+    open_server_keys, seal_server_keys,
 };
 
 /// Header format of a local (password-only) vault.

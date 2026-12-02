@@ -1,0 +1,48 @@
+[package]
+name = "opnterm-web"
+description = "OpnTerm web client (Leptos, runs in the browser)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Built for the browser with ./build.sh (wasm32-unknown-unknown, profile
+# `web`). A native build only tests the wording (src/text.rs).
+
+[dependencies]
+opnterm-web-core = { path = "../../crates/opnterm-web-core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+# The passkey's PRF input (crypto.getRandomValues).
+getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys = "0.3"
+leptos = { version = "0.8", features = ["csr"] }
+uuid.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "DataTransfer",
+    "DataTransferItem",
+    "DataTransferItemList",
+    "CssStyleDeclaration",
+    "Document",
+    "DragEvent",
+    "EventTarget",
+    "File",
+    "FileList",
+    "FileSystemEntry",
+    "HtmlDivElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "MediaQueryList",
+    "MouseEvent",
+    "PointerEvent",
+    "Node",
+    "Storage",
+    "Window",
+] }
+zeroize.workspace = true

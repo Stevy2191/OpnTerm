@@ -9,7 +9,7 @@ mod info;
 mod sync;
 mod totp;
 
-use crate::{AppState, error::AppError, limit, pages};
+use crate::{AppState, error::AppError, limit, pages, relay, sessions, web};
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Request,
 };
@@ -55,6 +55,20 @@ pub fn router(state: State) -> Router {
         .route(paths::ADMIN_BACKUP_RUN, post(backup::run))
         .route(paths::ADMIN_BACKUP_KEY, post(backup::new_key))
         .route(paths::ADMIN_BACKUP_PROBE, post(backup::probe))
+        .route(paths::ADMIN_RELAY_LOG, get(admin::relay_log))
+        .route(paths::RELAY_TICKET, post(relay::ticket))
+        .route(paths::RELAY, get(relay::connect))
+        .route(paths::SERVER_SESSIONS, get(sessions::status))
+        .route(paths::SERVER_SESSIONS_HANDOFF, post(sessions::handoff))
+        .route(
+            "/v1/server-sessions/handoff/{id}",
+            axum::routing::delete(sessions::withdraw),
+        )
+        .route(paths::ADMIN_SERVER_SESSIONS_LOG, get(sessions::read_log))
+        .route(
+            "/v1/admin/users/{id}/server-sessions",
+            axum::routing::put(sessions::set_allowed),
+        )
         .route(
             paths::SYNC_ITEMS,
             get(sync::pull)
@@ -64,6 +78,9 @@ pub fn router(state: State) -> Router {
         .route(paths::HEALTHZ, get(|| async { "ok" }))
         .route("/setup/{token}", get(pages::setup))
         .route("/invite/{token}", get(pages::invite))
+        .route("/app", get(web::redirect))
+        .route("/app/", get(web::index))
+        .route("/app/{*path}", get(web::file))
         .fallback(|| async { AppError::code(ErrorCode::NotFound) })
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(middleware::from_fn(require_api_version))
@@ -74,7 +91,9 @@ pub fn router(state: State) -> Router {
 /// Every `/v1/*` request except `GET /v1/info` must send `OpnTerm-Api: 1`.
 async fn require_api_version(req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    if path.starts_with("/v1/") && path != paths::INFO {
+    // The relay's WebSocket can't carry the header (browsers set no headers
+    // on a WebSocket); its ticket was asked for with it.
+    if path.starts_with("/v1/") && path != paths::INFO && path != paths::RELAY {
         let expected = API_VERSION.to_string();
         let ok = req
             .headers()

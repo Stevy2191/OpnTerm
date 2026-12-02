@@ -34,6 +34,7 @@ fn record(token: &str) -> ServerSessionRecord {
         user_id: Uuid::new_v4(),
         refresh_token: Secret::from(token),
         device_name: "Mac".into(),
+        sessions_key: None,
     }
 }
 
@@ -176,6 +177,7 @@ fn duplicate_accounts_are_refused() {
         registration_open: true,
         setup_needed: false,
         require_2fa: false,
+        sessions_key: None,
     }));
     assert_eq!(f.submit_sign_in("ME@example.com", PW), None);
     assert_eq!(f.error.as_deref(), Some(ALREADY_ADDED));
@@ -235,6 +237,24 @@ fn signing_in_again_updates_the_same_workspace() {
         "r2"
     );
 
+    // A pinned sessions key survives signing in again; only trusting a new
+    // one by hand replaces it.
+    pin_sessions_key(&mut d, ws, [5u8; 32]).unwrap();
+    let mut again = record("r2b");
+    again.sessions_key = Some([6u8; 32]);
+    let v2 = new_header.unlock("the new password").unwrap();
+    apply_sign_in_again(&mut d, ws, v2, new_header.clone(), &again).unwrap();
+    let rec = d.server_session(ws).unwrap().unwrap();
+    assert_eq!(
+        (rec.refresh_token.expose(), rec.sessions_key),
+        ("r2b", Some([5u8; 32]))
+    );
+    pin_sessions_key(&mut d, ws, [6u8; 32]).unwrap();
+    assert_eq!(
+        d.server_session(ws).unwrap().unwrap().sessions_key,
+        Some([6u8; 32])
+    );
+
     // While locked: signing in unlocks it too.
     d.lock(ws);
     let v3 = new_header.unlock("the new password").unwrap();
@@ -272,6 +292,7 @@ fn admin_rows_hide_disabling_yourself() {
             totp_enabled: true,
             disabled: false,
             created_at: 1_764_460_800, // 2025-11-30 UTC
+            server_sessions: false,
         },
         AdminUser {
             id: them,
@@ -280,6 +301,7 @@ fn admin_rows_hide_disabling_yourself() {
             totp_enabled: false,
             disabled: true,
             created_at: 1_764_547_200,
+            server_sessions: false,
         },
     ];
     let rows = admin_rows(&users, me);
@@ -302,6 +324,15 @@ fn admin_rows_hide_disabling_yourself() {
         admin_rows(&[enabled], me)[0].action,
         Some(("Disable", true))
     );
+    // Server sessions: allowed for yourself too (it is per account).
+    assert_eq!(rows[0].sessions_action, ("Allow server sessions", true));
+    let allowed = AdminUser {
+        server_sessions: true,
+        ..users[0].clone()
+    };
+    let r = &admin_rows(&[allowed], me)[0];
+    assert_eq!(r.sessions_action, ("Stop server sessions", false));
+    assert!(r.details.contains("server sessions allowed"));
 }
 
 #[test]

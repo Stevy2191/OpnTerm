@@ -6,9 +6,10 @@ use opnterm_proto::{
     BackupStatus, ChangePasswordRequest, CreateInviteResponse, DisableUserRequest, Empty,
     InfoResponse, LoginRequest, LoginResponse, LogoutRequest, NewBackupKeyRequest,
     NewBackupKeyResponse, PreloginRequest, PreloginResponse, PullResponse, PushRequest,
-    PushResponse, RefreshRequest, RegisterRequest, SetBackupRequest, Tokens, TotpConfirmRequest,
-    TotpConfirmResponse, TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse,
-    VaultResponse, paths,
+    PushResponse, RefreshRequest, RegisterRequest, RelayLogResponse, RelayTicketRequest,
+    RelayTicketResponse, SetBackupRequest, Tokens, TotpConfirmRequest, TotpConfirmResponse,
+    TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse, VaultResponse,
+    paths, server_sessions as ss,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -261,6 +262,88 @@ impl<T: Transport> ServerClient<T> {
             Method::Post,
             paths::ADMIN_INVITES,
             Some(to_value(&Empty {})?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn relay_ticket(
+        &self,
+        access: &str,
+        req: &RelayTicketRequest,
+    ) -> Result<RelayTicketResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::RELAY_TICKET,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn admin_relay_log(&self, access: &str) -> Result<RelayLogResponse, SyncError> {
+        self.call(Method::Get, paths::ADMIN_RELAY_LOG, None, Some(access))
+            .await
+    }
+
+    pub async fn server_sessions(&self, access: &str) -> Result<ss::Status, SyncError> {
+        self.call(Method::Get, paths::SERVER_SESSIONS, None, Some(access))
+            .await
+    }
+
+    pub async fn hand_off(
+        &self,
+        access: &str,
+        bundle: &ss::SealedBundle,
+    ) -> Result<ss::HandoffResponse, SyncError> {
+        let body = to_value(bundle)?;
+        self.call(
+            Method::Post,
+            paths::SERVER_SESSIONS_HANDOFF,
+            Some(body),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn withdraw_handoff(&self, access: &str, id: uuid::Uuid) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Delete,
+                &paths::server_sessions_handoff(id),
+                None,
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn admin_set_server_sessions(
+        &self,
+        access: &str,
+        user: uuid::Uuid,
+        allowed: bool,
+    ) -> Result<(), SyncError> {
+        let body = to_value(&ss::AllowRequest { allowed })?;
+        let _: Empty = self
+            .call(
+                Method::Put,
+                &paths::admin_user_server_sessions(user),
+                Some(body),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn admin_server_sessions_log(
+        &self,
+        access: &str,
+    ) -> Result<ss::LogResponse, SyncError> {
+        self.call(
+            Method::Get,
+            paths::ADMIN_SERVER_SESSIONS_LOG,
+            None,
             Some(access),
         )
         .await

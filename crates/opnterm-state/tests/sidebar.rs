@@ -255,3 +255,31 @@ fn reorder_inside_alphabetical_rejected() {
     assert_eq!(plan.parent, Some(az.id));
     assert!(plan.order_key > b.order_key);
 }
+
+#[test]
+fn hosts_set_to_server_sessions_carry_the_badge() {
+    let w = ws("Team", WorkspaceKind::Local);
+    let mut f = folder(w.id, None, "lab", SortMode::Alphabetical, 1);
+    f.defaults.server_sessions = Inheritable::Value(ServerSessions::PerSession);
+    let inside = host(w.id, Some(f.id), "inside", "x", 1);
+    let mut opted_out = host(w.id, Some(f.id), "out", "x", 2);
+    opted_out.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
+    let outside = host(w.id, None, "plain", "x", 1);
+    let snap = WorkspaceSnapshot {
+        folders: vec![f.clone()],
+        hosts: vec![inside, opted_out, outside],
+        ..Default::default()
+    };
+    let rows = build_rows(&[view(&w, snap)], "", &[f.id].into());
+    let badges: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::Host { name, badge, .. } => Some((name.as_str(), *badge)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        badges,
+        vec![("inside", Some("Server")), ("out", None), ("plain", None)]
+    );
+}

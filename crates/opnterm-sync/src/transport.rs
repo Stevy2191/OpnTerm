@@ -3,14 +3,21 @@
 //! tests.
 
 use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use opnterm_proto::{API_VERSION, API_VERSION_HEADER, paths};
+use opnterm_proto::paths;
+#[cfg(not(target_arch = "wasm32"))]
+use opnterm_proto::{API_VERSION, API_VERSION_HEADER};
 use serde_json::Value;
 
+use crate::SyncError;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::USER_AGENT;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::address::{ServerAddress, UrlSecurity};
-use crate::{SyncError, USER_AGENT};
 
+#[cfg(not(target_arch = "wasm32"))]
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// No API answer is bigger: a full pull page is at most 3 MiB of raw
 /// ciphertext, about 4 MiB as base64 in JSON.
@@ -21,6 +28,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 /// Sends one JSON request. Returns the HTTP status and the JSON body
@@ -40,12 +48,14 @@ pub trait Transport: Send + Sync {
 /// reqwest over rustls. HTTPS only, except plain HTTP to this computer, or
 /// to a local-network host after the user confirmed the warning. Redirects
 /// are not followed (a redirect could carry the request to another host).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct HttpTransport {
     base: String,
     client: reqwest::Client,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for HttpTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpTransport")
@@ -54,6 +64,7 @@ impl std::fmt::Debug for HttpTransport {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HttpTransport {
     /// A transport for `address`. `plain_http_confirmed`: the user accepted
     /// the warning for plain HTTP to a local-network host
@@ -90,10 +101,11 @@ impl HttpTransport {
 
 /// Whether `path` must carry the API version header (every `/v1` call
 /// except `GET /v1/info`, which says which versions the server speaks).
-pub(crate) fn needs_version_header(path: &str) -> bool {
+pub fn needs_version_header(path: &str) -> bool {
     path.starts_with("/v1/") && path != paths::INFO
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Describes a reqwest error without the URL (it holds no secret, but
 /// keeps messages short).
 fn network_text(e: reqwest::Error) -> String {
@@ -117,6 +129,7 @@ fn network_text(e: reqwest::Error) -> String {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Transport for HttpTransport {
     async fn send(
         &self,
@@ -130,6 +143,7 @@ impl Transport for HttpTransport {
             Method::Get => self.client.get(&url),
             Method::Post => self.client.post(&url),
             Method::Put => self.client.put(&url),
+            Method::Delete => self.client.delete(&url),
         };
         if needs_version_header(path) {
             req = req.header(API_VERSION_HEADER, API_VERSION.to_string());

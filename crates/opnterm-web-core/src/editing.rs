@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the page's editors offer and check: folder paths, hosts to connect
+//! through, saved credentials and who uses them, what a setting inherits
+//! (shown the way the apps show it), and where a new item goes.
+
+use crate::view::WorkspaceView;
+use opnterm_core::credentials::{credential_usage, signs_in_with, used_by_label};
+use opnterm_core::ids::{CredentialId, FolderId, HostId};
+use opnterm_core::inherit::{ResolvedCredential, Sourced, folder_chain, resolve, source_label};
+use opnterm_core::jump::jump_chain;
+use opnterm_core::model::{Host, HostSettings, Protocol, Workspace};
+use opnterm_core::order::{NodeRef, OrderKey, natural_cmp, sorted_children};
+
+/// Where a setting is edited, for what it would inherit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// A host (new ones have an id too) in `folder`.
+    Host {
+        id: HostId,
+        folder: Option<FolderId>,
+    },
+    /// A folder's defaults: what it gets from `parent` and up.
+    Folder { parent: Option<FolderId> },
+    /// The workspace's defaults: what the app does with nothing set.
+    Workspace,
+}
+
+/// What each setting the page edits would be when left on "Inherit".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inherited {
+    /// "Admin · From folder “Lab” · user root · Password in vault".
+    pub credential: String,
+    /// "gateway (From folder “Lab”)" or "Direct connection (App default)".
+    pub jump: String,
+    /// "Off (App default)".
+    pub tmux: String,
+    /// "Auto-detect (App default)".
+    pub device: String,
+    /// "Off (App default)".
+    pub server_sessions: String,
+    /// The value itself (to ask before handing the server more).
+    pub server_sessions_value: opnterm_core::model::ServerSessions,
+}
+
+fn credential_text(c: &Sourced<ResolvedCredential>, from: String) -> String {
+    match &c.value {
+        ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => {
+            let name = if c.name.is_empty() {
+                "Just this host"
+            } else {
+                c.name.as_str()
+            };
+            let mut s = format!("{name} \u{b7} {from}");
+            if !c.username.is_empty() {
+                s.push_str(&format!(" \u{b7} user {}", c.username));
+            }
+            s.push_str(&format!(" \u{b7} {}", signs_in_with(c)));
+            s
+        }
+        ResolvedCredential::AskEveryTime => format!("Ask every time \u{b7} {from}"),
+        ResolvedCredential::MissingSaved(_) => format!("A deleted credential \u{b7} {from}"),
+    }
+}
+
+/// What `at` inherits.
+pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
+    let (id, folder) = match at {
+        Layer::Host { id, folder } => (id, folder),
+        Layer::Folder { parent } => (HostId(uuid::Uuid::nil()), parent),
+        Layer::Workspace => (HostId(uuid::Uuid::nil()), None),
+    };
+    let probe = Host {
+        id,
+        workspace: ws.id(),
+        folder,
+        name: String::new(),
+        protocol: Protocol::Ssh,
+        address: String::new(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    };
+    let bare;
+    let (chain, workspace): (Vec<_>, &Workspace) = match at {
+        Layer::Workspace => {
+            bare = Workspace {
+                defaults: HostSettings::default(),
+                ..ws.workspace_ref().clone()
+            };
+            (Vec::new(), &bare)
+        }
+        _ => (folder_chain(&ws.folders, folder), ws.workspace_ref()),
+    };
+    let e = resolve(&probe, &chain, workspace, &ws.credentials);
+    let from = |s| source_label(s, &ws.folders);
+    let jump_name = match e.jump_host.value {
+        Some(j) if j != id => ws
+            .host(j)
+            .map_or_else(|| "a deleted host".to_string(), |h| h.name.clone()),
+        _ => "Direct connection".to_string(),
+    };
+    Inherited {
+        credential: credential_text(&e.credential, from(&e.credential.source)),
+        jump: format!("{jump_name} ({})", from(&e.jump_host.source)),
+        tmux: format!(
+            "{} ({})",
+            if e.tmux.value { "On" } else { "Off" },
+            from(&e.tmux.source)
+        ),
+        device: format!(
+            "{} ({})",
+            crate::look::device_label(&e.device_profile.value),
+            from(&e.device_profile.source)
+        ),
+        server_sessions: format!(
+            "{} ({})",
+            e.server_sessions.value.label(),
+            from(&e.server_sessions.source)
+        ),
+        server_sessions_value: e.server_sessions.value,
+    }
+}
+
+/// Every folder as a path ("Servers / Web"), in tree order, leaving out
+/// `except` and what is inside it (a folder cannot move into itself).
+pub fn folder_paths(ws: &WorkspaceView, except: Option<FolderId>) -> Vec<(FolderId, String)> {
+    fn walk(
+        ws: &WorkspaceView,
+        parent: Option<FolderId>,
+        prefix: &str,
+        except: Option<FolderId>,
+        out: &mut Vec<(FolderId, String)>,
+        depth: usize,
+    ) {
+        if depth > ws.folders.len() {
+            return;
+        }
+        let mode = parent
+            .and_then(|p| ws.folder(p))
+            .map_or(opnterm_core::model::SortMode::Custom, |f| f.sort_mode);
+        for node in sorted_children(&ws.folders, &[], parent, mode) {
+            let NodeRef::Folder(id) = node else { continue };
+            if Some(id) == except {
+                continue;
+            }
+            let Some(f) = ws.folder(id) else { continue };
+            let path = if prefix.is_empty() {
+                f.name.clone()
+            } else {
+                format!("{prefix} / {}", f.name)
+            };
+            out.push((id, path.clone()));
+            walk(ws, Some(id), &path, except, out, depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    walk(ws, None, "", except, &mut out, 0);
+    out
+}
+
+/// The hosts a host can connect through: SSH hosts other than itself, by
+/// name.
+pub fn jump_targets(ws: &WorkspaceView, me: Option<HostId>) -> Vec<(HostId, String)> {
+    let mut v: Vec<&Host> = ws
+        .hosts
+        .iter()
+        .filter(|h| h.protocol == Protocol::Ssh && Some(h.id) != me)
+        .collect();
+    v.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    v.into_iter()
+        .map(|h| (h.id, format!("{} ({})", h.name, h.address)))
+        .collect()
+}
+
+/// The saved credentials to pick from: "Admin · Password in vault".
+pub fn credential_choices(ws: &WorkspaceView) -> Vec<(CredentialId, String)> {
+    ws.credentials
+        .iter()
+        .map(|c| (c.id, format!("{} \u{b7} {}", c.name, signs_in_with(c))))
+        .collect()
+}
+
+/// One line of the credentials list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialRow {
+    pub id: CredentialId,
+    pub name: String,
+    pub username: String,
+    pub signs_in: String,
+    /// "Folder “Lab” → 3 hosts", "Not used".
+    pub used_by: String,
+    /// Hosts that would lose it if it were deleted.
+    pub hosts: usize,
+}
+
+pub fn credential_rows(ws: &WorkspaceView) -> Vec<CredentialRow> {
+    let snap = ws.snapshot();
+    ws.credentials
+        .iter()
+        .map(|c| {
+            let u = credential_usage(&snap, ws.workspace_ref(), c.id);
+            CredentialRow {
+                id: c.id,
+                name: c.name.clone(),
+                username: c.username.clone(),
+                signs_in: signs_in_with(c),
+                used_by: used_by_label(&u),
+                hosts: u.total_hosts(),
+            }
+        })
+        .collect()
+}
+
+/// The key for a new folder (`folder`) or host placed after the last of
+/// its kind in `parent` (as the apps place them).
+pub fn next_order_key(ws: &WorkspaceView, parent: Option<FolderId>, folder: bool) -> OrderKey {
+    let last = if folder {
+        ws.folders
+            .iter()
+            .filter(|f| f.parent == parent)
+            .map(|f| &f.order_key)
+            .max()
+    } else {
+        ws.hosts
+            .iter()
+            .filter(|h| h.folder == parent)
+            .map(|h| &h.order_key)
+            .max()
+    };
+    OrderKey::between(last, None)
+}
+
+/// The key for a new snippet, after the last.
+pub fn next_snippet_key(ws: &WorkspaceView) -> OrderKey {
+    OrderKey::between(ws.snippets.iter().map(|s| &s.order_key).max(), None)
+}
+
+/// Whether `host`, saved as it is, can be reached: its "Connect through"
+/// hosts exist and do not go round in a circle. The error is in plain
+/// words.
+pub fn check_jump(ws: &WorkspaceView, host: &Host) -> Result<(), String> {
+    let mut hosts: Vec<Host> = ws
+        .hosts
+        .iter()
+        .filter(|h| h.id != host.id)
+        .cloned()
+        .collect();
+    hosts.push(host.clone());
+    let jump_of = |h: &Host| {
+        let chain = folder_chain(&ws.folders, h.folder);
+        resolve(h, &chain, ws.workspace_ref(), &ws.credentials)
+            .jump_host
+            .value
+    };
+    let target = hosts.last().expect("pushed above");
+    jump_chain(target, &hosts, jump_of)
+        .map(|_| ())
+        .map_err(|e| format!("Connect through: {e}."))
+}
+
+/// What deleting a folder takes with it: (folders inside, hosts inside).
+pub fn folder_contents(ws: &WorkspaceView, folder: FolderId) -> (usize, usize) {
+    let inside = |mut f: Option<FolderId>| {
+        for _ in 0..=ws.folders.len() {
+            match f {
+                Some(id) if id == folder => return true,
+                Some(id) => f = ws.folder(id).and_then(|x| x.parent),
+                None => return false,
+            }
+        }
+        false
+    };
+    let folders = ws
+        .folders
+        .iter()
+        .filter(|f| f.id != folder && inside(Some(f.id)))
+        .count();
+    let hosts = ws.hosts.iter().filter(|h| inside(h.folder)).count();
+    (folders, hosts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_core::ids::WorkspaceId;
+    use opnterm_core::model::{
+        Credential, CredentialChoice, CredentialKind, Folder, Inheritable, SortMode, WorkspaceKind,
+    };
+    use uuid::Uuid;
+
+    fn ws() -> WorkspaceView {
+        let id = WorkspaceId(Uuid::from_u128(0xa000));
+        let folder = |n: u128, parent: Option<u128>, name: &str| Folder {
+            id: FolderId(Uuid::from_u128(n)),
+            workspace: id,
+            parent: parent.map(|p| FolderId(Uuid::from_u128(p))),
+            name: name.into(),
+            sort_mode: SortMode::Alphabetical,
+            order_key: OrderKey::first(),
+            defaults: HostSettings::default(),
+        };
+        let host = |n: u128, folder: Option<u128>, name: &str, p: Protocol| Host {
+            id: HostId(Uuid::from_u128(n)),
+            workspace: id,
+            folder: folder.map(|f| FolderId(Uuid::from_u128(f))),
+            name: name.into(),
+            protocol: p,
+            address: format!("{name}.lan"),
+            port: None,
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        };
+        let admin = Credential {
+            id: CredentialId(Uuid::from_u128(50)),
+            workspace: id,
+            name: "Admin".into(),
+            username: "root".into(),
+            domain: None,
+            kind: CredentialKind::VaultPassword {
+                password: "x".into(),
+            },
+        };
+        let mut lab = folder(1, None, "Lab");
+        lab.defaults.credential = CredentialChoice::Saved(admin.id);
+        lab.defaults.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(10))));
+        lab.defaults.tmux = Inheritable::Value(true);
+        WorkspaceView {
+            workspace: Some(Workspace {
+                id,
+                name: "Home".into(),
+                kind: WorkspaceKind::Server { url: "x".into() },
+                defaults: HostSettings::default(),
+            }),
+            folders: vec![lab, folder(2, Some(1), "Web"), folder(3, None, "Apps")],
+            hosts: vec![
+                host(10, None, "gateway", Protocol::Ssh),
+                host(11, Some(2), "nginx", Protocol::Ssh),
+                host(12, None, "switch", Protocol::Telnet),
+            ],
+            credentials: vec![admin],
+            known_hosts: Vec::new(),
+            snippets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn inherited_values_say_where_they_come_from() {
+        let w = ws();
+        let i = inherited(
+            &w,
+            Layer::Host {
+                id: HostId(Uuid::from_u128(11)),
+                folder: Some(FolderId(Uuid::from_u128(2))),
+            },
+        );
+        assert_eq!(
+            i.credential,
+            "Admin \u{b7} From folder \u{201c}Lab\u{201d} \u{b7} user root \u{b7} Password in vault"
+        );
+        assert_eq!(i.jump, "gateway (From folder \u{201c}Lab\u{201d})");
+        assert_eq!(i.tmux, "On (From folder \u{201c}Lab\u{201d})");
+        // The gateway inside Lab would go through itself: direct.
+        let g = inherited(
+            &w,
+            Layer::Host {
+                id: HostId(Uuid::from_u128(10)),
+                folder: Some(FolderId(Uuid::from_u128(1))),
+            },
+        );
+        assert!(g.jump.starts_with("Direct connection"));
+        let top = inherited(&w, Layer::Workspace);
+        assert_eq!(top.tmux, "Off (App default)");
+        assert_eq!(top.device, "Auto-detect (App default)");
+        assert!(
+            top.credential.starts_with("Ask every time"),
+            "{}",
+            top.credential
+        );
+        let f = inherited(&w, Layer::Folder { parent: None });
+        assert_eq!(f.jump, "Direct connection (App default)");
+    }
+
+    #[test]
+    fn folders_targets_credentials_and_keys() {
+        let w = ws();
+        let paths: Vec<String> = folder_paths(&w, None).into_iter().map(|(_, p)| p).collect();
+        // The top level keeps its custom order, as the host list does.
+        assert_eq!(paths, ["Lab", "Lab / Web", "Apps"]);
+        // Lab cannot go into itself or into Web.
+        let paths: Vec<String> = folder_paths(&w, Some(FolderId(Uuid::from_u128(1))))
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(paths, ["Apps"]);
+        let t: Vec<String> = jump_targets(&w, Some(HostId(Uuid::from_u128(10))))
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(t, ["nginx (nginx.lan)"]);
+        assert_eq!(
+            credential_choices(&w)[0].1,
+            "Admin \u{b7} Password in vault"
+        );
+        let rows = credential_rows(&w);
+        assert_eq!(
+            rows[0].used_by,
+            "Folder \u{201c}Lab\u{201d} \u{2192} 1 host"
+        );
+        assert_eq!(rows[0].hosts, 1);
+        assert!(next_order_key(&w, None, false) > OrderKey::first());
+        assert_eq!(folder_contents(&w, FolderId(Uuid::from_u128(1))), (1, 1));
+    }
+
+    #[test]
+    fn jump_loops_are_caught() {
+        let w = ws();
+        let mut gw = w.host(HostId(Uuid::from_u128(10))).unwrap().clone();
+        assert!(check_jump(&w, &gw).is_ok());
+        // The gateway through nginx, which goes through the gateway.
+        gw.settings.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(11))));
+        let e = check_jump(&w, &gw).unwrap_err();
+        assert!(e.starts_with("Connect through:"), "{e}");
+        gw.settings.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(99))));
+        assert!(check_jump(&w, &gw).is_err());
+    }
+}

@@ -3,9 +3,7 @@
 
 use std::ops::Range;
 
-use regex::Regex;
-
-use crate::{ColorRef, Profile, ProfileError, Scope, compile};
+use crate::{ColorRef, Profile, ProfileError, Regex, Scope, compile};
 
 /// Only this many bytes of a line are scanned, so a huge line costs a
 /// bounded amount per frame.

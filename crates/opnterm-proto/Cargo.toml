@@ -7,10 +7,25 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Sealing and opening server-session bundles (the apps, the browser and the
+# server); the types need none of it.
+seal = ["dep:curve25519-dalek", "dep:chacha20poly1305", "dep:hkdf", "dep:sha2", "dep:serde_json"]
+
 [dependencies]
 serde.workspace = true
 uuid.workspace = true
 base64 = "0.22"
+zeroize = { workspace = true, features = ["serde"] }
+curve25519-dalek = { version = "5.1", optional = true }
+chacha20poly1305 = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
+sha2 = { version = "0.11", optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[test]]
+name = "seal"
+required-features = ["seal"]

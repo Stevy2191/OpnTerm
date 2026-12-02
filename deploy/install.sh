@@ -444,6 +444,21 @@ write_env() {
     mv -f "$tmp" "$file"
 }
 
+# ensure_sessions_key FILE: add a server sessions key to .env when it has
+# none (and no OPNTERM_SESSIONS_KEY_FILE). Backups never hold it: keep a copy
+# apart from them. Never replaced once there.
+ensure_sessions_key() {
+    local file=$1
+    if [[ -n $(env_get "$file" OPNTERM_SESSIONS_KEY) || -n $(env_get "$file" OPNTERM_SESSIONS_KEY_FILE) ]]; then
+        return 0
+    fi
+    {
+        printf '%s\n' "# Server sessions key. Backups do not hold it: keep a copy apart from them."
+        printf 'OPNTERM_SESSIONS_KEY=%s\n' "$(new_secret)"
+    } >>"$file"
+    say "Generated a server sessions key (OPNTERM_SESSIONS_KEY in $file). Keep a copy apart from your backups."
+}
+
 # The compose file; identical to deploy/compose.yml (a test checks this), so
 # curl | bash works without the repository.
 compose_yml() {
@@ -559,6 +574,9 @@ restore_backup() {
     wait_healthy "$dir" "$(env_get "$env" OPNTERM_PORT)"
     echo
     echo "Restored. Sign in from OpnTerm as before; the previous database is kept in $dir/data."
+    echo "Backups do not hold the server sessions key: if this is a new machine, put the old"
+    echo "OPNTERM_SESSIONS_KEY line in $env (then docker compose up -d) to keep server sessions"
+    echo "working; with a new key, people trust it again and hand their hosts over again."
 }
 
 # -------------------------------------------------------------- health, info
@@ -706,6 +724,7 @@ main() {
     (
         umask 077
         write_env "$env" "$url" "$secret" "$port" "$version" "$image" "$OPT_BACKUP_DIR"
+        ensure_sessions_key "$env"
     )
     compose_yml >"$dir/compose.yml.new"
     mv -f "$dir/compose.yml.new" "$dir/compose.yml"

@@ -10,6 +10,8 @@ pub const API_VERSION: u32 = 1;
 /// Sent by the client on every /v1 request except GET /v1/info.
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 
+pub mod server_sessions;
+
 pub mod paths {
     pub const INFO: &str = "/v1/info";
     pub const PRELOGIN: &str = "/v1/prelogin";
@@ -39,6 +41,33 @@ pub mod paths {
     pub const ADMIN_BACKUP_KEY: &str = "/v1/admin/backup/key";
     /// `POST`: connect to an SFTP server and return its host key.
     pub const ADMIN_BACKUP_PROBE: &str = "/v1/admin/backup/probe";
+    /// `POST`: a one-time ticket for one relayed connection (see [`super::relay`]).
+    pub const RELAY_TICKET: &str = "/v1/relay/ticket";
+    /// `GET` with `?ticket=`: the WebSocket that carries the connection. It
+    /// needs no `OpnTerm-Api` header (browsers can't set one); the ticket
+    /// was asked for with it.
+    pub const RELAY: &str = "/v1/relay";
+    /// `GET`: the newest relayed connections (admins).
+    pub const ADMIN_RELAY_LOG: &str = "/v1/admin/relay-log";
+    /// `GET`: what this account may do with server sessions
+    /// ([`super::server_sessions::Status`]).
+    pub const SERVER_SESSIONS: &str = "/v1/server-sessions";
+    /// `POST` a [`super::server_sessions::SealedBundle`]: hand the server
+    /// what it needs to connect to one host.
+    pub const SERVER_SESSIONS_HANDOFF: &str = "/v1/server-sessions/handoff";
+    /// `GET`: the newest server-session events (admins).
+    pub const ADMIN_SERVER_SESSIONS_LOG: &str = "/v1/admin/server-sessions-log";
+
+    /// `DELETE`: withdraw a handoff no session has used.
+    pub fn server_sessions_handoff(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/handoff/{id}")
+    }
+
+    /// `PUT` [`super::server_sessions::AllowRequest`]: let an account use
+    /// server sessions (admins).
+    pub fn admin_user_server_sessions(id: impl std::fmt::Display) -> String {
+        format!("/v1/admin/users/{id}/server-sessions")
+    }
 
     pub fn admin_user_disable(id: impl std::fmt::Display) -> String {
         format!("/v1/admin/users/{id}/disable")
@@ -101,6 +130,11 @@ pub struct InfoResponse {
     pub registration_open: bool,
     pub setup_needed: bool,
     pub require_2fa: bool,
+    /// The server's sessions key (X25519, 32 bytes), which apps pin on first
+    /// sign-in. Absent on a server without one (or one that predates server
+    /// sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_key: Option<B64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +279,16 @@ pub struct TotpDisableRequest {
 pub struct AdminSettings {
     pub registration_open: bool,
     pub require_2fa: bool,
+    /// Serve the browser client at `/app/`. A server that predates the web
+    /// client leaves it out (`None`); in a `PUT`, `None` leaves it unchanged,
+    /// so an older app cannot switch it off by saving the other settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_client: Option<bool>,
+    /// Which server-session levels are on (both off by default). Like
+    /// `web_client`: `None` from an older server, and `None` in a `PUT`
+    /// leaves them unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_sessions: Option<server_sessions::Policy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -263,6 +307,9 @@ pub struct AdminUser {
     pub totp_enabled: bool,
     pub disabled: bool,
     pub created_at: i64,
+    /// An admin allowed the account to use server sessions.
+    #[serde(default)]
+    pub server_sessions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -433,6 +480,17 @@ pub enum ErrorCode {
     QuotaExceeded,
     /// An item or a request is larger than the server accepts.
     PayloadTooLarge,
+    /// The relay does not connect to that address, port or protocol
+    /// (the server's relay settings).
+    RelayRefused,
+    /// Too many relayed connections are open (for the account or the server).
+    RelayBusy,
+    /// Server sessions (at that level) are off on this server, or not allowed
+    /// for this account.
+    ServerSessionsOff,
+    /// The bundle was sealed to a sessions key the server does not have
+    /// (it changed): check the key again.
+    SessionsKeyChanged,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -458,6 +516,10 @@ impl ErrorCode {
             Self::Internal => 500,
             Self::QuotaExceeded => 413,
             Self::PayloadTooLarge => 413,
+            Self::RelayRefused => 403,
+            Self::RelayBusy => 429,
+            Self::ServerSessionsOff => 403,
+            Self::SessionsKeyChanged => 409,
             Self::Unknown => 500,
         }
     }
@@ -595,6 +657,118 @@ pub struct ApiError {
     pub message: String,
     #[serde(default)]
     pub retry_after: Option<u64>,
+}
+
+/// The connection relay: lets a browser, which can't open TCP connections,
+/// reach a host through the server. The browser asks for a ticket
+/// ([`RelayTicketRequest`] to [`paths::RELAY_TICKET`]), then opens a
+/// WebSocket to [`paths::RELAY`]`?ticket=<ticket>` within
+/// [`relay::TICKET_TTL_SECS`]. Once the server has connected, it sends one
+/// text message, [`RelayConnected`]; after that, binary messages carry the
+/// connection's bytes both ways, unchanged. The server ends the WebSocket
+/// with one of the [`relay`] close codes and a short reason in plain words.
+///
+/// For SSH the bytes are encrypted end to end: the server sees only where
+/// the connection goes, when, and how many bytes. Telnet is not encrypted.
+pub mod relay {
+    /// How long a ticket can be used, from when it was issued.
+    pub const TICKET_TTL_SECS: u64 = 30;
+    /// The connection to the host failed (refused, timed out, unreachable).
+    pub const CLOSE_CONNECT_FAILED: u16 = 4000;
+    /// The ticket is unknown, used or expired, or the target is not allowed.
+    pub const CLOSE_REFUSED: u16 = 4001;
+    /// Too many relayed connections are open.
+    pub const CLOSE_BUSY: u16 = 4002;
+    /// Nothing was sent either way for too long.
+    pub const CLOSE_IDLE: u16 = 4003;
+    /// The session that asked for it ended (signed out, account disabled,
+    /// or the web client was turned off).
+    pub const CLOSE_SIGNED_OUT: u16 = 4004;
+    /// The host closed the connection (or it broke).
+    pub const CLOSE_HOST_CLOSED: u16 = 4005;
+}
+
+/// What a relayed connection carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayProtocol {
+    Ssh,
+    /// Not encrypted: the server can read it.
+    Telnet,
+    /// Sent by a newer client; refused.
+    #[serde(other)]
+    Unknown,
+}
+
+impl RelayProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Telnet => "telnet",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelayTicketRequest {
+    /// A host name or an IP address, as the user typed it.
+    pub host: String,
+    pub port: u16,
+    pub protocol: RelayProtocol,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelayTicketResponse {
+    pub ticket: String,
+    /// Seconds left to open the WebSocket.
+    pub expires_in: u64,
+}
+
+impl std::fmt::Debug for RelayTicketResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayTicketResponse")
+            .field("ticket", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+/// The relay's first message, once it has connected to the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelayConnected {
+    /// The address it connected to (`ip:port`).
+    pub address: String,
+}
+
+/// One relayed connection, as the admin sees it: metadata only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelayLogEntry {
+    pub email: String,
+    /// The browser's address.
+    pub client_ip: String,
+    /// What was asked for (a name or an address).
+    pub host: String,
+    /// The address connected to; empty if none was.
+    pub address: String,
+    pub port: u16,
+    pub protocol: RelayProtocol,
+    /// Unix seconds.
+    pub started_at: i64,
+    /// Unix seconds; `None` while it is open.
+    pub ended_at: Option<i64>,
+    /// Bytes from the browser to the host.
+    pub bytes_up: u64,
+    /// Bytes from the host to the browser.
+    pub bytes_down: u64,
+    /// How it ended, in plain words ("open" while it is).
+    pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RelayLogResponse {
+    /// Newest first.
+    pub entries: Vec<RelayLogEntry>,
 }
 
 /// Trim, lowercase and validate an email address; `None` if it is not acceptable.

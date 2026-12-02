@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use crate::client::ServerClient;
 use crate::flows::{RefreshOutcome, Session, refresh_if_needed};
 use crate::transport::Transport;
-use crate::{SyncError, unix_now};
+use crate::{SyncError, blocking, unix_now};
 
 struct Inner {
     session: Mutex<Session>,
@@ -165,15 +165,6 @@ pub async fn fresh_access<T: Transport>(
             Err(SyncError::SignedOut)
         }
     }
-}
-
-/// Runs blocking key derivation off the async runtime.
-async fn blocking<R: Send + 'static>(
-    f: impl FnOnce() -> R + Send + 'static,
-) -> Result<R, SyncError> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| SyncError::Protocol("key derivation was interrupted".into()))
 }
 
 fn b64(k: &AuthKey) -> B64 {
@@ -440,12 +431,87 @@ pub async fn admin_create_invite<T: Transport>(
     shared.note(client.admin_create_invite(access.expose()).await)
 }
 
+/// A one-time ticket for a relayed connection (the web client's SSH and
+/// Telnet; see `opnterm_proto::relay`).
+pub async fn relay_ticket<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    req: &opnterm_proto::RelayTicketRequest,
+) -> Result<opnterm_proto::RelayTicketResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.relay_ticket(access.expose(), req).await)
+}
+
+/// The newest relayed connections (admins only).
+pub async fn admin_relay_log<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::RelayLogResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_relay_log(access.expose()).await)
+}
+
 pub async fn admin_users<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,
 ) -> Result<AdminUsersResponse, SyncError> {
     let access = fresh_access(client, shared).await?;
     shared.note(client.admin_users(access.expose()).await)
+}
+
+/// What this account may do with server sessions, and the server's
+/// sessions key (check it against the pinned one, see [`crate::pin`]).
+pub async fn server_sessions<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::server_sessions::Status, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.server_sessions(access.expose()).await)
+}
+
+/// Hands the server a bundle sealed to its sessions key (seal it with
+/// [`crate::pin::seal_for`], which checks the pin first).
+pub async fn hand_off<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    bundle: &opnterm_proto::server_sessions::SealedBundle,
+) -> Result<opnterm_proto::server_sessions::HandoffResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.hand_off(access.expose(), bundle).await)
+}
+
+/// Withdraws a handoff no session has used yet.
+pub async fn withdraw_handoff<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: uuid::Uuid,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.withdraw_handoff(access.expose(), id).await)
+}
+
+/// Lets an account use server sessions, or takes that away (admins).
+pub async fn admin_set_server_sessions<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    user: uuid::Uuid,
+    allowed: bool,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(
+        client
+            .admin_set_server_sessions(access.expose(), user, allowed)
+            .await,
+    )
+}
+
+/// The newest server-session events (admins).
+pub async fn admin_server_sessions_log<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::server_sessions::LogResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_server_sessions_log(access.expose()).await)
 }
 
 /// Disables or enables another account (the server refuses your own).

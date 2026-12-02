@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+//! Tabs and split panes (the apps' and the web client's): which tabs
+//! each pane holds, which is active, and the selection snippets go to.
+
 use std::collections::HashMap;
 
-use opnterm_core::ids::HostId;
+use crate::ids::HostId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabId(pub u64);
@@ -314,12 +317,26 @@ impl Workbench {
     /// Splits `pane`; the new pane goes after it (right/below), holds a new
     /// Local tab, and is focused. Unknown pane: no-op, returns focused pane.
     pub fn split(&mut self, pane: PaneId, dir: SplitDir) -> PaneId {
+        self.split_with(pane, dir, TabKind::Local, LOCAL_TAB_TITLE.to_string())
+            .map_or(self.focused, |(p, _)| p)
+    }
+
+    /// Splits `pane` like [`split`](Self::split), with a new tab of `kind`
+    /// in the new pane (the web client opens the same host again there).
+    /// Unknown pane: `None`, nothing changes.
+    pub fn split_with(
+        &mut self,
+        pane: PaneId,
+        dir: SplitDir,
+        kind: TabKind,
+        title: String,
+    ) -> Option<(PaneId, TabId)> {
         if !find_pane(&self.layout, pane) {
-            return self.focused;
+            return None;
         }
         let new_id = PaneId(self.next_pane);
         self.next_pane += 1;
-        let tab = self.new_tab(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+        let tab = self.new_tab(kind, title);
         let new = Layout::Pane {
             id: new_id,
             tabs: vec![tab],
@@ -327,7 +344,12 @@ impl Workbench {
         };
         split_pane(&mut self.layout, pane, dir, new);
         self.focused = new_id;
-        new_id
+        Some((new_id, tab))
+    }
+
+    /// The pane holding `tab`.
+    pub fn pane_of(&self, tab: TabId) -> Option<PaneId> {
+        pane_with_tab(&self.layout, tab)
     }
 
     pub fn focus(&mut self, pane: PaneId) {
@@ -480,5 +502,41 @@ impl Workbench {
 impl Default for Workbench {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_with_opens_a_tab_of_that_kind_beside() {
+        let mut wb = Workbench::new();
+        let host = HostId(uuid::Uuid::from_u128(7));
+        let first = wb.open(TabKind::Host(host), "web".into());
+        let pane = wb.pane_of(first).unwrap();
+        let (new_pane, tab) = wb
+            .split_with(pane, SplitDir::Vertical, TabKind::Host(host), "web".into())
+            .unwrap();
+        assert_ne!(new_pane, pane);
+        assert_eq!(wb.focused(), new_pane);
+        assert_eq!(wb.active_tab(), Some(tab));
+        assert_eq!(wb.tab(tab).unwrap().kind, TabKind::Host(host));
+        assert_eq!(wb.pane_of(tab), Some(new_pane));
+        assert!(matches!(
+            wb.layout(),
+            Layout::Split {
+                dir: SplitDir::Vertical,
+                ..
+            }
+        ));
+        assert_eq!(
+            wb.split_with(PaneId(99), SplitDir::Horizontal, TabKind::Local, "x".into()),
+            None
+        );
+        // Closing the new tab removes its pane.
+        wb.close(tab);
+        assert!(matches!(wb.layout(), Layout::Pane { .. }));
+        assert_eq!(wb.focused(), pane);
     }
 }

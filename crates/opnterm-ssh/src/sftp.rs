@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! File access on a server over SFTP, for the Files tab.
+//! File access on a server over SFTP, for the Files tabs.
 //!
-//! [`Sftp`] owns its SSH connection (the Files tab signs in on its own, so it
-//! works without a terminal open) and offers what the tab needs: listings,
-//! folder and file operations, and transfers with progress and cancel.
-//! Remote paths are POSIX strings.
+//! [`Remote`] is SFTP on a channel, whatever carries it: listings and
+//! folder and file operations. The apps use [`Sftp`] (feature `native`),
+//! which owns its SSH connection (the Files tab signs in on its own, so it
+//! works without a terminal open) and adds copies to and from local files
+//! with progress and cancel. The web client runs [`Remote`] over its own
+//! connection. Remote paths are POSIX strings.
 
+#[cfg(feature = "native")]
 use std::path::Path;
+#[cfg(feature = "native")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use opnterm_core::files::{FileEntry, FileKind};
 use russh_sftp::client::SftpSession;
+use russh_sftp::client::fs::File;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "native")]
+use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
+#[cfg(feature = "native")]
 use crate::client::SshClient;
 
 /// Bytes per read or write during a transfer.
-const CHUNK: usize = 256 * 1024;
+pub const CHUNK: usize = 256 * 1024;
 
 /// What went wrong, as a sentence for the Files tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,7 +39,8 @@ impl std::fmt::Display for SftpError {
 
 impl std::error::Error for SftpError {}
 
-fn err(what: &str, path: &str, e: impl std::fmt::Display) -> SftpError {
+/// "`what` `path`: why", with russh-sftp's status shortened.
+pub fn err(what: &str, path: &str, e: impl std::fmt::Display) -> SftpError {
     SftpError(format!("{what} {path}: {}", plain(&e.to_string())))
 }
 
@@ -50,28 +59,30 @@ fn plain(e: &str) -> String {
 }
 
 /// Reports bytes moved so far in a transfer.
+#[cfg(feature = "native")]
 pub type Progress<'a> = &'a (dyn Fn(u64) + Send + Sync);
 
-/// A signed-in SFTP session and the connection it runs on.
-pub struct Sftp {
+/// SFTP on one channel.
+pub struct Remote {
     session: SftpSession,
-    /// Kept so the connection stays up; closed by [`Sftp::close`].
-    client: tokio::sync::Mutex<Option<SshClient>>,
 }
 
-impl Sftp {
-    /// Starts SFTP on `client` (signed in).
-    pub async fn open(client: SshClient) -> Result<Sftp, SftpError> {
-        match client.open_sftp().await {
-            Ok(session) => Ok(Sftp {
-                session,
-                client: tokio::sync::Mutex::new(Some(client)),
-            }),
-            Err(e) => {
-                client.close().await;
-                Err(SftpError(e.to_string()))
-            }
-        }
+impl Remote {
+    /// Starts SFTP on `stream`, a channel whose `sftp` subsystem was
+    /// requested.
+    pub async fn new<S>(stream: S) -> Result<Remote, SftpError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        SftpSession::new(stream)
+            .await
+            .map(|session| Remote { session })
+            .map_err(|e| SftpError(format!("SFTP is not available: {e}")))
+    }
+
+    #[cfg(feature = "native")]
+    fn from_session(session: SftpSession) -> Remote {
+        Remote { session }
     }
 
     /// The folder SFTP starts in (normally the user's home folder).
@@ -237,6 +248,69 @@ impl Sftp {
         Ok(out)
     }
 
+    /// Opens the file `path` for reading.
+    pub async fn open_read(&self, path: &str) -> Result<File, SftpError> {
+        self.session
+            .open(path)
+            .await
+            .map_err(|e| err("Could not open", path, e))
+    }
+
+    /// Opens the file `path` for writing, created or emptied.
+    pub async fn open_write(&self, path: &str) -> Result<File, SftpError> {
+        self.session
+            .open_with_flags(
+                path,
+                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+            )
+            .await
+            .map_err(|e| err("Could not create", path, e))
+    }
+
+    /// Removes a partly written file after a failed or cancelled upload.
+    pub async fn discard(&self, path: &str) {
+        let _ = self.session.remove_file(path).await;
+    }
+
+    /// Ends SFTP (the channel closes; the connection stays).
+    pub async fn close(&self) {
+        let _ = self.session.close().await;
+    }
+}
+
+/// A signed-in SFTP session and the connection it runs on.
+#[cfg(feature = "native")]
+pub struct Sftp {
+    remote: Remote,
+    /// Kept so the connection stays up; closed by [`Sftp::close`].
+    client: tokio::sync::Mutex<Option<SshClient>>,
+}
+
+#[cfg(feature = "native")]
+impl std::ops::Deref for Sftp {
+    type Target = Remote;
+
+    fn deref(&self) -> &Remote {
+        &self.remote
+    }
+}
+
+#[cfg(feature = "native")]
+impl Sftp {
+    /// Starts SFTP on `client` (signed in).
+    pub async fn open(client: SshClient) -> Result<Sftp, SftpError> {
+        match client.open_sftp().await {
+            Ok(session) => Ok(Sftp {
+                remote: Remote::from_session(session),
+                client: tokio::sync::Mutex::new(Some(client)),
+            }),
+            Err(e) => {
+                client.close().await;
+                Err(SftpError(e.to_string()))
+            }
+        }
+    }
+
     /// Copies the remote file `remote` to `local`, calling `progress` with
     /// the bytes written so far. Stops (and removes the partial file) when
     /// `cancel` is set.
@@ -247,11 +321,7 @@ impl Sftp {
         progress: Progress<'_>,
         cancel: &AtomicBool,
     ) -> Result<u64, SftpError> {
-        let mut src = self
-            .session
-            .open(remote)
-            .await
-            .map_err(|e| err("Could not open", remote, e))?;
+        let mut src = self.open_read(remote).await?;
         let shown = local.display().to_string();
         let mut dst = tokio::fs::File::create(local)
             .await
@@ -304,14 +374,7 @@ impl Sftp {
         let mut src = tokio::fs::File::open(local)
             .await
             .map_err(|e| err("Could not open", &shown, e))?;
-        let mut dst = self
-            .session
-            .open_with_flags(
-                remote,
-                OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-            )
-            .await
-            .map_err(|e| err("Could not create", remote, e))?;
+        let mut dst = self.open_write(remote).await?;
         let mut buf = vec![0u8; CHUNK];
         let mut done = 0u64;
         let result = async {
@@ -340,14 +403,14 @@ impl Sftp {
         .await;
         let _ = dst.shutdown().await;
         if result.is_err() {
-            let _ = self.session.remove_file(remote).await;
+            self.discard(remote).await;
         }
         result
     }
 
     /// Ends SFTP and the connection.
     pub async fn close(&self) {
-        let _ = self.session.close().await;
+        self.remote.close().await;
         if let Some(c) = self.client.lock().await.take() {
             c.close().await;
         }

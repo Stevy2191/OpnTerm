@@ -13,8 +13,8 @@ name = "opnterm-server"
 path = "src/main.rs"
 
 [dependencies]
-opnterm-proto = { path = "../../crates/opnterm-proto" }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path"] }
+opnterm-proto = { path = "../../crates/opnterm-proto", features = ["seal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path", "query", "ws"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "io-util", "time"] }
 rusqlite.workspace = true
 argon2.workspace = true
@@ -39,7 +39,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [target.'cfg(unix)'.dependencies]
 # umask(0o077): every file the server creates is private to its user.
-nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
+# net: getifaddrs, so the relay refuses the server's own addresses.
+nix = { version = "0.31", default-features = false, features = ["fs", "term", "net"] }
 
 [dev-dependencies]
 opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] }
@@ -47,7 +48,11 @@ opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] 
 opnterm-sync = { path = "../../crates/opnterm-sync", features = ["test-util"] }
 # The app's account view-models, checked against this server (tests/account.rs).
 opnterm-state = { path = "../../crates/opnterm-state" }
+# The web client's engine, checked against this server (tests/web_account.rs).
+opnterm-web-core = { path = "../../crates/opnterm-web-core" }
 # The app's local store, for the sync tests.
 opnterm-core = { path = "../../crates/opnterm-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+# A WebSocket client for the relay tests (tests/relay.rs).
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tempfile = "3"

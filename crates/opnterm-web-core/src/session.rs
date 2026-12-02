@@ -1,0 +1,822 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Terminal sessions from the browser: SSH (russh, as in the apps) or
+//! Telnet, through the server's relay and any jump hosts.
+//!
+//! Host keys are checked here, against the workspace's synced known hosts,
+//! so a server that tried to intercept a session fails the check exactly as
+//! it would in the apps. Jump hosts are reached over SSH channels from the
+//! first one, so the relay sees only the first hop. Signing in shares
+//! `opnterm_ssh::auth` with the apps.
+
+use std::cell::RefCell;
+use std::future::Future;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use futures::channel::{mpsc, oneshot};
+use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
+use futures::{FutureExt, StreamExt};
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::secret::Secret;
+use opnterm_core::session::TermSize;
+use opnterm_proto::RelayProtocol;
+use opnterm_ssh::auth::{Prompter, SshAuth, SshError, authenticate};
+use opnterm_ssh::known_hosts::{HostKeyStatus, check, trusted_key_types};
+use opnterm_ssh::policy::{prefer_trusted_key_types, to_preferred};
+use opnterm_sync::{ServerClient, SharedSession};
+use russh::client::{self, DisconnectReason};
+use russh::keys::{PublicKey, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::FetchTransport;
+use crate::browser::sleep_ms;
+use crate::connect::{ConnectPlan, Hop, Login};
+use crate::relay::{self, CloseNote};
+
+const TERM: &str = "xterm-256color";
+/// Connecting and signing in, not counting time spent answering questions.
+const CONNECT_TIMEOUT_MS: u32 = 30_000;
+/// How long the server may take to start the shell.
+const SHELL_TIMEOUT_MS: u32 = 15_000;
+/// How long a close waits for the server to confirm it.
+const CLOSE_GRACE_MS: u32 = 5_000;
+const TICK_MS: u32 = 250;
+
+/// What the page answers while a session starts. Implemented by the UI.
+pub trait Ask {
+    /// A host key not seen before (only [`HostKeyStatus::Unknown`]): trust it?
+    fn host_key(&self, hop: &str, status: HostKeyStatus) -> LocalBoxFuture<'static, bool>;
+    /// A username and password for `hop` (`None`: cancelled).
+    fn login(
+        &self,
+        hop: &str,
+        username: Option<String>,
+    ) -> LocalBoxFuture<'static, Option<(String, Secret)>>;
+    /// Answers to the server's questions (`None`: cancelled).
+    fn keyboard_interactive(
+        &self,
+        hop: &str,
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+    ) -> LocalBoxFuture<'static, Option<Vec<Secret>>>;
+    /// A key the user trusted, now proved by the server: save it.
+    fn trusted(&self, entry: KnownHostEntry);
+}
+
+/// What a session tells the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Data(Vec<u8>),
+    /// The session ended (why, in plain words). Sent once, last.
+    Closed(String),
+}
+
+#[derive(Debug)]
+enum Input {
+    Data(Vec<u8>),
+    Resize(TermSize),
+    Close,
+}
+
+/// An open session: send it keystrokes, sizes, or close it. Dropping every
+/// clone closes it too.
+#[derive(Clone)]
+pub struct Session {
+    input: mpsc::UnboundedSender<Input>,
+}
+
+impl Session {
+    pub fn send(&self, data: Vec<u8>) {
+        let _ = self.input.unbounded_send(Input::Data(data));
+    }
+
+    pub fn resize(&self, size: TermSize) {
+        let _ = self.input.unbounded_send(Input::Resize(size));
+    }
+
+    pub fn close(&self) {
+        let _ = self.input.unbounded_send(Input::Close);
+    }
+}
+
+/// The server API, for relay tickets.
+#[derive(Clone)]
+pub struct Net {
+    pub client: Rc<ServerClient<FetchTransport>>,
+    pub shared: SharedSession,
+}
+
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+type Stream = Box<dyn Io>;
+
+// ----- questions, from russh's Send world to the page -----
+
+enum Question {
+    HostKey(String, HostKeyStatus, oneshot::Sender<bool>),
+    Keyboard {
+        hop: String,
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+        reply: oneshot::Sender<Option<Vec<Secret>>>,
+    },
+}
+
+/// russh's prompter: passes questions to the page and waits. While a
+/// question is open the connect deadline stops.
+struct Bridge {
+    hop: String,
+    tx: mpsc::UnboundedSender<Question>,
+    in_prompt: Arc<AtomicUsize>,
+}
+
+struct Asking(Arc<AtomicUsize>);
+
+impl Asking {
+    fn new(n: &Arc<AtomicUsize>) -> Self {
+        n.fetch_add(1, Ordering::SeqCst);
+        Asking(n.clone())
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Prompter for Bridge {
+    fn keyboard_interactive(
+        &self,
+        name: String,
+        instructions: String,
+        prompts: Vec<(String, bool)>,
+    ) -> BoxFuture<'static, Option<Vec<Secret>>> {
+        let (reply, rx) = oneshot::channel();
+        let sent = self.tx.unbounded_send(Question::Keyboard {
+            hop: self.hop.clone(),
+            name,
+            instructions,
+            prompts,
+            reply,
+        });
+        let asking = Asking::new(&self.in_prompt);
+        Box::pin(async move {
+            let _asking = asking;
+            if sent.is_err() {
+                return None;
+            }
+            rx.await.ok().flatten()
+        })
+    }
+
+    fn confirm_host_key(&self, status: HostKeyStatus) -> BoxFuture<'static, bool> {
+        let (reply, rx) = oneshot::channel();
+        let sent = self
+            .tx
+            .unbounded_send(Question::HostKey(self.hop.clone(), status, reply));
+        let asking = Asking::new(&self.in_prompt);
+        Box::pin(async move {
+            let _asking = asking;
+            sent.is_ok() && rx.await.unwrap_or(false)
+        })
+    }
+}
+
+/// Answers russh's questions with the page's [`Ask`], one at a time.
+fn answer_questions(ask: Rc<dyn Ask>, mut rx: mpsc::UnboundedReceiver<Question>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Some(q) = rx.next().await {
+            match q {
+                Question::HostKey(hop, status, reply) => {
+                    let _ = reply.send(ask.host_key(&hop, status).await);
+                }
+                Question::Keyboard {
+                    hop,
+                    name,
+                    instructions,
+                    prompts,
+                    reply,
+                } => {
+                    let a = ask
+                        .keyboard_interactive(&hop, name, instructions, prompts)
+                        .await;
+                    let _ = reply.send(a);
+                }
+            }
+        }
+    });
+}
+
+/// `fut`, or `None` after `ms` milliseconds spent outside questions.
+async fn deadline<T>(fut: impl Future<Output = T>, ms: u32, in_prompt: &AtomicUsize) -> Option<T> {
+    let clock = async {
+        let mut left = i64::from(ms);
+        while left > 0 {
+            sleep_ms(TICK_MS).await;
+            if in_prompt.load(Ordering::SeqCst) == 0 {
+                left -= i64::from(TICK_MS);
+            }
+        }
+    };
+    match select(Box::pin(fut), Box::pin(clock)).await {
+        Either::Left((v, _)) => Some(v),
+        Either::Right(_) => None,
+    }
+}
+
+// ----- SSH -----
+
+#[derive(Clone, Debug)]
+enum Decision {
+    Trusted,
+    NewlyTrusted(KnownHostEntry),
+    Mismatch { expected: String, got: String },
+    Rejected,
+}
+
+#[derive(Default)]
+struct Shared {
+    decision: Mutex<Option<Decision>>,
+    ended: Mutex<Option<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+struct Handler {
+    host: String,
+    port: u16,
+    known_hosts: Vec<KnownHostEntry>,
+    prompter: Arc<Bridge>,
+    shared: Arc<Shared>,
+}
+
+impl client::Handler for Handler {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let key = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            PublicKeyOrCertificate::Certificate(cert) => {
+                PublicKey::new(cert.public_key().clone(), "")
+            }
+        };
+        let decision = match check(&self.known_hosts, &self.host, self.port, &key) {
+            HostKeyStatus::Trusted => Decision::Trusted,
+            HostKeyStatus::Mismatch { expected, got } => Decision::Mismatch { expected, got },
+            status @ HostKeyStatus::Unknown { .. } => {
+                let HostKeyStatus::Unknown {
+                    host,
+                    port,
+                    algorithm,
+                    fingerprint,
+                    ..
+                } = status.clone()
+                else {
+                    unreachable!()
+                };
+                if self.prompter.confirm_host_key(status).await {
+                    Decision::NewlyTrusted(KnownHostEntry {
+                        host,
+                        port,
+                        algorithm,
+                        fingerprint_sha256: fingerprint,
+                    })
+                } else {
+                    Decision::Rejected
+                }
+            }
+        };
+        let ok = matches!(decision, Decision::Trusted | Decision::NewlyTrusted(_));
+        *lock(&self.shared.decision) = Some(decision);
+        Ok(ok)
+    }
+
+    async fn disconnected(
+        &mut self,
+        reason: DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        let text = match &reason {
+            DisconnectReason::ReceivedDisconnect(_) => "the host closed the connection".into(),
+            DisconnectReason::Error(e) => format!("the connection failed: {e}"),
+        };
+        lock(&self.shared.ended).get_or_insert(text);
+        match reason {
+            DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            DisconnectReason::Error(e) => Err(e),
+        }
+    }
+}
+
+/// A signed-in SSH connection, holding the jump hosts it runs through.
+struct Conn {
+    handle: client::Handle<Handler>,
+    shared: Arc<Shared>,
+    _via: Vec<Rc<Conn>>,
+}
+
+impl Conn {
+    async fn close(&self) {
+        let _ = self
+            .handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await;
+    }
+}
+
+fn ssh_error(hop: &str, e: SshError) -> String {
+    match e {
+        SshError::HostKeyMismatch { expected, got } => format!(
+            "The host key of {hop} has changed (expected {expected}, got {got}). Someone \
+             may be intercepting the connection, or the host was reinstalled. Check with its \
+             admin; to accept the new key, remove the old one in the OpnTerm app."
+        ),
+        SshError::HostKeyRejected => format!("The host key of {hop} was not trusted."),
+        SshError::AuthFailed => {
+            format!("{hop} refused the sign-in: check the username, password or key.")
+        }
+        SshError::NoCommonAlgorithm(k) => format!(
+            "{hop} and OpnTerm have no {k} algorithm in common. Allow more algorithms for \
+             the host in the OpnTerm app."
+        ),
+        SshError::Disconnected => format!("{hop} closed the connection."),
+        SshError::Io(e) => format!("{hop}: {e}"),
+    }
+}
+
+/// The username and auth for `hop`, asking when the vault has none.
+async fn credentials(hop: &Hop, ask: &Rc<dyn Ask>) -> Result<(String, SshAuth), String> {
+    Ok(match &hop.login {
+        Login::Password { username, password } => {
+            (username.clone(), SshAuth::Password(password.clone()))
+        }
+        Login::Key {
+            username,
+            pem,
+            passphrase,
+        } => (
+            username.clone(),
+            SshAuth::Key {
+                pem: pem.clone(),
+                passphrase: passphrase.clone(),
+            },
+        ),
+        Login::Ask { username } => {
+            let (u, p) = ask
+                .login(&hop.name, username.clone())
+                .await
+                .ok_or("Cancelled.")?;
+            (u, SshAuth::Password(p))
+        }
+    })
+}
+
+/// Handshake, host key check and sign-in to `hop` over `stream`.
+async fn sign_in(
+    stream: Stream,
+    hop: &Hop,
+    known_hosts: &[KnownHostEntry],
+    ask: &Rc<dyn Ask>,
+    questions: &mpsc::UnboundedSender<Question>,
+    via: Vec<Rc<Conn>>,
+) -> Result<Conn, String> {
+    let (username, auth) = credentials(hop, ask).await?;
+    let mut preferred = to_preferred(&hop.policy);
+    prefer_trusted_key_types(
+        &mut preferred,
+        &trusted_key_types(known_hosts, &hop.address, hop.port),
+    );
+    // russh's own keepalive timer needs tokio's clock, which the browser
+    // lacks; the session sends keepalives itself.
+    let config = client::Config {
+        preferred,
+        keepalive_interval: None,
+        inactivity_timeout: None,
+        ..Default::default()
+    };
+    let in_prompt = Arc::new(AtomicUsize::new(0));
+    let prompter = Arc::new(Bridge {
+        hop: hop.name.clone(),
+        tx: questions.clone(),
+        in_prompt: in_prompt.clone(),
+    });
+    let shared = Arc::new(Shared::default());
+    let handler = Handler {
+        host: hop.address.clone(),
+        port: hop.port,
+        known_hosts: known_hosts.to_vec(),
+        prompter: prompter.clone(),
+        shared: shared.clone(),
+    };
+    let work = async {
+        let connected = client::connect_stream(Arc::new(config), stream, handler).await;
+        let decision = lock(&shared.decision).clone();
+        let mut handle = match (connected, decision) {
+            (_, Some(Decision::Mismatch { expected, got })) => {
+                return Err(SshError::HostKeyMismatch { expected, got });
+            }
+            (_, Some(Decision::Rejected)) => return Err(SshError::HostKeyRejected),
+            (Err(e), _) => return Err(e.into()),
+            (Ok(h), _) => h,
+        };
+        if let Some(Decision::NewlyTrusted(e)) = lock(&shared.decision).clone() {
+            ask.trusted(e);
+        }
+        let ok = authenticate(&mut handle, &username, auth, &*prompter).await?;
+        if !ok {
+            let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+            return Err(SshError::AuthFailed);
+        }
+        Ok(handle)
+    };
+    let handle = deadline(work, CONNECT_TIMEOUT_MS, &in_prompt)
+        .await
+        .ok_or_else(|| format!("{} did not answer in time.", hop.name))?
+        .map_err(|e| ssh_error(&hop.name, e))?;
+    Ok(Conn {
+        handle,
+        shared,
+        _via: via,
+    })
+}
+
+/// The relay and any jump hosts: a stream to the target (raw for Telnet,
+/// to be signed in to for SSH), the jump connections it runs through, and
+/// why the relay closed, once it has.
+async fn reach(
+    net: &Net,
+    plan: &ConnectPlan,
+    ask: &Rc<dyn Ask>,
+    questions: &mpsc::UnboundedSender<Question>,
+) -> Result<(Stream, Vec<Rc<Conn>>, CloseNote), String> {
+    let first = plan.first_hop();
+    // Through jump hosts the relay carries SSH, whatever the target speaks.
+    let carried = if plan.jumps.is_empty() {
+        plan.protocol
+    } else {
+        RelayProtocol::Ssh
+    };
+    let relayed = relay::open(
+        &net.client,
+        &net.shared,
+        &first.address,
+        first.port,
+        carried,
+    )
+    .await?;
+    let note = relayed.closed.clone();
+    let mut stream: Stream = Box::new(relayed.stream);
+    let mut hops: Vec<Rc<Conn>> = Vec::new();
+    for (i, hop) in plan.jumps.iter().enumerate() {
+        let conn = sign_in(stream, hop, &plan.known_hosts, ask, questions, hops.clone()).await?;
+        let next = plan.jumps.get(i + 1).unwrap_or(&plan.target);
+        let ch = conn
+            .handle
+            .channel_open_direct_tcpip(next.address.as_str(), u32::from(next.port), "127.0.0.1", 0)
+            .await
+            .map_err(|e| {
+                format!(
+                    "{} could not connect to {}: {}",
+                    hop.name,
+                    next.name,
+                    ssh_error(&hop.name, e.into())
+                )
+            })?;
+        stream = Box::new(ch.into_stream());
+        hops = vec![Rc::new(conn)];
+    }
+    Ok((stream, hops, note))
+}
+
+/// Opens the host in `plan`. Events (output, then one `Closed`) go to
+/// `events`; questions to `ask`.
+pub async fn open(
+    net: &Net,
+    plan: &ConnectPlan,
+    size: TermSize,
+    ask: Rc<dyn Ask>,
+    events: Rc<dyn Fn(Event)>,
+) -> Result<Session, String> {
+    let (qtx, qrx) = mpsc::unbounded();
+    answer_questions(ask.clone(), qrx);
+    let (stream, hops, note) = reach(net, plan, &ask, &qtx).await?;
+    match plan.protocol {
+        RelayProtocol::Telnet => Ok(telnet(stream, size, hops, note, events)),
+        _ => {
+            let conn = sign_in(stream, &plan.target, &plan.known_hosts, &ask, &qtx, hops).await?;
+            let conn = Rc::new(conn);
+            keepalive(&conn, plan.target.keepalive_secs);
+            shell(conn, &plan.target, plan.command(), size, note, events).await
+        }
+    }
+}
+
+/// Signs in to the target of `plan` (SSH only) and starts SFTP on it, for
+/// the Files tab. The connection is its own, as in the apps, so the tab
+/// works without a terminal open.
+pub async fn open_sftp(
+    net: &Net,
+    plan: &ConnectPlan,
+    ask: Rc<dyn Ask>,
+) -> Result<SftpConn, String> {
+    if plan.protocol != RelayProtocol::Ssh {
+        return Err(format!(
+            "{} is a Telnet host. Files need SSH (SFTP).",
+            plan.target.name
+        ));
+    }
+    let (qtx, qrx) = mpsc::unbounded();
+    answer_questions(ask.clone(), qrx);
+    let (stream, hops, note) = reach(net, plan, &ask, &qtx).await?;
+    let conn = Rc::new(sign_in(stream, &plan.target, &plan.known_hosts, &ask, &qtx, hops).await?);
+    let hop = &plan.target;
+    let started = async {
+        let ch = conn.handle.channel_open_session().await?;
+        ch.request_subsystem(true, "sftp").await?;
+        Ok::<_, russh::Error>(ch)
+    };
+    let ch = match started.await {
+        Ok(ch) => ch,
+        Err(e) => {
+            conn.close().await;
+            return Err(ssh_error(&hop.name, e.into()));
+        }
+    };
+    let remote = match opnterm_ssh::sftp::Remote::new(ch.into_stream()).await {
+        Ok(r) => r,
+        Err(e) => {
+            conn.close().await;
+            return Err(format!("{}: {e}", hop.name));
+        }
+    };
+    keepalive(&conn, hop.keepalive_secs);
+    Ok(SftpConn {
+        remote,
+        conn,
+        note,
+        name: hop.name.clone(),
+    })
+}
+
+/// SFTP on its own SSH connection (see [`open_sftp`]).
+pub struct SftpConn {
+    pub remote: opnterm_ssh::sftp::Remote,
+    conn: Rc<Conn>,
+    note: CloseNote,
+    name: String,
+}
+
+impl SftpConn {
+    /// Why the connection is gone, once it is.
+    pub fn closed(&self) -> Option<String> {
+        if !self.conn.handle.is_closed() {
+            return None;
+        }
+        let why = self
+            .note
+            .borrow()
+            .clone()
+            .or_else(|| lock(&self.conn.shared.ended).clone());
+        Some(match why {
+            Some(r) => format!("Disconnected from {}: {r}.", self.name),
+            None => format!("{} closed the connection.", self.name),
+        })
+    }
+
+    /// Ends SFTP and the connection.
+    pub async fn close(&self) {
+        self.remote.close().await;
+        self.conn.close().await;
+    }
+}
+
+/// Sends keepalives every `secs` (0: never) while the connection is open.
+fn keepalive(conn: &Rc<Conn>, secs: u32) {
+    if secs == 0 {
+        return;
+    }
+    let c = conn.clone();
+    let every = secs.saturating_mul(1000);
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            sleep_ms(every).await;
+            if c.handle.is_closed() || c.handle.send_keepalive(true).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Starts the shell (or `command`) in a PTY and runs the session.
+async fn shell(
+    conn: Rc<Conn>,
+    hop: &Hop,
+    command: Option<String>,
+    size: TermSize,
+    note: CloseNote,
+    events: Rc<dyn Fn(Event)>,
+) -> Result<Session, String> {
+    let fail = |e: russh::Error| ssh_error(&hop.name, e.into());
+    let mut ch = conn.handle.channel_open_session().await.map_err(fail)?;
+    ch.request_pty(
+        false,
+        TERM,
+        u32::from(size.cols),
+        u32::from(size.rows),
+        u32::from(size.px_width),
+        u32::from(size.px_height),
+        &[],
+    )
+    .await
+    .map_err(fail)?;
+    match &command {
+        Some(c) => ch.exec(true, c.as_bytes()).await.map_err(fail)?,
+        None => ch.request_shell(true).await.map_err(fail)?,
+    }
+    // Wait for the reply; keep output that arrives first.
+    let mut early: Vec<Vec<u8>> = Vec::new();
+    let no_prompt = AtomicUsize::new(0);
+    let replied = deadline(
+        async {
+            loop {
+                match ch.wait().await {
+                    Some(ChannelMsg::Success) => return Ok(()),
+                    Some(ChannelMsg::Failure) => {
+                        return Err(format!("{} refused to start a shell.", hop.name));
+                    }
+                    Some(ChannelMsg::Data { data })
+                    | Some(ChannelMsg::ExtendedData { data, .. }) => early.push(data.to_vec()),
+                    Some(ChannelMsg::Close) | None => {
+                        return Err(format!("{} closed the connection.", hop.name));
+                    }
+                    Some(_) => {}
+                }
+            }
+        },
+        SHELL_TIMEOUT_MS,
+        &no_prompt,
+    )
+    .await;
+    match replied {
+        Some(r) => r?,
+        None => return Err(format!("{} did not start a shell in time.", hop.name)),
+    }
+    for d in early {
+        events(Event::Data(d));
+    }
+
+    let (input_tx, mut input_rx) = mpsc::unbounded::<Input>();
+    let (mut read, write) = ch.split();
+    let (closing_tx, closing_rx) = oneshot::channel::<()>();
+    // Page -> host.
+    wasm_bindgen_futures::spawn_local(async move {
+        while let Some(i) = input_rx.next().await {
+            match i {
+                Input::Data(d) => {
+                    let _ = write.data_bytes(d).await;
+                }
+                Input::Resize(s) => {
+                    let _ = write
+                        .window_change(
+                            u32::from(s.cols),
+                            u32::from(s.rows),
+                            u32::from(s.px_width),
+                            u32::from(s.px_height),
+                        )
+                        .await;
+                }
+                Input::Close => break,
+            }
+        }
+        // Closed by the page (or every Session dropped).
+        let _ = closing_tx.send(());
+        let _ = write.eof().await;
+        let _ = write.close().await;
+    });
+    // Host -> page; ends the session.
+    let name = hop.name.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut exit: Option<u32> = None;
+        let mut closing = closing_rx.fuse();
+        let mut by_page = false;
+        loop {
+            let msg = if by_page {
+                match select(Box::pin(read.wait()), Box::pin(sleep_ms(CLOSE_GRACE_MS))).await {
+                    Either::Left((m, _)) => m,
+                    Either::Right(_) => break,
+                }
+            } else {
+                let wait = read.wait().fuse();
+                futures::pin_mut!(wait);
+                futures::select! {
+                    m = wait => m,
+                    _ = closing => {
+                        by_page = true;
+                        continue;
+                    }
+                }
+            };
+            match msg {
+                Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                    events(Event::Data(data.to_vec()))
+                }
+                Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
+                Some(ChannelMsg::Close) | None => break,
+                Some(_) => {}
+            }
+        }
+        let ended = lock(&conn.shared.ended).clone();
+        let relay_note = note.borrow().clone();
+        conn.close().await;
+        let why = match (by_page, exit) {
+            (true, _) => "Closed.".to_string(),
+            (_, Some(0)) => "The session ended.".to_string(),
+            (_, Some(n)) => format!("The session ended (exit status {n})."),
+            _ => match relay_note.or(ended) {
+                Some(r) => format!("Disconnected from {name}: {r}."),
+                None => format!("{name} closed the connection."),
+            },
+        };
+        events(Event::Closed(why));
+    });
+    Ok(Session { input: input_tx })
+}
+
+// ----- Telnet -----
+
+/// Runs Telnet over `stream` (straight from the relay, or a channel from
+/// the last jump host, held in `hops`).
+fn telnet(
+    stream: Stream,
+    size: TermSize,
+    hops: Vec<Rc<Conn>>,
+    note: CloseNote,
+    events: Rc<dyn Fn(Event)>,
+) -> Session {
+    let neg = Rc::new(RefCell::new(opnterm_telnet::Negotiator::new(
+        opnterm_telnet::TERM_TYPE,
+        size,
+    )));
+    let (rd, mut wr) = tokio::io::split(stream);
+    let (input_tx, mut input_rx) = mpsc::unbounded::<Input>();
+    let (reply_tx, mut reply_rx) = mpsc::unbounded::<Vec<u8>>();
+    // Page (and negotiation replies) -> host.
+    let n = neg.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            let out = futures::select! {
+                r = reply_rx.next() => match r {
+                    Some(r) => r,
+                    None => break,
+                },
+                i = input_rx.next() => match i {
+                    Some(Input::Data(d)) => n.borrow().encode_input(&d),
+                    Some(Input::Resize(s)) => n.borrow_mut().resize(s),
+                    Some(Input::Close) | None => break,
+                },
+            };
+            if !out.is_empty() && (wr.write_all(&out).await.is_err() || wr.flush().await.is_err()) {
+                break;
+            }
+        }
+        let _ = wr.shutdown().await;
+    });
+    // Host -> page.
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut rd = rd;
+        let mut buf = vec![0u8; 8192];
+        let why = loop {
+            match rd.read(&mut buf).await {
+                Ok(0) => break None,
+                Ok(k) => {
+                    let (term, reply) = neg.borrow_mut().on_bytes(&buf[..k]);
+                    if !reply.is_empty() {
+                        let _ = reply_tx.unbounded_send(reply);
+                    }
+                    if !term.is_empty() {
+                        events(Event::Data(term));
+                    }
+                }
+                Err(e) => break Some(e.to_string()),
+            }
+        };
+        for h in &hops {
+            h.close().await;
+        }
+        let why = match note.borrow().clone().or(why) {
+            Some(r) => format!("Disconnected: {r}."),
+            None => "The connection was closed.".into(),
+        };
+        events(Event::Closed(why));
+    });
+    Session { input: input_tx }
+}

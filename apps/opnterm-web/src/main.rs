@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![forbid(unsafe_code)]
+// The native build checks the wording (src/text.rs); the app runs in a browser.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+//! OpnTerm in the browser. Served by the OpnTerm server at `/app/` when
+//! the admin turns the web client on. Everything secret stays in this tab:
+//! the vault, sync and SSH run here, from the same Rust crates as the apps;
+//! the server only passes on the encrypted connection.
+
+#[cfg(target_arch = "wasm32")]
+mod app;
+#[cfg(target_arch = "wasm32")]
+mod editors;
+#[cfg(target_arch = "wasm32")]
+mod files;
+#[cfg(target_arch = "wasm32")]
+mod look;
+#[cfg(target_arch = "wasm32")]
+mod passkey;
+#[cfg(target_arch = "wasm32")]
+mod snippets;
+#[cfg(target_arch = "wasm32")]
+mod terminal;
+mod text;
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(app::App);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    eprintln!("opnterm-web runs in a browser: build it with apps/opnterm-web/build.sh");
+}

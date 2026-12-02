@@ -7,6 +7,15 @@
 mod builtin;
 pub mod engine;
 
+#[cfg(not(any(feature = "full", feature = "lite")))]
+compile_error!("opnterm-highlight needs the `full` or the `lite` feature (a regex engine)");
+
+/// The regex engine in use (see the crate's features).
+#[cfg(feature = "full")]
+pub use regex::Regex;
+#[cfg(all(feature = "lite", not(feature = "full")))]
+pub use regex_lite::Regex;
+
 use serde::{Deserialize, Serialize};
 
 pub use builtin::builtin_profiles;
@@ -239,21 +248,29 @@ pub fn slugify(name: &str) -> String {
 }
 
 /// Compiles a pattern with the size limits every profile pattern gets.
-pub fn compile(pattern: &str) -> Result<regex::Regex, String> {
+#[cfg(feature = "full")]
+pub fn compile(pattern: &str) -> Result<Regex, String> {
     regex::RegexBuilder::new(pattern)
         .size_limit(REGEX_SIZE_LIMIT)
         .dfa_size_limit(REGEX_SIZE_LIMIT)
         .build()
         .map_err(|e| match e {
             regex::Error::CompiledTooBig(_) => "pattern is too large".to_string(),
-            e => e
-                .to_string()
-                .lines()
-                .last()
-                .unwrap_or("invalid")
-                .trim()
-                .to_string(),
+            e => last_line(&e.to_string()),
         })
+}
+
+/// Compiles a pattern with the size limits every profile pattern gets.
+#[cfg(all(feature = "lite", not(feature = "full")))]
+pub fn compile(pattern: &str) -> Result<Regex, String> {
+    regex_lite::RegexBuilder::new(pattern)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .build()
+        .map_err(|e| last_line(&e.to_string()))
+}
+
+fn last_line(e: &str) -> String {
+    e.lines().last().unwrap_or("invalid").trim().to_string()
 }
 
 #[derive(Serialize, Deserialize)]

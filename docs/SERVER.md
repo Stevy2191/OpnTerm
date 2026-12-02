@@ -27,7 +27,8 @@ are missing; it never installs them itself), then asks:
   what is using it, suggests the next free one and asks again.
 
 It writes `/opt/opnterm/.env` (mode 0600, with a newly generated
-`OPNTERM_SECRET_KEY`), `/opt/opnterm/compose.yml` and the data directory
+`OPNTERM_SECRET_KEY` and `OPNTERM_SESSIONS_KEY`, see
+[Server sessions](#server-sessions)), `/opt/opnterm/compose.yml` and the data directory
 `/opt/opnterm/data/`, starts the container, waits until it is healthy and prints the
 URL and a one-time **setup link**. It uses `sudo` only where it must (creating
 `/opt/opnterm`, giving `data/` to the server's user, and running `sudo docker` when
@@ -63,9 +64,9 @@ the public `https://` address everywhere:
    cloudflared runs on the same machine).
    **With Nginx Proxy Manager in between** (the tunnel already points at NPM): add a
    proxy host in NPM for `opnterm.example.net` forwarding to `http://<server-host>:8740`,
-   and add the hostname to the tunnel the same way as your other NPM sites. NPM's
-   "Websockets Support" switch can stay on; the server doesn't use WebSockets yet but
-   it does no harm.
+   and add the hostname to the tunnel the same way as your other NPM sites. Turn on
+   NPM's "Websockets Support": the web client's terminals need it (Cloudflare Tunnel
+   passes WebSockets on by itself).
 2. **Public URL.** Install with `--url https://opnterm.example.net` (or answer that at
    the prompt). It must be the exact public address: the server puts it in setup and
    invite links. To change it later, re-run the installer with `--url`.
@@ -90,6 +91,33 @@ the public `https://` address everywhere:
    change with `docker compose up -d` in `/opt/opnterm` (with `sudo` if the installer
    needed `sudo docker`; re-running the installer
    keeps the line).
+
+**Other reverse proxies** (for the web client's terminals and files): the browser
+opens a WebSocket at `/v1/relay`, so the proxy must pass the `Upgrade` and
+`Connection` headers on and must not close a connection that is quiet for a while.
+The server pings every 30 seconds, so any idle timeout above a minute is enough.
+
+- **Cloudflare Tunnel:** nothing to do; WebSockets pass on by themselves (100 seconds
+  idle limit, which the pings keep clear of).
+- **Nginx:**
+
+  ```nginx
+  location / {
+      proxy_pass http://<server-host>:8740;
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $http_connection;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_read_timeout 3600s;
+      client_max_body_size 16m;  # sync sends up to 6 MiB at once
+  }
+  ```
+
+- **Caddy:** `reverse_proxy <server-host>:8740` passes WebSockets on as it is.
+- **Traefik:** a plain HTTP router and service for the server pass WebSockets on;
+  nothing extra to set.
+- **Nginx Proxy Manager:** turn on "Websockets Support" for the proxy host.
 
 ## First run
 
@@ -137,6 +165,12 @@ the public `https://` address everywhere:
   that the NAS or SFTP server it is kept on can't read it. The server keeps running
   while it backs up.
 
+  **Backups do not hold the server sessions key** (`OPNTERM_SESSIONS_KEY` in
+  `.env`). Keep a copy of that line apart from your backups, like the backup key: in
+  a password manager, not next to the `.obak` files. Someone who gets a backup and
+  its backup key then still can't open what people handed to the server for server
+  sessions.
+
   **Where backups go:**
   - **The server's backup folder**, `backups/` in the install directory by default.
     To keep them on a NAS, mount its SMB or NFS share on the server's machine and
@@ -167,11 +201,19 @@ the public `https://` address everywhere:
   It stops the server, asks for the backup key, checks the whole backup before
   changing anything, replaces the database (the old one is kept next to it in
   `data/`), puts the backup's secret key into `.env` and starts the server again.
+
+  **On a new machine, put your saved `OPNTERM_SESSIONS_KEY` line back yourself.**
+  The restore doesn't touch it (the backup doesn't have it), and the installer on a
+  new machine generates a new one. Replace that line in `.env` with your saved one,
+  then `docker compose up -d`. With a new key instead, everyone's apps warn that the
+  server's sessions key changed and hand it nothing until they compare fingerprints
+  with you and trust the new key, and credentials kept on the server can't be opened
+  any more: people hand those hosts over again.
   To only check that a backup and key are good:
   `docker compose run --rm opnterm-server restore --check /backups/<file>`.
 
   Backing up by hand still works: stop the server and copy **both** `data/` and
-  `.env`. Never lose or change `OPNTERM_SECRET_KEY`: it seals everyone's two-factor
+  `.env` (`.env` holds the sessions key too, so keep that copy as safe as the key). Never lose or change `OPNTERM_SECRET_KEY`: it seals everyone's two-factor
   secrets, and with another key nobody with two-factor turned on can sign in.
 
 ## Sync
@@ -217,6 +259,160 @@ if you don't want to wait.
 - **Known limitation:** the server can't read or change your items, but a malicious
   server could hold some back, or give a newly signed-in computer an older (genuine)
   version of an item.
+
+## Web client
+
+An admin can let people use OpnTerm in a browser at `https://<your server>/app/`:
+Settings > Workspaces > your server workspace > **Web client** (off by default). It
+is a preview: it can sign in, open SSH and Telnet terminals side by side, send
+snippets, highlight terminal output, browse and copy files over SFTP, and add, change
+and delete hosts, folders, saved credentials, snippets and workspace defaults.
+
+- **Encryption still happens in the browser.** The master password, the vault and the
+  SSH keys exist only in the browser tab, and SSH sessions are encrypted from the tab
+  to the host. Host keys are checked in the tab against the known host keys that
+  sync, and a key you trust there syncs to your other devices.
+- **The weakness of any web app:** the server delivers the page's code, so a hacked
+  server could serve a page that steals the master password. For the strongest
+  guarantee use the apps; leave the web client off if you don't need it.
+- **The server connects for the browser.** A web page can't open a TCP connection, so
+  the server opens it and passes the bytes on through a WebSocket. The server sees
+  which address and port each session goes to, when, for how long and how many bytes,
+  but not what is typed or shown, except for **Telnet, which is not encrypted**: the
+  page warns before a Telnet session. Jump hosts are reached from inside the tab's SSH
+  session, so the server sees only the first host.
+- **Changes sync like the apps'.** A change made in the browser reaches your other
+  devices within a minute, and theirs reach the browser. When two devices change the
+  same field, the later change wins and the other is kept as a conflict notice
+  (Workspace tab), where **Restore** puts it back. A change the server has not taken
+  yet stays in the browser, encrypted, until it has; signing out warns before it
+  would be lost. Settings the browser does not edit yet (port forwards, terminal
+  settings) are kept as they are.
+- **Sessions end when the tab closes** (or on sign-out). Hosts set to start in tmux
+  pick up where they left off on the next connection.
+- **Files** (SSH hosts): a host's **Files** button opens a tab on a connection of its
+  own, so it works without a terminal open. Browse with the folder tree, create,
+  rename and delete files and folders, upload with **Upload** or by dropping files on
+  the listing, and download. Downloads in Chrome and Edge are written straight to the
+  file you pick, whatever their size; other browsers keep the file in memory first,
+  so they stop at 256 MiB. The browser uploads files, not whole folders.
+- **Panes and snippets:** the split buttons above a pane open the same host (or its
+  files) beside it or below it, and a tab can be dragged to another pane. The
+  **Snippets** panel sends a snippet to the focused tab, to the tabs picked with
+  Ctrl-click (Cmd-click), or to every tab, and asks first before reaching more than
+  one.
+- **Highlighting and skins:** terminals are highlighted with the apps' built-in device
+  profiles (Cisco IOS, Junos, Linux), picked by the **Device type** setting of a host,
+  folder or workspace, or detected from the first lines of output. The apps' built-in
+  skins are in the header's menu, light and dark ("Match system" follows the browser);
+  the choice stays in that browser and does not sync. Profiles and skins you made
+  yourself in the apps are not in the browser yet.
+- **Phones and tablets:** on a narrow screen one terminal shows at a time, with every
+  open tab in the strip above it, and a row of extra keys (Esc, Ctrl, Alt, Tab, the
+  arrows, Home, End, Page Up and Down, and `| ~ / - :`) sits under the terminal. Tap
+  Ctrl or Alt once for the next key, twice to keep it on, and a third time to turn it
+  off.
+- **Install it as an app:** browsers that install web apps (Chrome, Edge, Safari's
+  "Add to Home Screen") offer to install OpnTerm, which then opens in a window of its
+  own. It is the same page: it still needs the server, and nothing is kept offline.
+- **Passkeys:** after signing in, **Passkey** in the header sets up a passkey that
+  unlocks this browser without typing the master password, and signs in again after
+  the tab was closed (a two-step code is still asked for when the account has one).
+  The passkey keeps the vault's keys sealed in that browser only, so set it up in each
+  browser you use. It needs a passkey that supports the PRF extension (recent
+  Chrome, Edge and Safari with a platform passkey or a recent security key; Firefox's
+  support depends on the version) and the page at an `https://` address (or
+  `localhost`). Changing the master password elsewhere turns it off; signing out
+  removes it.
+- **Not in a browser:** the Dashboard, port forwarding, folder uploads and downloads, and the SSH
+  agent.
+
+### Checking the page your server serves
+
+Each release lists the web client's files and their SHA-256 hashes in its signed
+`SHA256SUMS` (`opnterm-web-X.Y.Z.tar.gz` and `opnterm-web-X.Y.Z.files.sha256`), and
+the release's server image serves exactly those files. To check what a server is
+actually sending browsers:
+
+```sh
+deploy/check-web.sh https://opnterm.example.net
+```
+
+It asks the server for its version, downloads that release's signed list, checks the
+signature against `packaging/release-signing.pub` (with `minisign` or `rsign`), then
+fetches every file under `/app/` and compares it. It prints `PASS` or names each file
+that differs. `--version X.Y.Z` checks against another release. A check from your
+machine shows what the server sends you at that moment; it can't prove what it sent
+someone else.
+
+The bundle is built reproducibly: to build it yourself and compare,
+`docker build --target web-files -o out -f deploy/Dockerfile .` (with BuildKit) at the
+release's tag gives the same files.
+
+### Relay settings
+
+Any signed-in user can ask the server to connect somewhere, so by default it refuses
+addresses only the server itself can reach: loopback, link-local (which holds the
+cloud metadata service at 169.254.169.254), multicast and reserved ranges, the
+server's own addresses and, in Docker, the container's networks (and with them the
+Docker host's gateway address). An IPv6 address that carries an IPv4 one (NAT64,
+6to4) is checked as that IPv4 address too. Everything else, your LAN included, is
+allowed: users can reach any machine the server can. **On a cloud server or a shared
+network, set `OPNTERM_RELAY_ALLOW`** to the networks your hosts are on, so nobody can
+reach the provider's or your other internal services through it. Change these with
+lines in `/opt/opnterm/.env`, then `docker compose up -d` in `/opt/opnterm`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `OPNTERM_RELAY_ALLOW` | empty | Networks to allow, such as `192.168.1.0/24, 10.0.5.0/24`. When set, only these, and the built-in rules no longer apply (list a host on the server's own machine here to reach it). |
+| `OPNTERM_RELAY_DENY` | empty | Networks never to connect to; wins over the allow list. |
+| `OPNTERM_RELAY_PORTS` | any | Ports to allow, such as `22, 23, 2200-2299`. |
+| `OPNTERM_RELAY_TELNET` | `true` | `false` turns Telnet off in the browser. |
+| `OPNTERM_RELAY_MAX_PER_USER` | `10` | Open connections per account. |
+| `OPNTERM_RELAY_MAX_TOTAL` | `200` | Open connections on the whole server. |
+| `OPNTERM_RELAY_IDLE_MINUTES` | `30` | Closes a connection with no traffic either way for this long. |
+| `OPNTERM_RELAY_RATE_KBPS` | `0` (off) | Bandwidth per account, in KB/s, both ways together. |
+
+A host name is looked up by the server and every address it resolves to is checked.
+Each connection, and each refused attempt, goes into a log of metadata only (account,
+address, port, start and end, bytes), kept for 90 days and included in backups; an
+admin can read it through the server's API (`/v1/admin/relay-log`). A connection
+ends when its account is signed out, disabled or deleted, or when the web client is
+turned off.
+
+### Server sessions
+
+Off by default. When an admin turns them on and allows an account, its owner can
+choose, per host or per folder, to let the server run that host's SSH and Telnet
+sessions, so a session keeps running when the app or tab closes and can be picked up
+from another device. Hosts left off are not affected, and the apps never depend on
+the server to connect: when it can't be reached, they connect directly as always.
+Read [Server sessions](SECURITY-MODEL.md#server-sessions) first: for an opted-in
+host, the server gets its credential and sees everything its sessions show. This
+needs an outside security review before it is used on servers other than the
+project's own.
+
+- **The key.** The installer adds `OPNTERM_SESSIONS_KEY` to `.env` (32 random
+  bytes). Apps seal a host's credential to the matching public key, which the server
+  publishes, so only this server can open it. Apps remember the key the first time
+  and refuse to hand anything over if it changes, like an SSH host key. Instead of
+  the line, `OPNTERM_SESSIONS_KEY_FILE` can name a file holding it (a Docker
+  secret). It must differ from `OPNTERM_SECRET_KEY`, and it is never in the database
+  or in backups (see [Back up](#upgrade-back-up-and-restore)).
+- **Two levels**, under **Settings > Workspaces** as an admin:
+  - **Server sessions:** the credential is handed over when a session starts, kept
+    only in the server's memory (for at most 5 minutes until the session starts),
+    and forgotten on a restart.
+  - **Credentials kept on the server:** also lets people have the server keep a
+    host's credential, so sessions start and tunnels run without their device. It
+    needs the first level.
+- **Per account.** Turning a level on allows nobody yet: allow accounts one by one
+  in the user list (**Allow server sessions**). Taking that away, disabling the
+  account or turning a level off forgets what was handed over at once.
+- **The log.** Each handoff, refusal and expiry goes into a log of metadata only
+  (account, host id, level, address, port, time; never a credential or what a
+  session shows), kept for 90 days or 10,000 entries and included in backups. An
+  admin reads it through the API (`/v1/admin/server-sessions-log`).
 
 ## Good to know
 

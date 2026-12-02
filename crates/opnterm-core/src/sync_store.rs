@@ -5,9 +5,14 @@
 //! flagged: a record is dirty when its version is newer than the synced one.
 
 use crate::ids::WorkspaceId;
+#[cfg(feature = "sqlite")]
 use crate::repo::{WorkspaceRepo, now_ms};
-use crate::store::{RECORD_FORMAT, RecordKind, Store, StoreError, uuid_from_blob};
+use crate::store::RecordKind;
+#[cfg(feature = "sqlite")]
+use crate::store::{RECORD_FORMAT, Store, StoreError, uuid_from_blob};
+#[cfg(feature = "sqlite")]
 use opnterm_vault::UnlockedVault;
+#[cfg(feature = "sqlite")]
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -88,12 +93,15 @@ pub struct ConflictNotice {
     pub at: i64,
 }
 
+#[cfg(feature = "sqlite")]
 type Row = (Vec<u8>, Vec<u8>, String, i64, i64, Vec<u8>, i64, bool);
 
+#[cfg(feature = "sqlite")]
 const SELECT_RECORD: &str =
     "SELECT r.workspace, r.id, r.kind, r.version, r.format, r.ciphertext, r.updated_at, r.deleted
      FROM records r";
 
+#[cfg(feature = "sqlite")]
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok((
         r.get(0)?,
@@ -107,6 +115,7 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     ))
 }
 
+#[cfg(feature = "sqlite")]
 fn decode(vault: &UnlockedVault, row: Row) -> Result<LocalRecord, StoreError> {
     let (ws, id, kind, version, format, ct, updated_at, deleted) = row;
     if format > RECORD_FORMAT as i64 {
@@ -130,6 +139,7 @@ fn decode(vault: &UnlockedVault, row: Row) -> Result<LocalRecord, StoreError> {
     })
 }
 
+#[cfg(feature = "sqlite")]
 fn synced_kinds_sql() -> String {
     RecordKind::ALL
         .into_iter()
@@ -139,6 +149,7 @@ fn synced_kinds_sql() -> String {
         .join(",")
 }
 
+#[cfg(feature = "sqlite")]
 impl Store {
     /// Records of `workspaces` that must be pushed: synced kinds that are new
     /// (never agreed with the server) or changed since. A record created and
@@ -371,6 +382,7 @@ impl Store {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl WorkspaceRepo<'_> {
     fn account(&self) -> Result<Uuid, StoreError> {
         self.store

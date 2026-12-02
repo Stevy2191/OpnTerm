@@ -5,7 +5,7 @@ use super::State;
 use crate::{db, error::AppError};
 use axum::Json;
 use axum::extract::State as S;
-use opnterm_proto::{API_VERSION, InfoResponse};
+use opnterm_proto::{API_VERSION, B64, InfoResponse};
 
 pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
     let (registration_open, require_2fa, users) = state
@@ -24,5 +24,6 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
         registration_open,
         setup_needed: users == 0,
         require_2fa,
+        sessions_key: state.sessions_key.as_ref().map(|k| B64(k.public.to_vec())),
     }))
 }

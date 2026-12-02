@@ -118,6 +118,44 @@ CREATE TABLE backup (
 );
 INSERT INTO backup (id) VALUES (1);
 ",
+    // 5: the web client's connection relay: who connected where, when, and
+    // how many bytes (never the contents).
+    "
+CREATE TABLE relay_log (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    client_ip TEXT NOT NULL,
+    host TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    port INTEGER NOT NULL,
+    protocol TEXT NOT NULL,
+    started INTEGER NOT NULL,
+    ended INTEGER,
+    bytes_up INTEGER NOT NULL DEFAULT 0,
+    bytes_down INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL DEFAULT 'open'
+);
+CREATE INDEX relay_log_started ON relay_log(started);
+",
+    // 6: server sessions (option 2): who may use them, and a log of what
+    // apps handed the server (metadata only, never a credential).
+    "
+ALTER TABLE users ADD COLUMN server_sessions INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE server_sessions_log (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    host TEXT NOT NULL,
+    level TEXT NOT NULL,
+    event TEXT NOT NULL,
+    address TEXT,
+    port INTEGER,
+    detail TEXT
+);
+CREATE INDEX server_sessions_log_at ON server_sessions_log(at);
+",
 ];
 
 /// The newest schema version this server knows.
@@ -310,14 +348,23 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
-        for col in ["totp_pending", "totp_last_step", "sync_revision"] {
+        assert_eq!(v as usize, MIGRATIONS.len());
+        for col in [
+            "totp_pending",
+            "totp_last_step",
+            "sync_revision",
+            "server_sessions",
+        ] {
             c.prepare(&format!("SELECT {col} FROM users")).unwrap();
         }
         c.prepare("SELECT failures FROM challenges").unwrap();
         c.prepare("SELECT key, blocks, until FROM lockouts")
             .unwrap();
+        c.prepare("SELECT id, user_id, host, address, port, outcome, bytes_up FROM relay_log")
+            .unwrap();
         c.prepare("SELECT user_id, id, version, revision, deleted, ciphertext, updated FROM items")
+            .unwrap();
+        c.prepare("SELECT at, user_id, email, host, level, event, address, port, detail FROM server_sessions_log")
             .unwrap();
         let n: i64 = c
             .query_row(
@@ -343,6 +390,10 @@ mod tests {
         {
             let c = Connection::open(&path).unwrap();
             c.pragma_update(None, "user_version", 7).unwrap();
+            assert!(
+                MIGRATIONS.len() < 7,
+                "raise this to a version past the newest"
+            );
         }
         let before = std::fs::read(&path).unwrap();
         let e = open(dir.path(), &path).err().unwrap();
@@ -350,7 +401,7 @@ mod tests {
             e,
             DbError::NewerFormat {
                 found: 7,
-                supported: 4
+                supported: 6
             }
         ));
         assert!(e.to_string().contains("newer"));
@@ -404,7 +455,7 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v as usize, MIGRATIONS.len());
         let (email, pending, step): (String, Option<Vec<u8>>, Option<i64>) = c
             .query_row(
                 "SELECT email, totp_pending, totp_last_step FROM users",
@@ -436,7 +487,7 @@ mod tests {
         let v: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v as usize, MIGRATIONS.len());
         let (email, step, rev): (String, i64, i64) = c
             .query_row(
                 "SELECT email, totp_last_step, sync_revision FROM users",
