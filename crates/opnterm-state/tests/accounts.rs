@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A server account holds many workspaces: one vault, one sign-in, one
+//! status; 3.1 server workspaces move to an account row on first unlock.
+use std::collections::HashSet;
+
+use opnterm_core::ids::{AccountId, HostId, WorkspaceId};
+use opnterm_core::model::{Host, HostSettings, Protocol, Workspace, WorkspaceKind};
+use opnterm_core::order::OrderKey;
+use opnterm_core::repo::WorkspaceRepo;
+use opnterm_core::secret::Secret;
+use opnterm_core::server_session::ServerSessionRecord;
+use opnterm_core::store::Store;
+use opnterm_state::{
+    AppData, RemoteWorkspace, Row, ServerStatus, SettingsFile, SidebarScope, build_rows,
+    scope_choices, scope_views,
+};
+use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, create_server_vault, create_vault};
+use uuid::Uuid;
+
+const KDF: KdfParams = KdfParams {
+    m_kib: 64,
+    t: 1,
+    p: 1,
+};
+const URL: &str = "https://opnterm.example.net";
+
+fn session(user: Uuid, email: &str, token: &str) -> ServerSessionRecord {
+    ServerSessionRecord {
+        email: email.into(),
+        user_id: user,
+        refresh_token: Secret::from(token),
+        device_name: "Mac".into(),
+    }
+}
+
+fn host(ws: WorkspaceId, name: &str) -> Host {
+    Host {
+        id: HostId::new(),
+        workspace: ws,
+        folder: None,
+        name: name.into(),
+        protocol: Protocol::Ssh,
+        address: "10.0.0.1".into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    }
+}
+
+/// A signed-in account with one workspace; returns its header too.
+fn account(
+    d: &mut AppData,
+    url: &str,
+    email: &str,
+    pw: &str,
+) -> (AccountId, WorkspaceId, VaultHeader) {
+    let (vault, header, _r, _a) = create_server_vault(pw, KDF).unwrap();
+    let user = Uuid::new_v4();
+    let ws = d
+        .add_server_workspace(
+            email,
+            url,
+            vault,
+            header.clone(),
+            &session(user, email, "r1"),
+        )
+        .unwrap();
+    (AccountId(user), ws, header)
+}
+
+fn unlock(header: &VaultHeader, pw: &str) -> UnlockedVault {
+    header.unlock(pw).unwrap()
+}
+
+#[test]
+fn migrates_3_1_server_workspace_to_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.db");
+    let (vault, header, _r, _a) = create_server_vault("pw", KDF).unwrap();
+    let user = Uuid::new_v4();
+    let ws = WorkspaceId::new();
+    {
+        // As 3.1 left it: the sign-in is a record of the workspace.
+        let store = Store::open(&path).unwrap();
+        let w = Workspace {
+            id: ws,
+            name: "me@example.com".into(),
+            kind: WorkspaceKind::Server { url: URL.into() },
+            defaults: HostSettings::default(),
+        };
+        store.create_workspace(&w, &header).unwrap();
+        let repo = WorkspaceRepo {
+            store: &store,
+            vault: &vault,
+            workspace: ws,
+        };
+        repo.save_server_session(&session(user, "me@example.com", "r-31"))
+            .unwrap();
+        repo.save_host(&host(ws, "router")).unwrap();
+    }
+    let mut d = AppData::open(&path).unwrap();
+    assert_eq!(d.account_of(ws), None, "not migrated before the unlock");
+    d.unlock_with(ws, unlock(&header, "pw")).unwrap();
+    let a = AccountId(user);
+    assert_eq!(d.account_of(ws), Some(a));
+    let row = d.account(a).unwrap();
+    assert_eq!(row.url, URL);
+    assert_eq!(row.email, "me@example.com");
+    assert_eq!(row.vault_header, header);
+    assert_eq!(
+        d.account_session(a).unwrap().unwrap().refresh_token,
+        Secret::from("r-31")
+    );
+    assert_eq!(d.snapshot(ws).unwrap().hosts.len(), 1);
+    // The old record is gone.
+    let repo = WorkspaceRepo {
+        store: d.store(),
+        vault: d.account_vault(a).unwrap(),
+        workspace: ws,
+    };
+    assert_eq!(repo.server_session().unwrap(), None);
+    drop(d);
+
+    // Reopened: still an account, unlocks the same way.
+    let mut d = AppData::open(&path).unwrap();
+    assert_eq!(d.account_of(ws), Some(a));
+    d.unlock_with(ws, unlock(&header, "pw")).unwrap();
+    assert!(d.server_session(ws).unwrap().is_some());
+}
+
+#[test]
+fn signed_out_3_1_workspace_gets_its_real_id_on_sign_in() {
+    let store = Store::open_in_memory().unwrap();
+    let (vault, header, _r, _a) = create_server_vault("pw", KDF).unwrap();
+    let ws = WorkspaceId::new();
+    store
+        .create_workspace(
+            &Workspace {
+                id: ws,
+                name: "me@example.com".into(),
+                kind: WorkspaceKind::Server { url: URL.into() },
+                defaults: HostSettings::default(),
+            },
+            &header,
+        )
+        .unwrap();
+    let mut d = AppData::new(store).unwrap();
+    d.unlock_with(ws, vault).unwrap();
+    let stand_in = d.account_of(ws).unwrap();
+    assert_eq!(d.server_session(ws).unwrap(), None);
+    let user = Uuid::new_v4();
+    d.save_server_session(ws, &session(user, "me@example.com", "r2"))
+        .unwrap();
+    assert_ne!(stand_in, AccountId(user));
+    assert_eq!(d.account_of(ws), Some(AccountId(user)));
+    assert!(d.account(stand_in).is_none());
+    assert!(d.server_session(ws).unwrap().is_some());
+}
+
+#[test]
+fn one_password_unlocks_all_workspaces_of_account() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (a, first, header) = account(&mut d, URL, "me@example.com", "pw");
+    // Holds a record, so adopting keeps it.
+    d.save_host(&host(first, "web")).unwrap();
+    let second = WorkspaceId::new();
+    d.adopt_remote_workspaces(
+        a,
+        &[RemoteWorkspace {
+            id: second,
+            name: "Work".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(d.workspaces_of(a), {
+        let mut v = vec![first, second];
+        v.sort_by_key(|w| d.workspaces().iter().position(|x| x.id == *w));
+        v
+    });
+    d.lock_all();
+    assert!(!d.is_unlocked(first) && !d.is_unlocked(second));
+    // One derivation, one unlock call: both open.
+    d.unlock_with(second, unlock(&header, "pw")).unwrap();
+    assert!(d.is_unlocked(first) && d.is_unlocked(second));
+    assert_eq!(d.unlock_generation(first), d.unlock_generation(second));
+    d.save_host(&host(second, "db")).unwrap();
+    assert_eq!(d.snapshot(first).unwrap().hosts[0].name, "web");
+    assert_eq!(d.snapshot(second).unwrap().hosts[0].name, "db");
+}
+
+#[test]
+fn locking_one_locks_the_account() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (a, first, _) = account(&mut d, URL, "me@example.com", "pw");
+    d.save_host(&host(first, "web")).unwrap();
+    let second = WorkspaceId::new();
+    d.adopt_remote_workspaces(
+        a,
+        &[RemoteWorkspace {
+            id: second,
+            name: "Work".into(),
+        }],
+    )
+    .unwrap();
+    let (local, _rk) = d
+        .create_workspace("Local", WorkspaceKind::Local, "local pw", KDF)
+        .unwrap();
+    assert_eq!(d.workspaces_of(a).len(), 2);
+    assert_eq!(d.server_status(second), Some(ServerStatus::SignedIn));
+    d.lock(second);
+    assert!(!d.is_unlocked(first) && !d.is_unlocked(second));
+    assert!(!d.is_account_unlocked(a));
+    assert_eq!(d.server_status(first), None);
+    assert!(d.is_unlocked(local), "other vaults stay open");
+    assert!(d.server_session(first).is_err());
+}
+
+#[test]
+fn adopt_creates_missing_workspaces() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (a, first, _) = account(&mut d, URL, "me@example.com", "pw");
+    d.save_host(&host(first, "keep")).unwrap();
+    let remote = [
+        RemoteWorkspace {
+            id: WorkspaceId::new(),
+            name: "Home".into(),
+        },
+        RemoteWorkspace {
+            id: WorkspaceId::new(),
+            name: "Work".into(),
+        },
+    ];
+    d.adopt_remote_workspaces(a, &remote).unwrap();
+    for r in &remote {
+        let w = d.workspace(r.id).unwrap();
+        assert_eq!(w.name, r.name);
+        assert_eq!(w.kind, WorkspaceKind::Server { url: URL.into() });
+        assert_eq!(d.account_of(r.id), Some(a));
+        assert!(d.is_unlocked(r.id));
+    }
+    // Twice is the same.
+    d.adopt_remote_workspaces(a, &remote).unwrap();
+    assert_eq!(d.workspaces_of(a).len(), 3);
+}
+
+#[test]
+fn adopt_drops_empty_never_synced_workspace() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (a, empty, _) = account(&mut d, URL, "me@example.com", "pw");
+    // No remote workspaces yet (a new account): the empty one stays.
+    d.adopt_remote_workspaces(a, &[]).unwrap();
+    assert!(d.workspace(empty).is_some());
+    let remote = RemoteWorkspace {
+        id: WorkspaceId::new(),
+        name: "Home".into(),
+    };
+    d.adopt_remote_workspaces(a, std::slice::from_ref(&remote))
+        .unwrap();
+    assert!(d.workspace(empty).is_none());
+    assert_eq!(d.workspaces_of(a), vec![remote.id]);
+    assert!(
+        d.store()
+            .workspaces()
+            .unwrap()
+            .iter()
+            .all(|(w, _)| w.id != empty)
+    );
+}
+
+#[test]
+fn adopt_keeps_workspace_with_records() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (a, full, _) = account(&mut d, URL, "me@example.com", "pw");
+    d.save_host(&host(full, "router")).unwrap();
+    let remote = RemoteWorkspace {
+        id: WorkspaceId::new(),
+        name: "Home".into(),
+    };
+    d.adopt_remote_workspaces(a, std::slice::from_ref(&remote))
+        .unwrap();
+    assert!(d.workspace(full).is_some());
+    assert_eq!(d.snapshot(full).unwrap().hosts.len(), 1);
+    assert_eq!(d.workspaces_of(a).len(), 2);
+}
+
+#[test]
+fn two_accounts_side_by_side() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, home_ws, home_h) = account(&mut d, URL, "home@example.com", "home pw");
+    let (work, work_ws, work_h) = account(&mut d, URL, "work@example.com", "work pw");
+    let (other, other_ws, _) = account(&mut d, "https://other.example.org", "me@example.com", "x");
+    assert_eq!(d.accounts().len(), 3);
+    assert!(home != work && work != other);
+
+    // Separate sessions.
+    let s = |d: &AppData, a| d.account_session(a).unwrap().unwrap().email;
+    assert_eq!(s(&d, home), "home@example.com");
+    assert_eq!(s(&d, work), "work@example.com");
+
+    // Records never cross accounts.
+    d.save_host(&host(home_ws, "nas")).unwrap();
+    assert!(d.save_host(&host(home_ws, "x")).is_ok());
+    assert!(d.snapshot(work_ws).unwrap().hosts.is_empty());
+    assert!(d.snapshot(other_ws).unwrap().hosts.is_empty());
+
+    // Separate unlock and lock, separate passwords.
+    d.lock(home_ws);
+    assert!(!d.is_unlocked(home_ws));
+    assert!(d.is_unlocked(work_ws) && d.is_unlocked(other_ws));
+    assert!(work_h.unlock("home pw").is_err());
+    d.unlock_with(home_ws, unlock(&home_h, "home pw")).unwrap();
+    assert_eq!(d.snapshot(home_ws).unwrap().hosts.len(), 2);
+
+    // Separate status and sync state.
+    d.set_account_status(work, ServerStatus::Offline);
+    assert_eq!(d.account_status(other), Some(ServerStatus::SignedIn));
+    assert_eq!(d.account_status(work), Some(ServerStatus::Offline));
+    assert_eq!(d.store().server_revision(home.0).unwrap(), 0);
+    let _ = work_h;
+}
+
+#[test]
+fn scope_filters_sidebar_only() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, home_ws, _) = account(&mut d, URL, "home@example.com", "home pw");
+    let (work, work_ws, _) = account(&mut d, URL, "work@example.com", "work pw");
+    let (local, _rk) = d
+        .create_workspace("Local", WorkspaceKind::Local, "local pw", KDF)
+        .unwrap();
+    d.save_host(&host(home_ws, "nas")).unwrap();
+    d.save_host(&host(work_ws, "jira")).unwrap();
+    d.save_host(&host(local, "printer")).unwrap();
+
+    let hosts = |scope, filter: &str| -> Vec<String> {
+        let views = scope_views(d.views(), scope);
+        build_rows(&views, filter, &HashSet::new())
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Host { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut all = hosts(SidebarScope::All, "");
+    all.sort();
+    assert_eq!(all, ["jira", "nas", "printer"]);
+    assert_eq!(hosts(SidebarScope::Account(home), ""), ["nas"]);
+    assert_eq!(hosts(SidebarScope::Account(work), ""), ["jira"]);
+    assert_eq!(hosts(SidebarScope::Local, ""), ["printer"]);
+    // Search follows the scope.
+    assert!(hosts(SidebarScope::Account(home), "jira").is_empty());
+    assert_eq!(hosts(SidebarScope::All, "jira"), ["jira"]);
+
+    // Switching scope touched nothing else.
+    assert!(d.is_unlocked(home_ws) && d.is_unlocked(work_ws) && d.is_unlocked(local));
+    assert_eq!(d.account_status(home), Some(ServerStatus::SignedIn));
+    assert!(d.account_session(work).unwrap().is_some());
+
+    // Account sections: a header over each account's workspaces.
+    let rows = build_rows(&d.views(), "", &HashSet::new());
+    let headers: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::AccountHeader { email, host, .. } => Some(format!("{email} {host}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headers.len(), 2);
+    assert!(headers.contains(&"home@example.com opnterm.example.net".to_string()));
+
+    // The switcher lists All, each account, Local; the choice is kept.
+    let labels = d
+        .views()
+        .into_iter()
+        .filter_map(|v| v.account)
+        .collect::<Vec<_>>();
+    let choices = scope_choices(&labels[..1]);
+    assert_eq!(choices.first().unwrap().0, SidebarScope::All);
+    assert_eq!(choices.last().unwrap().0, SidebarScope::Local);
+    for scope in [
+        SidebarScope::All,
+        SidebarScope::Local,
+        SidebarScope::Account(work),
+    ] {
+        let mut f = SettingsFile::default();
+        f.settings.sidebar_scope = scope;
+        assert_eq!(
+            SettingsFile::parse(&f.to_json()).settings.sidebar_scope,
+            scope
+        );
+    }
+    assert_eq!(
+        SidebarScope::from_key("account:nonsense"),
+        SidebarScope::All
+    );
+}
+
+#[test]
+fn local_workspaces_have_no_account() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (vault, header, _rk) = create_vault("pw", KDF).unwrap();
+    let ws = d
+        .add_workspace("Local", WorkspaceKind::Local, vault, header.clone())
+        .unwrap();
+    assert_eq!(d.account_of(ws), None);
+    d.lock(ws);
+    d.unlock_with(ws, header.unlock("pw").unwrap()).unwrap();
+    assert!(d.is_unlocked(ws));
+    assert!(d.accounts().is_empty());
+}

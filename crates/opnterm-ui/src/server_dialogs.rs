@@ -142,7 +142,9 @@ impl AddWorkspaceDialog {
             .collect();
         let id = cx.entity_id();
         subs.push(cx.on_release(move |_, cx| HeldSecrets::set(id, false, cx)));
-        let flow = AddServerFlow::default().with_existing(data.read(cx).workspaces());
+        let flow = AddServerFlow::default()
+            .with_existing(data.read(cx).workspaces())
+            .with_accounts(data.read(cx).account_pairs());
         AddWorkspaceDialog {
             data,
             modals,
@@ -394,6 +396,7 @@ impl AddWorkspaceDialog {
             session,
         } = s;
         if let Some(ws) = self.reauth {
+            let old_account = self.data.read(cx).account_of(ws);
             let saved = self.data.update(cx, |d, cx| {
                 let r = apply_sign_in_again(d, ws, vault, header, &record);
                 cx.notify();
@@ -404,12 +407,17 @@ impl AddWorkspaceDialog {
                     self.saved = true;
                     // Signed in already (the password changed elsewhere):
                     // end the session this one replaces.
-                    if let Some((old_client, old)) = ServerSessions::live(ws, cx) {
-                        drop(spawn_async(cx, async move {
-                            opnterm_sync::sign_out(&old_client, &old).await
-                        }));
+                    if let Some(old_account) = old_account {
+                        if let Some((old_client, old)) = ServerSessions::live(old_account, cx) {
+                            drop(spawn_async(cx, async move {
+                                opnterm_sync::sign_out(&old_client, &old).await
+                            }));
+                        }
+                        ServerSessions::remove(old_account, cx);
                     }
-                    ServerSessions::insert(ws, LiveSession::new(client, session), cx);
+                    if let Some(a) = self.data.read(cx).account_of(ws) {
+                        ServerSessions::insert(a, LiveSession::new(client, session), cx);
+                    }
                 }
                 Err(e) => {
                     self.save_error = Some(e);
@@ -437,7 +445,9 @@ impl AddWorkspaceDialog {
         match saved {
             Ok(ws) => {
                 self.saved = true;
-                ServerSessions::insert(ws, LiveSession::new(client, session), cx);
+                if let Some(a) = self.data.read(cx).account_of(ws) {
+                    ServerSessions::insert(a, LiveSession::new(client, session), cx);
+                }
             }
             Err(e) => {
                 self.save_error = Some(format!(
@@ -629,8 +639,8 @@ fn interrupted() -> SyncError {
 // ----- rendering -----
 
 fn choice_card(
-    id: &'static str,
-    heading: &'static str,
+    id: impl Into<gpui::ElementId>,
+    heading: impl Into<gpui::SharedString>,
     text: &'static str,
     selected: bool,
     theme: &Theme,
@@ -653,7 +663,11 @@ fn choice_card(
                 .border_color(theme.border)
                 .hover(|s| s.border_color(theme.accent))
         })
-        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(heading))
+        .child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(heading.into()),
+        )
         .child(
             div()
                 .text_size(px(12.0))
@@ -719,6 +733,39 @@ impl AddWorkspaceDialog {
         let busy = self.flow.busy;
         match step {
             ServerStep::Choose | ServerStep::Address | ServerStep::ConfirmHttp => {
+                // A new workspace in an account signed in here.
+                let accounts: Vec<(opnterm_core::ids::AccountId, String)> = {
+                    let d = self.data.read(cx);
+                    d.accounts()
+                        .iter()
+                        .filter(|a| d.is_account_unlocked(a.id))
+                        .map(|a| (a.id, a.email.clone()))
+                        .collect()
+                };
+                if step == ServerStep::Choose && !self.flow.is_sign_in_again() {
+                    for (i, (a, email)) in accounts.into_iter().enumerate() {
+                        body = body.child(
+                            choice_card(
+                                ("choose-account", i),
+                                format!("New workspace in {email}"),
+                                "Syncs to every computer signed in to this account",
+                                false,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.emit(Dismissed);
+                                    crate::sidebar::new_workspace_dialog(
+                                        &this.data.clone(),
+                                        &this.modals.clone(),
+                                        a,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        );
+                    }
+                }
                 body = body.child(
                     div()
                         .flex()

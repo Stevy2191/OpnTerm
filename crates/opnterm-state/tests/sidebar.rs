@@ -54,12 +54,14 @@ fn view(w: &Workspace, snap: WorkspaceSnapshot) -> WorkspaceView {
         workspace: w.clone(),
         locked: false,
         snapshot: Some(snap),
+        account: None,
     }
 }
 
 fn names(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|r| match r {
+            Row::AccountHeader { email, host, .. } => format!("A:{email} \u{b7} {host}"),
             Row::WorkspaceHeader { name, .. } => format!("W:{name}"),
             Row::Locked { .. } => "locked".into(),
             Row::Folder { name, depth, .. } => format!("{depth}F:{name}"),
@@ -186,6 +188,7 @@ fn locked_workspace_shows_locked_row_only() {
         workspace: w.clone(),
         locked: true,
         snapshot: None,
+        account: None,
     };
     let rows = build_rows(&[v], "", &HashSet::new());
     assert_eq!(names(&rows), vec!["W:Team", "locked"]);

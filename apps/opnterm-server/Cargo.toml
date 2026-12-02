@@ -47,5 +47,7 @@ opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] 
 opnterm-sync = { path = "../../crates/opnterm-sync", features = ["test-util"] }
 # The app's account view-models, checked against this server (tests/account.rs).
 opnterm-state = { path = "../../crates/opnterm-state" }
+# The app's local store, for the sync tests.
+opnterm-core = { path = "../../crates/opnterm-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 tempfile = "3"

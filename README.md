@@ -515,6 +515,50 @@ the public `https://` address everywhere:
   `.env`. Never lose or change `OPNTERM_SECRET_KEY`: it seals everyone's two-factor
   secrets, and with another key nobody with two-factor turned on can sign in.
 
+### Sync
+
+Sign in to the same account on each computer and its server workspaces sync between
+them by themselves. There is no button to press: a change is sent about 2 seconds
+after you make it, and the other computers pick it up within a minute (on unlock,
+and every 60 seconds while unlocked). **Sync now** in Settings > Workspaces is there
+if you don't want to wait.
+
+- **What syncs:** folders, hosts, credentials (passwords and keys included), snippets,
+  known host keys, workspace defaults and workspace names. An account can hold several
+  workspaces; they all unlock with the account's master password.
+- **What never leaves the computer:** the master password and the keys derived from
+  it, the recovery key, the sign-in (refresh token), conflict notices, and anything in
+  a Local workspace.
+- **End-to-end encrypted:** each item is encrypted on your computer with the account
+  key before it is sent. The server stores only an id, a version number and the
+  ciphertext; it can't see names, addresses, usernames or even what kind of item it
+  is.
+- **Works offline:** every computer keeps a full encrypted copy. With the server down
+  you can still unlock, browse, connect and edit; the dot next to the account turns
+  grey and your changes sync when the server is back.
+- **Conflicts:** when two computers change the same host, changes to different fields
+  are combined. If both changed the same field, the later change wins and the other
+  version is kept as a conflict notice in Settings > Workspaces, where **Restore** puts
+  it back. An edit beats a delete.
+- **Workspaces:** an account can hold several workspaces (Home, Lab, ...). Use the
+  **+** next to an account in the sidebar (or **Add workspace**) for a new one, and a
+  workspace's menu to rename or delete it: that happens on every computer of the
+  account. Local workspaces can be created, renamed and deleted the same way and never
+  leave the computer. **Remove from this computer** in Settings > Workspaces takes an
+  account off one computer only; the server keeps everything.
+- **Copy from Local:** Settings > Workspaces > your server workspace > **Copy from
+  Local** copies the folders, hosts, credentials, snippets and host keys of a Local
+  workspace into the server workspace (new copies; the Local workspace is left as it
+  is, so delete it when you are happy).
+- **Limits:** one item can be at most 256 KB (a host is about 1 KB, a credential with
+  a key about 5 KB). An account can hold 50 000 items and 200 MB. An item over a limit
+  stays on your computer, unsynced, and Settings says why.
+- **Status dot** next to each account in the sidebar: green synced, amber syncing,
+  grey offline, red signed out or an error (hover it for details).
+- **Known limitation:** the server can't read or change your items, but a malicious
+  server could hold some back, or give a newly signed-in computer an older (genuine)
+  version of an item.
+
 ### Good to know
 
 - **Account lockout:** after 5 wrong sign-ins an account is locked for 1, then 5, 15

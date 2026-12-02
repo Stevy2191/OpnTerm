@@ -436,6 +436,26 @@ fn no_refresh_token_is_sent_twice_across_lock_and_unlock() {
             .expect("the stored token is the newest: not revoked");
         let again = SharedSession::new(resumed);
         admin_users(&c, &again).await.unwrap();
+        // A sync round counts as a call too: lock waits for it, and for its
+        // rotated token to be stored.
+        let mut saved = again.rotation();
+        let synced = expired(&again.session());
+        let (vault, _, _, _) =
+            opnterm_vault::create_server_vault("local only", client_kdf()).unwrap();
+        let store = opnterm_core::store::Store::open_in_memory().unwrap();
+        let busy = synced.begin();
+        assert!(gate(&synced, saved), "lock waits while a sync round runs");
+        let mut adapter = AccountStore {
+            store: &store,
+            vault: &vault,
+            account: opnterm_core::ids::AccountId(me.session.user.id),
+            workspaces: vec![],
+        };
+        sync_round(&c, &synced, &vault, &mut adapter).await.unwrap();
+        drop(busy);
+        assert!(gate(&synced, saved), "and until its new token is stored");
+        saved = synced.rotation();
+        assert!(!gate(&synced, saved));
         // Every refresh token went to the server at most once.
         let sent: Vec<String> = c
             .transport()
@@ -452,7 +472,7 @@ fn no_refresh_token_is_sent_twice_across_lock_and_unlock() {
         let mut unique = sent.clone();
         unique.sort();
         unique.dedup();
-        assert_eq!(sent.len(), 2);
+        assert_eq!(sent.len(), 3);
         assert_eq!(unique.len(), sent.len(), "no refresh token sent twice");
     });
 }

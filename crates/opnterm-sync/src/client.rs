@@ -5,9 +5,10 @@ use opnterm_proto::{
     AdminSettings, AdminUsersResponse, ApiError, BackupProbeRequest, BackupProbeResponse,
     BackupStatus, ChangePasswordRequest, CreateInviteResponse, DisableUserRequest, Empty,
     InfoResponse, LoginRequest, LoginResponse, LogoutRequest, NewBackupKeyRequest,
-    NewBackupKeyResponse, PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest,
-    SetBackupRequest, Tokens, TotpConfirmRequest, TotpConfirmResponse, TotpDisableRequest,
-    TotpLoginRequest, TotpSetupRequest, TotpSetupResponse, VaultResponse, paths,
+    NewBackupKeyResponse, PreloginRequest, PreloginResponse, PullResponse, PushRequest,
+    PushResponse, RefreshRequest, RegisterRequest, SetBackupRequest, Tokens, TotpConfirmRequest,
+    TotpConfirmResponse, TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse,
+    VaultResponse, paths,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -138,6 +139,32 @@ impl<T: Transport> ServerClient<T> {
             .call(Method::Post, paths::LOGOUT, Some(body), None)
             .await?;
         Ok(())
+    }
+
+    /// Items stored after revision `since`, at most `limit` (one page).
+    pub async fn sync_pull(
+        &self,
+        access: &str,
+        since: u64,
+        limit: u32,
+    ) -> Result<PullResponse, SyncError> {
+        let path = format!("{}?since={since}&limit={limit}", paths::SYNC_ITEMS);
+        self.call(Method::Get, &path, None, Some(access)).await
+    }
+
+    /// Stores changed items (one request: at most 500 items).
+    pub async fn sync_push(
+        &self,
+        access: &str,
+        req: &PushRequest,
+    ) -> Result<PushResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::SYNC_ITEMS,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
     }
 
     pub async fn vault(&self, access: &str) -> Result<VaultResponse, SyncError> {

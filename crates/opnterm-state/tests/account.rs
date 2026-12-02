@@ -2,7 +2,7 @@
 //! Settings → Workspaces: account forms, two-factor steps, sign in again,
 //! duplicate accounts, admin rows and the resume verdicts.
 
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::model::{HostSettings, Workspace, WorkspaceKind};
 use opnterm_core::secret::Secret;
 use opnterm_core::server_session::ServerSessionRecord;
@@ -329,7 +329,7 @@ fn status_tones_and_texts() {
 
 #[test]
 fn resume_verdicts() {
-    let a = WorkspaceId::new();
+    let a = AccountId(Uuid::new_v4());
     let mut t = ResumeTracker::default();
     // (b) A resume that ends after a lock and a new unlock (newer
     // generation, no other resume in flight) is applied, not signed out.

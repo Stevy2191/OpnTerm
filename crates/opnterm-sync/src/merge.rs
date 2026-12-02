@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Three-way merge of a record changed on this device and on the server
+//! since the version both last agreed on (the base).
+//!
+//! Rules:
+//! - payload objects merge key by key, recursing into plain objects;
+//!   arrays, scalars, enum variants and a few explicit fields are taken
+//!   whole from one side (so a private key is never paired with the other
+//!   side's passphrase);
+//! - a key changed on one side takes that side; changed the same way on
+//!   both, that value;
+//! - changed differently on both: the side with the later `updated_at_ms`
+//!   wins (ties: the server's), and the result is a [`Merged::Clash`] that
+//!   keeps the losing side whole;
+//! - a key missing on one side means that side's app does not know the
+//!   field: unchanged, never deleted;
+//! - an edit beats a delete; delete vs delete is a delete;
+//! - different kinds for one id: the server's copy, as a clash.
+
+use opnterm_core::json::plain_object;
+use opnterm_core::sync_store::ConflictReason;
+use serde_json::{Map, Value};
+
+use crate::envelope::Envelope;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Merged {
+    Clean(Envelope),
+    Clash {
+        winner: Envelope,
+        /// The losing side, whole.
+        loser: Envelope,
+        reason: ConflictReason,
+        /// Whether the loser is this device's copy (else the server's).
+        local_lost: bool,
+    },
+}
+
+impl Merged {
+    /// The envelope to keep.
+    pub fn result(&self) -> &Envelope {
+        match self {
+            Self::Clean(e) => e,
+            Self::Clash { winner, .. } => winner,
+        }
+    }
+}
+
+/// Fields taken whole even though they are objects (`path`: the keys from
+/// the payload's top).
+fn atomic_path(kind: &str, path: &[String]) -> bool {
+    const SETTINGS: [&str; 4] = ["credential", "jump_host", "forwards", "remote_forwards"];
+    let settings_field = |rest: &[String]| rest.len() == 1 && SETTINGS.contains(&rest[0].as_str());
+    match kind {
+        "credential" => path.len() == 1 && path[0] == "kind",
+        "host" => path.len() == 2 && path[0] == "settings" && settings_field(&path[1..]),
+        "folder" => path.len() == 2 && path[0] == "defaults" && settings_field(&path[1..]),
+        "workspace_defaults" => settings_field(path),
+        _ => false,
+    }
+}
+
+struct Ctx<'a> {
+    kind: &'a str,
+    local_wins: bool,
+    clash: bool,
+}
+
+fn merge_value(
+    cx: &mut Ctx<'_>,
+    path: &mut Vec<String>,
+    base: Option<&Value>,
+    local: Option<&Value>,
+    remote: Option<&Value>,
+) -> Option<Value> {
+    // A key missing on a side: that side did not change it.
+    let local = local.or(base);
+    let remote = remote.or(base);
+    // Plain objects always merge key by key, so a key one side lacks is
+    // kept even when that side matches the base everywhere else.
+    if let (Some(l), Some(r)) = (local.and_then(plain_object), remote.and_then(plain_object))
+        && !atomic_path(cx.kind, path)
+    {
+        let empty = Map::new();
+        let b = base.and_then(plain_object).unwrap_or(&empty);
+        return Some(Value::Object(merge_maps(cx, path, b, l, r)));
+    }
+    if local == remote {
+        return local.cloned();
+    }
+    if local == base {
+        return remote.cloned();
+    }
+    if remote == base {
+        return local.cloned();
+    }
+    cx.clash = true;
+    if cx.local_wins {
+        local.cloned()
+    } else {
+        remote.cloned()
+    }
+}
+
+fn merge_maps(
+    cx: &mut Ctx<'_>,
+    path: &mut Vec<String>,
+    base: &Map<String, Value>,
+    local: &Map<String, Value>,
+    remote: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut keys: Vec<&String> = local.keys().collect();
+    keys.extend(remote.keys().filter(|k| !local.contains_key(*k)));
+    keys.extend(
+        base.keys()
+            .filter(|k| !local.contains_key(*k) && !remote.contains_key(*k)),
+    );
+    let mut out = Map::new();
+    for k in keys {
+        path.push(k.clone());
+        let v = merge_value(cx, path, base.get(k), local.get(k), remote.get(k));
+        path.pop();
+        if let Some(v) = v {
+            out.insert(k.clone(), v);
+        }
+    }
+    out
+}
+
+fn changed_from(base: Option<&Envelope>, e: &Envelope) -> bool {
+    base.is_none_or(|b| b.deleted != e.deleted || b.payload != e.payload || b.kind != e.kind)
+}
+
+/// Merges `local` and `remote`, both changed since `base` (`None`: both
+/// sides created the same id; treated as an empty base).
+pub fn merge(base: Option<&Envelope>, local: &Envelope, remote: &Envelope) -> Merged {
+    if local.kind != remote.kind {
+        return Merged::Clash {
+            winner: remote.clone(),
+            loser: local.clone(),
+            reason: ConflictReason::BothEdited,
+            local_lost: true,
+        };
+    }
+    match (local.deleted, remote.deleted) {
+        (true, true) => Merged::Clean(Envelope {
+            updated_at_ms: local.updated_at_ms.max(remote.updated_at_ms),
+            ..remote.clone()
+        }),
+        // Deleted here: kept deleted unless the server's copy was edited
+        // (an edit beats a delete; nothing of this device's is lost).
+        (true, false) => {
+            if changed_from(base, remote) {
+                Merged::Clean(remote.clone())
+            } else {
+                Merged::Clean(local.clone())
+            }
+        }
+        // Deleted elsewhere: an edit made here survives, with a notice.
+        (false, true) => {
+            if changed_from(base, local) {
+                Merged::Clash {
+                    winner: local.clone(),
+                    loser: remote.clone(),
+                    reason: ConflictReason::DeletedElsewhere,
+                    local_lost: false,
+                }
+            } else {
+                Merged::Clean(remote.clone())
+            }
+        }
+        (false, false) => {
+            let base_payload = base
+                .filter(|b| !b.deleted && b.kind == local.kind)
+                .and_then(|b| b.payload.as_ref());
+            let mut cx = Ctx {
+                kind: &local.kind,
+                local_wins: local.updated_at_ms > remote.updated_at_ms,
+                clash: false,
+            };
+            let empty = Value::Object(Map::new());
+            let payload = merge_value(
+                &mut cx,
+                &mut Vec::new(),
+                Some(base_payload.unwrap_or(&empty)),
+                local.payload.as_ref(),
+                remote.payload.as_ref(),
+            );
+            let merged = Envelope {
+                workspace: remote.workspace,
+                kind: remote.kind.clone(),
+                format: local.format.max(remote.format),
+                deleted: false,
+                updated_at_ms: local.updated_at_ms.max(remote.updated_at_ms),
+                payload,
+            };
+            if cx.clash {
+                let (loser, local_lost) = if cx.local_wins {
+                    (remote.clone(), false)
+                } else {
+                    (local.clone(), true)
+                };
+                Merged::Clash {
+                    winner: merged,
+                    loser,
+                    reason: ConflictReason::BothEdited,
+                    local_lost,
+                }
+            } else {
+                Merged::Clean(merged)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn env(kind: &str, t: i64, payload: Value) -> Envelope {
+        Envelope {
+            workspace: Uuid::nil(),
+            kind: kind.into(),
+            format: 1,
+            deleted: false,
+            updated_at_ms: t,
+            payload: Some(payload),
+        }
+    }
+
+    fn tomb(kind: &str, t: i64) -> Envelope {
+        Envelope {
+            deleted: true,
+            payload: None,
+            ..env(kind, t, Value::Null)
+        }
+    }
+
+    fn payload(m: &Merged) -> &Value {
+        m.result().payload.as_ref().unwrap()
+    }
+
+    #[test]
+    fn merge_disjoint_fields_clean() {
+        let b = env(
+            "host",
+            1,
+            json!({"name": "r", "address": "1.1.1.1", "port": 22}),
+        );
+        let l = env(
+            "host",
+            2,
+            json!({"name": "router", "address": "1.1.1.1", "port": 22}),
+        );
+        let r = env(
+            "host",
+            3,
+            json!({"name": "r", "address": "2.2.2.2", "port": 22}),
+        );
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(
+            payload(&m),
+            &json!({"name": "router", "address": "2.2.2.2", "port": 22})
+        );
+        assert_eq!(m.result().updated_at_ms, 3);
+    }
+
+    #[test]
+    fn merge_same_field_later_wins_with_clash() {
+        let b = env("host", 1, json!({"name": "r", "port": 22}));
+        let l = env("host", 5, json!({"name": "local", "port": 22}));
+        let r = env("host", 3, json!({"name": "remote", "port": 2222}));
+        match merge(Some(&b), &l, &r) {
+            Merged::Clash {
+                winner,
+                loser,
+                reason,
+                local_lost,
+            } => {
+                assert_eq!(winner.payload, Some(json!({"name": "local", "port": 2222})));
+                assert_eq!(loser, r);
+                assert_eq!(reason, ConflictReason::BothEdited);
+                assert!(!local_lost);
+            }
+            m => panic!("{m:?}"),
+        }
+        // Remote later (and ties) win.
+        let l = env("host", 3, json!({"name": "local", "port": 22}));
+        let m = merge(Some(&b), &l, &r);
+        assert_eq!(payload(&m)["name"], "remote");
+        assert!(matches!(
+            m,
+            Merged::Clash {
+                local_lost: true,
+                ..
+            }
+        ));
+        // Same change on both sides: no clash.
+        let l2 = env("host", 9, json!({"name": "remote", "port": 2222}));
+        assert!(matches!(merge(Some(&b), &l2, &r), Merged::Clean(_)));
+    }
+
+    #[test]
+    fn merge_nested_objects() {
+        let b = env(
+            "host",
+            1,
+            json!({"settings": {"keepalive_secs": {"Value": 30}, "start_tunnels": false}}),
+        );
+        let l = env(
+            "host",
+            2,
+            json!({"settings": {"keepalive_secs": {"Value": 60}, "start_tunnels": false}}),
+        );
+        let r = env(
+            "host",
+            3,
+            json!({"settings": {"keepalive_secs": {"Value": 30}, "start_tunnels": true}}),
+        );
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(
+            payload(&m),
+            &json!({"settings": {"keepalive_secs": {"Value": 60}, "start_tunnels": true}})
+        );
+    }
+
+    #[test]
+    fn merge_arrays_atomic() {
+        let b = env("host", 1, json!({"tags": [1, 2]}));
+        let l = env("host", 2, json!({"tags": [1, 2, 3]}));
+        let r = env("host", 3, json!({"tags": [0, 1, 2]}));
+        let m = merge(Some(&b), &l, &r);
+        assert_eq!(payload(&m)["tags"], json!([0, 1, 2]));
+        assert!(matches!(m, Merged::Clash { .. }));
+    }
+
+    #[test]
+    fn enum_variants_are_atomic() {
+        let b = env("host", 1, json!({"x": {"Value": {"a": 1, "b": 1}}}));
+        let l = env("host", 2, json!({"x": {"Value": {"a": 2, "b": 1}}}));
+        let r = env("host", 3, json!({"x": {"Value": {"a": 1, "b": 2}}}));
+        let m = merge(Some(&b), &l, &r);
+        assert_eq!(payload(&m)["x"], json!({"Value": {"a": 1, "b": 2}}));
+        assert!(matches!(m, Merged::Clash { .. }));
+    }
+
+    #[test]
+    fn credential_kind_is_atomic() {
+        let kind = |k: Value| env("credential", 1, json!({"name": "c", "kind": k}));
+        let b = kind(json!({"Key": {"private_key": "K1", "passphrase": "P1"}}));
+        let mut l = kind(json!({"Key": {"private_key": "K2", "passphrase": "P1"}}));
+        l.updated_at_ms = 5;
+        let mut r = kind(json!({"Key": {"private_key": "K1", "passphrase": "P2"}}));
+        r.updated_at_ms = 3;
+        let m = merge(Some(&b), &l, &r);
+        // Never K2 with P2.
+        assert_eq!(
+            payload(&m)["kind"],
+            json!({"Key": {"private_key": "K2", "passphrase": "P1"}})
+        );
+        // Even a plain object at that path is taken whole.
+        let b = kind(json!({"a": 1, "b": 1}));
+        let mut l = kind(json!({"a": 2, "b": 1}));
+        l.updated_at_ms = 2;
+        let mut r = kind(json!({"a": 1, "b": 2}));
+        r.updated_at_ms = 3;
+        assert_eq!(
+            payload(&merge(Some(&b), &l, &r))["kind"],
+            json!({"a": 1, "b": 2})
+        );
+        // Name and username still merge field by field.
+        let b = env("credential", 1, json!({"name": "c", "username": "u"}));
+        let l = env("credential", 2, json!({"name": "c2", "username": "u"}));
+        let r = env("credential", 3, json!({"name": "c", "username": "u2"}));
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(payload(&m), &json!({"name": "c2", "username": "u2"}));
+    }
+
+    #[test]
+    fn settings_credential_and_forwards_are_atomic() {
+        for (kind, wrap) in [("host", "settings"), ("folder", "defaults")] {
+            let p = |v: Value| json!({ wrap: {"forwards": {"o": v}} });
+            let b = env(kind, 1, p(json!({"a": 1, "b": 1})));
+            let l = env(kind, 2, p(json!({"a": 2, "b": 1})));
+            let r = env(kind, 3, p(json!({"a": 1, "b": 2})));
+            let m = merge(Some(&b), &l, &r);
+            assert!(
+                matches!(m, Merged::Clash { .. }),
+                "forwards are taken whole"
+            );
+            assert_eq!(
+                payload(&m)[wrap]["forwards"],
+                json!({"o": {"a": 1, "b": 2}})
+            );
+            let p = |v: Value| json!({ wrap: {"jump_host": v} });
+            let b = env(kind, 1, p(json!({"a": 1, "b": 1})));
+            let l = env(kind, 2, p(json!({"a": 2, "b": 1})));
+            let r = env(kind, 3, p(json!({"a": 1, "b": 2})));
+            let m = merge(Some(&b), &l, &r);
+            assert!(matches!(m, Merged::Clash { .. }), "{kind}");
+            assert_eq!(payload(&m)[wrap]["jump_host"], json!({"a": 1, "b": 2}));
+        }
+        let b = env(
+            "workspace_defaults",
+            1,
+            json!({"credential": {"a": 1, "b": 1}}),
+        );
+        let l = env(
+            "workspace_defaults",
+            2,
+            json!({"credential": {"a": 2, "b": 1}}),
+        );
+        let r = env(
+            "workspace_defaults",
+            3,
+            json!({"credential": {"a": 1, "b": 2}}),
+        );
+        assert!(matches!(merge(Some(&b), &l, &r), Merged::Clash { .. }));
+    }
+
+    #[test]
+    fn missing_key_is_not_a_delete() {
+        // An older app's copy lacks "proxy_command": unchanged, not removed.
+        let b = env("host", 1, json!({"name": "a", "proxy_command": "nc %h %p"}));
+        let l = env("host", 2, json!({"name": "b"}));
+        let r = env("host", 3, json!({"name": "a", "proxy_command": "nc %h %p"}));
+        let m = merge(Some(&b), &l, &r);
+        assert_eq!(
+            payload(&m),
+            &json!({"name": "b", "proxy_command": "nc %h %p"})
+        );
+        // The newer side changed it: that change stands.
+        let r = env(
+            "host",
+            3,
+            json!({"name": "a", "proxy_command": "ssh -W %h:%p j"}),
+        );
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(payload(&m)["proxy_command"], "ssh -W %h:%p j");
+        // A key added on one side is kept.
+        let r = env(
+            "host",
+            3,
+            json!({"name": "a", "proxy_command": "nc %h %p", "new": 1}),
+        );
+        assert_eq!(payload(&merge(Some(&b), &l, &r))["new"], 1);
+    }
+
+    #[test]
+    fn edit_beats_delete() {
+        let b = env("host", 1, json!({"name": "a"}));
+        let edited = env("host", 2, json!({"name": "b"}));
+        // Deleted elsewhere, edited here: the edit stays, with a notice.
+        match merge(Some(&b), &edited, &tomb("host", 9)) {
+            Merged::Clash {
+                winner,
+                reason,
+                local_lost,
+                ..
+            } => {
+                assert_eq!(winner, edited);
+                assert_eq!(reason, ConflictReason::DeletedElsewhere);
+                assert!(!local_lost);
+            }
+            m => panic!("{m:?}"),
+        }
+        // Deleted here, edited elsewhere: the edit comes back, no notice.
+        assert_eq!(
+            merge(Some(&b), &tomb("host", 9), &edited),
+            Merged::Clean(edited.clone())
+        );
+        // Deleted here, untouched elsewhere: stays deleted.
+        let mut same = b.clone();
+        same.updated_at_ms = 1;
+        assert_eq!(
+            merge(Some(&b), &tomb("host", 9), &same),
+            Merged::Clean(tomb("host", 9))
+        );
+        // Both deleted.
+        assert!(
+            merge(Some(&b), &tomb("host", 2), &tomb("host", 3))
+                .result()
+                .deleted
+        );
+    }
+
+    #[test]
+    fn no_base_treats_both_as_new() {
+        let l = env("host", 2, json!({"name": "a", "x": 1}));
+        let r = env("host", 3, json!({"name": "b", "y": 2}));
+        let m = merge(None, &l, &r);
+        assert_eq!(payload(&m), &json!({"name": "b", "x": 1, "y": 2}));
+        assert!(matches!(m, Merged::Clash { .. }));
+    }
+
+    #[test]
+    fn kinds_differ_keeps_remote() {
+        let l = env("host", 9, json!({"name": "a"}));
+        let r = env("folder", 1, json!({"name": "a"}));
+        assert!(matches!(
+            merge(None, &l, &r),
+            Merged::Clash { ref winner, local_lost: true, .. } if *winner == r
+        ));
+    }
+}

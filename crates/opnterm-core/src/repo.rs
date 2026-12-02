@@ -25,6 +25,19 @@ impl KnownHostEntry {
     }
 }
 
+/// A server workspace's synced name. Its record id is derived from the
+/// workspace id ([`workspace_info_id`]), so every device writes the same
+/// record; deleting it deletes the workspace on every device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceInfo {
+    pub name: String,
+}
+
+/// The record id of a workspace's [`WorkspaceInfo`].
+pub fn workspace_info_id(ws: WorkspaceId) -> Uuid {
+    Uuid::new_v5(&ws.0, b"opnterm workspace info")
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct WorkspaceSnapshot {
     pub folders: Vec<Folder>,
@@ -40,10 +53,11 @@ pub struct WorkspaceRepo<'a> {
     pub workspace: WorkspaceId,
 }
 
-fn now() -> i64 {
+/// Milliseconds since the epoch (record `updated_at`; sync compares them).
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -58,21 +72,35 @@ impl WorkspaceRepo<'_> {
         id: Uuid,
         value: &T,
     ) -> Result<(), StoreError> {
-        let json = serde_json::to_vec(value).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let mut new =
+            serde_json::to_value(value).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let tx = self.store.tx()?;
-        let existing: Option<(i64, String)> = tx
+        let existing: Option<(i64, String, i64, Vec<u8>, bool)> = tx
             .query_row(
-                "SELECT version, kind FROM records WHERE id = ?1 AND workspace = ?2",
+                "SELECT version, kind, format, ciphertext, deleted FROM records
+                 WHERE id = ?1 AND workspace = ?2",
                 params![id.as_bytes().as_slice(), self.ws_blob().as_slice()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((_, k)) = &existing
+        if let Some((_, k, ..)) = &existing
             && k != kind.as_str()
         {
             return Err(StoreError::Corrupt(format!("record {id} has kind {k}")));
         }
-        let version = existing.map_or(1, |(v, _)| v as u64 + 1);
+        // Keep fields a newer app wrote that this one does not know.
+        if let Some((v, _, format, ct, false)) = &existing
+            && *format <= RECORD_FORMAT as i64
+        {
+            let plain = zeroize::Zeroizing::new(self.vault.decrypt_item(id, *v as u64, ct)?);
+            if let Ok(old) = serde_json::from_slice::<serde_json::Value>(&plain) {
+                new = crate::json::overlay(&old, new);
+            }
+        }
+        let json = zeroize::Zeroizing::new(
+            serde_json::to_vec(&new).map_err(|e| StoreError::Corrupt(e.to_string()))?,
+        );
+        let version = existing.map_or(1, |(v, ..)| v as u64 + 1);
         let ct = self.vault.encrypt_item(id, version, &json);
         let changed = tx.execute(
             "INSERT INTO records(id, workspace, kind, version, format, ciphertext, updated_at, deleted)
@@ -87,7 +115,7 @@ impl WorkspaceRepo<'_> {
                 version as i64,
                 RECORD_FORMAT,
                 ct,
-                now()
+                now_ms()
             ],
         )?;
         if changed == 0 {
@@ -189,6 +217,19 @@ impl WorkspaceRepo<'_> {
         self.save(RecordKind::WorkspaceDefaults, self.workspace.0, d)
     }
 
+    /// The workspace's synced name (server workspaces).
+    pub fn save_workspace_info(&self, info: &WorkspaceInfo) -> Result<(), StoreError> {
+        self.save(
+            RecordKind::WorkspaceInfo,
+            workspace_info_id(self.workspace),
+            info,
+        )
+    }
+
+    pub fn workspace_info(&self) -> Result<Option<WorkspaceInfo>, StoreError> {
+        Ok(self.load(RecordKind::WorkspaceInfo)?.into_iter().next())
+    }
+
     pub fn folders(&self) -> Result<Vec<Folder>, StoreError> {
         self.load(RecordKind::Folder)
     }
@@ -230,7 +271,7 @@ impl WorkspaceRepo<'_> {
             params![
                 version as i64,
                 ct,
-                now(),
+                now_ms(),
                 id.as_bytes().as_slice(),
                 self.ws_blob().as_slice()
             ],

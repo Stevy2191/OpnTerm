@@ -385,6 +385,34 @@ pub async fn sign_out<T: Transport>(
     }
 }
 
+/// One page of the account's items stored after revision `since`.
+pub async fn pull_items<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    since: u64,
+) -> Result<opnterm_proto::PullResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(
+        client
+            .sync_pull(
+                access.expose(),
+                since,
+                opnterm_proto::sync_limits::DEFAULT_PULL_LIMIT,
+            )
+            .await,
+    )
+}
+
+/// Stores changed items of the account.
+pub async fn push_items<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    req: &opnterm_proto::PushRequest,
+) -> Result<opnterm_proto::PushResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.sync_push(access.expose(), req).await)
+}
+
 /// Registration and two-factor settings (admins only).
 pub async fn admin_settings<T: Transport>(
     client: &ServerClient<T>,

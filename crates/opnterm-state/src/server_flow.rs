@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::model::{Workspace, WorkspaceKind};
 use opnterm_proto::{InfoResponse, normalize_email};
 use opnterm_sync::{JoinToken, ServerAddress, SyncError, UrlSecurity, parse_join_token};
@@ -259,6 +259,17 @@ impl AddServerFlow {
                 WorkspaceKind::Local => None,
             })
             .collect();
+        self
+    }
+
+    /// Also refuses these accounts (server base URL, email), e.g.
+    /// [`crate::AppData::account_pairs`].
+    pub fn with_accounts(mut self, pairs: impl IntoIterator<Item = (String, String)>) -> Self {
+        self.existing.extend(
+            pairs
+                .into_iter()
+                .map(|(u, e)| (u, normalize_email(&e).unwrap_or_default())),
+        );
         self
     }
 
@@ -669,32 +680,32 @@ pub fn resume_start(status: Option<ServerStatus>, running: bool, unlocked: bool)
     }
 }
 
-/// Session resumes in flight, one per workspace at most. A refresh token is
+/// Session resumes in flight, one per account at most. A refresh token is
 /// single-use (reuse revokes the session), so a second resume with the same
 /// token while the first is running would sign the device out.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResumeTracker {
-    /// Workspace -> the unlock generation the resume started in.
-    in_flight: HashMap<WorkspaceId, u64>,
+    /// Account -> the unlock generation the resume started in.
+    in_flight: HashMap<AccountId, u64>,
 }
 
 impl ResumeTracker {
-    /// Starts a resume for `ws` in unlock generation `generation`; `false`
-    /// if one is already running for `ws` (whatever its generation).
-    pub fn start(&mut self, ws: WorkspaceId, generation: u64) -> bool {
-        if self.in_flight.contains_key(&ws) {
+    /// Starts a resume for the account in unlock generation `generation`; `false`
+    /// if one is already running for the account (whatever its generation).
+    pub fn start(&mut self, account: AccountId, generation: u64) -> bool {
+        if self.in_flight.contains_key(&account) {
             return false;
         }
-        self.in_flight.insert(ws, generation);
+        self.in_flight.insert(account, generation);
         true
     }
 
-    pub fn is_running(&self, ws: WorkspaceId) -> bool {
-        self.in_flight.contains_key(&ws)
+    pub fn is_running(&self, account: AccountId) -> bool {
+        self.in_flight.contains_key(&account)
     }
 
-    /// The workspaces with a resume in flight.
-    pub fn running(&self) -> Vec<WorkspaceId> {
+    /// The accounts with a resume in flight.
+    pub fn running(&self) -> Vec<AccountId> {
         self.in_flight.keys().copied().collect()
     }
 
@@ -703,10 +714,10 @@ impl ResumeTracker {
         !self.in_flight.is_empty()
     }
 
-    /// The resume of `ws` ended; `current` is the workspace's unlock
+    /// The resume of the account ended; `current` is the account's unlock
     /// generation now (`None` while locked).
-    pub fn finish(&mut self, ws: WorkspaceId, current: Option<u64>) -> ResumeVerdict {
-        match (self.in_flight.remove(&ws), current) {
+    pub fn finish(&mut self, account: AccountId, current: Option<u64>) -> ResumeVerdict {
+        match (self.in_flight.remove(&account), current) {
             (Some(g), Some(c)) if g == c => ResumeVerdict::Apply,
             (Some(_), Some(_)) => ResumeVerdict::ApplyLate,
             _ => ResumeVerdict::Stale,

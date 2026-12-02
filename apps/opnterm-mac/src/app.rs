@@ -59,6 +59,7 @@ use tunnels::Tunnels;
 
 /// How often the auto-lock timer looks at the last input.
 const LOCK_POLL: Duration = Duration::from_secs(5);
+const SYNC_TICK: Duration = Duration::from_secs(1);
 
 /// A start-up failure, shown in a small window; closing it quits.
 struct StartupError {
@@ -468,6 +469,8 @@ struct Shell {
     /// Since when a lock waits for server work to finish (see `lock`).
     lock_pending: Option<Instant>,
     _lock_timer: Task<()>,
+    /// Starts sync rounds when they are due (about every second).
+    _sync_timer: Task<()>,
     /// Sleep and screen-lock notifications from the system (none when the
     /// system offers none; the lock timer still notices a sleep on wake).
     _system_events: Option<opnterm_sysevents::Watcher>,
@@ -589,6 +592,22 @@ impl Shell {
                 }
             }
         });
+        // Syncs the signed-in accounts: on unlock, ~2 s after a change,
+        // every 60 s (the driver decides; this only asks it).
+        let sync_timer = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SYNC_TICK).await;
+                let alive = this.update(cx, |shell: &mut Shell, cx| {
+                    opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
+                    for r in opnterm_ui::sync_runner::SyncRunner::take_removed(cx) {
+                        shell.workspace_removed(&r.name, &r.hosts, true, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         // Locks the vaults when the computer goes to sleep or its screen
         // locks (Settings > Security, on by default).
         let (event_tx, event_rx) = async_channel::bounded(8);
@@ -628,6 +647,7 @@ impl Shell {
             auto_lock: AutoLock::new(settings.auto_lock()),
             lock_pending: None,
             _lock_timer: lock_timer,
+            _sync_timer: sync_timer,
             _system_events: system_events,
             _system_event_loop: system_event_loop,
             update: None,
@@ -1445,6 +1465,11 @@ impl Shell {
             SidebarEvent::StartTunnels(ws, host) => self.start_tunnel(*ws, *host, cx),
             SidebarEvent::StopTunnels(host) => self.stop_tunnel(*host, cx),
             SidebarEvent::AddWorkspace => self.show_add_workspace(false, cx),
+            SidebarEvent::WorkspaceRemoved {
+                name,
+                hosts,
+                elsewhere,
+            } => self.workspace_removed(name, hosts, *elsewhere, cx),
             SidebarEvent::SignInAgain(ws) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
                 if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals, *ws, cx) {
@@ -2071,6 +2096,40 @@ impl Shell {
         }
     }
 
+    /// A workspace is gone: its hosts' tabs close and their tunnels stop
+    /// (they would point at hosts that no longer exist).
+    fn workspace_removed(
+        &mut self,
+        name: &str,
+        hosts: &[HostId],
+        elsewhere: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs: Vec<_> = self
+            .workbench
+            .read(cx)
+            .tabs()
+            .filter(|t| match t.kind {
+                TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) => hosts.contains(&h),
+                TabKind::Local => false,
+            })
+            .map(|t| t.id)
+            .collect();
+        self.update(cx, |w| {
+            for t in tabs {
+                w.close(t);
+            }
+        });
+        for h in hosts {
+            self.stop_tunnel(*h, cx);
+        }
+        if elsewhere {
+            let notice = format!("{name} was deleted on another device.");
+            self.sidebar
+                .update(cx, |s, cx| s.set_notice(Some(notice), cx));
+        }
+    }
+
     fn update(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Workbench)) {
         self.workbench.update(cx, |w, cx| {
             f(w);
@@ -2146,6 +2205,9 @@ impl Render for Shell {
                 }))
                 .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                     this.sidebar.update(cx, |s, cx| s.focus_search(window, cx));
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::SwitchAccount, _, cx| {
+                    this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));
                 }))
                 .key_context("Workbench")
                 .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {

@@ -11,8 +11,11 @@
 mod account;
 mod address;
 mod client;
+pub mod engine;
+pub mod envelope;
 mod error;
 mod flows;
+pub mod merge;
 #[cfg(feature = "test-util")]
 pub mod testing;
 mod transport;
@@ -21,10 +24,15 @@ pub use account::{
     Busy, SharedSession, admin_backup_probe, admin_backup_run, admin_backup_status,
     admin_create_invite, admin_new_backup_key, admin_set_backup, admin_set_disabled,
     admin_set_settings, admin_settings, admin_users, change_password, confirm_two_factor,
-    disable_two_factor, fresh_access, sign_out, start_two_factor,
+    disable_two_factor, fresh_access, pull_items, push_items, sign_out, start_two_factor,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;
+pub use engine::{
+    AccountStore, NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore,
+    run_round, sync_round,
+};
+pub use envelope::Envelope;
 pub use error::{SyncError, server_text};
 pub use flows::{
     CreateOutcome, PendingSignIn, RefreshOutcome, Session, SignInOutcome, SignedIn, check_server,
@@ -32,6 +40,7 @@ pub use flows::{
     create_account_with, logout, refresh_if_needed, resume_session, sign_in, start_totp_setup,
     start_totp_setup_signed_in,
 };
+pub use merge::{Merged, merge};
 pub use transport::{HttpTransport, Method, Transport};
 
 /// Sent as `User-Agent`.

@@ -28,6 +28,7 @@ pub mod snippet_dialogs;
 pub mod snippets_panel;
 pub mod ssh_config_dialog;
 pub mod status_bar;
+pub mod sync_runner;
 pub mod tabs;
 pub mod terminal_element;
 pub mod terminal_view;
@@ -106,6 +107,8 @@ gpui::actions!(
         ScanNetwork,
         /// Add a workspace: local, or a server account.
         AddWorkspace,
+        /// Open the sidebar's account switcher (All, an account, Local).
+        SwitchAccount,
         /// Add hosts from `~/.ssh/config`.
         ImportSshConfig,
         /// Open the Files tab at the folder the active SSH tab's shell is in.
