@@ -3,7 +3,8 @@
 //! probes) uses [`NeverPrompt`], and [`probe_error`] says what a failure
 //! means for the host's status. [`run_probe`] runs the metrics probe on a
 //! signed-in connection and says why it gave nothing ([`probe_output`],
-//! [`exec_error`]).
+//! [`exec_error`]); [`run_detail`] does the same for the Metrics page's
+//! detail command.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,9 @@ use futures::future::BoxFuture;
 use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
-use opnterm_metrics::{PROBE_COMMAND, ProbeError, ProbeResult, parse_probe};
+use opnterm_metrics::{
+    DETAIL_COMMAND, HostDetail, PROBE_COMMAND, ProbeError, ProbeResult, parse_detail, parse_probe,
+};
 use opnterm_ssh::client::{ExecOutput, Prompter, SshClient, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 
@@ -130,6 +133,37 @@ pub async fn run_probe(client: &SshClient, timeout: Duration) -> Result<ProbeRes
     }
 }
 
+/// Runs [`DETAIL_COMMAND`] (the Metrics page's detail) on a signed-in
+/// `client`, giving up after `timeout`, with failures mapped as
+/// [`run_probe`] maps them. Only the parsed detail, or a [`ProbeError`]
+/// without text, leaves here: the output is never logged or kept.
+pub async fn run_detail(client: &SshClient, timeout: Duration) -> Result<HostDetail, ProbeError> {
+    match tokio::time::timeout(timeout, client.exec_output(DETAIL_COMMAND)).await {
+        Ok(Ok(out)) => detail_output(&out),
+        Ok(Err(e)) => Err(exec_error(&e, client.is_closed())),
+        Err(_) if client.is_closed() => Err(ProbeError::Unreachable),
+        Err(_) => Err(ProbeError::TimedOut),
+    }
+}
+
+/// What the detail command's output says, by the rule of
+/// [`probe_output`]. Looks at the output only to decide this.
+pub fn detail_output(out: &ExecOutput) -> Result<HostDetail, ProbeError> {
+    if blank(&out.stdout) && blank(&out.stderr) {
+        return Err(ProbeError::CommandRefused);
+    }
+    let parsed = parse_detail(&String::from_utf8_lossy(&out.stdout));
+    if parsed.found_anything() {
+        Ok(parsed)
+    } else {
+        Err(ProbeError::NoUnixShell)
+    }
+}
+
+fn blank(b: &[u8]) -> bool {
+    b.iter().all(u8::is_ascii_whitespace)
+}
+
 /// What the probe's output says:
 /// - figures we recognise → the parsed result;
 /// - no output at all (the channel closed at once, as a device does that
@@ -140,7 +174,6 @@ pub async fn run_probe(client: &SshClient, timeout: Duration) -> Result<ProbeRes
 ///
 /// Looks at the output only to decide this; none of it is kept.
 pub fn probe_output(out: &ExecOutput) -> Result<ProbeResult, ProbeError> {
-    let blank = |b: &[u8]| b.iter().all(u8::is_ascii_whitespace);
     if blank(&out.stdout) && blank(&out.stderr) {
         return Err(ProbeError::CommandRefused);
     }

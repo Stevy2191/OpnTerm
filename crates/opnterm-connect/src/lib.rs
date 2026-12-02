@@ -30,7 +30,9 @@ pub use opnterm_ssh::sftp::{Sftp, SftpError};
 pub mod never_prompt;
 pub mod proxy;
 pub mod tunnel;
-pub use never_prompt::{NeverPrompt, exec_error, probe_error, probe_output, run_probe};
+pub use never_prompt::{
+    NeverPrompt, detail_output, exec_error, probe_error, probe_output, run_detail, run_probe,
+};
 use tokio::sync::mpsc;
 pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};
 

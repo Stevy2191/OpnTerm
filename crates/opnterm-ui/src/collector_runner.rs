@@ -74,8 +74,8 @@ use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::metrics_store::NewActivity;
 use opnterm_core::model::{Credential, CredentialKind, Host, Protocol, Route};
 use opnterm_metrics::{
-    CheckError, HostSample, HostStatus, MetricsIssue, ProbeError, ProbeResult, SampleSource,
-    tcp_check,
+    CheckError, HistoryPoint, HostSample, HostStatus, MetricsIssue, ProbeError, ProbeResult,
+    SampleSource, tcp_check,
 };
 use opnterm_state::approvals::Approvals;
 use opnterm_state::collector::METRICS_RETRY_MS;
@@ -256,6 +256,10 @@ pub struct CollectorRunner {
     pending_down: HashMap<HostId, (WorkspaceId, u64, i64)>,
     /// "host_up" entries for the next write.
     pending_up: Vec<(WorkspaceId, u64, HostId)>,
+    /// Metrics history points for the next write: one per probe that ran.
+    history: Vec<(WorkspaceId, u64, HostId, HistoryPoint)>,
+    /// When history past seven days was last swept (at unlock, then hourly).
+    last_sweep: Option<i64>,
     subscribers: Vec<async_channel::Sender<HostUpdate>>,
     /// Proxy commands approved on this computer (others are not run).
     approvals: Option<Arc<Approvals>>,
@@ -281,6 +285,8 @@ impl Default for CollectorRunner {
             down: HashMap::new(),
             pending_down: HashMap::new(),
             pending_up: Vec::new(),
+            history: Vec::new(),
+            last_sweep: None,
             subscribers: Vec::new(),
             approvals: None,
             keyed: RandomState::new(),
@@ -346,6 +352,8 @@ impl CollectorRunner {
         self.down.clear();
         self.pending_down.clear();
         self.pending_up.clear();
+        self.history.clear();
+        self.last_sweep = None;
         self.built_from = None;
         lock(&self.kept).retain(HashMap::new())
     }
@@ -512,14 +520,18 @@ impl CollectorRunner {
         for (ws, generation, h) in self.pending_up.drain(..) {
             ups.entry((ws, generation)).or_default().push(h);
         }
-        if self.dirty.is_empty() && downs.is_empty() && ups.is_empty() {
+        let mut points: HashMap<(WorkspaceId, u64), Vec<(HostId, HistoryPoint)>> = HashMap::new();
+        for (ws, generation, h, p) in self.history.drain(..) {
+            points.entry((ws, generation)).or_default().push((h, p));
+        }
+        if self.dirty.is_empty() && downs.is_empty() && ups.is_empty() && points.is_empty() {
             return;
         }
         let mut by_ws: HashMap<(WorkspaceId, u64), Vec<HostId>> = HashMap::new();
         for (host, key) in self.dirty.drain() {
             by_ws.entry(key).or_default().push(host);
         }
-        for key in downs.keys().chain(ups.keys()) {
+        for key in downs.keys().chain(ups.keys()).chain(points.keys()) {
             by_ws.entry(*key).or_default();
         }
         for ((ws, generation), hosts) in by_ws {
@@ -561,10 +573,16 @@ impl CollectorRunner {
                     }));
                 }
             }
-            // A failed write only loses these samples and entries.
+            let history: Vec<(HostId, HistoryPoint)> = points
+                .remove(&(ws, generation))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(h, _)| watched(h))
+                .collect();
+            // A failed write only loses these samples, entries and points.
             if data
                 .store()
-                .save_samples_logged(ws, &rows, &entries)
+                .save_samples_logged_history(ws, &rows, &entries, &history, now)
                 .is_ok()
             {
                 for (h, s) in rows {
@@ -574,6 +592,23 @@ impl CollectorRunner {
         }
     }
 }
+
+impl CollectorRunner {
+    /// Drops history past seven days for every host (also those that get
+    /// no new points), at the first tick after an unlock and then hourly.
+    /// Indexed by time, so it only touches the rows it removes.
+    fn sweep(&mut self, data: &AppData, now: i64) {
+        if self.last_sweep.is_some_and(|t| now - t < SWEEP_EVERY_MS) {
+            return;
+        }
+        self.last_sweep = Some(now);
+        // A failure only leaves old rows until the next sweep.
+        let _ = data.store().sweep_history(now);
+    }
+}
+
+/// How often history past seven days is swept.
+const SWEEP_EVERY_MS: i64 = 60 * 60 * 1000;
 
 /// SSH or Telnet through jump hosts or a proxy command (a direct TCP check
 /// would test the wrong path). Terminals route nothing else.
@@ -736,6 +771,7 @@ pub fn collector_tick(data: &Entity<AppData>, cx: &mut App) {
         }
         let gone = r.refresh(d);
         r.flush(d, now);
+        r.sweep(d, now);
         r.collector.resume(now);
         (gone, r.collector.due(now))
     });
@@ -1197,6 +1233,17 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
                     r.pending_up.push((w.workspace, w.generation, host));
                 }
             }
+        }
+        if decision == Keep::Save
+            && let Outcome::Probed(p) = &outcome
+            && p.found_anything()
+        {
+            r.history.push((
+                w.workspace,
+                w.generation,
+                host,
+                p.history_point(sample.at_ms),
+            ));
         }
         r.latest.insert(host, sample.clone());
         let update = HostUpdate {

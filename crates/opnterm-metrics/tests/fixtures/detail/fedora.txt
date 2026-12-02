@@ -1,0 +1,95 @@
+@@t1
+86400.10 340000.00
+@@cpu1
+cpu  10000 200 4000 300000 1000 300 200 0 0 0
+cpu0 2500 50 1000 75000 250 75 50 0 0 0
+cpu1 2500 50 1000 75000 250 75 50 0 0 0
+cpu2 2500 50 1000 75000 250 75 50 0 0 0
+cpu3 2500 50 1000 75000 250 75 50 0 0 0
+@@disk1
+ 259       0 nvme0n1 1000 0 80000 500 2000 0 160000 1000 0 1200 1500 0 0 0 0 0 0
+ 252       0 zram0 50 0 400 0 100 0 800 1 0 1 1 0 0 0 0 0 0
+ 253       0 dm-0 900 0 70000 450 1900 0 150000 950 0 1100 1400 0 0 0 0 0 0
+@@net1
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+wlp2s0: 9000000    9000    0    0    0     0          0         0  1000000    3000    0    0    0     0       0          0
+@@t2
+86401.12 340004.00
+@@cpu2
+cpu  10040 200 4020 300340 1000 302 202 0 0 0
+cpu0 2510 50 1005 75085 250 75 51 0 0 0
+cpu1 2510 50 1005 75085 250 76 50 0 0 0
+cpu2 2510 50 1005 75085 250 75 51 0 0 0
+cpu3 2510 50 1005 75085 250 76 50 0 0 0
+@@disk2
+ 259       0 nvme0n1 1010 0 80800 510 2010 0 161600 1010 0 1210 1520 0 0 0 0 0 0
+ 252       0 zram0 50 0 400 0 100 0 800 1 0 1 1 0 0 0 0 0 0
+ 253       0 dm-0 910 0 70800 460 1910 0 151600 960 0 1110 1420 0 0 0 0 0 0
+@@net2
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+wlp2s0: 9102000    9100    0    0    0     0          0         0  1010200    3010    0    0    0     0       0          0
+@@nproc
+4
+@@cpuinfo
+model name	: 11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz
+model name	: 11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz
+model name	: 11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz
+model name	: 11th Gen Intel(R) Core(TM) i7-1165G7 @ 2.80GHz
+@@meminfo
+MemTotal:       16000000 kB
+MemFree:         4000000 kB
+MemAvailable:   10000000 kB
+Buffers:          100000 kB
+Cached:          5000000 kB
+SwapCached:            0 kB
+SwapTotal:       8000000 kB
+SwapFree:        8000000 kB
+Shmem:            500000 kB
+Slab:             400000 kB
+CommitLimit:    16000000 kB
+Committed_AS:   12000000 kB
+@@df
+Filesystem     Type     1024-blocks     Used Available Capacity Mounted on
+/dev/dm-0      btrfs      498000000 120000000 376000000      25% /
+devtmpfs       devtmpfs        4096        0      4096       0% /dev
+tmpfs          tmpfs        8000000      100   7999900       1% /tmp
+/dev/dm-0      btrfs      498000000 120000000 376000000      25% /home
+/dev/nvme0n1p2 ext4         1000000   300000    630000      33% /boot
+/dev/nvme0n1p1 vfat          614400    20000    594400       4% /boot/efi
+@@block
+nvme0n1|1000215216|0|0|WDC PC SN730 SDBPNTY-512G-1101      
+@@ifaces
+/sys/class/net/lo/operstate:unknown
+/sys/class/net/wlp2s0/operstate:up
+/sys/class/net/lo/address:00:00:00:00:00:00
+/sys/class/net/wlp2s0/address:a4:c3:f0:11:22:33
+@@ifkind
+/sys/class/net/wlp2s0/device
+@@addr
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+3: wlp2s0    inet 192.168.0.42/24 brd 192.168.0.255 scope global dynamic noprefixroute wlp2s0\       valid_lft 3000sec preferred_lft 3000sec
+3: wlp2s0    inet6 2001:db8::42/64 scope global dynamic noprefixroute \       valid_lft 3000sec preferred_lft 3000sec
+@@hostname
+fedora
+@@osrel
+PRETTY_NAME="Fedora Linux 41 (Workstation Edition)"
+@@os
+Linux 6.11.4-301.fc41.x86_64
+@@arch
+x86_64
+@@load
+1.20 0.90 0.70 3/1200 45000
+@@virt
+none
+@@docker
+absent
+@@logins
+carol    tty2         tty2             2026-12-02T08:00:00+01:00   still logged in
+carol    tty2         tty2             2026-12-01T08:00:00+01:00 - 2026-12-01T18:00:00+01:00  (10:00)
+
+wtmp begins 2026-11-01T00:00:00+01:00
+@@end

@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use opnterm_connect::{
-    ConnectError, CredentialPrompter, ExecOutput, NeverPrompt, Target, exec_error, open_client,
-    probe_error, probe_output, run_probe,
+    ConnectError, CredentialPrompter, ExecOutput, NeverPrompt, Target, detail_output, exec_error,
+    open_client, probe_error, probe_output, run_detail, run_probe,
 };
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::*;
@@ -339,6 +339,29 @@ fn probe_output_says_why_there_are_no_metrics() {
 }
 
 #[test]
+fn detail_output_says_why_there_is_no_detail() {
+    let out = |stdout: &str, stderr: &str| ExecOutput {
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+        status: Some(0),
+    };
+    let linux = detail_output(&out(
+        "@@t2\n100.5 50.0\n@@load\n0.1 0.2 0.3 1/2 3\n@@end\n",
+        "",
+    ))
+    .unwrap();
+    assert_eq!(linux.system.uptime_secs, Some(100));
+    assert_eq!(
+        detail_output(&out("% Invalid input detected at '^' marker.\n", "")),
+        Err(ProbeError::NoUnixShell)
+    );
+    assert_eq!(
+        detail_output(&out("", " \r\n")),
+        Err(ProbeError::CommandRefused)
+    );
+}
+
+#[test]
 fn unknown_host_key_skipped() {
     // Unit level: a verified key is never reported (nothing to save).
     let counting = Counting::default();
@@ -498,4 +521,121 @@ async fn devices_without_a_unix_shell_say_why() {
         assert_eq!(e.status(), Some(HostStatus::NotSupported));
         assert!(e.host_answered() && e.lasting());
     }
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn detail_against_sshd() {
+    // The Metrics page's detail on the fixture: sensible figures, in about
+    // a second (one shared `sleep 1`).
+    let key = fixture_key(2222).await;
+    let (client, _) = open_client(
+        &target(2222, password("opnterm"), vec![key]),
+        Arc::new(Counting::default()),
+    )
+    .await
+    .unwrap();
+    // Warm the connection's command path once, as the kept connection is.
+    let _ = run_probe(&client, std::time::Duration::from_secs(10)).await;
+    let started = std::time::Instant::now();
+    let d = run_detail(&client, std::time::Duration::from_secs(10))
+        .await
+        .unwrap();
+    let took = started.elapsed();
+    client.close().await;
+    eprintln!("detail took {took:?}");
+    assert!(took < std::time::Duration::from_millis(2500), "{took:?}");
+    assert!(took >= std::time::Duration::from_secs(1), "{took:?}");
+
+    let cpu = d.cpu.as_ref().expect("cpu");
+    let total = cpu.total.expect("cpu split");
+    assert!((0.0..=100.0).contains(&total.busy));
+    let cores = cpu.cores.expect("cores") as usize;
+    assert_eq!(cpu.per_core.len(), cores);
+    let mem = d.mem.as_ref().expect("memory");
+    assert!(mem.total_kib > 0 && mem.used_kib <= mem.total_kib);
+    assert!(mem.available_kib.is_some());
+    assert!(
+        d.filesystems.iter().any(|f| f.mount == "/"),
+        "{:?}",
+        d.filesystems
+    );
+    assert!(d.interfaces.iter().any(|i| i.name == "lo"));
+    assert!(
+        d.interfaces
+            .iter()
+            .any(|i| i.rx_bps.is_some() && i.name != "lo")
+    );
+    assert!(
+        d.system
+            .kernel
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("Linux")
+    );
+    assert!(d.system.uptime_secs.is_some() && d.system.load.is_some());
+    assert!(d.system.hostname.is_some());
+    assert!(!matches!(d.logins, opnterm_metrics::Logins::Missing));
+    let p = d.history_point(1);
+    assert!(p.cpu.is_some() && p.mem_total_kib.is_some() && p.disk_total_kib.is_some());
+    assert!(p.net_in_bps.is_some());
+    // What came back, for the record (figures only, no login records).
+    eprintln!(
+        "cpu {:.1}% x{cores} ({:?}), mem {}/{} KiB, fs {:?}, disks {:?}, ifaces {:?}, \
+         os {:?}, virt {:?}, logins {}",
+        total.busy,
+        cpu.model,
+        mem.used_kib,
+        mem.total_kib,
+        d.filesystems
+            .iter()
+            .map(|f| (&f.mount, &f.fs_type))
+            .collect::<Vec<_>>(),
+        d.block_devices
+            .iter()
+            .map(|b| (&b.name, b.read_bps, b.busy_percent))
+            .collect::<Vec<_>>(),
+        d.interfaces
+            .iter()
+            .map(|i| (&i.name, &i.state, i.rx_bps))
+            .collect::<Vec<_>>(),
+        d.system.os_pretty,
+        d.system.virtualization,
+        match &d.logins {
+            opnterm_metrics::Logins::Records(r) => format!("{} records", r.len()),
+            other => format!("{other:?}"),
+        }
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn a_command_given_up_on_does_not_keep_running() {
+    // The caller's timeout drops the command: its channel is closed (TERM,
+    // EOF, close), so nothing is left running on the host.
+    let key = fixture_key(2222).await;
+    let (client, _) = open_client(
+        &target(2222, password("opnterm"), vec![key]),
+        Arc::new(Counting::default()),
+    )
+    .await
+    .unwrap();
+    let marker = "sleep 37.25";
+    let r = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        client.exec_output(&format!("{marker}; echo done")),
+    )
+    .await;
+    assert!(r.is_err(), "timed out");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let ps = client
+        .exec_output("ps -eo args 2>/dev/null || ps")
+        .await
+        .unwrap();
+    let ps = String::from_utf8_lossy(&ps.stdout);
+    assert!(
+        !ps.lines().any(|l| l.trim_start().starts_with(marker)),
+        "still running"
+    );
+    client.close().await;
 }

@@ -1,0 +1,108 @@
+Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)
+@@t1
+350735.47 1382345.92
+@@cpu1
+cpu  2000 100 1000 10000 400 50 50 0 0 0
+cpu0 1000 50 500 5000 200 25 25 0 0 0
+cpu1 1000 50 500 5000 200 25 25 0 0 0
+@@disk1
+ 259       0 nvme0n1 100000 2000 4000000 50000 200000 3000 8000000 90000 0 120000 140000 0 0 0 0 0 0
+ 259       1 nvme0n1p1 500 0 10000 100 2 0 16 1 0 50 101 0 0 0 0 0 0
+ 259       2 nvme0n1p2 99500 2000 3990000 49900 199998 3000 7999984 89999 0 119950 139899 0 0 0 0 0 0
+   7       0 loop0 300 0 2000 20 0 0 0 0 0 20 20 0 0 0 0 0 0
+@@net1
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  500000    5000    0    0    0     0          0         0   500000    5000    0    0    0     0       0          0
+  eth0: 10000000   20000    0    0    0     0          0         0  4000000   15000    0    0    0     0       0          0
+docker0: 1000000    3000    0    0    0     0          0         0  2000000    3000    0    0    0     0       0          0
+vethab12cd: 1000000  3000    0    0    0     0          0         0  2000000    3000    0    0    0     0       0          0
+@@t2
+350736.47 1382347.90
+@@cpu2
+cpu  2100 100 1050 10120 420 55 55 0 0 0
+cpu0 1080 50 530 5060 205 28 27 0 0 0
+cpu1 1020 50 520 5060 215 27 28 0 0 0
+@@disk2
+ 259       0 nvme0n1 100100 2000 4002048 50040 200050 3000 8004096 90060 0 120250 140100 0 0 0 0 0 0
+ 259       1 nvme0n1p1 500 0 10000 100 2 0 16 1 0 50 101 0 0 0 0 0 0
+ 259       2 nvme0n1p2 99600 2000 3992048 49940 200048 3000 8004080 90059 0 120200 139999 0 0 0 0 0 0
+   7       0 loop0 300 0 2000 20 0 0 0 0 0 20 20 0 0 0 0 0 0
+@@net2
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  501000    5010    0    0    0     0          0         0   501000    5010    0    0    0     0       0          0
+  eth0: 10125000   20100    0    0    0     0          0         0  4025000   15050    0    0    0     0       0          0
+docker0: 1001000    3005    0    0    0     0          0         0  2002000    3005    0    0    0     0       0          0
+vethab12cd: 1001000  3005    0    0    0     0          0         0  2002000    3005    0    0    0     0       0          0
+@@nproc
+2
+@@cpuinfo
+model name	: AMD EPYC 7763 64-Core Processor
+model name	: AMD EPYC 7763 64-Core Processor
+@@meminfo
+MemTotal:        4015000 kB
+MemFree:          215000 kB
+MemAvailable:    2015000 kB
+Buffers:          102000 kB
+Cached:          1500000 kB
+SwapCached:         1000 kB
+SwapTotal:       2097148 kB
+SwapFree:        1835004 kB
+Dirty:               300 kB
+Shmem:             12000 kB
+Slab:             210000 kB
+CommitLimit:     4104648 kB
+Committed_AS:    3500000 kB
+@@df
+Filesystem     Type     1024-blocks     Used Available Capacity Mounted on
+tmpfs          tmpfs         401500     1200    400300       1% /run
+/dev/nvme0n1p2 ext4       102626232 51313116  46054852      53% /
+tmpfs          tmpfs        2007500        0   2007500       0% /dev/shm
+/dev/nvme0n1p1 vfat          523248     6220    517028       2% /boot/efi
+/dev/loop0     squashfs       65536    65536         0     100% /snap/core20/2318
+overlay        overlay    102626232 51313116  46054852      53% /var/lib/docker/overlay2/abc/merged
+@@block
+nvme0n1|209715200|0|0|Samsung SSD 980 PRO 1TB                 
+@@ifaces
+/sys/class/net/docker0/operstate:down
+/sys/class/net/eth0/operstate:up
+/sys/class/net/lo/operstate:unknown
+/sys/class/net/vethab12cd/operstate:up
+/sys/class/net/docker0/address:02:42:ac:11:00:01
+/sys/class/net/eth0/address:52:54:00:12:34:56
+/sys/class/net/lo/address:00:00:00:00:00:00
+/sys/class/net/vethab12cd/address:9a:3b:4c:5d:6e:7f
+@@ifkind
+/sys/class/net/eth0/device
+/sys/class/net/vethab12cd/master
+@@addr
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host noprefixroute \       valid_lft forever preferred_lft forever
+2: eth0    inet 10.0.0.5/24 metric 100 brd 10.0.0.255 scope global dynamic eth0\       valid_lft 85000sec preferred_lft 85000sec
+2: eth0    inet6 fe80::5054:ff:fe12:3456/64 scope link \       valid_lft forever preferred_lft forever
+3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\       valid_lft forever preferred_lft forever
+@@hostname
+web-01
+@@osrel
+PRETTY_NAME="Ubuntu 24.04.1 LTS"
+@@os
+Linux 6.8.0-49-generic
+@@arch
+x86_64
+@@load
+0.52 0.58 0.59 2/412 184512
+@@virt
+kvm
+@@docker
+web|Up 3 days (healthy)
+db|Up 3 days
+old-job|Exited (1) 2 hours ago
+@@logins
+alice    pts/0        203.0.113.7      2026-12-02T09:12:44+00:00   still logged in
+bob      pts/1        198.51.100.20    2026-12-01T22:01:05+01:00 - 2026-12-01T23:30:00+01:00  (01:28)
+reboot   system boot  6.8.0-49-generic 2026-11-28T03:00:00+00:00   still running
+root     tty1                          2026-11-28T03:05:10+00:00 - 2026-11-28T03:06:00+00:00  (00:00)
+
+wtmp begins 2026-11-01T00:00:01+00:00
+@@end

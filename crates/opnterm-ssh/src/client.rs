@@ -31,6 +31,26 @@ const EXEC_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// How long `exec_output` waits for a command to finish.
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The write half of an exec channel whose command may still be running:
+/// on drop (a timeout, or the caller giving up) the command is sent TERM,
+/// then EOF and close, from a spawned task (best effort, as dropping
+/// cannot wait). Cleared once the command finished.
+struct CloseOnDrop(Option<russh::ChannelWriteHalf<client::Msg>>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(w) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move {
+                let _ = w.signal(russh::Sig::TERM).await;
+                let _ = w.eof().await;
+                let _ = w.close().await;
+            });
+        }
+    }
+}
+
 /// What a command printed, and how it ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecOutput {
@@ -363,12 +383,21 @@ impl SshClient {
 
     /// Runs `command` on a new channel (no PTY) and returns its output and
     /// exit status. Output past `EXEC_MAX_BYTES` is dropped.
+    ///
+    /// If the command does not finish (the 20 s limit here, or the caller
+    /// stops waiting, e.g. its own timeout), the channel is not just
+    /// dropped: the command is sent a TERM signal and the channel is
+    /// closed, so nothing keeps running on the host for it.
     pub async fn exec_output(&self, command: &str) -> Result<ExecOutput, SshError> {
-        let mut channel = self.handle.channel_open_session().await?;
-        channel.exec(true, command.as_bytes()).await?;
+        let channel = self.handle.channel_open_session().await?;
+        let (mut read, write) = channel.split();
+        let mut guard = CloseOnDrop(Some(write));
+        if let Some(w) = &guard.0 {
+            w.exec(true, command.as_bytes()).await?;
+        }
         let mut out = ExecOutput::default();
         let collect = async {
-            while let Some(msg) = channel.wait().await {
+            while let Some(msg) = read.wait().await {
                 match msg {
                     ChannelMsg::Data { data } => {
                         if out.stdout.len() < EXEC_MAX_BYTES {
@@ -393,6 +422,8 @@ impl SshClient {
         tokio::time::timeout(EXEC_TIMEOUT, collect)
             .await
             .map_err(|_| SshError::Io("the command did not finish".into()))??;
+        // Finished (the server closed it, or sent everything): no close needed.
+        guard.0 = None;
         Ok(out)
     }
 

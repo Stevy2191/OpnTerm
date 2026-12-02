@@ -523,3 +523,42 @@ fn host_key_prompt_warns_when_key_type_changed() {
     assert!(w.contains("ssh-ed25519"), "{w}");
     assert!(w.contains("intercepting"), "{w}");
 }
+
+#[test]
+fn deleted_and_synced_away_hosts_leave_no_metrics() {
+    use opnterm_core::ids::HostId;
+    use opnterm_core::metrics_history::HistoryPoint;
+    let (_dir, mut data) = temp_data();
+    let w = data.workspaces()[0].clone();
+    let (a, b) = (host(&w, None, "a", 1), host(&w, None, "b", 2));
+    data.save_host(&a).unwrap();
+    data.save_host(&b).unwrap();
+    // Removed by a sync: never in this device's data any more.
+    let synced_away = HostId::new();
+    let point = HistoryPoint {
+        at_ms: 1_000,
+        cpu: Some(5.0),
+        ..HistoryPoint::default()
+    };
+    for h in [a.id, b.id, synced_away] {
+        let s = data.store();
+        s.save_sample(w.id, h, &"sample").unwrap();
+        s.record_history(w.id, &[(h, point)], 1_000).unwrap();
+        s.save_host_detail(w.id, h, 1_000, &"detail").unwrap();
+    }
+    let rows = |data: &AppData, h: HostId| {
+        let s = data.store();
+        (
+            s.history(w.id, h, 0, i64::MAX).unwrap().len(),
+            s.host_detail::<String>(w.id, h).unwrap().is_some(),
+        )
+    };
+    // Deleted here: its sample, history and detail go.
+    data.delete(w.id, a.id.0).unwrap();
+    assert_eq!(rows(&data, a.id), (0, false));
+    // The snapshot reloads (as after a sync): hosts not in it go too.
+    data.reload(w.id).unwrap();
+    assert_eq!(rows(&data, synced_away), (0, false));
+    assert_eq!(rows(&data, b.id), (1, true));
+    assert_eq!(data.store().samples::<String>(w.id).unwrap(), ["sample"]);
+}

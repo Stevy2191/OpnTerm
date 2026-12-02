@@ -1,0 +1,79 @@
+@@t1
+5000.00 19000.00
+@@cpu1
+cpu  100 0 50 5000 10 0 0 0 0 0
+cpu0 100 0 50 5000 10 0 0 0 0 0
+@@disk1
+ 254       0 vda 300 0 6000 100 200 0 4000 80 0 150 180
+ 254       1 vda1 50 0 1000 10 0 0 0 0 0 10 10
+ 254       3 vda3 250 0 5000 90 200 0 4000 80 0 140 170
+@@net1
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  eth0:4000 40 0 0 0 0 0 0 2000 20 0 0 0 0 0 0
+@@t2
+5001.00 19001.00
+@@cpu2
+cpu  110 0 55 5085 10 0 0 0 0 0
+cpu0 110 0 55 5085 10 0 0 0 0 0
+@@disk2
+ 254       0 vda 300 0 6000 100 210 0 4080 85 0 155 185
+ 254       1 vda1 50 0 1000 10 0 0 0 0 0 10 10
+ 254       3 vda3 250 0 5000 90 210 0 4080 85 0 145 175
+@@net2
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+  eth0:5000 50 0 0 0 0 0 0 2500 25 0 0 0 0 0 0
+@@nproc
+1
+@@cpuinfo
+@@meminfo
+MemTotal:         500000 kB
+MemFree:          300000 kB
+MemAvailable:     400000 kB
+Buffers:           10000 kB
+Cached:            50000 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+@@df
+@@df
+Filesystem           1024-blocks    Used Available Capacity Mounted on
+/dev/vda3              8000000   1000000   6600000  13% /
+devtmpfs                 10240         0     10240   0% /dev
+shm                     250000         0    250000   0% /dev/shm
+/dev/vda1               100000     20000     75000  21% /boot
+@@block
+vda|16777216|1|0|
+@@ifaces
+/sys/class/net/eth0/operstate:up
+/sys/class/net/lo/operstate:unknown
+/sys/class/net/eth0/address:02:00:00:00:00:01
+/sys/class/net/lo/address:00:00:00:00:00:00
+@@ifkind
+/sys/class/net/eth0/device
+@@addr
+1: lo    inet 127.0.0.1/8 scope host lo
+2: eth0    inet 10.1.2.3/24 brd 10.1.2.255 scope global eth0
+2: eth0    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff
+@@hostname
+alpine
+@@osrel
+PRETTY_NAME="Alpine Linux v3.20"
+@@os
+Linux 6.6.58-0-virt
+@@arch
+aarch64
+@@load
+0.08 0.03 0.01 1/60 2000
+@@virt
+@@docker
+absent
+@@logins
+@@logins
+@@logins
+USER       TTY      HOST             LOGIN        TIME
+root       pts/0    192.0.2.10       Wed Dec  2 10:01   still logged in
+root       ttyS0                     Tue Dec  1 09:00 - 09:05  (00:05)
+@@end
