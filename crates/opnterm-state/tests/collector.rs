@@ -90,8 +90,13 @@ fn schedules_status_30s_metrics_60s() {
     assert!(metrics.len() >= 4, "{metrics:?}");
     assert!(diffs(&status).iter().all(|d| *d == 30 * S), "{status:?}");
     assert!(diffs(&metrics).iter().all(|d| *d == 60 * S), "{metrics:?}");
-    // The first round starts within the first interval.
-    assert!(status[0] < 30 * S && metrics[0] < 60 * S);
+    // The first round starts within the first interval (the ticks are a
+    // second apart, so an offset just under the interval runs on the tick
+    // that ends it).
+    assert!(
+        status[0] <= 30 * S && metrics[0] <= 60 * S,
+        "{status:?} {metrics:?}"
+    );
 }
 
 #[test]
@@ -568,7 +573,10 @@ fn hosts_without_metrics_are_parked_for_a_while() {
     assert!(probes.get(&linux).copied().unwrap_or(0) >= 119);
     // Up/down checks go on.
     assert!(status >= 239);
-    // Changing the limits does not cut the wait short.
+    // Changing the limits does not cut the wait short. (Park it afresh:
+    // where the last retry fell depends on the host's random spread, so
+    // the earlier park may already have run out at the end of the loop.)
+    c.park_until(sw, t + METRICS_RETRY_MS);
     c.set_limits(Limits {
         metrics_interval_s: 30,
         ..Limits::default()
