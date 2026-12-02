@@ -88,6 +88,9 @@ fn ubuntu() {
         cpu.model.as_deref(),
         Some("AMD EPYC 7763 64-Core Processor")
     );
+    // The second reading's counters, for a share between two runs.
+    let c = cpu.counters.unwrap();
+    assert!(c.total > c.idle && c.idle > 0);
     assert_eq!(cpu.cores, Some(2));
     let t = cpu.total.unwrap();
     close(t.busy, 53.33);

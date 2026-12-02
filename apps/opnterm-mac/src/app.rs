@@ -588,6 +588,13 @@ impl Shell {
             cx.observe_global::<AppSettings>(|this: &mut Shell, cx| this.settings_changed(cx)),
             // "Match macOS" follows the system appearance.
             cx.observe_window_appearance(_window, |_, _, cx| apply_appearance(cx)),
+            // Minimized or hidden: Metrics pages stop polling until shown.
+            cx.observe_window_visibility(_window, |this: &mut Shell, v, _, cx| {
+                let views: Vec<_> = this.content.metrics.values().cloned().collect();
+                for view in views {
+                    view.update(cx, |m, cx| m.set_window_visible(v.is_visible(), cx));
+                }
+            }),
             // An unlock starts tunnels and wakes waiting ones, and resumes
             // the session of a server workspace.
             cx.observe(&data, |this: &mut Shell, data, cx| {
@@ -1240,6 +1247,16 @@ impl Shell {
             .read(cx)
             .tab(tab)
             .is_some_and(|t| t.kind == TabKind::Dashboard);
+        let metrics = match self.workbench.read(cx).tab(tab) {
+            Some(t) if matches!(t.kind, TabKind::Metrics(_)) => Some(t.title.clone()),
+            _ => None,
+        };
+        if let Some(name) = metrics {
+            line.connection = format!("Metrics \u{b7} {name}");
+            line.size = String::new();
+            line.encoding = "";
+            line.device = None;
+        }
         if dashboard {
             line.connection = "Dashboard".into();
             line.size = String::new();
@@ -1480,12 +1497,16 @@ impl Shell {
             || self.content.messages.keys().any(|t| !open.contains(t))
             || !closed_files.is_empty()
             || !closed_tmux.is_empty()
+            || self.content.metrics.keys().any(|t| !open.contains(t))
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
             content.messages.retain(|t, _| open.contains(t));
             content.files.retain(|t, _| open.contains(t));
             content.tmux.retain(|t, _| open.contains(t));
+            // A closed Metrics tab's page lets go of its host: its detail
+            // runs stop.
+            content.metrics.retain(|t, _| open.contains(t));
         }
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
@@ -1645,6 +1666,7 @@ impl Shell {
                 self.open_files(*workspace, *host, None, cx)
             }
             SidebarEvent::OpenTmux(workspace, host) => self.open_tmux(*workspace, *host, cx),
+            SidebarEvent::OpenMetrics(workspace, host) => self.open_metrics(*workspace, *host, cx),
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
@@ -1686,6 +1708,26 @@ impl Shell {
             .find(|h| h.id == host)
             .ok_or("the host was deleted")?;
         Ok(connect_plan(host, snap, ws))
+    }
+
+    /// Shows the Metrics page of an SSH host (one tab per host).
+    fn open_metrics(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
+        let found = self
+            .data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map(|h| (h.name.clone(), h.protocol));
+        let Some((name, Protocol::Ssh)) = found else {
+            return;
+        };
+        let mut opened = None;
+        self.update(cx, |w| opened = Some(w.open_metrics(host, name)));
+        let Some((tab, true)) = opened else { return };
+        let (data, wb) = (self.data.clone(), self.workbench.clone());
+        let view = cx.new(|cx| opnterm_ui::MetricsView::new(data, wb, tab, workspace, host, cx));
+        Rc::make_mut(&mut self.content).metrics.insert(tab, view);
+        cx.notify();
     }
 
     /// Opens the tmux session browser for an SSH host.
@@ -2332,6 +2374,9 @@ impl Shell {
         } else if let Some(view) = dashboard {
             view.focus_handle(cx).focus(window, cx);
             self.focused_tab = active;
+        } else if let Some(view) = active.and_then(|t| self.content.metrics.get(&t)) {
+            view.focus_handle(cx).focus(window, cx);
+            self.focused_tab = active;
         } else if active.is_none() {
             self.focus.focus(window, cx);
             self.focused_tab = None;
@@ -2352,7 +2397,9 @@ impl Shell {
             .read(cx)
             .tabs()
             .filter(|t| match t.kind {
-                TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) => hosts.contains(&h),
+                TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) | TabKind::Metrics(h) => {
+                    hosts.contains(&h)
+                }
                 TabKind::Local | TabKind::Dashboard => false,
             })
             .map(|t| t.id)

@@ -17,6 +17,8 @@ pub enum TabKind {
     Tmux(HostId),
     /// The Dashboard (one per window).
     Dashboard,
+    /// The Metrics page of an SSH host (one per host per window).
+    Metrics(HostId),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -243,6 +245,35 @@ impl Workbench {
         let id = self.open(TabKind::Dashboard, DASHBOARD_TAB_TITLE.to_string());
         self.set_status(id, TabStatus::Connected);
         id
+    }
+
+    /// Shows the Metrics page of `host`: activates its open tab, or opens
+    /// one titled `title` in the focused pane (one per host per window).
+    /// Returns the tab and whether it was opened now.
+    pub fn open_metrics(&mut self, host: HostId, title: String) -> (TabId, bool) {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Metrics(host))
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return (id, false);
+        }
+        let id = self.open(TabKind::Metrics(host), title);
+        self.set_status(id, TabStatus::Connected);
+        (id, true)
+    }
+
+    /// Whether `tab` is the active tab of some pane (shown).
+    pub fn is_shown(&self, tab: TabId) -> bool {
+        fn walk(l: &Layout, tab: TabId) -> bool {
+            match l {
+                Layout::Pane { active, .. } => *active == Some(tab),
+                Layout::Split { a, b, .. } => walk(a, tab) || walk(b, tab),
+            }
+        }
+        walk(&self.layout, tab)
     }
 
     /// Closes a tab. Closing a pane's last tab removes the pane (unless it is

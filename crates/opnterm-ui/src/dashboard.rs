@@ -192,6 +192,7 @@ struct RowMenu {
 enum RowAction {
     Terminal,
     Files,
+    Metrics,
     MetricsOff,
     MetricsOn,
     CopyAddress,
@@ -582,6 +583,7 @@ impl DashboardView {
         match action {
             RowAction::Terminal => cx.emit(SidebarEvent::OpenHost(menu.workspace, menu.host)),
             RowAction::Files => cx.emit(SidebarEvent::OpenFiles(menu.workspace, menu.host)),
+            RowAction::Metrics => cx.emit(SidebarEvent::OpenMetrics(menu.workspace, menu.host)),
             RowAction::MetricsOff | RowAction::MetricsOn => {
                 let on = action == RowAction::MetricsOn;
                 let host = self
@@ -1037,6 +1039,7 @@ impl DashboardView {
         if ssh {
             items.push((RowAction::Files, "Open files"));
             if coverage == Some(Coverage::Metrics) {
+                items.push((RowAction::Metrics, "Open metrics"));
                 items.push((RowAction::MetricsOff, "Turn metrics off for this host"));
             } else if own_off {
                 items.push((RowAction::MetricsOn, "Turn metrics on for this host"));

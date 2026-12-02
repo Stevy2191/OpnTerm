@@ -24,6 +24,8 @@ pub struct PaneContent {
     pub messages: HashMap<TabId, String>,
     /// The window's Dashboard (shown by its Dashboard tab).
     pub dashboard: Option<Entity<crate::dashboard::DashboardView>>,
+    /// Metrics tabs' pages by tab.
+    pub metrics: HashMap<TabId, Entity<crate::metrics_page::MetricsView>>,
 }
 
 /// Renders a [`Workbench`] layout: splits with 1 px dividers, and panes.
@@ -128,6 +130,18 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                         }
                     });
                 });
+            let metrics = active.and_then(|t| cx.content.metrics.get(&t)).cloned();
+            if let Some(view) = metrics {
+                return pane_div
+                    .min_w_0()
+                    .min_h_0()
+                    .items_stretch()
+                    .justify_start()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .child(view)
+                    .into_any_element();
+            }
             if let Some(view) = dashboard {
                 return pane_div
                     .min_w_0()

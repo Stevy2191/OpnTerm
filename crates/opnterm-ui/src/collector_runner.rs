@@ -52,28 +52,46 @@
 //!   is written after a lock. Nothing is written for a host deleted
 //!   meanwhile either.
 //!
+//! - **Metrics page detail:** while a Metrics tab of a host is shown it
+//!   holds a [`DetailWatch`]; the host's [`DETAIL_COMMAND`] then runs every
+//!   5 s ([`DetailScheduler`]) on the same kept connection (one sign-in per
+//!   host at a time, shared with the probe), never while its previous run
+//!   is outstanding, and never for a host that is locked, parked, has
+//!   metrics off or gives no metrics ([`detail_block`]): the page says why.
+//!   Each result updates the host's in-memory live ring, adds a history
+//!   point to the next write and is stored as the host's latest detail at
+//!   most every [`SAVE_DETAIL_EVERY_MS`]. A lock stops it like the checks.
+//!
 //! Command output and connection errors are never logged or stored: only
 //! the parsed figures and a [`ProbeError`] without text.
+//!
+//! [`DETAIL_COMMAND`]: opnterm_metrics::DETAIL_COMMAND
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use gpui::{App, AsyncApp, BorrowAppContext, Entity, Global};
-use opnterm_connect::{Client, NeverPrompt, Target, open_client, probe_error, run_probe};
+use opnterm_connect::{
+    Client, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe,
+};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::metrics_store::NewActivity;
 use opnterm_core::model::{Credential, CredentialKind, Host, Protocol, Route};
 use opnterm_metrics::{
-    CheckError, HistoryPoint, HostSample, HostStatus, MetricsIssue, ProbeError, ProbeResult,
-    SampleSource, tcp_check,
+    CheckError, CpuCounters, HistoryPoint, HostDetail, HostSample, HostStatus, MetricsIssue,
+    ProbeError, ProbeResult, SampleSource, tcp_check,
 };
 use opnterm_state::approvals::Approvals;
 use opnterm_state::collector::METRICS_RETRY_MS;
 use opnterm_state::dashboard::{Liveness, device_offline, offline_window_ms};
+use opnterm_state::metrics_page::{
+    DetailBlock, DetailInputs, DetailScheduler, LivePoint, LiveRing, SAVE_DETAIL_EVERY_MS,
+    detail_block, interval_cpu,
+};
 use opnterm_state::{AppData, Collector, ConnectPlan, Job, Limits, Polled, connect_plan, now_ms};
 
 use crate::offload::spawn_async;
@@ -82,6 +100,9 @@ use crate::offload::spawn_async;
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long the probe command may run.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the Metrics page's detail command may run (about 1 s, plus
+/// `df` and `docker` with 5 s limits each).
+pub const DETAIL_TIMEOUT: Duration = Duration::from_secs(20);
 /// An upper bound on a sign-in, jump hosts included (each hop has its own
 /// 15 s limit in `opnterm-connect`).
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(45);
@@ -124,6 +145,9 @@ struct Kept {
     /// The token each watched host's connection must have.
     valid: HashMap<HostId, u64>,
     clients: HashMap<HostId, (u64, Arc<Client>)>,
+    /// One sign-in per host at a time: a probe and a detail run that both
+    /// find no connection sign in once, and the second uses the first's.
+    gates: HashMap<HostId, Arc<tokio::sync::Mutex<()>>>,
 }
 
 type SharedKept = Arc<Mutex<Kept>>;
@@ -176,8 +200,14 @@ impl Kept {
         }
     }
 
+    /// The host's sign-in gate.
+    fn gate(&mut self, host: HostId) -> Arc<tokio::sync::Mutex<()>> {
+        self.gates.entry(host).or_default().clone()
+    }
+
     /// Watches exactly `valid`; returns the connections to close.
     fn retain(&mut self, valid: HashMap<HostId, u64>) -> Vec<Arc<Client>> {
+        self.gates.retain(|h, _| valid.contains_key(h));
         let mut gone = Vec::new();
         self.clients.retain(|h, (t, c)| {
             let keep = valid.get(h) == Some(t);
@@ -255,6 +285,79 @@ pub struct CollectorRunner {
     /// Keys the connection tokens (which cover passwords and keys) with a
     /// secret of this run, so a token says nothing about them.
     keyed: RandomState,
+    /// The Metrics pages' detail runs.
+    detail: DetailRuns,
+    /// Each host's last CPU counters (from a probe or a detail run), so
+    /// the next run records the share over the whole time between them.
+    cpu_last: HashMap<HostId, (i64, CpuCounters)>,
+}
+
+/// What the Metrics pages need from the runner.
+#[derive(Default)]
+struct DetailRuns {
+    sched: DetailScheduler,
+    /// Hosts the shown Metrics tabs watch (a watch ends when its
+    /// [`DetailWatch`] is dropped).
+    watchers: Vec<(HostId, Weak<()>)>,
+    /// Live figures by host, since the unlock (memory only).
+    hosts: HashMap<HostId, DetailState>,
+    /// The latest detail to store per host, with its unlock.
+    pending: HashMap<HostId, (WorkspaceId, u64, i64, Arc<HostDetail>)>,
+    /// When each host's latest detail was last stored.
+    saved_at: HashMap<HostId, i64>,
+    subscribers: Vec<async_channel::Sender<HostId>>,
+}
+
+impl DetailRuns {
+    /// Forgets the last detail failure of `hosts` (their connection data
+    /// changed, or the user asked for a refresh).
+    fn forget_errors(&mut self, hosts: &[HostId]) {
+        for h in hosts {
+            if let Some(st) = self.hosts.get_mut(h) {
+                st.last_error = None;
+            }
+        }
+    }
+}
+
+/// One host's live figures.
+#[derive(Clone, Default)]
+struct DetailState {
+    ring: Arc<LiveRing>,
+    latest: Option<(i64, Arc<HostDetail>)>,
+    /// The last run's failure, while the last run failed.
+    last_error: Option<(i64, ProbeError)>,
+    /// What blocked it at the last tick (to tell its page of a change).
+    block_seen: Option<Option<DetailBlock>>,
+}
+
+/// Keeps a host's detail running while held (by a shown Metrics tab).
+pub struct DetailWatch {
+    host: HostId,
+    _alive: Arc<()>,
+}
+
+impl DetailWatch {
+    pub fn host(&self) -> HostId {
+        self.host
+    }
+}
+
+/// What a Metrics page shows of a host, from the runner.
+#[derive(Clone, Default)]
+pub struct DetailPage {
+    /// The live ring (5 s points, about 10 min).
+    pub ring: Arc<LiveRing>,
+    /// The latest detail of this unlock, with when it was taken.
+    pub latest: Option<(i64, Arc<HostDetail>)>,
+    /// The last run's failure, while the last run failed.
+    pub last_error: Option<(i64, ProbeError)>,
+    /// Why no detail runs now, if none may.
+    pub block: Option<DetailBlock>,
+    /// A run is in flight.
+    pub running: bool,
+    /// The host's latest Dashboard sample.
+    pub sample: Option<HostSample>,
 }
 
 impl Global for CollectorRunner {}
@@ -277,6 +380,8 @@ impl Default for CollectorRunner {
             subscribers: Vec::new(),
             approvals: None,
             keyed: RandomState::new(),
+            detail: DetailRuns::default(),
+            cpu_last: HashMap::new(),
         }
     }
 }
@@ -341,6 +446,13 @@ impl CollectorRunner {
         self.history.clear();
         self.last_sweep = None;
         self.built_from = None;
+        // The tabs keep watching: their hosts run again after the unlock.
+        self.detail.sched.clear();
+        self.detail.hosts.clear();
+        self.detail.pending.clear();
+        self.detail.saved_at.clear();
+        self.cpu_last.clear();
+        self.notify_detail_all();
         lock(&self.kept).retain(HashMap::new())
     }
 
@@ -447,6 +559,12 @@ impl CollectorRunner {
         self.down.retain(|h, _| hosts.contains_key(h));
         self.pending_down.retain(|h, _| hosts.contains_key(h));
         self.pending_up.retain(|(_, _, h)| hosts.contains_key(h));
+        self.detail.hosts.retain(|h, _| hosts.contains_key(h));
+        self.detail.pending.retain(|h, _| hosts.contains_key(h));
+        self.detail.saved_at.retain(|h, _| hosts.contains_key(h));
+        self.cpu_last.retain(|h, _| hosts.contains_key(h));
+        // Its connection data changed: the last detail failure is history.
+        self.detail.forget_errors(&changed);
         let valid = hosts.iter().map(|(h, w)| (*h, w.token)).collect();
         self.hosts = hosts;
         self.collector.set_hosts(polled);
@@ -595,6 +713,191 @@ impl CollectorRunner {
 
 /// How often history past seven days is swept.
 const SWEEP_EVERY_MS: i64 = 60 * 60 * 1000;
+
+impl CollectorRunner {
+    /// Runs `host`'s detail every 5 s while the returned watch is held (by
+    /// a shown Metrics tab); dropping it stops them. The first run starts
+    /// at the next tick (within a second).
+    pub fn watch_detail(host: HostId, cx: &mut App) -> DetailWatch {
+        let alive = Arc::new(());
+        cx.default_global::<CollectorRunner>()
+            .detail
+            .watchers
+            .push((host, Arc::downgrade(&alive)));
+        DetailWatch {
+            host,
+            _alive: alive,
+        }
+    }
+
+    /// The id of a host each time its live figures or detail state change
+    /// (a lock included). A subscriber that falls behind loses the oldest.
+    pub fn subscribe_detail(cx: &mut App) -> async_channel::Receiver<HostId> {
+        let (tx, rx) = async_channel::bounded(SUBSCRIBER_BUFFER);
+        cx.default_global::<CollectorRunner>()
+            .detail
+            .subscribers
+            .push(tx);
+        rx
+    }
+
+    /// The refresh button: the host's detail runs at the next tick (unless
+    /// a run is in flight: that one is the fresh one).
+    pub fn refresh_detail(host: HostId, cx: &mut App) {
+        let d = &mut cx.default_global::<CollectorRunner>().detail;
+        d.sched.refresh_now(host);
+        d.forget_errors(&[host]);
+        d.subscribers.retain(|s| s.force_send(host).is_ok());
+    }
+
+    /// What a Metrics page shows of `host` now (cheap: the ring is shared).
+    pub fn detail_page(host: HostId, cx: &App) -> DetailPage {
+        let Some(r) = cx.try_global::<CollectorRunner>() else {
+            return DetailPage {
+                block: Some(DetailBlock::Unavailable),
+                ..DetailPage::default()
+            };
+        };
+        let st = r.detail.hosts.get(&host).cloned().unwrap_or_default();
+        DetailPage {
+            ring: st.ring,
+            latest: st.latest,
+            last_error: st.last_error,
+            block: r.detail_block(host, now_ms()),
+            running: r.detail.sched.in_flight(host),
+            sample: r.latest.get(&host).cloned(),
+        }
+    }
+
+    /// Why `host`'s detail must not run now, if it must not.
+    fn detail_block(&self, host: HostId, now: i64) -> Option<DetailBlock> {
+        let w = self.hosts.get(&host);
+        let p = self.collector.polled(host);
+        let s = self.latest.get(&host);
+        let inputs = DetailInputs {
+            available: w.is_some() && p.is_some(),
+            ssh: p.is_some_and(|p| p.protocol == Protocol::Ssh),
+            metrics: p.is_some_and(|p| p.metrics),
+            broken_route: w.is_some_and(|w| w.broken_route),
+            parked: self.collector.is_parked(host),
+            parked_until: self.collector.parked_until(host),
+            status: s.map(|s| s.status),
+            issue: s.and_then(|s| s.issue),
+            last_error: self
+                .detail
+                .hosts
+                .get(&host)
+                .and_then(|d| d.last_error)
+                .map(|(_, e)| e),
+        };
+        detail_block(&inputs, now)
+    }
+
+    /// The CPU share to record for a run of `host` at `at`: over the whole
+    /// time since its previous counters when known (see [`interval_cpu`]),
+    /// else the run's one-second `window`. Remembers `counters`.
+    fn cpu_since_last(
+        &mut self,
+        host: HostId,
+        at: i64,
+        counters: Option<CpuCounters>,
+        window: Option<f32>,
+    ) -> Option<f32> {
+        let cpu = interval_cpu(self.cpu_last.get(&host).copied(), at, counters, window);
+        match counters {
+            Some(c) => {
+                self.cpu_last.insert(host, (at, c));
+            }
+            None => {
+                self.cpu_last.remove(&host);
+            }
+        }
+        cpu
+    }
+
+    fn notify_detail(&mut self, host: HostId) {
+        self.detail
+            .subscribers
+            .retain(|s| s.force_send(host).is_ok());
+    }
+
+    /// Tells every watching page (a lock, an unlock).
+    fn notify_detail_all(&mut self) {
+        let hosts: std::collections::HashSet<HostId> = self
+            .detail
+            .watchers
+            .iter()
+            .filter(|(_, w)| w.strong_count() > 0)
+            .map(|(h, _)| *h)
+            .collect();
+        for h in hosts {
+            self.notify_detail(h);
+        }
+    }
+
+    /// Follows the watches and hands out the detail runs due now. A host
+    /// that becomes blocked or unblocked tells its page.
+    fn detail_due(&mut self, now: i64) -> Vec<HostId> {
+        self.detail.watchers.retain(|(_, w)| w.strong_count() > 0);
+        let watched: Vec<HostId> = self.detail.watchers.iter().map(|(h, _)| *h).collect();
+        self.detail.sched.set_watched(watched.iter().copied());
+        let mut blocked = std::collections::HashSet::new();
+        let mut changed = Vec::new();
+        for h in self.detail.sched.watched().collect::<Vec<_>>() {
+            let block = self.detail_block(h, now);
+            if block.is_some() {
+                blocked.insert(h);
+            }
+            let st = self.detail.hosts.entry(h).or_default();
+            if st.block_seen != Some(block) {
+                st.block_seen = Some(block);
+                changed.push(h);
+            }
+        }
+        for h in changed {
+            self.notify_detail(h);
+        }
+        self.detail.sched.due(now, |h| blocked.contains(&h))
+    }
+
+    /// Stores the latest detail of each host that got one, at most every
+    /// [`SAVE_DETAIL_EVERY_MS`], for workspaces still unlocked by the same
+    /// unlock and hosts still watched and in the data.
+    fn flush_details(&mut self, data: &AppData, now: i64) {
+        let due: Vec<HostId> = self
+            .detail
+            .pending
+            .keys()
+            .filter(|h| {
+                self.detail
+                    .saved_at
+                    .get(h)
+                    .is_none_or(|t| now - t >= SAVE_DETAIL_EVERY_MS)
+            })
+            .copied()
+            .collect();
+        for h in due {
+            let Some((ws, generation, at, d)) = self.detail.pending.remove(&h) else {
+                continue;
+            };
+            let current = data.unlock_generation(ws) == Some(generation)
+                && self
+                    .hosts
+                    .get(&h)
+                    .is_some_and(|w| w.workspace == ws && w.generation == generation)
+                && data
+                    .snapshot(ws)
+                    .is_some_and(|s| s.hosts.iter().any(|x| x.id == h));
+            if !current {
+                continue;
+            }
+            // A failed write only loses this copy; a later one is tried
+            // after the same wait.
+            let _ = data.store().save_host_detail(ws, h, at, &*d);
+            self.detail.saved_at.insert(h, now);
+        }
+    }
+}
 
 /// SSH or Telnet through jump hosts or a proxy command (a direct TCP check
 /// would test the wrong path). Terminals route nothing else.
@@ -745,7 +1048,7 @@ fn close_all(clients: Vec<Arc<Client>>, cx: &App) {
 pub fn collector_tick(data: &Entity<AppData>, cx: &mut App) {
     CollectorRunner::ensure(cx);
     let now = now_ms();
-    let (gone, jobs) = cx.update_global::<CollectorRunner, _>(|r, cx| {
+    let (gone, jobs, details) = cx.update_global::<CollectorRunner, _>(|r, cx| {
         let d = data.read(cx);
         if !d.any_unlocked() {
             let gone = if r.collector.is_paused() {
@@ -753,18 +1056,130 @@ pub fn collector_tick(data: &Entity<AppData>, cx: &mut App) {
             } else {
                 r.stop_inner()
             };
-            return (gone, Vec::new());
+            return (gone, Vec::new(), Vec::new());
         }
         let gone = r.refresh(d);
         r.flush(d, now);
+        r.flush_details(d, now);
         r.sweep(d, now);
         r.collector.resume(now);
-        (gone, r.collector.due(now))
+        let details = r.detail_due(now);
+        (gone, r.collector.due(now), details)
     });
     close_all(gone, cx);
     for job in jobs {
         start(data, job, cx);
     }
+    for host in details {
+        start_detail(data, host, cx);
+    }
+}
+
+/// Starts one detail run of `host` on the runtime; its result comes back
+/// to [`finish_detail`].
+fn start_detail(data: &Entity<AppData>, host: HostId, cx: &mut App) {
+    let found = {
+        let r = cx.global::<CollectorRunner>();
+        r.hosts
+            .get(&host)
+            .cloned()
+            .map(|w| (w, r.kept.clone(), r.prompter()))
+    };
+    let plan = found.as_ref().and_then(|(w, _, _)| {
+        let d = data.read(cx);
+        d.workspace(w.workspace)
+            .zip(d.snapshot(w.workspace))
+            .and_then(|(ws, snap)| {
+                snap.hosts
+                    .iter()
+                    .find(|h| h.id == host)
+                    .map(|h| connect_plan(h, snap, ws))
+            })
+    });
+    let (Some((w, kept, prompter)), Some(plan)) = (found, plan) else {
+        cx.update_global::<CollectorRunner, _>(|r, _| r.detail.sched.done(host, false, now_ms()));
+        return;
+    };
+    let target = target(&plan);
+    let rx = spawn_async(cx, detail(host, w.token, w.routed, target, kept, prompter));
+    let data = data.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        // A panicked run counts as failed.
+        let result = rx.recv().await.unwrap_or(Err(ProbeError::Failed));
+        cx.update(|cx| finish_detail(&data, host, &w, result, cx));
+    })
+    .detach();
+}
+
+/// Handles a finished detail run on the UI thread: tells the scheduler,
+/// then (only if the workspace is still unlocked by the same unlock, the
+/// host still exists and is watched the same way) updates the live ring,
+/// queues a history point and the latest detail for the next write, or
+/// keeps the failure for the page. A failure that needs the user parks
+/// the host's metrics as the probe's does; one that says the host gives
+/// no metrics parks them for a while.
+fn finish_detail(
+    data: &Entity<AppData>,
+    host: HostId,
+    w: &Watched,
+    result: Result<HostDetail, ProbeError>,
+    cx: &mut App,
+) {
+    let now = now_ms();
+    let (unlock, exists) = {
+        let d = data.read(cx);
+        let exists = d
+            .snapshot(w.workspace)
+            .is_some_and(|s| s.hosts.iter().any(|h| h.id == host));
+        (d.unlock_generation(w.workspace), exists)
+    };
+    cx.update_global::<CollectorRunner, _>(|r, _| {
+        r.detail.sched.done(host, result.is_ok(), now);
+        let current = unlock == Some(w.generation)
+            && exists
+            && r.hosts
+                .get(&host)
+                .is_some_and(|x| x.workspace == w.workspace && x.generation == w.generation);
+        if !current {
+            return;
+        }
+        match result {
+            Ok(d) => {
+                let d = Arc::new(d);
+                let cpu = d.cpu.as_ref();
+                let avg = r.cpu_since_last(
+                    host,
+                    now,
+                    cpu.and_then(|c| c.counters),
+                    cpu.and_then(|c| c.total).map(|t| t.busy),
+                );
+                let mut live = LivePoint::from_detail(&d, now);
+                live.point.cpu = avg;
+                let point = live.point;
+                let st = r.detail.hosts.entry(host).or_default();
+                Arc::make_mut(&mut st.ring).push(live);
+                st.latest = Some((now, d.clone()));
+                st.last_error = None;
+                r.history.push((w.workspace, w.generation, host, point));
+                r.detail
+                    .pending
+                    .insert(host, (w.workspace, w.generation, now, d));
+            }
+            Err(e) => {
+                r.detail.hosts.entry(host).or_default().last_error = Some((now, e));
+                match e {
+                    ProbeError::NeedsSignIn | ProbeError::HostKeyChanged => r.collector.park(host),
+                    // The detail is slower than the probe: a timeout here
+                    // says nothing about the Dashboard's metrics.
+                    e if e.lasting() && e != ProbeError::TimedOut => {
+                        r.collector.park_until(host, now + METRICS_RETRY_MS)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        r.notify_detail(host);
+    });
 }
 
 /// Starts one job on the runtime; its result comes back to [`finish`].
@@ -868,6 +1283,9 @@ async fn probe(
     if let Some(client) = reused {
         match run_probe(&client, PROBE_TIMEOUT).await {
             Ok(p) => return Outcome::Probed(p),
+            // The connection is fine: only this run failed. It stays kept
+            // (a page's detail may be using it).
+            Err(e) if keeps_connection(e) && !client.is_closed() => return Outcome::Failed(e),
             // The output says it: no need to sign in again.
             Err(ProbeError::NoUnixShell) => {
                 if !routed {
@@ -882,19 +1300,14 @@ async fn probe(
             }
         }
     }
-    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, open_client(&target, prompter)).await;
-    // NeverPrompt trusts no new host key, so there is never one to save
-    // (and none is saved here).
-    let client = match signed_in {
-        Ok(Ok((client, _no_new_key))) => Arc::new(client),
-        Ok(Err(e)) => return Outcome::Failed(probe_error(&e)),
-        Err(_) => return Outcome::Failed(ProbeError::Unreachable),
+    let (client, keep) = match sign_in(host, token, &target, &kept, prompter).await {
+        Ok(c) => c,
+        Err(e) => return Outcome::Failed(e),
     };
-    let keep = lock(&kept).put(host, token, client.clone());
     let result = run_probe(&client, PROBE_TIMEOUT).await;
     let alive = match &result {
         Ok(_) => true,
-        Err(e) => routed && e.host_answered() && !client.is_closed(),
+        Err(e) => !client.is_closed() && (keeps_connection(*e) || (routed && e.host_answered())),
     };
     if !keep || !alive {
         lock(&kept).drop_client(host, &client);
@@ -904,6 +1317,88 @@ async fn probe(
         Ok(p) => Outcome::Probed(p),
         Err(e) => Outcome::Failed(e),
     }
+}
+
+/// A run that failed this way on a connection still open leaves the
+/// connection alone: the command timed out or was refused, the session is
+/// fine (and may be shared by a probe and a page's detail).
+fn keeps_connection(e: ProbeError) -> bool {
+    matches!(e, ProbeError::TimedOut | ProbeError::CommandRefused)
+}
+
+/// Signs in to `host` for a probe or a detail run, one sign-in per host
+/// at a time: one that waited for another uses its connection. The bool
+/// says whether the connection is the host's kept one (`false` when the
+/// host is no longer watched with this token: the caller closes it).
+async fn sign_in(
+    host: HostId,
+    token: u64,
+    target: &Target,
+    kept: &SharedKept,
+    prompter: Arc<NeverPrompt>,
+) -> Result<(Arc<Client>, bool), ProbeError> {
+    let gate = lock(kept).gate(host);
+    let _turn = gate.lock().await;
+    let mut stale = Vec::new();
+    let reused = lock(kept).get(host, token, &mut stale);
+    stale.into_iter().for_each(close_later);
+    if let Some(client) = reused {
+        return Ok((client, true));
+    }
+    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, open_client(target, prompter)).await;
+    // NeverPrompt trusts no new host key, so there is never one to save
+    // (and none is saved here).
+    let client = match signed_in {
+        Ok(Ok((client, _no_new_key))) => Arc::new(client),
+        Ok(Err(e)) => return Err(probe_error(&e)),
+        Err(_) => return Err(ProbeError::Unreachable),
+    };
+    let keep = lock(kept).put(host, token, client.clone());
+    Ok((client, keep))
+}
+
+/// Runs the Metrics page's detail on the kept connection (signing in
+/// first when there is none, as [`probe`] does). Only the parsed detail or
+/// a [`ProbeError`] without text comes back.
+async fn detail(
+    host: HostId,
+    token: u64,
+    routed: bool,
+    target: Target,
+    kept: SharedKept,
+    prompter: Arc<NeverPrompt>,
+) -> Result<HostDetail, ProbeError> {
+    let mut stale = Vec::new();
+    let reused = lock(&kept).get(host, token, &mut stale);
+    stale.into_iter().for_each(close_later);
+    if let Some(client) = reused {
+        match run_detail(&client, DETAIL_TIMEOUT).await {
+            Ok(d) => return Ok(d),
+            Err(e) if keeps_connection(e) && !client.is_closed() => return Err(e),
+            Err(ProbeError::NoUnixShell) => {
+                if !routed {
+                    lock(&kept).drop_client(host, &client);
+                    close_later(client);
+                }
+                return Err(ProbeError::NoUnixShell);
+            }
+            Err(_) => {
+                lock(&kept).drop_client(host, &client);
+                close_later(client);
+            }
+        }
+    }
+    let (client, keep) = sign_in(host, token, &target, &kept, prompter).await?;
+    let result = run_detail(&client, DETAIL_TIMEOUT).await;
+    let alive = match &result {
+        Ok(_) => true,
+        Err(e) => !client.is_closed() && (keeps_connection(*e) || (routed && e.host_answered())),
+    };
+    if !keep || !alive {
+        lock(&kept).drop_client(host, &client);
+        close_later(client);
+    }
+    result
 }
 
 /// The sample to store for `outcome`, given the previous one. An up/down
@@ -1057,6 +1552,15 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
         (d.unlock_generation(w.workspace), exists)
     };
     cx.update_global::<CollectorRunner, _>(|r, _| {
+        // The Dashboard's CPU (shown and recorded): the share over the
+        // whole time since the host's previous run, not just one second.
+        let outcome = match outcome {
+            Outcome::Probed(mut p) => {
+                p.cpu_percent = r.cpu_since_last(host, now, p.cpu_counters, p.cpu_percent);
+                Outcome::Probed(p)
+            }
+            other => other,
+        };
         let wants_metrics = r.collector.polled(host).is_some_and(Polled::wants_metrics);
         let sample = sample_for(
             host,
@@ -1179,6 +1683,7 @@ mod tests {
             mem: None,
             disks: Vec::new(),
             docker: DockerState::default(),
+            cpu_counters: None,
         }
     }
 
@@ -1467,6 +1972,42 @@ mod tests {
         // Locked: nothing is watched, so nothing can be kept.
         assert!(k.retain(HashMap::new()).is_empty());
         assert!(k.valid.is_empty());
+    }
+
+    #[test]
+    fn a_changed_or_refreshed_host_forgets_its_last_failure() {
+        let mut d = DetailRuns::default();
+        let (a, b) = (HostId::new(), HostId::new());
+        for h in [a, b] {
+            d.hosts.entry(h).or_default().last_error = Some((1, ProbeError::NeedsSignIn));
+        }
+        d.forget_errors(&[a]);
+        assert!(d.hosts[&a].last_error.is_none());
+        assert!(d.hosts[&b].last_error.is_some());
+        // Unknown hosts are no problem.
+        d.forget_errors(&[HostId::new()]);
+        // Timeouts and refused commands keep a live connection.
+        assert!(keeps_connection(ProbeError::TimedOut));
+        assert!(keeps_connection(ProbeError::CommandRefused));
+        assert!(!keeps_connection(ProbeError::NoUnixShell));
+        assert!(!keeps_connection(ProbeError::Unreachable));
+    }
+
+    #[test]
+    fn one_sign_in_gate_per_watched_host() {
+        let mut k = Kept::default();
+        let (a, b) = (HostId::new(), HostId::new());
+        k.retain(HashMap::from([(a, 1), (b, 1)]));
+        let g1 = k.gate(a);
+        // The same gate for the same host, so sign-ins wait for each other.
+        assert!(Arc::ptr_eq(&g1, &k.gate(a)));
+        assert!(!Arc::ptr_eq(&g1, &k.gate(b)));
+        // Unwatched (or locked): its gate goes.
+        k.retain(HashMap::from([(b, 1)]));
+        assert!(!k.gates.contains_key(&a));
+        assert!(k.gates.contains_key(&b));
+        k.retain(HashMap::new());
+        assert!(k.gates.is_empty());
     }
 
     #[test]

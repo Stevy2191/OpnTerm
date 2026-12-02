@@ -591,6 +591,17 @@ impl Store {
         Ok(row.and_then(|(at, json)| Some((at, serde_json::from_str(&json).ok()?))))
     }
 
+    /// A read-only view of this database for reads off the UI thread
+    /// (`None` for an in-memory store). Opening it is cheap.
+    pub fn history_reader(&self) -> Option<HistoryReader> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(|p| HistoryReader {
+                path: std::path::PathBuf::from(p),
+            })
+    }
+
     /// Forgets the history and latest detail of a deleted host. Harmless
     /// for any other id.
     pub fn delete_history_for_host(&self, ws: WorkspaceId, host: HostId) -> Result<(), StoreError> {
@@ -606,5 +617,57 @@ impl Store {
         tx.commit()?;
         self.compaction().forget_host((ws_id, host_id));
         Ok(())
+    }
+}
+
+/// Reads metrics history and the latest detail through its own read-only
+/// connection, so a Metrics page can read them on another thread. It never
+/// writes; each read opens and closes a connection.
+#[derive(Clone, Debug)]
+pub struct HistoryReader {
+    path: std::path::PathBuf,
+}
+
+impl HistoryReader {
+    fn conn(&self) -> rusqlite::Result<rusqlite::Connection> {
+        rusqlite::Connection::open_with_flags(
+            &self.path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+
+    /// As [`Store::history`].
+    pub fn history(
+        &self,
+        ws: WorkspaceId,
+        host: HostId,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<HistoryPoint>, StoreError> {
+        let conn = self.conn()?;
+        Ok(read_points(
+            &conn,
+            &blob(ws.0),
+            &blob(host.0),
+            from_ms,
+            to_ms,
+        )?)
+    }
+
+    /// As [`Store::host_detail`].
+    pub fn host_detail<T: DeserializeOwned>(
+        &self,
+        ws: WorkspaceId,
+        host: HostId,
+    ) -> Result<Option<(i64, T)>, StoreError> {
+        let conn = self.conn()?;
+        let row: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT at, detail FROM host_detail_latest WHERE workspace = ?1 AND host = ?2",
+                params![blob(ws.0), blob(host.0)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(at, json)| Some((at, serde_json::from_str(&json).ok()?))))
     }
 }

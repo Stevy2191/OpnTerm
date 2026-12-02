@@ -514,3 +514,33 @@ fn burst_timing() {
         .unwrap();
     eprintln!("steady write, 1 host: {:?}", started.elapsed());
 }
+
+#[test]
+fn a_reader_reads_history_and_detail_off_the_store_connection() {
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct D {
+        x: u32,
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+    let ws = workspace(&store);
+    let a = HostId::new();
+    store
+        .record_history(ws, &[(a, point(NOW, 3))], NOW)
+        .unwrap();
+    store.save_host_detail(ws, a, NOW, &D { x: 7 }).unwrap();
+    let reader = store.history_reader().unwrap();
+    // Usable from another thread.
+    let (h, d) = std::thread::spawn(move || {
+        (
+            reader.history(ws, a, NOW - HOUR, NOW + 1).unwrap(),
+            reader.host_detail::<D>(ws, a).unwrap(),
+        )
+    })
+    .join()
+    .unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].at_ms, NOW);
+    assert_eq!(d, Some((NOW, D { x: 7 })));
+    assert!(Store::open_in_memory().unwrap().history_reader().is_none());
+}
