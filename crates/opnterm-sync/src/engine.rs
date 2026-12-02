@@ -241,6 +241,13 @@ impl Round {
         self.report
     }
 
+    /// Every page is pulled and nothing is pushed yet: the moment for the
+    /// app to add the account's workspaces this device lacks (and drop an
+    /// empty one in their favour) before it uploads its own.
+    pub fn pull_done(&self) -> bool {
+        self.phase == (Phase::Push { pass: 1 }) && self.sent.is_empty() && self.skip.is_empty()
+    }
+
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Done
     }

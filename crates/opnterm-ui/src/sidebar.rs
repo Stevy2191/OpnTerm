@@ -1237,7 +1237,9 @@ impl SidebarView {
             .text_size(px(11.0))
             .text_color(theme.text_muted)
             .children(status.map(|st| {
-                let color = match st.tone() {
+                let sync = crate::sync_runner::SyncRunner::status(account, cx);
+                let (tone, tip) = opnterm_state::sync_dot(Some(st), sync.as_ref());
+                let color = match tone {
                     opnterm_state::StatusTone::Good => theme.success,
                     opnterm_state::StatusTone::Neutral => theme.text_muted,
                     opnterm_state::StatusTone::Busy => theme.warning,
@@ -1247,7 +1249,7 @@ impl SidebarView {
                     .id(("acct-status", index))
                     .flex_shrink_0()
                     .child(crate::chrome::status_dot(color, 7.0, theme))
-                    .tooltip(tooltip(st.tooltip()))
+                    .tooltip(tooltip(tip))
             }))
             .child(
                 div()

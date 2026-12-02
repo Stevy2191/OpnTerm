@@ -4682,6 +4682,7 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "nix 0.31.4",
+ "opnterm-core",
  "opnterm-proto",
  "opnterm-state",
  "opnterm-sync",

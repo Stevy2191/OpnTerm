@@ -25,6 +25,19 @@ impl KnownHostEntry {
     }
 }
 
+/// A server workspace's synced name. Its record id is derived from the
+/// workspace id ([`workspace_info_id`]), so every device writes the same
+/// record; deleting it deletes the workspace on every device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceInfo {
+    pub name: String,
+}
+
+/// The record id of a workspace's [`WorkspaceInfo`].
+pub fn workspace_info_id(ws: WorkspaceId) -> Uuid {
+    Uuid::new_v5(&ws.0, b"opnterm workspace info")
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct WorkspaceSnapshot {
     pub folders: Vec<Folder>,
@@ -202,6 +215,19 @@ impl WorkspaceRepo<'_> {
     /// Workspace-level defaults; the record id is the workspace id.
     pub fn save_workspace_defaults(&self, d: &HostSettings) -> Result<(), StoreError> {
         self.save(RecordKind::WorkspaceDefaults, self.workspace.0, d)
+    }
+
+    /// The workspace's synced name (server workspaces).
+    pub fn save_workspace_info(&self, info: &WorkspaceInfo) -> Result<(), StoreError> {
+        self.save(
+            RecordKind::WorkspaceInfo,
+            workspace_info_id(self.workspace),
+            info,
+        )
+    }
+
+    pub fn workspace_info(&self) -> Result<Option<WorkspaceInfo>, StoreError> {
+        Ok(self.load(RecordKind::WorkspaceInfo)?.into_iter().next())
     }
 
     pub fn folders(&self) -> Result<Vec<Folder>, StoreError> {

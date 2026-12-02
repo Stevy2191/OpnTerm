@@ -280,6 +280,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Renames a workspace on this device.
+    pub fn rename_workspace(&self, ws: WorkspaceId, name: &str) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE workspaces SET name = ?1 WHERE id = ?2",
+            params![name, ws.0.as_bytes().as_slice()],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Corrupt(format!("unknown workspace {}", ws.0)));
+        }
+        Ok(())
+    }
+
     /// Links a workspace to its server account (`None` for Local).
     pub fn set_workspace_account(
         &self,

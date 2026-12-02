@@ -59,6 +59,7 @@ use tunnels::Tunnels;
 
 /// How often the auto-lock timer looks at the last input.
 const LOCK_POLL: Duration = Duration::from_secs(5);
+const SYNC_TICK: Duration = Duration::from_secs(1);
 
 /// A start-up failure, shown in a small window; closing it quits.
 struct StartupError {
@@ -468,6 +469,8 @@ struct Shell {
     /// Since when a lock waits for server work to finish (see `lock`).
     lock_pending: Option<Instant>,
     _lock_timer: Task<()>,
+    /// Starts sync rounds when they are due (about every second).
+    _sync_timer: Task<()>,
     /// Sleep and screen-lock notifications from the system (none when the
     /// system offers none; the lock timer still notices a sleep on wake).
     _system_events: Option<opnterm_sysevents::Watcher>,
@@ -589,6 +592,19 @@ impl Shell {
                 }
             }
         });
+        // Syncs the signed-in accounts: on unlock, ~2 s after a change,
+        // every 60 s (the driver decides; this only asks it).
+        let sync_timer = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SYNC_TICK).await;
+                let alive = this.update(cx, |shell: &mut Shell, cx| {
+                    opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         // Locks the vaults when the computer goes to sleep or its screen
         // locks (Settings > Security, on by default).
         let (event_tx, event_rx) = async_channel::bounded(8);
@@ -628,6 +644,7 @@ impl Shell {
             auto_lock: AutoLock::new(settings.auto_lock()),
             lock_pending: None,
             _lock_timer: lock_timer,
+            _sync_timer: sync_timer,
             _system_events: system_events,
             _system_event_loop: system_event_loop,
             update: None,

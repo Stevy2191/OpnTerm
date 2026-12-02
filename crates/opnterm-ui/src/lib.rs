@@ -28,6 +28,7 @@ pub mod snippet_dialogs;
 pub mod snippets_panel;
 pub mod ssh_config_dialog;
 pub mod status_bar;
+pub mod sync_runner;
 pub mod tabs;
 pub mod terminal_element;
 pub mod terminal_view;

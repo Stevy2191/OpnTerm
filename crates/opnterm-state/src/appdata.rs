@@ -5,7 +5,7 @@
 //! Every write goes through a [`WorkspaceRepo`] for the record's own
 //! workspace, so records never cross workspaces.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use opnterm_core::accounts::{AccountRow, open_session, seal_session};
@@ -16,9 +16,11 @@ use opnterm_core::ids::{AccountId, FolderId, SnippetId, WorkspaceId};
 use opnterm_core::model::{
     Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
 };
-use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
+use opnterm_core::repo::{KnownHostEntry, WorkspaceInfo, WorkspaceRepo, WorkspaceSnapshot};
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::{Store, StoreError};
+use opnterm_core::sync_store::ConflictNotice;
+use opnterm_sync::AccountStore;
 use opnterm_vault::{KdfParams, RecoveryKey, UnlockedVault, VaultError, VaultHeader, create_vault};
 use uuid::Uuid;
 
@@ -88,6 +90,9 @@ pub struct AppData {
     /// of an account share their account's number.
     unlock_gen: HashMap<WorkspaceId, u64>,
     account_gen: HashMap<AccountId, u64>,
+    /// Accounts with a change made on this device since the sync driver
+    /// last asked (sync's own writes do not count).
+    changed_accounts: HashSet<AccountId>,
     next_gen: u64,
     revision: u64,
 }
@@ -139,6 +144,7 @@ impl AppData {
             server_status: HashMap::new(),
             unlock_gen: HashMap::new(),
             account_gen: HashMap::new(),
+            changed_accounts: HashSet::new(),
             next_gen: 0,
             revision: 0,
         })
@@ -521,6 +527,97 @@ impl AppData {
         Ok(())
     }
 
+    // ----- sync -----
+
+    /// The accounts changed on this device since the last call.
+    pub fn take_changed_accounts(&mut self) -> Vec<AccountId> {
+        self.changed_accounts.drain().collect()
+    }
+
+    fn note_change(&mut self, ws: WorkspaceId) {
+        if let Some(a) = self.account_of(ws) {
+            self.changed_accounts.insert(a);
+        }
+    }
+
+    /// The account's data for a sync round (`None` while locked).
+    pub fn account_store(&self, a: AccountId) -> Option<(AccountStore<'_>, &UnlockedVault)> {
+        let vault = self.account_vaults.get(&a)?;
+        Some((
+            AccountStore {
+                store: &self.store,
+                vault,
+                account: a,
+                workspaces: self.workspaces_of(a),
+            },
+            vault,
+        ))
+    }
+
+    /// Between a round's pull and its push: adds the account's workspaces
+    /// pulled in this round that this device lacks (dropping an empty,
+    /// never-synced one in their favour), then gives every workspace of the
+    /// account its synced name record if it has none yet.
+    pub fn sync_pull_done(
+        &mut self,
+        a: AccountId,
+        infos: &[(WorkspaceId, Option<String>)],
+    ) -> Result<(), DataError> {
+        let remote: Vec<RemoteWorkspace> = infos
+            .iter()
+            .filter_map(|(id, name)| {
+                Some(RemoteWorkspace {
+                    id: *id,
+                    name: name.clone()?,
+                })
+            })
+            .collect();
+        self.adopt_remote_workspaces(a, &remote)?;
+        for ws in self.workspaces_of(a) {
+            let name = self
+                .workspace(ws)
+                .map(|w| w.name.clone())
+                .unwrap_or_default();
+            let repo = self.repo(ws)?;
+            if repo.workspace_info()?.is_none() {
+                repo.save_workspace_info(&WorkspaceInfo { name })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// After a round: workspace names follow their synced records, and
+    /// changed workspaces are reloaded.
+    pub fn sync_round_done(
+        &mut self,
+        a: AccountId,
+        changed: &[WorkspaceId],
+    ) -> Result<(), DataError> {
+        for ws in self.workspaces_of(a) {
+            let Ok(repo) = self.repo(ws) else { continue };
+            if let Some(info) = repo.workspace_info()?
+                && self.workspace(ws).is_some_and(|w| w.name != info.name)
+            {
+                self.store.rename_workspace(ws, &info.name)?;
+                if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == ws) {
+                    w.name = info.name;
+                }
+                self.revision += 1;
+            }
+        }
+        for ws in changed {
+            if self.ws_account.get(ws) == Some(&a) && self.is_unlocked(*ws) {
+                self.reload(*ws)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The account's conflict notices, by workspace.
+    pub fn conflicts(&self, ws: WorkspaceId) -> Result<Vec<(Uuid, ConflictNotice)>, DataError> {
+        Ok(self.repo(ws)?.conflicts()?)
+    }
+
     // ----- per workspace (server workspaces act on their account) -----
 
     /// The stored sign-in of an unlocked server workspace's account.
@@ -754,7 +851,10 @@ impl AppData {
         ws: WorkspaceId,
         f: impl FnOnce(&WorkspaceRepo<'_>) -> Result<(), StoreError>,
     ) -> Result<(), DataError> {
-        f(&self.repo(ws)?)?;
+        let r = f(&self.repo(ws)?);
+        // Part of a batch may be saved even when it failed.
+        self.note_change(ws);
+        r?;
         self.reload(ws)
     }
 
@@ -815,6 +915,7 @@ impl AppData {
         trust_host_keys: bool,
     ) -> Result<ImportPreview, DataError> {
         let result = apply_import(bundle, &self.repo(ws)?, target, policy, trust_host_keys);
+        self.note_change(ws);
         // Reload even after a failure: part of the bundle may be saved. The
         // import's own error is the one to report.
         let reloaded = self.reload(ws);
