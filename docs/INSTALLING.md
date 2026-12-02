@@ -36,8 +36,13 @@ version, checks that the release's `SHA256SUMS` is signed with OpnTerm's release
 and that the download matches it, replaces the app and restarts. A release without a
 valid signature is not installed.
 If sessions are open it asks first, because restarting closes them. Your hosts, vault
-and settings are kept. You can also update by hand: download the new dmg and drag
-OpnTerm to Applications, choosing **Replace**.
+and settings are kept. **View release** opens the release notes instead, and closing the
+banner leaves the update in Settings for later. You can also update by hand: download
+the new dmg and drag OpnTerm to Applications, choosing **Replace**.
+
+With Settings > General > **Install updates automatically** on, a new release is
+downloaded and checked in the background as soon as a check finds it, and installed when
+you quit OpnTerm (or right away with **Restart now**).
 
 On first launch you set a master password and get a **recovery key**. Store the key
 somewhere safe (a password manager is a good place): it is the only way back in if you
@@ -78,8 +83,17 @@ draws with Vulkan, so the machine needs a Vulkan driver: Mesa's (installed with 
 desktops; `mesa-vulkan-drivers` on Debian/Ubuntu and Fedora, `vulkan-radeon` or
 `vulkan-intel` on Arch) or NVIDIA's. It runs on X11 and Wayland desktops.
 
-To update, install the new release's package the same way; the in-app banner tells
-you when one is out. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K
+To update, click **Update now** in the banner (or Settings > General) when a new
+release is out. OpnTerm downloads the package for the way it was installed (.deb, .rpm,
+Arch package, or the tarball for the AUR `opnterm-bin` and hand installs), checks it
+against the signed `SHA256SUMS` like the Mac app does, installs it with your package
+manager (the system asks for your password through polkit) and restarts. For
+`opnterm-bin` it builds the new `opnterm-bin` package from the release tarball, as the
+AUR PKGBUILD does, so `yay` or `paru` see the new version. A copy installed from
+another package (a distribution's own, for example) is left to the package manager, and
+**View release** is offered instead. With **Install updates automatically** on, the
+update is downloaded and checked in the background and **Install now** only has to
+install it. You can always install the new release's package by hand as above. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K
 search hosts, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
 in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
 

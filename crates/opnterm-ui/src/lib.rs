@@ -60,8 +60,8 @@ pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle
 pub use server_dialogs::AddWorkspaceDialog;
 pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
-    AppSettings, SettingsView, UpdateCheck, UpdateOffer, UserSkins, apply_appearance,
-    load_user_fonts,
+    AppSettings, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
+    apply_appearance, load_user_fonts,
 };
 pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
