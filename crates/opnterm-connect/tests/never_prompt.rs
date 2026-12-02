@@ -555,8 +555,13 @@ async fn detail_against_sshd() {
     let mem = d.mem.as_ref().expect("memory");
     assert!(mem.total_kib > 0 && mem.used_kib <= mem.total_kib);
     assert!(mem.available_kib.is_some());
+    // The fixture is a container: its "/" is an overlay, which the
+    // Dashboard's rule skips, so only the host's bind mounts are listed.
     assert!(
-        d.filesystems.iter().any(|f| f.mount == "/"),
+        !d.filesystems.is_empty()
+            && d.filesystems
+                .iter()
+                .all(|f| f.total_kib > 0 && f.used_kib <= f.total_kib),
         "{:?}",
         d.filesystems
     );
