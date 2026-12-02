@@ -28,6 +28,7 @@ zeroize.workspace = true
 base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 opnterm-sync = { path = ".", features = ["test-util"] }
 opnterm-vault = { path = "../opnterm-vault", features = ["test-util"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

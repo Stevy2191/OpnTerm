@@ -59,21 +59,35 @@ impl WorkspaceRepo<'_> {
         id: Uuid,
         value: &T,
     ) -> Result<(), StoreError> {
-        let json = serde_json::to_vec(value).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        let mut new =
+            serde_json::to_value(value).map_err(|e| StoreError::Corrupt(e.to_string()))?;
         let tx = self.store.tx()?;
-        let existing: Option<(i64, String)> = tx
+        let existing: Option<(i64, String, i64, Vec<u8>, bool)> = tx
             .query_row(
-                "SELECT version, kind FROM records WHERE id = ?1 AND workspace = ?2",
+                "SELECT version, kind, format, ciphertext, deleted FROM records
+                 WHERE id = ?1 AND workspace = ?2",
                 params![id.as_bytes().as_slice(), self.ws_blob().as_slice()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((_, k)) = &existing
+        if let Some((_, k, ..)) = &existing
             && k != kind.as_str()
         {
             return Err(StoreError::Corrupt(format!("record {id} has kind {k}")));
         }
-        let version = existing.map_or(1, |(v, _)| v as u64 + 1);
+        // Keep fields a newer app wrote that this one does not know.
+        if let Some((v, _, format, ct, false)) = &existing
+            && *format <= RECORD_FORMAT as i64
+        {
+            let plain = zeroize::Zeroizing::new(self.vault.decrypt_item(id, *v as u64, ct)?);
+            if let Ok(old) = serde_json::from_slice::<serde_json::Value>(&plain) {
+                new = crate::json::overlay(&old, new);
+            }
+        }
+        let json = zeroize::Zeroizing::new(
+            serde_json::to_vec(&new).map_err(|e| StoreError::Corrupt(e.to_string()))?,
+        );
+        let version = existing.map_or(1, |(v, ..)| v as u64 + 1);
         let ct = self.vault.encrypt_item(id, version, &json);
         let changed = tx.execute(
             "INSERT INTO records(id, workspace, kind, version, format, ciphertext, updated_at, deleted)

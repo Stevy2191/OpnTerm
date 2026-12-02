@@ -4759,6 +4759,7 @@ dependencies = [
  "opnterm-proto",
  "opnterm-sync",
  "opnterm-vault",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",

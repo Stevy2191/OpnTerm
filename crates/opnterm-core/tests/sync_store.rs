@@ -367,3 +367,93 @@ fn local_saves_are_stamped_in_ms() {
     let r = repo.record(h.id.0).unwrap().unwrap();
     assert!(r.updated_at_ms > 1_000_000_000_000, "{}", r.updated_at_ms);
 }
+
+#[test]
+fn unknown_fields_survive_an_older_app_edit() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, _, vault) = setup(&store);
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws,
+    };
+    // A newer app wrote this host with fields this app does not know.
+    let mut h = host(ws, "a");
+    let mut json = serde_json::to_value(&h).unwrap();
+    json["future_field"] = serde_json::json!({"x": 1});
+    json["settings"]["future_setting"] = serde_json::json!(true);
+    repo.apply_synced(
+        &[agreed(LocalRecord {
+            workspace: ws,
+            id: h.id.0,
+            kind: RecordKind::Host,
+            version: 3,
+            deleted: false,
+            payload: serde_json::to_vec(&json).unwrap(),
+            updated_at_ms: 1,
+        })],
+        None,
+    )
+    .unwrap();
+    // This app reads it fine and edits it.
+    assert_eq!(repo.hosts().unwrap()[0].name, "a");
+    h.name = "edited".into();
+    repo.save_host(&h).unwrap();
+    let dirty = repo.dirty_records().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&dirty[0].payload).unwrap();
+    assert_eq!(v["name"], "edited");
+    assert_eq!(v["future_field"], serde_json::json!({"x": 1}));
+    assert_eq!(v["settings"]["future_setting"], true);
+    // A delete drops everything, unknown fields too.
+    repo.delete(h.id.0).unwrap();
+    repo.save_host(&h).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_slice(&repo.record(h.id.0).unwrap().unwrap().payload).unwrap();
+    assert!(v.get("future_field").is_none());
+}
+
+/// Every synced model writes every field (a missing key must only ever
+/// mean an app that does not know the field): no `skip_serializing`.
+#[test]
+fn synced_models_never_skip_fields() {
+    for (name, src) in [
+        ("model.rs", include_str!("../src/model.rs")),
+        ("repo.rs", include_str!("../src/repo.rs")),
+        ("forward.rs", include_str!("../src/forward.rs")),
+        ("order.rs", include_str!("../src/order.rs")),
+        ("algorithms.rs", include_str!("../src/algorithms.rs")),
+        ("secret.rs", include_str!("../src/secret.rs")),
+        ("ids.rs", include_str!("../src/ids.rs")),
+    ] {
+        assert!(
+            !src.contains("skip_serializing"),
+            "{name} skips a field when serializing"
+        );
+    }
+    // And a host with every option empty still names each field.
+    let ws = WorkspaceId::new();
+    let v = serde_json::to_value(host(ws, "a")).unwrap();
+    for k in [
+        "id",
+        "workspace",
+        "folder",
+        "name",
+        "protocol",
+        "address",
+        "port",
+        "order_key",
+        "settings",
+    ] {
+        assert!(v.get(k).is_some(), "{k}");
+    }
+    for k in [
+        "credential",
+        "jump_host",
+        "forwards",
+        "remote_forwards",
+        "proxy_command",
+        "start_tunnels",
+    ] {
+        assert!(v["settings"].get(k).is_some(), "settings.{k}");
+    }
+}

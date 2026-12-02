@@ -37,6 +37,11 @@ pub enum SyncError {
     PasswordChangedElsewhere,
     /// The server's answer did not make sense.
     Protocol(String),
+    /// A synced item was written by a newer OpnTerm (a format this app
+    /// does not know). It is left alone; this device keeps its own copy.
+    NewerFormat {
+        found: u16,
+    },
     Vault(VaultError),
 }
 
@@ -128,6 +133,9 @@ impl SyncError {
                  server?"
                     .into()
             }
+            Self::NewerFormat { .. } => "Some items were saved by a newer OpnTerm on another \
+                 device. Update OpnTerm to sync them."
+                .into(),
             Self::Vault(VaultError::WrongPassword | VaultError::Tampered) => {
                 "The account\u{2019}s vault could not be unlocked with this master password.".into()
             }
