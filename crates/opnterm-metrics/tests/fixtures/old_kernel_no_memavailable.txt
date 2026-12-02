@@ -1,0 +1,25 @@
+@@os
+Linux 2.6.32-754.35.1.el6.x86_64
+@@uptime
+31536123.45 120345678.90
+@@load
+0.00 0.01 0.05 1/178 9123
+@@cpu
+cpu  3456789 12345 1234567 312345678 234567 1234 5678 0
+cpu  3456791 12345 1234568 312345775 234569 1234 5678 0
+@@mem
+MemTotal:        3924348 kB
+MemFree:          523412 kB
+Buffers:          234120 kB
+Cached:          1834560 kB
+SwapTotal:       2097148 kB
+SwapFree:        2047996 kB
+@@df
+Filesystem         1024-blocks     Used Available Capacity Mounted on
+/dev/mapper/vg_srv-lv_root  51475068 12345680  36508604      26% /
+tmpfs                  1962172        0   1962172       0% /dev/shm
+/dev/sda1               495844    78123    392121      17% /boot
+/dev/mapper/vg_srv-lv_home 103212320 61234560  36735760      63% /home
+@@docker
+absent
+@@end

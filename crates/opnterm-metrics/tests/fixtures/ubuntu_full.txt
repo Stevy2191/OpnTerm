@@ -1,0 +1,36 @@
+@@os
+Linux 6.8.0-49-generic
+@@uptime
+350735.47 1382345.92
+@@load
+0.52 0.58 0.59 2/412 184512
+@@cpu
+cpu  2255617 4567 915203 52617384 61027 0 23571 0 0 0
+cpu  2255665 4567 915221 52617767 61030 0 23573 0 0 0
+@@mem
+MemTotal:       16318480 kB
+MemFree:         1203348 kB
+MemAvailable:   10234112 kB
+Buffers:          412340 kB
+Cached:          8456120 kB
+SwapTotal:       4194300 kB
+SwapFree:        3932156 kB
+@@df
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+tmpfs              1631848      2236   1629612       1% /run
+/dev/nvme0n1p2   490617784 187234560 278379044      41% /
+tmpfs              8159240         0   8159240       0% /dev/shm
+tmpfs                 5120         4      5116       1% /run/lock
+efivarfs               192        78       110      42% /sys/firmware/efi/efivars
+/dev/nvme0n1p1     1098632      6220   1092412       1% /boot/efi
+/dev/sda1       1921724676 912345088 911691060      51% /mnt/data
+/dev/loop0           65536     65536         0     100% /snap/core20/2318
+/dev/loop1           76288     76288         0     100% /snap/lxd/29351
+overlay          490617784 187234560 278379044      41% /var/lib/docker/overlay2/3f1c9a0d7e2b4c58a1f6e9d0b7c3a2e1f4d5c6b7a8e9f0d1c2b3a4e5f6d7c8b9/merged
+tmpfs              1631844       132   1631712       1% /run/user/1000
+@@docker
+nginx|Up 3 hours (healthy)
+postgres|Up 3 hours (healthy)
+redis|Up 3 hours
+certbot|Exited (0) 2 days ago
+@@end

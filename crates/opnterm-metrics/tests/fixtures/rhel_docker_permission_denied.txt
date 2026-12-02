@@ -1,0 +1,30 @@
+@@os
+Linux 5.14.0-427.42.1.el9_4.x86_64
+@@uptime
+1209845.66 4712309.01
+@@load
+1.12 0.94 0.87 3/498 412378
+@@cpu
+cpu  9123456 2301 3412987 98234123 234512 81234 45123 0 0 0
+cpu  9123512 2301 3413010 98234425 234516 81235 45124 0 0 0
+@@mem
+MemTotal:        7862536 kB
+MemFree:          412348 kB
+MemAvailable:    3123908 kB
+Buffers:            4216 kB
+Cached:          2834120 kB
+SwapTotal:       4063228 kB
+SwapFree:        3801084 kB
+@@df
+Filesystem          1024-blocks     Used Available Capacity Mounted on
+devtmpfs                   4096        0      4096       0% /dev
+tmpfs                   3931268        0   3931268       0% /dev/shm
+tmpfs                   1572508    17488   1555020       2% /run
+/dev/mapper/rhel-root  73364480 15234560  58129920      21% /
+/dev/sda1               1038336   356020    682316      35% /boot
+/dev/mapper/rhel-home 104806400 41234560  63571840      40% /home
+/dev/mapper/rhel-var   52403200 47890432   4512768      92% /var
+tmpfs                    786252        4    786248       1% /run/user/1000
+@@docker
+permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/json?all=1": dial unix /var/run/docker.sock: connect: permission denied
+@@end

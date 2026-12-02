@@ -1,0 +1,42 @@
+@@os
+Linux 6.8.12-4-pve
+@@uptime
+2415634.20 37123456.88
+@@load
+2.31 2.05 1.98 4/1203 2134567
+@@cpu
+cpu  123456789 23456 34567890 912345678 2345678 0 345678 0 4567890 0
+cpu  123458101 23456 34568302 912352321 2345712 0 345690 0 4567995 0
+@@mem
+MemTotal:       65780264 kB
+MemFree:         4123456 kB
+MemAvailable:   21345678 kB
+Buffers:          123456 kB
+Cached:          2345678 kB
+SwapTotal:       8388604 kB
+SwapFree:        8388604 kB
+@@df
+Filesystem                   1024-blocks      Used  Available Capacity Mounted on
+udev                            32856780         0   32856780       0% /dev
+tmpfs                            6578028      2124    6575904       1% /run
+rpool/ROOT/pve-1               898410496  12345678  886064818       2% /
+tmpfs                           32890132     46800   32843332       1% /dev/shm
+tmpfs                               5120         0       5120       0% /run/lock
+efivarfs                             256        64        188      26% /sys/firmware/efi/efivars
+/dev/nvme1n1p1                1031056   12356   1018700       2% /boot/efi
+rpool                          886064946       128  886064818       1% /rpool
+rpool/ROOT                     886064946       128  886064818       1% /rpool/ROOT
+rpool/data                     886064946       128  886064818       1% /rpool/data
+rpool/data/subvol-101-disk-0     8388608   1834496    6554112      22% /rpool/data/subvol-101-disk-0
+rpool/data/subvol-102-disk-0    33554432  29123456    4430976      87% /rpool/data/subvol-102-disk-0
+tank                          3768201216 2934567890  833633326      78% /tank
+tank/backups                  3768201216 1234567890  833633326      60% /tank/backups
+/dev/sdc1                     3844640564 1923456789 1725836247      53% /mnt/pve/usb-backup
+/dev/sdc1                     3844640564 1923456789 1725836247      53% /var/lib/vz/dump
+/dev/fuse                         131072        24     131048       1% /etc/pve
+overlay                        898410496  12345678  886064818       2% /var/lib/docker/overlay2/a1b2c3d4e5f6/merged
+192.168.1.20:/volume1/proxmox 11718885376 6234567890 5484317486      54% /mnt/pve/nas
+tmpfs                            6578024         0    6578024       0% /run/user/0
+@@docker
+absent
+@@end

@@ -1,0 +1,22 @@
+@@os
+Darwin 23.4.0
+@@uptime
+@@load
+@@cpu
+@@mem
+@@df
+Filesystem     1024-blocks      Used Available Capacity  Mounted on
+/dev/disk3s1s1   482797652  10184048 180405644     6%    /
+devfs                  207       207         0   100%    /dev
+/dev/disk3s6     482797652   2097172 180405644     2%    /System/Volumes/VM
+/dev/disk3s2     482797652  11258064 180405644     6%    /System/Volumes/Preboot
+/dev/disk3s4     482797652     14184 180405644     1%    /System/Volumes/Update
+/dev/disk1s2        512000      6176    490496     2%    /System/Volumes/xarts
+/dev/disk1s1        512000      5712    490496     2%    /System/Volumes/iSCPreboot
+/dev/disk1s3        512000      1084    490496     1%    /System/Volumes/Hardware
+/dev/disk3s5     482797652 276374088 180405644    61%    /System/Volumes/Data
+map auto_home            0         0         0   100%    /System/Volumes/Data/home
+/dev/disk5s1     976284672 512345678 463938994    53%    /Volumes/Backup Drive
+@@docker
+absent
+@@end

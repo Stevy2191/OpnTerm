@@ -4632,6 +4632,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "opnterm-metrics"
+version = "0.2.9"
+dependencies = [
+ "opnterm-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "opnterm-mobile"
 version = "0.2.9"
 dependencies = [

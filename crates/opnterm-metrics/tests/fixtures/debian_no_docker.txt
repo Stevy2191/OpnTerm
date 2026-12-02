@@ -1,0 +1,29 @@
+@@os
+Linux 6.1.0-28-amd64
+@@uptime
+4512893.12 17834123.55
+@@load
+0.08 0.03 0.01 1/131 30211
+@@cpu
+cpu  184523 1203 92341 45123987 12034 0 3421 0 0 0
+cpu  184524 1203 92342 45124386 12034 0 3421 0 0 0
+@@mem
+MemTotal:        2014236 kB
+MemFree:          203412 kB
+MemAvailable:    1412004 kB
+Buffers:           98234 kB
+Cached:          1023456 kB
+SwapTotal:        998396 kB
+SwapFree:         998396 kB
+@@df
+Filesystem     1024-blocks    Used Available Capacity Mounted on
+udev               990428       0    990428       0% /dev
+tmpfs              201424     596    200828       1% /run
+/dev/vda1        30787492 4823104  24366284      17% /
+tmpfs             1007116       0   1007116       0% /dev/shm
+tmpfs                5120       0      5120       0% /run/lock
+/dev/vda15         126678   11840    114838      10% /boot/efi
+tmpfs              201420       0    201420       0% /run/user/1000
+@@docker
+absent
+@@end

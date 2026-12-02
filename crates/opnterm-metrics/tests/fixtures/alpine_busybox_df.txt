@@ -1,0 +1,28 @@
+@@os
+Linux 6.6.58-0-virt
+@@uptime
+86523.91 341234.10
+@@load
+0.15 0.10 0.09 1/97 4821
+@@cpu
+cpu  12345 0 6789 3412345 1234 0 456 0 0 0
+cpu  12347 0 6790 3412442 1234 0 456 0 0 0
+@@mem
+MemTotal:        1004364 kB
+MemFree:          612340 kB
+MemAvailable:     823412 kB
+Buffers:           23412 kB
+Cached:           156784 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+@@df
+Filesystem           1024-blocks    Used Available Capacity Mounted on
+/dev/sda3              7676384   912340   6354852  13% /
+devtmpfs                 10240        0     10240   0% /dev
+shm                     502180        0    502180   0% /dev/shm
+/dev/sda1               523248    28672    494576   5% /boot
+tmpfs                   200872      132    200740   0% /run
+/dev/sdb1             20511312 18923456    522184  97% /srv/data
+@@docker
+absent
+@@end

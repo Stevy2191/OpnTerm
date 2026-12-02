@@ -1,0 +1,32 @@
+@@os
+Linux 6.8.0-49-generic
+@@uptime
+123456.78 456789.01
+@@load
+0.91 0.75 0.66 1/523 99812
+@@cpu
+cpu  512345 1234 234567 9123456 12345 0 3456 0 0 0
+cpu  512400 1234 234590 9123800 12350 0 3458 0 0 0
+@@mem
+MemTotal:        8131256 kB
+MemFree:          812345 kB
+MemAvailable:    4123456 kB
+Buffers:          212345 kB
+Cached:          3012345 kB
+SwapTotal:       2097148 kB
+SwapFree:        2097148 kB
+@@df
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+/dev/sda2        244568380 98234560 133834220      43% /
+@@docker
+traefik|Up 3 hours (healthy)
+grafana|Up 2 days (unhealthy)
+loki|Up 5 minutes (health: starting)
+promtail|Restarting (1) 5 seconds ago
+backup-job|Exited (137) 2 hours ago
+migrate|Exited (0) 3 weeks ago
+homeassistant|Up 5 minutes (Paused)
+portainer|Up 2 hours
+new-app|Created
+old-app|Dead
+@@end
