@@ -77,6 +77,9 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
 
 <table>
   <tr>
+    <td colspan="2"><a href="docs/screenshots/dashboard.png"><img src="docs/screenshots/dashboard.png" alt="The Dashboard with host status, CPU, memory, disk and Docker"></a><br><sub>Dashboard</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><a href="docs/screenshots/host-editor.png"><img src="docs/screenshots/host-editor.png" alt="Host editor showing a credential inherited from its folder"></a><br><sub>Host editor: settings inherited from the folder</sub></td>
     <td width="50%"><a href="docs/screenshots/credentials.png"><img src="docs/screenshots/credentials.png" alt="Saved credentials and which folders use them"></a><br><sub>Saved credentials, shared by folders</sub></td>
   </tr>
