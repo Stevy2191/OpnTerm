@@ -36,10 +36,10 @@ use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
     ConnectorHandle, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog, HostKeyChangedDialog,
-    ImportHosts, LockVault, ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab,
-    Offload, OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog,
-    PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView,
-    SetupDialog, ShowForwards, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
+    ImportHosts, InstallUpdate, LockVault, ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab,
+    NextTab, Offload, OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab,
+    PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle,
+    SettingsView, SetupDialog, ShowForwards, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
     SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
     ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, skinned_status_bar,
 };
@@ -2168,6 +2168,8 @@ impl Render for Shell {
                 .on_action(
                     cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
                 )
+                // Settings > Update now (the banner calls start_update itself).
+                .on_action(cx.listener(|this, _: &InstallUpdate, _, cx| this.start_update(cx)))
                 .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                     this.sidebar.update(cx, |s, cx| s.import_current(cx));
                 }))
