@@ -6,15 +6,10 @@
 //! `tests/fixtures/compose.yml` (127.0.0.1:2222, and the keyboard-
 //! interactive-only server on 2224; opnterm / opnterm).
 //!
-//! The test marked "needs vendor-like sshds" also wants three copies of
-//! that sshd, same host key and user, started by hand:
-//!
-//! - 127.0.0.1:2240 with `ForceCommand` set to a script that prints
-//!   `% Invalid input detected at '^' marker.` (a switch CLI);
-//! - 127.0.0.1:2241 with `MaxSessions 0` (refuses every session channel);
-//! - 127.0.0.1:2242 with `ForceCommand /bin/false` (closes at once).
-//!
-//! e.g. `sshd -f sshd_config -o Port=2241 -o MaxSessions=0 -o PidFile=…`.
+//! The test marked "needs vendor-like sshds" also uses the fixtures on
+//! 2240 (a switch-like CLI via `ForceCommand`), 2241 (`MaxSessions 0`,
+//! refuses every session) and 2242 (`ForceCommand /bin/false`, closes at
+//! once), all in the same compose file.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

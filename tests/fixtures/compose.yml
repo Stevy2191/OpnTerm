@@ -41,6 +41,39 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+  # Devices that answer SSH but cannot give metrics, for
+  # devices_without_a_unix_shell_say_why: a switch-like CLI, a server that
+  # refuses every session, and one that closes the command at once.
+  sshd-switch-cli:
+    container_name: opnterm-sshd-switch-cli
+    build: { context: ., dockerfile: sshd-modern/Dockerfile }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2240", "-o", "ForceCommand=echo '% Invalid input detected at ^ marker.'; exit 1"]
+    ports: ["2240:2240"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2240"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  sshd-no-sessions:
+    container_name: opnterm-sshd-no-sessions
+    build: { context: ., dockerfile: sshd-modern/Dockerfile }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2241", "-o", "MaxSessions=0"]
+    ports: ["2241:2241"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2241"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  sshd-closes:
+    container_name: opnterm-sshd-closes
+    build: { context: ., dockerfile: sshd-modern/Dockerfile }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2242", "-o", "ForceCommand=/bin/false"]
+    ports: ["2242:2242"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2242"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   telnetd:
     container_name: opnterm-telnetd
     build: { context: ., dockerfile: telnetd/Dockerfile }
