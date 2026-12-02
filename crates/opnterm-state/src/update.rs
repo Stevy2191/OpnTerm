@@ -58,7 +58,7 @@ pub fn verify_checksums_with(
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub version: String,
     pub url: String,
@@ -67,6 +67,15 @@ pub struct UpdateInfo {
     pub dmg: Option<ReleaseFile>,
     /// The release's Android app (`OpnTerm-<version>.apk`), when it has one.
     pub apk: Option<ReleaseFile>,
+    /// The Debian/Ubuntu package (`opnterm_<version>_amd64.deb`).
+    pub deb: Option<ReleaseFile>,
+    /// The Fedora package (`opnterm-<version>-1.x86_64.rpm`).
+    pub rpm: Option<ReleaseFile>,
+    /// The Arch package (`opnterm-<version>-1-x86_64.pkg.tar.zst`).
+    pub arch_pkg: Option<ReleaseFile>,
+    /// The files under /usr (`opnterm-<version>-x86_64-linux.tar.gz`),
+    /// which the AUR `opnterm-bin` package is made from.
+    pub tarball: Option<ReleaseFile>,
     /// The release's `SHA256SUMS`, when it has one.
     pub checksums: Option<ReleaseFile>,
     /// The signature of `SHA256SUMS`, when the release has one.
@@ -74,12 +83,134 @@ pub struct UpdateInfo {
 }
 
 impl UpdateInfo {
-    /// Whether "Update now" can install this release (it has a dmg, a
-    /// checksum file and its signature); otherwise only "View release" is
-    /// offered.
-    pub fn installable(&self) -> bool {
-        self.dmg.is_some() && self.checksums.is_some() && self.checksums_sig.is_some()
+    /// The release file "Update now" installs for `kind`.
+    pub fn package_for(&self, kind: InstallKind) -> Option<&ReleaseFile> {
+        match kind {
+            InstallKind::MacApp => self.dmg.as_ref(),
+            InstallKind::Deb => self.deb.as_ref(),
+            InstallKind::Rpm => self.rpm.as_ref(),
+            InstallKind::Pacman => self.arch_pkg.as_ref(),
+            InstallKind::AurBin | InstallKind::Tarball => self.tarball.as_ref(),
+        }
     }
+
+    /// Whether "Update now" can install this release on a copy installed as
+    /// `kind` (it has that file, a checksum file and its signature);
+    /// otherwise only "View release" is offered.
+    pub fn installable(&self, kind: InstallKind) -> bool {
+        self.package_for(kind).is_some() && self.checksums.is_some() && self.checksums_sig.is_some()
+    }
+}
+
+/// How the running copy of OpnTerm was installed, which decides the file
+/// "Update now" downloads and how it puts it in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallKind {
+    /// `OpnTerm.app` from the dmg (macOS).
+    MacApp,
+    /// The `opnterm` .deb, installed again with apt.
+    Deb,
+    /// The `opnterm` .rpm, installed again with dnf.
+    Rpm,
+    /// The `opnterm` Arch package, installed again with pacman.
+    Pacman,
+    /// The AUR `opnterm-bin` package: a new `opnterm-bin` package is made
+    /// from the release tarball and installed with pacman, so the AUR
+    /// helper sees the new version.
+    AurBin,
+    /// The binary from the tarball, put somewhere by hand and owned by no
+    /// package: only the binary is replaced.
+    Tarball,
+}
+
+/// The package manager that was asked who owns the running binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackageTool {
+    Dpkg,
+    Rpm,
+    Pacman,
+}
+
+/// The package that owns a file, from the output of `dpkg -S <file>`,
+/// `rpm -qf --qf '%{NAME}\n' <file>` or `pacman -Qqo <file>` (each run only
+/// when it succeeded).
+pub fn package_owner(tool: PackageTool, output: &str) -> Option<String> {
+    let line = output.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let name = match tool {
+        // "opnterm: /usr/bin/opnterm", or "opnterm:amd64: /usr/bin/opnterm".
+        PackageTool::Dpkg => line.split(": ").next()?.split(':').next()?,
+        PackageTool::Rpm | PackageTool::Pacman => line,
+    };
+    let ok = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-._@".contains(&b));
+    ok.then(|| name.to_string())
+}
+
+/// The install kind for a binary that package `owner` installed with
+/// `tool`, or why OpnTerm cannot update it itself (another package, from a
+/// distribution's own repository for example, that the package manager
+/// updates).
+pub fn install_kind_for(tool: PackageTool, owner: &str) -> Result<InstallKind, String> {
+    match (tool, owner) {
+        (PackageTool::Dpkg, "opnterm") => Ok(InstallKind::Deb),
+        (PackageTool::Rpm, "opnterm") => Ok(InstallKind::Rpm),
+        (PackageTool::Pacman, "opnterm") => Ok(InstallKind::Pacman),
+        (PackageTool::Pacman, "opnterm-bin") => Ok(InstallKind::AurBin),
+        _ => Err(format!(
+            "OpnTerm was installed by the {owner} package; update it with your package manager"
+        )),
+    }
+}
+
+/// Whether `exe` is an installed Linux binary (`opnterm`), not a
+/// development build (`opnterm-mac`), which updating in place must not
+/// overwrite.
+pub fn is_installed_linux_binary(exe: &Path) -> bool {
+    exe.file_name().is_some_and(|n| n == "opnterm")
+}
+
+/// What the AUR `opnterm-bin` package depends on. Keep in step with
+/// `packaging/aur/opnterm-bin/PKGBUILD.in` (a test checks it).
+pub const AUR_DEPENDS: &[&str] = &[
+    "glibc",
+    "gcc-libs",
+    "libxcb",
+    "libxkbcommon",
+    "libxkbcommon-x11",
+    "vulkan-icd-loader",
+    "wayland",
+];
+
+/// The `.PKGINFO` of the `opnterm-bin` package made for release `tag`
+/// (installed size `size` bytes, built at Unix time `builddate`).
+pub fn aur_pkginfo(tag: &str, size: u64, builddate: u64) -> String {
+    // pkgver may not contain '-', as in PKGBUILD.in.
+    let ver = tag.trim_start_matches('v').replace('-', "_");
+    let mut s = format!(
+        "# Generated by OpnTerm's updater from the release tarball\n\
+         pkgname = opnterm-bin\n\
+         pkgbase = opnterm-bin\n\
+         xdata = pkgtype=pkg\n\
+         pkgver = {ver}-1\n\
+         pkgdesc = Terminal and SSH, Telnet and SFTP connection manager\n\
+         url = https://github.com/Stevy2191/OpnTerm\n\
+         builddate = {builddate}\n\
+         packager = OpnTerm updater\n\
+         size = {size}\n\
+         arch = x86_64\n\
+         license = GPL-3.0-or-later\n\
+         provides = opnterm\n\
+         conflict = opnterm\n"
+    );
+    for d in AUR_DEPENDS {
+        s.push_str(&format!("depend = {d}\n"));
+    }
+    s.push_str(
+        "optdepend = vulkan-driver: GPU drawing (for example vulkan-radeon, vulkan-intel or nvidia-utils)\n",
+    );
+    s
 }
 
 /// One downloadable file of a release.
@@ -120,6 +251,11 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         .iter()
         .find(|a| a.name.starts_with("OpnTerm-") && a.name.ends_with(".apk"))
         .map(file);
+    let find = |pred: &dyn Fn(&str) -> bool| r.assets.iter().find(|a| pred(&a.name)).map(file);
+    let deb = find(&|n| n.starts_with("opnterm_") && n.ends_with("_amd64.deb"));
+    let rpm = find(&|n| n.starts_with("opnterm-") && n.ends_with(".x86_64.rpm"));
+    let arch_pkg = find(&|n| n.starts_with("opnterm-") && n.ends_with("-x86_64.pkg.tar.zst"));
+    let tarball = find(&|n| n.starts_with("opnterm-") && n.ends_with("-x86_64-linux.tar.gz"));
     let checksums = r.assets.iter().find(|a| a.name == CHECKSUMS_FILE).map(file);
     let checksums_sig = r
         .assets
@@ -132,6 +268,10 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         notes: r.body.unwrap_or_default(),
         dmg,
         apk,
+        deb,
+        rpm,
+        arch_pkg,
+        tarball,
         checksums,
         checksums_sig,
     })
@@ -167,6 +307,10 @@ pub enum UpdatePhase {
     Available,
     /// Downloading, with the fraction done when the size is known.
     Downloading(Option<f32>),
+    /// Downloaded and verified, waiting to be installed: when OpnTerm
+    /// quits (`on_quit`, macOS) or when "Install now" is clicked (Linux,
+    /// which asks for the administrator password).
+    Ready { on_quit: bool },
     /// Checking the download and replacing the app.
     Installing,
     /// Installed; OpnTerm restarts.
@@ -185,6 +329,12 @@ pub fn banner_text(version: &str, phase: &UpdatePhase) -> String {
             format!("Downloading OpnTerm {v}\u{2026} {pct}%")
         }
         UpdatePhase::Downloading(None) => format!("Downloading OpnTerm {v}\u{2026}"),
+        UpdatePhase::Ready { on_quit: true } => {
+            format!("OpnTerm {v} is downloaded and installs when OpnTerm quits.")
+        }
+        UpdatePhase::Ready { on_quit: false } => {
+            format!("OpnTerm {v} is downloaded and verified, ready to install.")
+        }
         UpdatePhase::Installing => format!("Installing OpnTerm {v}\u{2026}"),
         UpdatePhase::Restarting => format!("OpnTerm {v} is installed. Restarting\u{2026}"),
         UpdatePhase::Failed(why) => format!("Could not update to {v}: {why}"),

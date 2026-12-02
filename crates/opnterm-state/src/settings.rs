@@ -151,6 +151,9 @@ pub struct Settings {
     /// What the sidebar shows (the account switcher).
     pub sidebar_scope: SidebarScope,
     pub update_check: bool,
+    /// Updates found by a check are downloaded and verified on their own
+    /// (and, on macOS, installed when OpnTerm quits).
+    pub auto_update: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
     /// What opens at start (Settings > General).
@@ -181,6 +184,7 @@ impl Default for Settings {
             sidebar_collapsed: false,
             sidebar_scope: SidebarScope::All,
             update_check: true,
+            auto_update: false,
             last_update_check: None,
             start_screen: StartScreen::Dashboard,
             dashboard: DashboardPrefs::default(),
@@ -248,6 +252,7 @@ const KNOWN: &[&str] = &[
     "sidebar_collapsed",
     "sidebar_scope",
     "update_check",
+    "auto_update",
     "last_update_check",
     "start_screen",
     "dashboard",
@@ -314,6 +319,7 @@ impl SettingsFile {
                 .and_then(Value::as_str)
                 .map_or(d.sidebar_scope, SidebarScope::from_key),
             update_check: flag("update_check", d.update_check),
+            auto_update: flag("auto_update", d.auto_update),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
             start_screen: get("start_screen")
                 .and_then(Value::as_str)
@@ -368,6 +374,7 @@ impl SettingsFile {
             "sidebar_collapsed": s.sidebar_collapsed,
             "sidebar_scope": s.sidebar_scope.key(),
             "update_check": s.update_check,
+            "auto_update": s.auto_update,
             "last_update_check": s.last_update_check,
             "start_screen": s.start_screen.key(),
             "dashboard": s.dashboard.to_json(),
