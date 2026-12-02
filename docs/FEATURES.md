@@ -41,7 +41,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   memory or a disk at 90 % or more, an unhealthy, restarting or failed container, a
   sign-in or host key problem),
   recent activity on this computer, and a host list with CPU, memory, disk, Docker and
-  uptime. Filter it (⌘F), show only hosts that need attention, group by folder, sort,
+  uptime. Disk is all of the host's filesystems together (for example "51 % of 100
+  GiB"); Fullest disk is the single fullest one and where it is mounted ("57 % /var"),
+  which is the one that warns when it passes 90 %. Filter it (⌘F), show only hosts that need attention, group by folder, sort,
   or switch to compact rows. Double-click a host for a terminal; right-click for files,
   copying the address or turning its metrics off.
 - Every host gets a quick up/down check (30 s by default). SSH hosts also run one

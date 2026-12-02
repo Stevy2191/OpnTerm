@@ -112,17 +112,21 @@ pub enum HostSort {
     /// Highest first; hosts without a figure last.
     Cpu,
     Memory,
+    /// All the host's filesystems together.
     Disk,
+    /// The fullest filesystem.
+    Fullest,
 }
 
 impl HostSort {
-    pub const ALL: [HostSort; 6] = [
+    pub const ALL: [HostSort; 7] = [
         HostSort::Default,
         HostSort::Name,
         HostSort::Status,
         HostSort::Cpu,
         HostSort::Memory,
         HostSort::Disk,
+        HostSort::Fullest,
     ];
 
     pub fn label(self) -> &'static str {
@@ -133,6 +137,7 @@ impl HostSort {
             HostSort::Cpu => "CPU",
             HostSort::Memory => "Memory",
             HostSort::Disk => "Disk",
+            HostSort::Fullest => "Fullest disk",
         }
     }
 
@@ -144,6 +149,7 @@ impl HostSort {
             HostSort::Cpu => "cpu",
             HostSort::Memory => "memory",
             HostSort::Disk => "disk",
+            HostSort::Fullest => "fullest",
         }
     }
 
@@ -312,7 +318,11 @@ pub struct HostRow {
     pub cpu: Option<f32>,
     /// Used and total KiB.
     pub mem: Option<(u64, u64)>,
-    /// The fullest mount and its percent.
+    /// Used and total KiB of all the host's filesystems together (each
+    /// filesystem once). Space not in any filesystem, such as unallocated
+    /// room in an LVM volume group, is not counted.
+    pub disk_total: Option<(u64, u64)>,
+    /// The fullest mount and its percent; of two equally full, the bigger.
     pub disk_worst: Option<(String, u8)>,
     /// Healthy (running or healthy) and total containers.
     pub docker: Option<(usize, usize)>,
@@ -334,6 +344,10 @@ impl HostRow {
     /// Memory in percent, floored.
     pub fn mem_percent(&self) -> Option<u8> {
         self.mem.and_then(|(u, t)| percent(u, t))
+    }
+
+    pub fn disk_percent(&self) -> Option<u8> {
+        self.disk_total.and_then(|(u, t)| percent(u, t))
     }
 }
 
@@ -710,7 +724,9 @@ fn sort_rows(rows: &mut [HostRow], sort: HostSort) {
         HostSort::Memory => {
             rows.sort_by(|a, b| desc(a.mem_percent(), b.mem_percent()).then(a.order.cmp(&b.order)))
         }
-        HostSort::Disk => rows.sort_by(|a, b| {
+        HostSort::Disk => rows
+            .sort_by(|a, b| desc(a.disk_percent(), b.disk_percent()).then(a.order.cmp(&b.order))),
+        HostSort::Fullest => rows.sort_by(|a, b| {
             desc(
                 a.disk_worst.as_ref().map(|d| d.1),
                 b.disk_worst.as_ref().map(|d| d.1),
@@ -829,13 +845,21 @@ pub fn build_from_history(
             badge: b,
             cpu: figures.and_then(|p| p.cpu_percent),
             mem: figures.and_then(|p| p.mem.as_ref().map(|m| (m.used_kib, m.total_kib))),
+            disk_total: figures.and_then(|p| {
+                let (used, total) = p.disks.iter().fold((0u64, 0u64), |(u, t), d| {
+                    (u.saturating_add(d.used_kib), t.saturating_add(d.total_kib))
+                });
+                (total > 0).then_some((used, total))
+            }),
             disk_worst: figures.and_then(|p| {
                 p.disks
                     .iter()
                     .filter_map(|d| {
-                        percent(d.used_kib, d.total_kib).map(|pc| (d.mount.clone(), pc))
+                        percent(d.used_kib, d.total_kib)
+                            .map(|pc| (d.mount.clone(), pc, d.total_kib))
                     })
-                    .max_by_key(|(_, pc)| *pc)
+                    .max_by_key(|(_, pc, total)| (*pc, *total))
+                    .map(|(mount, pc, _)| (mount, pc))
             }),
             docker: figures.and_then(docker_counts),
             uptime: figures.and_then(|p| p.uptime_secs),

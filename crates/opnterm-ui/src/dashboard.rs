@@ -68,7 +68,8 @@ mod col {
     pub const ADDRESS: f32 = 150.0;
     pub const CPU: f32 = 110.0;
     pub const MEMORY: f32 = 150.0;
-    pub const DISK: f32 = 120.0;
+    pub const DISK: f32 = 160.0;
+    pub const FULLEST: f32 = 150.0;
     pub const DOCKER: f32 = 100.0;
     pub const UPTIME: f32 = 90.0;
     pub const BADGE: f32 = 128.0;
@@ -77,11 +78,14 @@ mod col {
 
 /// The list's columns: which optional ones fit and how wide each is,
 /// decided once per frame for the whole list (never per row) from the
-/// list's measured width. Narrow lists first drop Address, Uptime and
-/// Docker, then use narrower columns, then drop Memory; CPU, Disk and the
-/// status badge always stay.
+/// list's measured width. Narrow lists first drop Address, Uptime, Docker
+/// and Fullest disk, then use narrower columns, then drop Memory; CPU, Disk
+/// and the status badge always stay.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Columns {
+    /// Hosts are indented under group headers.
+    indent: bool,
+    fullest: bool,
     address: bool,
     docker: bool,
     uptime: bool,
@@ -96,6 +100,8 @@ struct Columns {
 
 impl Columns {
     const WIDE: Columns = Columns {
+        indent: false,
+        fullest: false,
         address: false,
         docker: false,
         uptime: false,
@@ -108,6 +114,8 @@ impl Columns {
         gap: col::GAP,
     };
     const NARROW: Columns = Columns {
+        indent: false,
+        fullest: false,
         address: false,
         docker: false,
         uptime: false,
@@ -149,6 +157,7 @@ impl Columns {
             }
             ok
         };
+        c.fullest = take(col::FULLEST);
         c.address = take(col::ADDRESS);
         c.uptime = take(col::UPTIME);
         c.docker = take(col::DOCKER);
@@ -703,7 +712,30 @@ fn mem_value(r: &HostRow) -> Option<(f32, String)> {
     })
 }
 
+/// All the host's filesystems together: "58 % of 210 GiB".
 fn disk_value(r: &HostRow) -> Option<(f32, String)> {
+    let (_, total) = r.disk_total?;
+    let p = r.disk_percent()?;
+    Some((f32::from(p), format!("{p} % of {}", size_text(total))))
+}
+
+/// A disk size, short: "7.8 TiB", "550 GiB", "8.5 GiB".
+fn size_text(kib: u64) -> String {
+    let gib = kib as f64 / (1024.0 * 1024.0);
+    let (v, unit) = if gib >= 1024.0 {
+        (gib / 1024.0, "TiB")
+    } else {
+        (gib, "GiB")
+    };
+    if v >= 10.0 {
+        format!("{v:.0} {unit}")
+    } else {
+        format!("{v:.1} {unit}")
+    }
+}
+
+/// The fullest filesystem: "92 % /srv/backup".
+fn fullest_value(r: &HostRow) -> Option<(f32, String)> {
     r.disk_worst
         .as_ref()
         .map(|(m, p)| (f32::from(*p), format!("{p} % {m}")))
@@ -743,6 +775,7 @@ fn header_row(cols: Columns, theme: &Theme) -> gpui::Div {
         .child(h("CPU", cols.cpu))
         .when(cols.memory, |d| d.child(h("Memory", cols.mem)))
         .child(h("Disk", cols.disk))
+        .when(cols.fullest, |d| d.child(h("Fullest disk", col::FULLEST)))
         .when(cols.docker, |d| d.child(h("Docker", col::DOCKER)))
         .when(cols.uptime, |d| d.child(h("Uptime", col::UPTIME)))
         .child(h("Status", cols.badge))
@@ -756,11 +789,14 @@ fn group_header(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let g = &model.groups[gi];
-    let mut text = format!("{} \u{b7} {}/{} online", g.title, g.online, g.total);
+    let mut counts = format!("{}/{} online", g.online, g.total);
     if g.attention > 0 {
-        text.push_str(&format!(" \u{b7} {} needs attention", g.attention));
+        counts.push_str(&format!(" \u{b7} {} needs attention", g.attention));
     }
     let key = g.key.clone();
+    // A group reads as a heading, not a host: an accent bar and folder on
+    // the left, the folder's name in the accent colour, the counts muted,
+    // and its hosts indented below it.
     div()
         .id(("dash-group", gi))
         .flex()
@@ -769,14 +805,22 @@ fn group_header(
         .gap(px(8.0))
         .h(px(height))
         .w_full()
+        .relative()
         .px(px(12.0))
         .bg(theme.bg_panel)
         .border_b_1()
         .border_color(theme.border)
         .text_size(px(12.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text)
         .cursor_pointer()
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(3.0))
+                .bg(theme.accent),
+        )
         .child(
             div()
                 .w(px(col::DOT))
@@ -784,13 +828,24 @@ fn group_header(
                 .text_color(theme.text_muted)
                 .child(if g.collapsed { "\u{25b8}" } else { "\u{25be}" }),
         )
+        .child(crate::sidebar::folder_glyph(theme.accent).flex_shrink_0())
         .child(
             div()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(text),
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(theme.accent)
+                .child(g.title.clone()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(counts),
         )
         .on_click(move |_, _, cx| {
             let key = key.clone();
@@ -906,6 +961,8 @@ impl DashboardView {
                     .flex_1()
                     .min_w(px(cols.name_min))
                     .overflow_hidden()
+                    // Hosts sit under their group's title.
+                    .when(cols.indent, |d| d.pl(px(18.0)))
                     .child(name)
                     .children(age),
             )
@@ -915,6 +972,9 @@ impl DashboardView {
                 d.child(meter(mem_value(row), cols.mem, compact, theme))
             })
             .child(meter(disk_value(row), cols.disk, compact, theme))
+            .when(cols.fullest, |d| {
+                d.child(meter(fullest_value(row), col::FULLEST, compact, theme))
+            })
             .when(cols.docker, |d| {
                 d.child(text_cell(docker, col::DOCKER, theme))
             })
@@ -1386,7 +1446,10 @@ impl Render for DashboardView {
             };
             f32::from(window.viewport_size().width) - sidebar - 40.0
         };
-        let cols = Columns::for_width(width);
+        let cols = Columns {
+            indent: p.grouping != Grouping::None,
+            ..Columns::for_width(width)
+        };
         // Measures the list as laid out; a new width draws again.
         let measure = {
             let cell = self.list_width.clone();
@@ -1574,7 +1637,7 @@ mod tests {
     fn columns_fit_the_list() {
         // A wide list gets the optional columns.
         let wide = Columns::for_width(1300.0);
-        assert!(wide.address && wide.uptime && wide.docker && wide.memory);
+        assert!(wide.fullest && wide.address && wide.uptime && wide.docker && wide.memory);
         // A split pane drops them first, then narrows, never clipping the
         // always-shown columns.
         for w in [1000.0, 700.0, 480.0, 420.0] {
@@ -1582,7 +1645,7 @@ mod tests {
             assert!(c.base() <= w, "{w}: {c:?}");
         }
         let half = Columns::for_width(480.0);
-        assert!(!half.address && !half.uptime && !half.docker);
+        assert!(!half.fullest && !half.address && !half.uptime && !half.docker);
         assert!(half.memory);
     }
 }

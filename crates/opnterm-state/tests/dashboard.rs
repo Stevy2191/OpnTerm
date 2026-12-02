@@ -207,6 +207,67 @@ fn sort_orders() {
     assert_eq!(ids(HostSort::Cpu), vec![a, b, c, d]);
     assert_eq!(ids(HostSort::Memory), vec![b, a, c, d]);
     assert_eq!(ids(HostSort::Disk), vec![a, b, c, d]);
+    assert_eq!(ids(HostSort::Fullest), vec![a, b, c, d]);
+}
+
+#[test]
+fn disk_counts_every_filesystem_and_names_the_fullest() {
+    let mut w = World::new();
+    let mut p = probe(5.0, 5, 0);
+    // / 20 GiB with 5 used (25 %), /var 80 GiB with 46 used (57 %).
+    p.disks = vec![
+        Disk {
+            mount: "/".into(),
+            total_kib: 20 * GIB,
+            used_kib: 5 * GIB,
+        },
+        Disk {
+            mount: "/var".into(),
+            total_kib: 80 * GIB,
+            used_kib: 46 * GIB,
+        },
+    ];
+    w.add("docker", Some(HostStatus::Up), Some(p.clone()));
+    // Two filesystems equally full: the bigger one is named.
+    p.disks = vec![
+        Disk {
+            mount: "/big".into(),
+            total_kib: 100 * GIB,
+            used_kib: 50 * GIB,
+        },
+        Disk {
+            mount: "/small".into(),
+            total_kib: 10 * GIB,
+            used_kib: 5 * GIB,
+        },
+    ];
+    w.add("tie", Some(HostStatus::Up), Some(p));
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    let docker = m.hosts.iter().find(|r| r.name == "docker").unwrap();
+    assert_eq!(docker.disk_total, Some((51 * GIB, 100 * GIB)));
+    assert_eq!(docker.disk_percent(), Some(51));
+    assert_eq!(docker.disk_worst, Some(("/var".to_string(), 57)));
+    let tie = m.hosts.iter().find(|r| r.name == "tie").unwrap();
+    assert_eq!(tie.disk_worst, Some(("/big".to_string(), 50)));
+    // No figures: no totals.
+    let mut w = World::new();
+    w.add("down", Some(HostStatus::Down), None);
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(m.hosts[0].disk_total, None);
 }
 
 #[test]

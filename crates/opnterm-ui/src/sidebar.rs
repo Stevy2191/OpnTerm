@@ -1888,7 +1888,7 @@ fn row_button(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<g
 }
 
 /// A line-drawn folder (13 x 10), for the "Open files" button.
-fn folder_glyph(color: Hsla) -> gpui::Div {
+pub(crate) fn folder_glyph(color: Hsla) -> gpui::Div {
     div()
         .relative()
         .w(px(13.0))
