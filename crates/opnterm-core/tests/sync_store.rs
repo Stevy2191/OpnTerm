@@ -46,10 +46,8 @@ fn host(ws: WorkspaceId, name: &str) -> Host {
 }
 
 fn agreed(r: LocalRecord) -> Applied {
-    Applied {
-        base_ciphertext: vec![r.version as u8; 8],
-        record: r,
-    }
+    let ct = vec![r.version as u8; 8];
+    Applied::agreed(r, ct)
 }
 
 #[test]
@@ -130,10 +128,7 @@ fn apply_synced_clears_dirty_and_sets_base() {
         updated_at_ms: 1_700_000_000_123,
     };
     repo.apply_synced(
-        &[Applied {
-            record: rec.clone(),
-            base_ciphertext: b"sealed".to_vec(),
-        }],
+        &[Applied::agreed(rec.clone(), b"sealed".to_vec())],
         Some(42),
     )
     .unwrap();
@@ -456,4 +451,64 @@ fn synced_models_never_skip_fields() {
     ] {
         assert!(v["settings"].get(k).is_some(), "settings.{k}");
     }
+}
+
+#[test]
+fn merge_result_stays_dirty_on_the_new_base() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, _, vault) = setup(&store);
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws,
+    };
+    let h = host(ws, "a");
+    repo.save_host(&h).unwrap();
+    let mut r = repo.record(h.id.0).unwrap().unwrap();
+    r.version = 6;
+    repo.apply_synced(
+        &[Applied {
+            record: r,
+            synced_version: 5,
+            base_ciphertext: b"server v5".to_vec(),
+            only_if_version: None,
+        }],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        repo.sync_base(h.id.0).unwrap(),
+        Some((5, b"server v5".to_vec()))
+    );
+    let dirty = repo.dirty_records().unwrap();
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0].version, 6);
+}
+
+#[test]
+fn push_answer_keeps_a_newer_local_edit() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, _, vault) = setup(&store);
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws,
+    };
+    let mut h = host(ws, "pushed");
+    repo.save_host(&h).unwrap();
+    let pushed = repo.record(h.id.0).unwrap().unwrap();
+    // Edited while the push was on its way.
+    h.name = "newer".into();
+    repo.save_host(&h).unwrap();
+    repo.apply_synced(
+        &[Applied {
+            only_if_version: Some(pushed.version),
+            ..Applied::agreed(pushed, b"v1".to_vec())
+        }],
+        None,
+    )
+    .unwrap();
+    assert_eq!(repo.hosts().unwrap()[0].name, "newer");
+    assert_eq!(repo.sync_base(h.id.0).unwrap(), Some((1, b"v1".to_vec())));
+    assert_eq!(repo.dirty_records().unwrap()[0].version, 2);
 }

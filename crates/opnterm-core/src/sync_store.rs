@@ -40,13 +40,31 @@ impl std::fmt::Debug for LocalRecord {
     }
 }
 
-/// A record agreed with the server: written locally at its version, with
-/// `base_ciphertext` (the sealed envelope the server holds) as the new
-/// merge base.
+/// A record agreed with the server: `record` is written locally, and
+/// `synced_version` with `base_ciphertext` (the sealed envelope the server
+/// holds at that version) become its merge base. A record whose version is
+/// above `synced_version` (a merge result) stays dirty and is pushed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
     pub record: LocalRecord,
+    pub synced_version: u64,
     pub base_ciphertext: Vec<u8>,
+    /// Write the record only if the local copy is still at this version
+    /// (a push answer: the user may have edited it meanwhile, and that
+    /// newer edit must stay). The base is stored either way.
+    pub only_if_version: Option<u64>,
+}
+
+impl Applied {
+    /// The server agreed to exactly this record.
+    pub fn agreed(record: LocalRecord, base_ciphertext: Vec<u8>) -> Applied {
+        Applied {
+            synced_version: record.version,
+            record,
+            base_ciphertext,
+            only_if_version: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,10 +239,37 @@ impl Store {
                     r.kind.as_str()
                 )));
             }
+            if a.synced_version > r.version {
+                return Err(StoreError::Corrupt(
+                    "synced version above the record's".into(),
+                ));
+            }
             let ws = r.workspace.0.as_bytes().as_slice();
+            let current: Option<(i64, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT version, workspace FROM records WHERE id = ?1",
+                    params![r.id.as_bytes().as_slice()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some((_, w)) = &current
+                && w.as_slice() != ws
+            {
+                return Err(StoreError::Corrupt(format!(
+                    "record id {} belongs to another workspace",
+                    r.id
+                )));
+            }
+            let write = match (a.only_if_version, &current) {
+                (Some(v), Some((cur, _))) => *cur as u64 == v,
+                _ => true,
+            };
             let plain: &[u8] = if r.deleted { b"" } else { &r.payload };
             let ct = vault.encrypt_item(r.id, r.version, plain);
-            let changed = tx.execute(
+            let changed = if !write {
+                1
+            } else {
+                tx.execute(
                 "INSERT INTO records(id, workspace, kind, version, format, ciphertext, updated_at, deleted)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, version = excluded.version,
@@ -241,7 +286,8 @@ impl Store {
                     r.updated_at_ms,
                     r.deleted
                 ],
-            )?;
+                )?
+            };
             if changed == 0 {
                 return Err(StoreError::Corrupt(format!(
                     "record id {} belongs to another workspace",
@@ -256,7 +302,7 @@ impl Store {
                 params![
                     ws,
                     r.id.as_bytes().as_slice(),
-                    r.version as i64,
+                    a.synced_version as i64,
                     a.base_ciphertext
                 ],
             )?;
@@ -268,46 +314,6 @@ impl Store {
                    server_revision = excluded.server_revision, last_sync = excluded.last_sync",
                 params![account.as_bytes().as_slice(), rev as i64, now_ms()],
             )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Writes a record locally WITHOUT agreeing it with the server (a merge
-    /// result that still has to be pushed): it stays dirty.
-    pub fn write_unsynced(
-        &self,
-        vault: &UnlockedVault,
-        records: &[LocalRecord],
-    ) -> Result<(), StoreError> {
-        let tx = self.tx()?;
-        for r in records {
-            let plain: &[u8] = if r.deleted { b"" } else { &r.payload };
-            let ct = vault.encrypt_item(r.id, r.version, plain);
-            let changed = tx.execute(
-                "INSERT INTO records(id, workspace, kind, version, format, ciphertext, updated_at, deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, version = excluded.version,
-                   format = excluded.format, ciphertext = excluded.ciphertext,
-                   updated_at = excluded.updated_at, deleted = excluded.deleted
-                 WHERE records.workspace = excluded.workspace",
-                params![
-                    r.id.as_bytes().as_slice(),
-                    r.workspace.0.as_bytes().as_slice(),
-                    r.kind.as_str(),
-                    r.version as i64,
-                    RECORD_FORMAT,
-                    ct,
-                    r.updated_at_ms,
-                    r.deleted
-                ],
-            )?;
-            if changed == 0 {
-                return Err(StoreError::Corrupt(format!(
-                    "record id {} belongs to another workspace",
-                    r.id
-                )));
-            }
         }
         tx.commit()?;
         Ok(())

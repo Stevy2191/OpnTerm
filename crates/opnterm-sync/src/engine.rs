@@ -1,0 +1,667 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! One sync round of an account: pull every page the device has not seen
+//! (merging into records changed here), then push what changed here.
+//!
+//! The round is a step machine ([`Round`]): [`Round::next`] reads the store
+//! and says which request to send, [`Round::handle`] applies the answer.
+//! Neither awaits, so the app can keep the store and the vault on its own
+//! thread and send the requests elsewhere; [`sync_round`] drives the steps
+//! over a [`SyncNet`] for everything else (and the tests).
+//!
+//! Every pulled page and every push answer is applied in one store
+//! transaction, so a round stopped at any point (offline, signed out,
+//! locked, the app quit) leaves nothing half-applied; the next round goes
+//! on from the last saved server revision.
+
+use std::collections::HashSet;
+use std::future::Future;
+
+use opnterm_core::ids::{AccountId, WorkspaceId};
+use opnterm_core::repo::WorkspaceRepo;
+use opnterm_core::store::{RecordKind, Store, StoreError};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
+use opnterm_proto::sync_limits::{MAX_ITEM_BYTES, PAGE_MAX_BYTES, PAGE_MAX_ITEMS};
+use opnterm_proto::{
+    B64, ErrorCode, PullResponse, PushItem, PushRequest, PushResponse, PushResult, SyncItem,
+};
+use opnterm_vault::UnlockedVault;
+use uuid::Uuid;
+
+use crate::SyncError;
+use crate::account::{SharedSession, pull_items, push_items};
+use crate::client::ServerClient;
+use crate::envelope::{Envelope, open, seal};
+use crate::merge::{Merged, merge};
+use crate::transport::Transport;
+
+fn store_err(e: StoreError) -> SyncError {
+    SyncError::Protocol(format!("local data: {e}"))
+}
+
+/// What a round needs from the device's data: the records of one account
+/// (all its workspaces), their sync state, and conflict notices.
+pub trait SyncStore {
+    /// How far this device has pulled the account.
+    fn server_revision(&self) -> Result<u64, StoreError>;
+    /// Records to push (see `Store::dirty_records`).
+    fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError>;
+    /// A record by id, in any workspace.
+    fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError>;
+    /// The version last agreed with the server and its sealed envelope.
+    fn base(&self, ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError>;
+    /// Whether an item of the account may live in workspace `ws`: one of
+    /// the account's, or one this device does not have yet. Never a Local
+    /// workspace or another account's.
+    fn accepts_workspace(&self, ws: WorkspaceId) -> Result<bool, StoreError>;
+    /// One transaction (see `Store::apply_synced`).
+    fn apply(&mut self, batch: &[Applied], server_revision: Option<u64>) -> Result<(), StoreError>;
+    fn save_conflict(&mut self, ws: WorkspaceId, notice: &ConflictNotice)
+    -> Result<(), StoreError>;
+}
+
+/// [`SyncStore`] over the app's store for one unlocked account.
+pub struct AccountStore<'a> {
+    pub store: &'a Store,
+    pub vault: &'a UnlockedVault,
+    pub account: AccountId,
+    /// The account's workspaces on this device.
+    pub workspaces: Vec<WorkspaceId>,
+}
+
+impl SyncStore for AccountStore<'_> {
+    fn server_revision(&self) -> Result<u64, StoreError> {
+        self.store.server_revision(self.account.0)
+    }
+
+    fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {
+        self.store.dirty_records(self.vault, &self.workspaces)
+    }
+
+    fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError> {
+        self.store.sync_record_any(self.vault, id)
+    }
+
+    fn base(&self, ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError> {
+        self.store.sync_base(ws, id)
+    }
+
+    fn accepts_workspace(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
+        if self.workspaces.contains(&ws) {
+            return Ok(true);
+        }
+        Ok(!self
+            .store
+            .workspace_accounts()?
+            .into_iter()
+            .any(|(w, _)| w == ws))
+    }
+
+    fn apply(&mut self, batch: &[Applied], server_revision: Option<u64>) -> Result<(), StoreError> {
+        self.store.apply_synced(
+            self.vault,
+            batch,
+            server_revision.map(|r| (self.account.0, r)),
+        )
+    }
+
+    fn save_conflict(
+        &mut self,
+        ws: WorkspaceId,
+        notice: &ConflictNotice,
+    ) -> Result<(), StoreError> {
+        WorkspaceRepo {
+            store: self.store,
+            vault: self.vault,
+            workspace: ws,
+        }
+        .save_conflict(notice)
+        .map(|_| ())
+    }
+}
+
+/// A request the round wants sent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetRequest {
+    Pull { since: u64 },
+    Push(PushRequest),
+}
+
+/// The server's answer to a [`NetRequest`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetResponse {
+    Pull(PullResponse),
+    Push(PushResponse),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoundReport {
+    /// Items taken from the server (as is or merged).
+    pub pulled: usize,
+    /// Items the server accepted.
+    pub pushed: usize,
+    /// Conflict notices saved.
+    pub conflicts: usize,
+    /// Items the server (or the size check here) refused; they stay here,
+    /// unsynced.
+    pub rejected: Vec<(Uuid, ErrorCode)>,
+    /// The account's server revision this device has pulled up to.
+    pub server_revision: u64,
+    /// Workspace names pulled in this round (`None`: the workspace was
+    /// deleted), for the app to add, rename or remove workspaces.
+    pub workspace_infos: Vec<(WorkspaceId, Option<String>)>,
+    /// Workspaces whose local data changed (to reload).
+    pub changed: Vec<WorkspaceId>,
+}
+
+impl RoundReport {
+    fn touch(&mut self, ws: WorkspaceId) {
+        if !self.changed.contains(&ws) {
+            self.changed.push(ws);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Start,
+    Pull {
+        since: u64,
+    },
+    AwaitPull,
+    /// Pass 1 pushes everything dirty; pass 2 only what pass 1 merged
+    /// after a conflict. A second conflict waits for the next round.
+    Push {
+        pass: u8,
+    },
+    AwaitPush {
+        pass: u8,
+    },
+    Done,
+}
+
+struct Planned {
+    record: LocalRecord,
+    ciphertext: Vec<u8>,
+}
+
+/// One round, step by step (see the module docs).
+pub struct Round {
+    phase: Phase,
+    report: RoundReport,
+    /// Sent in the current pass.
+    sent: HashSet<Uuid>,
+    /// Refused: not sent again this round.
+    skip: HashSet<Uuid>,
+    /// A conflict was merged in this pass.
+    conflicted: bool,
+    in_flight: Vec<Planned>,
+}
+
+impl Default for Round {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// What a conflict notice calls the record: its name, else its host.
+fn label(env: &Envelope) -> String {
+    let p = env.payload.as_ref();
+    p.and_then(|p| p.get("name").or_else(|| p.get("host")))
+        .and_then(|v| v.as_str())
+        .map_or_else(|| env.kind.clone(), str::to_string)
+}
+
+fn same_content(a: &Envelope, b: &Envelope) -> bool {
+    a.kind == b.kind && a.deleted == b.deleted && a.payload == b.payload
+}
+
+impl Round {
+    pub fn new() -> Round {
+        Round {
+            phase: Phase::Start,
+            report: RoundReport::default(),
+            sent: HashSet::new(),
+            skip: HashSet::new(),
+            conflicted: false,
+            in_flight: Vec::new(),
+        }
+    }
+
+    pub fn report(&self) -> &RoundReport {
+        &self.report
+    }
+
+    pub fn into_report(self) -> RoundReport {
+        self.report
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.phase == Phase::Done
+    }
+
+    /// The next request to send, or `None` when the round is over.
+    pub fn next(
+        &mut self,
+        store: &mut dyn SyncStore,
+        vault: &UnlockedVault,
+    ) -> Result<Option<NetRequest>, SyncError> {
+        loop {
+            match self.phase {
+                Phase::Start => {
+                    let since = store.server_revision().map_err(store_err)?;
+                    self.report.server_revision = since;
+                    self.phase = Phase::Pull { since };
+                }
+                Phase::Pull { since } => {
+                    self.phase = Phase::AwaitPull;
+                    return Ok(Some(NetRequest::Pull { since }));
+                }
+                Phase::Push { pass } => {
+                    let batch = self.plan_batch(store, vault)?;
+                    if !batch.is_empty() {
+                        let items = batch
+                            .iter()
+                            .map(|p| PushItem {
+                                id: p.record.id,
+                                base_version: p.base_version,
+                                version: p.record.version,
+                                deleted: p.record.deleted,
+                                ciphertext: B64(p.ciphertext.clone()),
+                            })
+                            .collect();
+                        self.in_flight = batch
+                            .into_iter()
+                            .map(|p| Planned {
+                                record: p.record,
+                                ciphertext: p.ciphertext,
+                            })
+                            .collect();
+                        self.phase = Phase::AwaitPush { pass };
+                        return Ok(Some(NetRequest::Push(PushRequest { items })));
+                    }
+                    if pass == 1 && self.conflicted {
+                        self.conflicted = false;
+                        self.sent.clear();
+                        self.phase = Phase::Push { pass: 2 };
+                    } else {
+                        self.phase = Phase::Done;
+                    }
+                }
+                Phase::AwaitPull | Phase::AwaitPush { .. } => {
+                    return Err(SyncError::Protocol("a request is still out".into()));
+                }
+                Phase::Done => return Ok(None),
+            }
+        }
+    }
+
+    /// Applies the answer to the request [`Self::next`] returned.
+    pub fn handle(
+        &mut self,
+        store: &mut dyn SyncStore,
+        vault: &UnlockedVault,
+        resp: NetResponse,
+    ) -> Result<(), SyncError> {
+        match (self.phase, resp) {
+            (Phase::AwaitPull, NetResponse::Pull(page)) => {
+                let more = page.has_more;
+                let since = self.apply_page(store, vault, page)?;
+                self.phase = if more {
+                    Phase::Pull { since }
+                } else {
+                    Phase::Push { pass: 1 }
+                };
+                Ok(())
+            }
+            (Phase::AwaitPush { pass }, NetResponse::Push(r)) => {
+                self.apply_push(store, vault, r)?;
+                self.phase = Phase::Push { pass };
+                Ok(())
+            }
+            _ => Err(SyncError::Protocol("an answer to no request".into())),
+        }
+    }
+
+    fn plan_batch(
+        &mut self,
+        store: &mut dyn SyncStore,
+        vault: &UnlockedVault,
+    ) -> Result<Vec<PlannedItem>, SyncError> {
+        let mut dirty = store.dirty().map_err(store_err)?;
+        dirty.retain(|r| {
+            r.kind.is_synced() && !self.sent.contains(&r.id) && !self.skip.contains(&r.id)
+        });
+        dirty.sort_by_key(|r| r.id);
+        let mut out = Vec::new();
+        let mut bytes = 0usize;
+        for r in dirty {
+            if out.len() >= PAGE_MAX_ITEMS {
+                break;
+            }
+            let env = Envelope::from_local(&r)?;
+            let ciphertext = seal(vault, r.id, r.version, &env);
+            if ciphertext.len() > MAX_ITEM_BYTES {
+                self.skip.insert(r.id);
+                self.report
+                    .rejected
+                    .push((r.id, ErrorCode::PayloadTooLarge));
+                continue;
+            }
+            if !out.is_empty() && bytes + ciphertext.len() > PAGE_MAX_BYTES {
+                break;
+            }
+            let base_version = store
+                .base(r.workspace, r.id)
+                .map_err(store_err)?
+                .map_or(0, |(v, _)| v);
+            bytes += ciphertext.len();
+            self.sent.insert(r.id);
+            out.push(PlannedItem {
+                record: r,
+                base_version,
+                ciphertext,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Opens a server item and checks it may be applied here.
+    fn open_item(
+        store: &dyn SyncStore,
+        vault: &UnlockedVault,
+        item: &SyncItem,
+    ) -> Result<Envelope, SyncError> {
+        if item.ciphertext.0.len() > MAX_ITEM_BYTES {
+            return Err(SyncError::Protocol("an item is too large".into()));
+        }
+        let env = open(vault, item.id, item.version, &item.ciphertext.0)?;
+        if !store
+            .accepts_workspace(WorkspaceId(env.workspace))
+            .map_err(store_err)?
+        {
+            return Err(SyncError::Protocol(
+                "an item names a workspace of another account".into(),
+            ));
+        }
+        Ok(env)
+    }
+
+    /// Combines a server item with the local record, which changed since
+    /// the base. Returns what to apply and the notice to keep, if any.
+    fn merge_item(
+        &mut self,
+        vault: &UnlockedVault,
+        local: &LocalRecord,
+        base: Option<(u64, Vec<u8>)>,
+        item: &SyncItem,
+        remote: &Envelope,
+    ) -> Result<(Applied, Option<ConflictNotice>), SyncError> {
+        let base_env = match &base {
+            Some((v, ct)) => Some(open(vault, local.id, *v, ct)?),
+            None => None,
+        };
+        let local_env = Envelope::from_local(local)?;
+        let m = merge(base_env.as_ref(), &local_env, remote);
+        let result = m.result();
+        let applied = if same_content(result, remote) {
+            Applied::agreed(
+                remote.to_local(item.id, item.version)?,
+                item.ciphertext.0.clone(),
+            )
+        } else {
+            Applied {
+                record: result.to_local(item.id, local.version.max(item.version) + 1)?,
+                synced_version: item.version,
+                base_ciphertext: item.ciphertext.0.clone(),
+                only_if_version: None,
+            }
+        };
+        // Shown on the device that found the clash, whichever side lost:
+        // the other device never sees one (it just takes the result).
+        let notice = match &m {
+            Merged::Clash { loser, reason, .. } => Some(ConflictNotice {
+                record_id: item.id,
+                kind: loser.kind.clone(),
+                label: label(if loser.deleted { result } else { loser }),
+                lost_payload: loser.payload.clone().unwrap_or(serde_json::Value::Null),
+                reason: *reason,
+                at: now_ms(),
+            }),
+            Merged::Clean(_) => None,
+        };
+        Ok((applied, notice))
+    }
+
+    /// Applies one pull page in one transaction; returns the revision to
+    /// pull from next.
+    fn apply_page(
+        &mut self,
+        store: &mut dyn SyncStore,
+        vault: &UnlockedVault,
+        page: PullResponse,
+    ) -> Result<u64, SyncError> {
+        if page.has_more && page.items.is_empty() {
+            return Err(SyncError::Protocol(
+                "an empty page with more to come".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut batch = Vec::new();
+        let mut notices = Vec::new();
+        let mut infos = Vec::new();
+        let mut last = self.report.server_revision;
+        for item in &page.items {
+            if !seen.insert(item.id) || item.revision <= last {
+                return Err(SyncError::Protocol("items out of order".into()));
+            }
+            last = item.revision;
+            let remote = Self::open_item(store, vault, item)?;
+            let ws = WorkspaceId(remote.workspace);
+            if remote.kind == RecordKind::WorkspaceInfo.as_str() {
+                let name = remote
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(|n| n.as_str())
+                    .map(str::to_string);
+                infos.push((ws, if remote.deleted { None } else { name }));
+            }
+            let local = store.record(item.id).map_err(store_err)?;
+            if let Some(l) = &local
+                && l.workspace != ws
+            {
+                return Err(SyncError::Protocol(
+                    "an item moved to another workspace".into(),
+                ));
+            }
+            let base = match &local {
+                Some(l) => store.base(l.workspace, l.id).map_err(store_err)?,
+                None => None,
+            };
+            if let Some((bv, _)) = &base {
+                if item.version < *bv {
+                    // The server already agreed to a newer version.
+                    return Err(SyncError::Protocol(
+                        "the server sent an older version".into(),
+                    ));
+                }
+                if item.version == *bv {
+                    continue; // Already have it (often this device's own push).
+                }
+            }
+            let dirty = local.as_ref().is_some_and(|l| match &base {
+                Some((bv, _)) => l.version > *bv,
+                None => !l.deleted,
+            });
+            if dirty {
+                let l = local.as_ref().expect("dirty implies a local record");
+                let (applied, notice) = self.merge_item(vault, l, base, item, &remote)?;
+                if let Some(n) = notice {
+                    notices.push((ws, n));
+                }
+                batch.push(applied);
+            } else {
+                batch.push(Applied::agreed(
+                    remote.to_local(item.id, item.version)?,
+                    item.ciphertext.0.clone(),
+                ));
+            }
+        }
+        let revision = if page.has_more {
+            last
+        } else {
+            last.max(page.server_revision)
+        };
+        store.apply(&batch, Some(revision)).map_err(store_err)?;
+        self.report.server_revision = revision;
+        self.report.pulled += batch.len();
+        for a in &batch {
+            self.report.touch(a.record.workspace);
+        }
+        self.report.workspace_infos.extend(infos);
+        self.save_notices(store, notices)?;
+        Ok(revision)
+    }
+
+    fn save_notices(
+        &mut self,
+        store: &mut dyn SyncStore,
+        notices: Vec<(WorkspaceId, ConflictNotice)>,
+    ) -> Result<(), SyncError> {
+        for (ws, n) in notices {
+            store.save_conflict(ws, &n).map_err(store_err)?;
+            self.report.conflicts += 1;
+            self.report.touch(ws);
+        }
+        Ok(())
+    }
+
+    /// Applies a push answer in one transaction.
+    fn apply_push(
+        &mut self,
+        store: &mut dyn SyncStore,
+        vault: &UnlockedVault,
+        resp: PushResponse,
+    ) -> Result<(), SyncError> {
+        let planned = std::mem::take(&mut self.in_flight);
+        if resp.results.len() != planned.len() {
+            return Err(SyncError::Protocol(
+                "a push answer of the wrong length".into(),
+            ));
+        }
+        let mut batch = Vec::new();
+        let mut notices = Vec::new();
+        for (p, res) in planned.into_iter().zip(resp.results) {
+            let id = p.record.id;
+            match res {
+                PushResult::Accepted { id: rid, .. } if rid == id => {
+                    self.report.pushed += 1;
+                    batch.push(Applied {
+                        synced_version: p.record.version,
+                        base_ciphertext: p.ciphertext,
+                        only_if_version: Some(p.record.version),
+                        record: p.record,
+                    });
+                }
+                PushResult::Conflict { current } if current.id == id => {
+                    let remote = Self::open_item(store, vault, &current)?;
+                    let local = store
+                        .record(id)
+                        .map_err(store_err)?
+                        .ok_or_else(|| SyncError::Protocol("a pushed record is gone".into()))?;
+                    if WorkspaceId(remote.workspace) != local.workspace {
+                        return Err(SyncError::Protocol(
+                            "an item moved to another workspace".into(),
+                        ));
+                    }
+                    let base = store.base(local.workspace, id).map_err(store_err)?;
+                    if let Some((bv, _)) = &base
+                        && current.version < *bv
+                    {
+                        return Err(SyncError::Protocol(
+                            "the server sent an older version".into(),
+                        ));
+                    }
+                    let (applied, notice) =
+                        self.merge_item(vault, &local, base, &current, &remote)?;
+                    if let Some(n) = notice {
+                        notices.push((local.workspace, n));
+                    }
+                    self.report.pulled += 1;
+                    self.report.touch(local.workspace);
+                    self.conflicted = true;
+                    batch.push(applied);
+                }
+                PushResult::Rejected { id: rid, code } if rid == id => {
+                    self.skip.insert(id);
+                    self.report.rejected.push((id, code));
+                }
+                _ => return Err(SyncError::Protocol("a push answer for another item".into())),
+            }
+        }
+        store.apply(&batch, None).map_err(store_err)?;
+        self.save_notices(store, notices)
+    }
+}
+
+struct PlannedItem {
+    record: LocalRecord,
+    base_version: u64,
+    ciphertext: Vec<u8>,
+}
+
+/// Sends a round's requests.
+pub trait SyncNet {
+    fn pull(&self, since: u64) -> impl Future<Output = Result<PullResponse, SyncError>>;
+    fn push(&self, req: PushRequest) -> impl Future<Output = Result<PushResponse, SyncError>>;
+}
+
+/// [`SyncNet`] with a signed-in session (fresh access tokens, a refused
+/// one marks the session signed out).
+pub struct SessionNet<'a, T> {
+    pub client: &'a ServerClient<T>,
+    pub session: &'a SharedSession,
+}
+
+impl<T: Transport> SyncNet for SessionNet<'_, T> {
+    async fn pull(&self, since: u64) -> Result<PullResponse, SyncError> {
+        pull_items(self.client, self.session, since).await
+    }
+
+    async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
+        push_items(self.client, self.session, &req).await
+    }
+}
+
+/// Drives one round over `net`.
+pub async fn run_round<N: SyncNet>(
+    net: &N,
+    vault: &UnlockedVault,
+    store: &mut dyn SyncStore,
+) -> Result<RoundReport, SyncError> {
+    let mut round = Round::new();
+    while let Some(req) = round.next(store, vault)? {
+        let resp = match req {
+            NetRequest::Pull { since } => NetResponse::Pull(net.pull(since).await?),
+            NetRequest::Push(r) => NetResponse::Push(net.push(r).await?),
+        };
+        round.handle(store, vault, resp)?;
+    }
+    Ok(round.into_report())
+}
+
+/// One round of the account with its signed-in session.
+pub async fn sync_round<T: Transport>(
+    client: &ServerClient<T>,
+    session: &SharedSession,
+    vault: &UnlockedVault,
+    store: &mut dyn SyncStore,
+) -> Result<RoundReport, SyncError> {
+    run_round(&SessionNet { client, session }, vault, store).await
+}

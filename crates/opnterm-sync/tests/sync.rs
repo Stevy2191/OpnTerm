@@ -1,0 +1,822 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The sync engine against an in-memory server that follows the real
+//! server's rules (one account), with two devices that share the account.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use opnterm_core::ids::*;
+use opnterm_core::model::*;
+use opnterm_core::order::OrderKey;
+use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
+use opnterm_core::secret::Secret;
+use opnterm_core::server_session::ServerSessionRecord;
+use opnterm_core::store::Store;
+use opnterm_proto::{
+    B64, ErrorCode, PullResponse, PushRequest, PushResponse, PushResult, SyncItem, UserInfo, paths,
+    sync_limits::MAX_ITEM_BYTES,
+};
+use opnterm_sync::testing::{Recorded, assert_nothing_secret};
+use opnterm_sync::{
+    AccountStore, Method, NetRequest, NetResponse, Round, RoundReport, ServerClient, Session,
+    SharedSession, SyncError, Transport, sync_round,
+};
+use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, create_server_vault};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const PASSWORD: &str = "correct-horse-battery-staple-42";
+const ACCESS: &str = "access-token-for-the-test-account";
+
+fn kdf() -> KdfParams {
+    KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    }
+}
+
+// ----- the server -----
+
+#[derive(Default)]
+struct ServerState {
+    /// id -> (version, revision, ciphertext)
+    items: BTreeMap<Uuid, (u64, u64, Vec<u8>)>,
+    revision: u64,
+    page_size: usize,
+    offline: bool,
+    /// Answer 401 once this many more requests were served.
+    revoke_after: Option<usize>,
+    requests: Vec<Recorded>,
+}
+
+struct SyncServer(Mutex<ServerState>);
+
+impl SyncServer {
+    fn new() -> Self {
+        SyncServer(Mutex::new(ServerState {
+            page_size: 500,
+            ..Default::default()
+        }))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, ServerState> {
+        self.0.lock().unwrap()
+    }
+
+    /// Stores raw bytes as a new revision of `id` (a broken or malicious
+    /// server).
+    fn put_raw(&self, id: Uuid, version: u64, ct: Vec<u8>) {
+        let mut s = self.state();
+        s.revision += 1;
+        let rev = s.revision;
+        s.items.insert(id, (version, rev, ct));
+    }
+
+    fn handle(
+        s: &mut ServerState,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let (p, query) = path.split_once('?').unwrap_or((path, ""));
+        assert_eq!(p, paths::SYNC_ITEMS);
+        match method {
+            Method::Get => {
+                let since: u64 = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("since="))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut rows: Vec<_> = s
+                    .items
+                    .iter()
+                    .filter(|(_, (_, r, _))| *r > since)
+                    .map(|(id, (v, r, ct))| SyncItem {
+                        id: *id,
+                        version: *v,
+                        revision: *r,
+                        ciphertext: B64(ct.clone()),
+                    })
+                    .collect();
+                rows.sort_by_key(|i| i.revision);
+                let has_more = rows.len() > s.page_size;
+                rows.truncate(s.page_size);
+                let resp = PullResponse {
+                    items: rows,
+                    server_revision: s.revision,
+                    has_more,
+                };
+                (200, serde_json::to_value(resp).unwrap())
+            }
+            Method::Post => {
+                let req: PushRequest = serde_json::from_value(body.unwrap()).unwrap();
+                let mut results = Vec::new();
+                for item in req.items {
+                    let id = item.id;
+                    if item.ciphertext.0.len() > MAX_ITEM_BYTES {
+                        results.push(PushResult::Rejected {
+                            id,
+                            code: ErrorCode::PayloadTooLarge,
+                        });
+                        continue;
+                    }
+                    assert!(item.version > item.base_version);
+                    match s.items.get(&id) {
+                        Some((v, r, ct)) if *v != item.base_version => {
+                            results.push(PushResult::Conflict {
+                                current: SyncItem {
+                                    id,
+                                    version: *v,
+                                    revision: *r,
+                                    ciphertext: B64(ct.clone()),
+                                },
+                            });
+                            continue;
+                        }
+                        None if item.base_version != 0 => {
+                            results.push(PushResult::Rejected {
+                                id,
+                                code: ErrorCode::NotFound,
+                            });
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    s.revision += 1;
+                    let rev = s.revision;
+                    s.items.insert(id, (item.version, rev, item.ciphertext.0));
+                    results.push(PushResult::Accepted { id, revision: rev });
+                }
+                let resp = PushResponse {
+                    results,
+                    server_revision: s.revision,
+                };
+                (200, serde_json::to_value(resp).unwrap())
+            }
+            Method::Put => (404, json!({})),
+        }
+    }
+}
+
+impl Transport for &SyncServer {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        bearer: Option<&str>,
+    ) -> Result<(u16, Value), SyncError> {
+        let mut s = self.state();
+        s.requests.push(Recorded {
+            method,
+            path: path.into(),
+            body: body.clone(),
+            bearer: bearer.map(str::to_string),
+        });
+        if s.offline {
+            return Err(SyncError::Network("unreachable".into()));
+        }
+        if let Some(n) = s.revoke_after {
+            if n == 0 {
+                return Ok((
+                    401,
+                    json!({"code": "unauthorized", "message": "signed out"}),
+                ));
+            }
+            s.revoke_after = Some(n - 1);
+        }
+        assert_eq!(bearer, Some(ACCESS));
+        Ok(SyncServer::handle(&mut s, method, path, body))
+    }
+}
+
+// ----- devices -----
+
+fn session() -> SharedSession {
+    SharedSession::new(Session {
+        user: UserInfo {
+            id: Uuid::nil(),
+            email: "me@example.com".into(),
+            is_admin: false,
+            totp_enabled: false,
+        },
+        access_token: Secret::from(ACCESS),
+        access_expires_at: u64::MAX / 2,
+        refresh_token: Secret::from("refresh-token-of-the-test-account"),
+    })
+}
+
+struct Device {
+    store: Store,
+    vault: UnlockedVault,
+    account: AccountId,
+    workspaces: Vec<WorkspaceId>,
+}
+
+impl Device {
+    fn new(header: &VaultHeader, account: AccountId, workspaces: &[WorkspaceId]) -> Device {
+        let store = Store::open_in_memory().unwrap();
+        for ws in workspaces {
+            add_workspace(&store, header, account, *ws);
+        }
+        Device {
+            store,
+            vault: header.unlock(PASSWORD).unwrap(),
+            account,
+            workspaces: workspaces.to_vec(),
+        }
+    }
+
+    fn repo(&self, ws: WorkspaceId) -> WorkspaceRepo<'_> {
+        WorkspaceRepo {
+            store: &self.store,
+            vault: &self.vault,
+            workspace: ws,
+        }
+    }
+
+    fn adapter(&self) -> AccountStore<'_> {
+        AccountStore {
+            store: &self.store,
+            vault: &self.vault,
+            account: self.account,
+            workspaces: self.workspaces.clone(),
+        }
+    }
+
+    async fn round(&self, server: &SyncServer) -> Result<RoundReport, SyncError> {
+        let client = ServerClient::new(server);
+        sync_round(&client, &session(), &self.vault, &mut self.adapter()).await
+    }
+
+    fn snap(&self, ws: WorkspaceId) -> WorkspaceSnapshot {
+        self.repo(ws).snapshot().unwrap()
+    }
+}
+
+fn add_workspace(store: &Store, header: &VaultHeader, account: AccountId, ws: WorkspaceId) {
+    store
+        .create_workspace(
+            &Workspace {
+                id: ws,
+                name: "w".into(),
+                kind: WorkspaceKind::Server {
+                    url: "https://opnterm.example.net".into(),
+                },
+                defaults: HostSettings::default(),
+            },
+            header,
+        )
+        .unwrap();
+    store.set_workspace_account(ws, Some(account.0)).unwrap();
+}
+
+/// An account with one workspace, and two devices on it.
+fn setup() -> (SyncServer, Device, Device, WorkspaceId, String) {
+    let (_v, header, recovery, _a) = create_server_vault(PASSWORD, kdf()).unwrap();
+    let account = AccountId(Uuid::new_v4());
+    let ws = WorkspaceId::new();
+    let a = Device::new(&header, account, &[ws]);
+    let b = Device::new(&header, account, &[ws]);
+    (SyncServer::new(), a, b, ws, recovery.to_display())
+}
+
+fn host(ws: WorkspaceId, name: &str, address: &str) -> Host {
+    Host {
+        id: HostId::new(),
+        workspace: ws,
+        folder: None,
+        name: name.into(),
+        protocol: Protocol::Ssh,
+        address: address.into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    }
+}
+
+/// A workspace with one of everything that syncs, secrets included.
+fn fill(d: &Device, ws: WorkspaceId) {
+    let r = d.repo(ws);
+    let folder = Folder {
+        id: FolderId::new(),
+        workspace: ws,
+        parent: None,
+        name: "datacenter-north-folder".into(),
+        sort_mode: SortMode::Custom,
+        order_key: OrderKey::first(),
+        defaults: HostSettings::default(),
+    };
+    r.save_folder(&folder).unwrap();
+    let mut h = host(ws, "core-router-primary", "router.internal.example.net");
+    h.folder = Some(folder.id);
+    h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+        id: CredentialId::new(),
+        workspace: ws,
+        name: "router-login".into(),
+        username: "administrator-on-router".into(),
+        domain: None,
+        kind: CredentialKind::VaultPassword {
+            password: Secret::from("hunter2-hunter2-router-password"),
+        },
+    }));
+    r.save_host(&h).unwrap();
+    r.save_credential(&Credential {
+        id: CredentialId::new(),
+        workspace: ws,
+        name: "deploy-key-credential".into(),
+        username: "deploy-automation-user".into(),
+        domain: None,
+        kind: CredentialKind::VaultKey {
+            private_key: Secret::from("-----BEGIN OPENSSH PRIVATE KEY-----abcdefSECRETKEY"),
+            passphrase: Some(Secret::from("key-passphrase-very-secret")),
+        },
+    })
+    .unwrap();
+    r.save_snippet(&Snippet {
+        id: SnippetId::new(),
+        workspace: ws,
+        name: "show-interfaces-snippet".into(),
+        body: "show ip interface brief detail".into(),
+        profile: None,
+        order_key: OrderKey::first(),
+    })
+    .unwrap();
+    r.save_known_host(&KnownHostEntry {
+        host: "router.internal.example.net".into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint_sha256: "SHA256:fingerprintfingerprintfingerprint".into(),
+    })
+    .unwrap();
+    r.save_workspace_defaults(&HostSettings {
+        keepalive_secs: Inheritable::Value(45),
+        ..Default::default()
+    })
+    .unwrap();
+}
+
+fn requests(s: &SyncServer) -> Vec<Recorded> {
+    s.state().requests.clone()
+}
+
+// ----- tests -----
+
+#[tokio::test]
+async fn first_sync_uploads_everything_and_nothing_secret_leaves() {
+    let (server, a, _b, ws, recovery) = setup();
+    fill(&a, ws);
+    // Every record's plaintext JSON, as stored here.
+    let mut plain: Vec<Vec<u8>> = a
+        .store
+        .dirty_records(&a.vault, &[ws])
+        .unwrap()
+        .into_iter()
+        .map(|r| r.payload)
+        .collect();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!(r.pushed, 6);
+    assert_eq!(server.state().items.len(), 6);
+    assert!(a.repo(ws).dirty_records().unwrap().is_empty());
+
+    let mut secrets: Vec<(&str, Vec<u8>)> = vec![
+        ("password", PASSWORD.into()),
+        ("recovery key", recovery.clone().into_bytes()),
+        (
+            "refresh token",
+            b"refresh-token-of-the-test-account".to_vec(),
+        ),
+    ];
+    // And the readable strings in them.
+    let words = [
+        "datacenter-north-folder",
+        "core-router-primary",
+        "router.internal.example.net",
+        "administrator-on-router",
+        "hunter2-hunter2-router-password",
+        "deploy-key-credential",
+        "deploy-automation-user",
+        "-----BEGIN OPENSSH PRIVATE KEY-----abcdefSECRETKEY",
+        "key-passphrase-very-secret",
+        "show-interfaces-snippet",
+        "show ip interface brief detail",
+        "SHA256:fingerprintfingerprintfingerprint",
+        "workspace_defaults",
+    ];
+    for w in words {
+        secrets.push((w, w.as_bytes().to_vec()));
+    }
+    for rec in a.repo(ws).snapshot().unwrap().hosts {
+        let json = serde_json::to_vec(&rec).unwrap();
+        plain.push(json);
+    }
+    for (i, p) in plain.iter().enumerate() {
+        let name: &'static str = Box::leak(format!("record {i}").into_boxed_str());
+        secrets.push((name, p.clone()));
+    }
+    let reqs = requests(&server);
+    assert_nothing_secret(&reqs, &secrets);
+    // Short words (kinds, field names) do not appear either.
+    for r in &reqs {
+        let text = r.body.as_ref().map(|b| b.to_string()).unwrap_or_default();
+        for w in [
+            "known_host",
+            "snippet",
+            "\"host\"",
+            "folder",
+            "credential",
+            "address",
+            "\"k\"",
+        ] {
+            assert!(!text.contains(w), "{w} in {}", r.path);
+        }
+    }
+}
+
+#[tokio::test]
+async fn second_device_downloads_everything() {
+    let (server, a, b, ws, _) = setup();
+    fill(&a, ws);
+    a.round(&server).await.unwrap();
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.pulled, 6);
+    assert_eq!(r.pushed, 0);
+    assert_eq!(b.snap(ws), a.snap(ws));
+    assert_eq!(
+        b.repo(ws).workspace_defaults().unwrap(),
+        a.repo(ws).workspace_defaults().unwrap()
+    );
+    assert!(b.repo(ws).dirty_records().unwrap().is_empty());
+    // Nothing more to do on either side.
+    let again = a.round(&server).await.unwrap();
+    assert_eq!((again.pulled, again.pushed), (0, 0));
+}
+
+#[tokio::test]
+async fn edit_on_a_pushes_and_b_pulls() {
+    let (server, a, b, ws, _) = setup();
+    let mut h = host(ws, "web", "10.0.0.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    h.address = "10.0.0.2".into();
+    a.repo(ws).save_host(&h).unwrap();
+    assert_eq!(a.round(&server).await.unwrap().pushed, 1);
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.pulled, 1);
+    assert_eq!(r.changed, vec![ws]);
+    assert_eq!(b.snap(ws).hosts[0].address, "10.0.0.2");
+}
+
+#[tokio::test]
+async fn delete_propagates() {
+    let (server, a, b, ws, _) = setup();
+    let h = host(ws, "web", "10.0.0.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    assert_eq!(b.snap(ws).hosts.len(), 1);
+    b.repo(ws).delete(h.id.0).unwrap();
+    b.round(&server).await.unwrap();
+    a.round(&server).await.unwrap();
+    assert!(a.snap(ws).hosts.is_empty());
+    assert!(a.repo(ws).dirty_records().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn push_conflict_merges_and_retries() {
+    let (server, a, b, ws, _) = setup();
+    let mut h = host(ws, "web", "10.0.0.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+
+    // B changes the address and starts a round: it pulls (nothing new)...
+    let mut hb = h.clone();
+    hb.address = "10.0.0.9".into();
+    b.repo(ws).save_host(&hb).unwrap();
+    let client = ServerClient::new(&server);
+    let sess = session();
+    let mut store = b.adapter();
+    let mut round = Round::new();
+    let req = round.next(&mut store, &b.vault).unwrap().unwrap();
+    let NetRequest::Pull { since } = req else {
+        panic!()
+    };
+    let page = opnterm_sync::pull_items(&client, &sess, since)
+        .await
+        .unwrap();
+    round
+        .handle(&mut store, &b.vault, NetResponse::Pull(page))
+        .unwrap();
+    // ...meanwhile A renames the host and pushes first.
+    h.name = "web-renamed".into();
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    // B's push conflicts, merges, and is pushed again in the same round.
+    while let Some(req) = round.next(&mut store, &b.vault).unwrap() {
+        let NetRequest::Push(p) = req else { panic!() };
+        let resp = opnterm_sync::push_items(&client, &sess, &p).await.unwrap();
+        round
+            .handle(&mut store, &b.vault, NetResponse::Push(resp))
+            .unwrap();
+    }
+    let r = round.into_report();
+    assert_eq!(r.pushed, 1);
+    assert_eq!(r.conflicts, 0, "different fields: no notice");
+    let got = &b.snap(ws).hosts[0];
+    assert_eq!(
+        (got.name.as_str(), got.address.as_str()),
+        ("web-renamed", "10.0.0.9")
+    );
+    assert!(b.repo(ws).dirty_records().unwrap().is_empty());
+    a.round(&server).await.unwrap();
+    assert_eq!(a.snap(ws).hosts[0], *got);
+}
+
+#[tokio::test]
+async fn same_field_clash_saves_notice() {
+    let (server, a, b, ws, _) = setup();
+    let mut h = host(ws, "web", "10.0.0.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    // Both rename it offline; B's edit is the later one.
+    h.name = "from-a".into();
+    a.repo(ws).save_host(&h).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut hb = h.clone();
+    hb.name = "from-b".into();
+    b.repo(ws).save_host(&hb).unwrap();
+    a.round(&server).await.unwrap();
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.conflicts, 1);
+    assert_eq!(b.snap(ws).hosts[0].name, "from-b");
+    let notices = b.repo(ws).conflicts().unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1.lost_payload["name"], "from-a");
+    assert_eq!(notices[0].1.label, "from-a");
+    // A takes the result; the notice never leaves B.
+    a.round(&server).await.unwrap();
+    assert_eq!(a.snap(ws).hosts[0].name, "from-b");
+    assert_eq!(server.state().items.len(), 1);
+}
+
+#[tokio::test]
+async fn rejects_rollback() {
+    let (server, a, b, ws, _) = setup();
+    let mut h = host(ws, "web", "10.0.0.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    let v1 = server.state().items[&h.id.0].2.clone();
+    h.address = "10.0.0.2".into();
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    // The server hands out the authentic but older version 1 again.
+    server.put_raw(h.id.0, 1, v1);
+    let err = b.round(&server).await.unwrap_err();
+    assert!(matches!(err, SyncError::Protocol(_)), "{err:?}");
+    assert_eq!(b.snap(ws).hosts[0].address, "10.0.0.2");
+}
+
+#[tokio::test]
+async fn rejects_swapped_item() {
+    let (server, a, b, ws, _) = setup();
+    let h1 = host(ws, "one", "10.0.0.1");
+    let h2 = host(ws, "two", "10.0.0.2");
+    a.repo(ws).save_host(&h1).unwrap();
+    a.repo(ws).save_host(&h2).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    let before = b.snap(ws);
+    let rev_before = b.store.server_revision(b.account.0).unwrap();
+    // Item one's ciphertext served under item two's id.
+    let ct1 = server.state().items[&h1.id.0].2.clone();
+    server.put_raw(h2.id.0, 2, ct1);
+    assert!(matches!(
+        b.round(&server).await,
+        Err(SyncError::Protocol(_))
+    ));
+    assert_eq!(b.snap(ws), before);
+    assert_eq!(b.store.server_revision(b.account.0).unwrap(), rev_before);
+}
+
+#[tokio::test]
+async fn pull_page_is_atomic() {
+    let (server, a, b, ws, _) = setup();
+    for i in 0..5 {
+        a.repo(ws)
+            .save_host(&host(ws, &format!("h{i}"), "10.0.0.1"))
+            .unwrap();
+    }
+    a.round(&server).await.unwrap();
+    server.state().page_size = 3;
+    // The fifth item (second page) is garbage.
+    let last = *server
+        .state()
+        .items
+        .iter()
+        .max_by_key(|(_, (_, r, _))| *r)
+        .unwrap()
+        .0;
+    server.put_raw(last, 2, b"not an envelope at all".to_vec());
+    assert!(b.round(&server).await.is_err());
+    // Page one is in, page two not at all.
+    assert_eq!(b.snap(ws).hosts.len(), 3);
+    assert_eq!(b.store.server_revision(b.account.0).unwrap(), 3);
+}
+
+#[tokio::test]
+async fn oversize_item_stays_local() {
+    let (server, a, _b, ws, _) = setup();
+    let big = Snippet {
+        id: SnippetId::new(),
+        workspace: ws,
+        name: "huge".into(),
+        body: "x".repeat(300 * 1024),
+        profile: None,
+        order_key: OrderKey::first(),
+    };
+    a.repo(ws).save_snippet(&big).unwrap();
+    a.repo(ws).save_host(&host(ws, "web", "10.0.0.1")).unwrap();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!(r.pushed, 1);
+    assert_eq!(r.rejected, vec![(big.id.0, ErrorCode::PayloadTooLarge)]);
+    let dirty = a.repo(ws).dirty_records().unwrap();
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0].id, big.id.0);
+    assert_eq!(a.repo(ws).snippets().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn server_session_never_uploaded() {
+    let (server, a, _b, ws, _) = setup();
+    a.repo(ws)
+        .save_server_session(&ServerSessionRecord {
+            email: "me@example.com".into(),
+            user_id: Uuid::new_v4(),
+            refresh_token: Secret::from("stored-refresh-token-SECRET-1"),
+            device_name: "Mac".into(),
+        })
+        .unwrap();
+    a.repo(ws).save_host(&host(ws, "web", "10.0.0.1")).unwrap();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!(r.pushed, 1);
+    assert_eq!(server.state().items.len(), 1);
+    assert_nothing_secret(
+        &requests(&server),
+        &[("session", b"stored-refresh-token-SECRET-1".to_vec())],
+    );
+}
+
+#[tokio::test]
+async fn signed_out_mid_round_applies_nothing_partial() {
+    let (server, a, b, ws, _) = setup();
+    for i in 0..4 {
+        a.repo(ws)
+            .save_host(&host(ws, &format!("h{i}"), "10.0.0.1"))
+            .unwrap();
+    }
+    a.round(&server).await.unwrap();
+    server.state().page_size = 2;
+    server.state().revoke_after = Some(1);
+    let client = ServerClient::new(&server);
+    let sess = session();
+    let err = sync_round(&client, &sess, &b.vault, &mut b.adapter())
+        .await
+        .unwrap_err();
+    assert!(err.is_signed_out(), "{err:?}");
+    assert!(sess.is_signed_out());
+    // The first page is in, whole; nothing of the second.
+    assert_eq!(b.snap(ws).hosts.len(), 2);
+    assert_eq!(b.store.server_revision(b.account.0).unwrap(), 2);
+    // Signed in again: the round picks up where it stopped.
+    server.state().revoke_after = None;
+    b.round(&server).await.unwrap();
+    assert_eq!(b.snap(ws).hosts.len(), 4);
+}
+
+#[tokio::test]
+async fn two_workspaces_stay_separate() {
+    let (_v, header, _r, _a) = create_server_vault(PASSWORD, kdf()).unwrap();
+    let account = AccountId(Uuid::new_v4());
+    let (w1, w2) = (WorkspaceId::new(), WorkspaceId::new());
+    let server = SyncServer::new();
+    let a = Device::new(&header, account, &[w1, w2]);
+    a.repo(w1)
+        .save_host(&host(w1, "home-nas", "10.0.0.1"))
+        .unwrap();
+    a.repo(w2)
+        .save_host(&host(w2, "work-jira", "10.1.0.1"))
+        .unwrap();
+    a.round(&server).await.unwrap();
+    // A new device that has neither workspace yet keeps each item in its
+    // own workspace until the app adds them.
+    let mut b = Device::new(&header, account, &[]);
+    b.round(&server).await.unwrap();
+    add_workspace(&b.store, &header, account, w1);
+    add_workspace(&b.store, &header, account, w2);
+    b.workspaces = vec![w1, w2];
+    assert_eq!(b.snap(w1).hosts[0].name, "home-nas");
+    assert_eq!(b.snap(w2).hosts[0].name, "work-jira");
+    assert_eq!(b.snap(w1).hosts.len(), 1);
+    assert_eq!(b.snap(w2).hosts.len(), 1);
+}
+
+#[tokio::test]
+async fn item_for_a_local_workspace_is_refused() {
+    let (server, a, b, ws, _) = setup();
+    a.repo(ws).save_host(&host(ws, "web", "10.0.0.1")).unwrap();
+    a.round(&server).await.unwrap();
+    // On B, that workspace id is a Local workspace (not the account's).
+    let (_v, header, _r, _a) = create_server_vault(PASSWORD, kdf()).unwrap();
+    let c = Device {
+        store: Store::open_in_memory().unwrap(),
+        vault: b.vault,
+        account: b.account,
+        workspaces: vec![],
+    };
+    c.store
+        .create_workspace(
+            &Workspace {
+                id: ws,
+                name: "Local".into(),
+                kind: WorkspaceKind::Local,
+                defaults: HostSettings::default(),
+            },
+            &header,
+        )
+        .unwrap();
+    assert!(matches!(
+        c.round(&server).await,
+        Err(SyncError::Protocol(_))
+    ));
+}
+
+#[tokio::test]
+async fn offline_round_changes_nothing() {
+    let (server, a, _b, ws, _) = setup();
+    fill(&a, ws);
+    server.state().offline = true;
+    let err = a.round(&server).await.unwrap_err();
+    assert!(matches!(err, SyncError::Network(_)));
+    assert_eq!(a.repo(ws).dirty_records().unwrap().len(), 6);
+    assert_eq!(a.snap(ws).hosts.len(), 1);
+    server.state().offline = false;
+    assert_eq!(a.round(&server).await.unwrap().pushed, 6);
+}
+
+#[tokio::test]
+async fn many_items_go_in_batches() {
+    let (server, a, b, ws, _) = setup();
+    for i in 0..1203 {
+        a.repo(ws)
+            .save_host(&host(ws, &format!("h{i}"), "10.0.0.1"))
+            .unwrap();
+    }
+    let r = a.round(&server).await.unwrap();
+    assert_eq!(r.pushed, 1203);
+    let posts = requests(&server)
+        .into_iter()
+        .filter(|r| r.method == Method::Post)
+        .count();
+    assert_eq!(posts, 3);
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.pulled, 1203);
+    assert_eq!(b.snap(ws).hosts.len(), 1203);
+}
+
+#[test]
+fn a_full_page_fits_the_response_cap() {
+    // 3 MiB of ciphertext as base64 inside JSON stays under the 8 MiB cap.
+    let item = SyncItem {
+        id: Uuid::new_v4(),
+        version: 1,
+        revision: 1,
+        ciphertext: B64(vec![0xAB; MAX_ITEM_BYTES]),
+    };
+    let page = PullResponse {
+        items: vec![item; opnterm_proto::sync_limits::PAGE_MAX_BYTES / MAX_ITEM_BYTES],
+        server_revision: 1,
+        has_more: true,
+    };
+    let len = serde_json::to_vec(&page).unwrap().len();
+    assert!(len < 8 * 1024 * 1024, "{len}");
+    let push = PushRequest {
+        items: page
+            .items
+            .iter()
+            .map(|i| opnterm_proto::PushItem {
+                id: i.id,
+                base_version: 0,
+                version: 1,
+                deleted: false,
+                ciphertext: i.ciphertext.clone(),
+            })
+            .collect(),
+    };
+    assert!(serde_json::to_vec(&push).unwrap().len() < opnterm_proto::sync_limits::PUSH_BODY_LIMIT);
+}

@@ -12,8 +12,9 @@ use crate::address::{ServerAddress, UrlSecurity};
 use crate::{SyncError, USER_AGENT};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
-/// No API answer is anywhere near this big.
-const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+/// No API answer is bigger: a full pull page is at most 3 MiB of raw
+/// ciphertext, about 4 MiB as base64 in JSON.
+pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {

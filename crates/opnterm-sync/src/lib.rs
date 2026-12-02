@@ -11,6 +11,7 @@
 mod account;
 mod address;
 mod client;
+pub mod engine;
 pub mod envelope;
 mod error;
 mod flows;
@@ -23,10 +24,14 @@ pub use account::{
     Busy, SharedSession, admin_backup_probe, admin_backup_run, admin_backup_status,
     admin_create_invite, admin_new_backup_key, admin_set_backup, admin_set_disabled,
     admin_set_settings, admin_settings, admin_users, change_password, confirm_two_factor,
-    disable_two_factor, fresh_access, sign_out, start_two_factor,
+    disable_two_factor, fresh_access, pull_items, push_items, sign_out, start_two_factor,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;
+pub use engine::{
+    AccountStore, NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore,
+    run_round, sync_round,
+};
 pub use envelope::Envelope;
 pub use error::{SyncError, server_text};
 pub use flows::{
