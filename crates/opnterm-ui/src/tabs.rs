@@ -91,6 +91,13 @@ fn tab_element(
                 .text_color(theme.text_muted)
                 .child(">_"),
         ),
+        TabKind::Dashboard => el.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(theme.accent)
+                .child("\u{25a6}"),
+        ),
         TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => el.child(
             crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme),
         ),

@@ -271,3 +271,53 @@ fn samples_saved_together() {
     store.save_samples::<Sample>(ws.id, &[]).unwrap();
     assert_eq!(store.samples::<Sample>(ws.id).unwrap().len(), 2);
 }
+
+#[test]
+fn samples_and_activity_together_and_by_workspace() {
+    use opnterm_core::metrics_store::NewActivity;
+    let store = Store::open_in_memory().unwrap();
+    let (ws, _vault) = setup(&store);
+    let other = WorkspaceId::new();
+    let a = HostId::new();
+    let s = sample(a, 1, "/");
+    let entries = [
+        NewActivity {
+            host: Some(a),
+            kind: "host_down".into(),
+            detail: None,
+        },
+        NewActivity {
+            host: None,
+            kind: "hosts_up".into(),
+            detail: Some("12".into()),
+        },
+    ];
+    store
+        .save_samples_logged(ws.id, &[(a, &s)], &entries)
+        .unwrap();
+    assert_eq!(store.samples::<Sample>(ws.id).unwrap(), vec![s]);
+    // Many entries of another workspace do not crowd out this one's.
+    for _ in 0..80 {
+        store
+            .log_activity(Some(other), None, "connected", None)
+            .unwrap();
+    }
+    store.log_activity(None, None, "transfer", None).unwrap();
+    let mine = store.recent_activity_in(&[ws.id], 50).unwrap();
+    assert_eq!(mine.len(), 3);
+    assert_eq!(mine[0].kind, "transfer");
+    assert_eq!(mine[1].kind, "hosts_up");
+    assert_eq!(mine[1].detail.as_deref(), Some("12"));
+    assert_eq!(mine[2].workspace, Some(ws.id));
+    assert_eq!(store.recent_activity_in(&[], 50).unwrap().len(), 1);
+    assert_eq!(
+        store.recent_activity_in(&[ws.id, other], 50).unwrap().len(),
+        50
+    );
+    // Down in the log, then back up: no longer logged down.
+    assert_eq!(store.logged_down(ws.id).unwrap(), vec![a]);
+    store
+        .log_activity(Some(ws.id), Some(a), "host_up", None)
+        .unwrap();
+    assert!(store.logged_down(ws.id).unwrap().is_empty());
+}

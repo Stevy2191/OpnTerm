@@ -8,14 +8,16 @@
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
-    AddWorkspace, CloseTab, Copy, Find, FocusHostSearch, ImportHosts, ImportSshConfig, LockVault,
-    NewLocalTab, NextTab, OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit,
-    ScanNetwork, SplitDown, SplitRight, SwitchAccount, ToggleSidebar, ToggleSnippets, ZoomIn,
-    ZoomOut, ZoomReset,
+    AddWorkspace, CloseTab, Copy, Find, FocusDashboardFilter, FocusHostSearch, ImportHosts,
+    ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard, OpenFilesHere, OpenSettings,
+    OpenTmuxSessions, Paste, PreviousTab, Quit, ScanNetwork, SplitDown, SplitRight, SwitchAccount,
+    ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
 const TERMINAL: Option<&str> = Some("Terminal");
+/// Key context of the Dashboard tab.
+const DASHBOARD: Option<&str> = Some("Dashboard");
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     if cfg!(target_os = "macos") {
@@ -52,7 +54,11 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-+", ZoomIn, TERMINAL),
         KeyBinding::new("cmd-shift-=", ZoomIn, TERMINAL),
         KeyBinding::new("cmd--", ZoomOut, TERMINAL),
-        KeyBinding::new("cmd-0", ZoomReset, TERMINAL),
+        // ⌘0 is the Dashboard everywhere, terminals included; Actual Size
+        // is ⌥⌘0.
+        KeyBinding::new("cmd-alt-0", ZoomReset, TERMINAL),
+        KeyBinding::new("cmd-0", OpenDashboard, None),
+        KeyBinding::new("cmd-f", FocusDashboardFilter, DASHBOARD),
     ]
 }
 
@@ -86,7 +92,11 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-+", ZoomIn, TERMINAL),
         KeyBinding::new("ctrl-shift-=", ZoomIn, TERMINAL),
         KeyBinding::new("ctrl--", ZoomOut, TERMINAL),
-        KeyBinding::new("ctrl-0", ZoomReset, TERMINAL),
+        KeyBinding::new("ctrl-alt-0", ZoomReset, TERMINAL),
+        // Ctrl+Shift+0 arrives as Ctrl+) on most layouts.
+        KeyBinding::new("ctrl-shift-0", OpenDashboard, None),
+        KeyBinding::new("ctrl-)", OpenDashboard, None),
+        KeyBinding::new("ctrl-shift-f", FocusDashboardFilter, DASHBOARD),
     ]
 }
 
@@ -136,6 +146,8 @@ pub fn app_menus() -> Vec<Menu> {
             name: "View".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Dashboard", OpenDashboard),
+                MenuItem::separator(),
                 MenuItem::action("Bigger", ZoomIn),
                 MenuItem::action("Smaller", ZoomOut),
                 MenuItem::action("Actual Size", ZoomReset),
@@ -164,8 +176,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 24);
-        assert_eq!(other_bindings().len(), 27);
+        assert_eq!(mac_bindings().len(), 26);
+        assert_eq!(other_bindings().len(), 30);
         assert_eq!(app_menus().len(), 5);
     }
 
@@ -183,7 +195,7 @@ mod tests {
                     assert!(
                         matches!(
                             key,
-                            "=" | "+" | "-" | "0" | "pageup" | "pagedown" | "{" | "}" | "<"
+                            "=" | "+" | "-" | "0" | "pageup" | "pagedown" | "{" | "}" | "<" | ")"
                         ),
                         "bare ctrl binding: {key}"
                     );

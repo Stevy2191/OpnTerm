@@ -24,6 +24,7 @@ fn ssh(n: usize) -> Vec<Polled> {
 
 fn ok(job: Job, now: i64) -> Result<HostSample, ProbeError> {
     Ok(HostSample {
+        refused: false,
         host: job.host(),
         at_ms: now,
         source: SampleSource::App,

@@ -36,6 +36,11 @@ pub struct HostSample {
     pub status: HostStatus,
     pub rtt_ms: Option<u32>,
     pub probe: Option<ProbeResult>,
+    /// Down because the host refused the connection: it answered, so the
+    /// network works (the offline rule counts this as an answer). Missing
+    /// in older samples: `false`.
+    #[serde(default)]
+    pub refused: bool,
 }
 
 /// Picks the sample to show: the later one wins; on a tie the app's own sample wins.

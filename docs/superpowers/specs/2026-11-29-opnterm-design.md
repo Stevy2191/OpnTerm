@@ -778,6 +778,35 @@ Network for Hosts (into the selected folder).
   chose. Nothing is sent anywhere else, and nothing is stored except the hosts
   they add.
 
+### 6.13b Dashboard (owner request 2026-12-01; plan `plans/2026-12-01-dashboard.md`)
+- **What it is:** a tab (one per window, View → Dashboard ⌘0) that the app
+  opens at start (Settings → General → "On start, open": Dashboard, Local
+  shell or Nothing). It shows the hosts of the sidebar's scope: summary cards
+  (hosts online, needs attention, sync per account later, last update), Needs
+  attention, Recent activity (the last 50 events on this device) and the host
+  list with CPU, memory, worst disk, Docker health, uptime and a status badge.
+- **How numbers are gathered:** `opnterm-metrics` (GUI-free, reusable by the
+  server later). Up/down is a TCP connection to the host's port every 30 s;
+  for SSH hosts with "Collect metrics" on (inheritable, on by default), one
+  read-only POSIX command (`/proc`, `df`, `docker ps`; no `sudo`) every 60 s
+  over a kept SSH connection signed in exactly as a terminal would, but never
+  prompting and never trusting a new or changed host key ("Sign in needed",
+  "Host key changed" instead). Intervals and parallel limits (16 up/down, 4
+  metrics) are in Settings → Dashboard. Checking stops while locked.
+- **Offline first:** the latest sample per host is stored on the device
+  (device-local table, never synced, exported or sent), so the Dashboard shows
+  last known values with their age offline and after a restart. Down shows
+  after two failed checks. When no host of any unlocked workspace answers
+  and at least three (most of them) began failing in the same round, the
+  computer is taken to be offline: the Dashboard says so and shows last
+  known values instead of Down alerts, and the activity log records no
+  "went down" entries for it. Many changes at once are logged as one entry
+  with a count.
+- **Many hosts:** the view model (`opnterm-state::dashboard`) builds 500 hosts
+  in well under 10 ms; the list is virtualised, grouped by folder with sticky
+  headers, filterable (⌘F) and sortable, with fixed columns so CPU, memory and
+  disk line up whatever a host's status.
+
 ### 6.14 Bitwarden passkey
 No Bitwarden-specific code is involved. Server sign-in uses standard WebAuthn
 (6.5), so a passkey stored in Bitwarden works wherever macOS or the browser offers

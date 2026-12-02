@@ -1,0 +1,747 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::collections::HashSet;
+use std::time::Duration;
+
+use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_core::metrics_store::Activity;
+use opnterm_core::model::Protocol;
+use opnterm_metrics::{
+    Container, ContainerState, Disk, DockerState, HostSample, HostStatus, Mem, ProbeResult,
+    SampleSource,
+};
+use opnterm_state::Limits;
+use opnterm_state::dashboard::{
+    Attention, Badge, Coverage, Filter, Grouping, HostSort, HostView, Liveness, Options, Scope,
+    age_text, build, build_with, bytes_text, device_offline, push_history, seed_history,
+};
+
+const NOW: i64 = 1_000_000_000;
+const GIB: u64 = 1024 * 1024;
+
+struct World {
+    ws: WorkspaceId,
+    other: WorkspaceId,
+    hosts: Vec<HostView>,
+    samples: Vec<HostSample>,
+}
+
+fn view(ws: WorkspaceId, name: &str, folder: Option<(FolderId, &str)>) -> HostView {
+    HostView {
+        host: HostId::new(),
+        workspace: ws,
+        workspace_name: "Home".into(),
+        folder: folder.map(|f| f.0),
+        folder_path: folder.map(|f| f.1.to_string()).unwrap_or_default(),
+        name: name.into(),
+        address: format!("{}.lan", name.to_lowercase()),
+        protocol: Protocol::Ssh,
+        coverage: Coverage::Metrics,
+    }
+}
+
+fn probe(cpu: f32, mem_pct: u64, disk_pct: u64) -> ProbeResult {
+    ProbeResult {
+        os: Some("Linux 6.8".into()),
+        uptime_secs: Some(3600),
+        load: Some([0.1, 0.2, 0.3]),
+        cpu_percent: Some(cpu),
+        mem: Some(Mem {
+            total_kib: 100 * GIB,
+            used_kib: mem_pct * GIB,
+            swap_total_kib: 0,
+            swap_used_kib: 0,
+        }),
+        disks: vec![
+            Disk {
+                mount: "/".into(),
+                total_kib: 100 * GIB,
+                used_kib: disk_pct * GIB,
+            },
+            Disk {
+                mount: "/boot".into(),
+                total_kib: 100 * GIB,
+                used_kib: GIB,
+            },
+        ],
+        docker: DockerState::Absent,
+    }
+}
+
+fn sample(host: HostId, at: i64, status: HostStatus, p: Option<ProbeResult>) -> HostSample {
+    HostSample {
+        refused: false,
+        host,
+        at_ms: at,
+        source: SampleSource::App,
+        status,
+        rtt_ms: Some(3),
+        probe: p,
+    }
+}
+
+fn scope(ws: &[WorkspaceId]) -> Scope {
+    Scope {
+        name: "All workspaces".into(),
+        workspaces: ws.to_vec(),
+    }
+}
+
+impl World {
+    fn new() -> Self {
+        World {
+            ws: WorkspaceId::new(),
+            other: WorkspaceId::new(),
+            hosts: Vec::new(),
+            samples: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, name: &str, status: Option<HostStatus>, p: Option<ProbeResult>) -> HostId {
+        let v = view(self.ws, name, None);
+        let id = v.host;
+        self.hosts.push(v);
+        if let Some(s) = status {
+            self.samples.push(sample(id, NOW - 1000, s, p));
+        }
+        id
+    }
+
+    fn scope(&self) -> Scope {
+        scope(&[self.ws, self.other])
+    }
+}
+
+#[test]
+fn counts_online_of_total() {
+    let mut w = World::new();
+    w.add("a", Some(HostStatus::Up), Some(probe(10.0, 10, 10)));
+    w.add("b", Some(HostStatus::NeedsSignIn), None);
+    let down = w.add("c", Some(HostStatus::Down), None);
+    // Confirmed Down: two in a row.
+    w.samples
+        .push(sample(down, NOW - 31_000, HostStatus::Down, None));
+    w.add("d", None, None);
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(m.summary.total, 4);
+    // Up and "needs sign-in" both answer.
+    assert_eq!(m.summary.online, 2);
+    assert_eq!(m.summary.attention, 2);
+    assert_eq!(m.summary.last_update_ms, Some(NOW - 1000));
+    assert!(!m.summary.offline);
+    assert!(m.summary.sync.is_empty());
+}
+
+#[test]
+fn scope_filters() {
+    let mut w = World::new();
+    let a = w.add("a", Some(HostStatus::Up), None);
+    let mut far = view(w.other, "far", None);
+    far.workspace_name = "Work".into();
+    let far_id = far.host;
+    w.hosts.push(far);
+    w.samples.push(sample(far_id, NOW, HostStatus::Up, None));
+    // A deleted host's sample is still on the device: ignored.
+    w.samples
+        .push(sample(HostId::new(), NOW, HostStatus::Down, None));
+    let only_home = scope(&[w.ws]);
+    let m = build(
+        &only_home,
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(m.summary.total, 1);
+    assert_eq!(m.hosts.len(), 1);
+    assert_eq!(m.hosts[0].host, a);
+    let all = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(all.summary.total, 2);
+    assert_eq!(all.summary.attention, 0);
+    let none = build(
+        &scope(&[]),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert!(none.no_hosts);
+}
+
+#[test]
+fn sort_orders() {
+    let mut w = World::new();
+    let b = w.add("Bravo", Some(HostStatus::Up), Some(probe(20.0, 50, 30)));
+    let a = w.add("alpha", Some(HostStatus::Up), Some(probe(80.0, 10, 70)));
+    let c = w.add("charlie", Some(HostStatus::Down), None);
+    w.samples
+        .push(sample(c, NOW - 31_000, HostStatus::Down, None));
+    let d = w.add("delta", None, None);
+    let ids = |s: HostSort| -> Vec<HostId> {
+        build(&w.scope(), &w.hosts, &w.samples, &[], NOW, s)
+            .hosts
+            .iter()
+            .map(|r| r.host)
+            .collect()
+    };
+    assert_eq!(ids(HostSort::Default), vec![b, a, c, d]);
+    assert_eq!(ids(HostSort::Name), vec![a, b, c, d]);
+    // Down first.
+    assert_eq!(ids(HostSort::Status)[0], c);
+    // Highest first, hosts without figures last.
+    assert_eq!(ids(HostSort::Cpu), vec![a, b, c, d]);
+    assert_eq!(ids(HostSort::Memory), vec![b, a, c, d]);
+    assert_eq!(ids(HostSort::Disk), vec![a, b, c, d]);
+}
+
+#[test]
+fn stale_values_show_age() {
+    let mut w = World::new();
+    let fresh = w.add("fresh", Some(HostStatus::Up), Some(probe(5.0, 5, 5)));
+    let old = w.add("old", None, None);
+    w.samples.push(sample(
+        old,
+        NOW - 12 * 60_000,
+        HostStatus::Up,
+        Some(probe(5.0, 5, 5)),
+    ));
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    let row = |id| m.hosts.iter().find(|r| r.host == id).unwrap();
+    assert_eq!(row(fresh).age, None);
+    assert_eq!(row(old).age, Some(Duration::from_secs(12 * 60)));
+    // Last known figures still show, with their age.
+    assert_eq!(row(old).cpu, Some(5.0));
+    assert_eq!(age_text(row(old).age.unwrap()), "12 min ago");
+
+    // One failed check: the last good state with its age, not Down.
+    let mut w = World::new();
+    let h = w.add("flaky", None, None);
+    w.samples.push(sample(
+        h,
+        NOW - 300_000,
+        HostStatus::Up,
+        Some(probe(1.0, 1, 1)),
+    ));
+    w.samples
+        .push(sample(h, NOW - 1000, HostStatus::Down, None));
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(m.hosts[0].status, HostStatus::Up);
+    assert_eq!(m.hosts[0].age, Some(Duration::from_secs(300)));
+    assert!(m.attention.is_empty());
+    // A second failure: Down.
+    w.samples.push(sample(h, NOW, HostStatus::Down, None));
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(m.hosts[0].badge, Badge::Down);
+    assert_eq!(m.hosts[0].cpu, None);
+    assert_eq!(m.attention[0].kind, Attention::Down);
+
+    device_offline_shows_last_values();
+}
+
+#[test]
+fn attention_rows_sorted_critical_first() {
+    let mut w = World::new();
+    let mut p = probe(10.0, 95, 96);
+    p.docker = DockerState::Containers(vec![
+        Container {
+            name: "nginx".into(),
+            state: ContainerState::Unhealthy,
+        },
+        Container {
+            name: "db".into(),
+            state: ContainerState::Healthy,
+        },
+    ]);
+    w.add("zulu", Some(HostStatus::Up), Some(p));
+    w.add("yankee", Some(HostStatus::NeedsSignIn), None);
+    w.add("xray", Some(HostStatus::HostKeyChanged), None);
+    let down = w.add("whiskey", Some(HostStatus::Down), None);
+    w.samples
+        .push(sample(down, NOW - 31_000, HostStatus::Down, None));
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    let texts: Vec<(&str, &str, bool)> = m
+        .attention
+        .iter()
+        .map(|a| (a.name.as_str(), a.text.as_str(), a.critical))
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            ("whiskey", "Down", true),
+            ("xray", "Host key changed", true),
+            ("zulu", "Disk / 96 %", true),
+            ("zulu", "container nginx unhealthy", false),
+            ("zulu", "Memory 95 %", false),
+            ("yankee", "Sign in needed", false),
+        ]
+    );
+    let zulu = m.hosts.iter().find(|r| r.name == "zulu").unwrap();
+    assert_eq!(zulu.docker, Some((1, 2)));
+    assert_eq!(zulu.disk_worst, Some(("/".to_string(), 96)));
+    assert_eq!(
+        m.hosts.iter().find(|r| r.name == "yankee").unwrap().badge,
+        Badge::SignIn
+    );
+}
+
+#[test]
+fn groups_by_folder_with_counts() {
+    let mut w = World::new();
+    let docker = (FolderId::new(), "Docker Machines");
+    let nested = (FolderId::new(), "Docker Machines / Edge");
+    for (i, f) in [Some(docker), Some(docker), Some(nested), None]
+        .into_iter()
+        .enumerate()
+    {
+        let v = view(w.ws, &format!("h{i}"), f);
+        let status = if i == 1 {
+            HostStatus::NeedsSignIn
+        } else {
+            HostStatus::Up
+        };
+        w.samples.push(sample(v.host, NOW, status, None));
+        w.hosts.push(v);
+    }
+    let down = view(w.ws, "h4", Some(docker));
+    w.samples
+        .push(sample(down.host, NOW, HostStatus::Down, None));
+    w.samples
+        .push(sample(down.host, NOW - 30_000, HostStatus::Down, None));
+    w.hosts.push(down);
+    let mut opts = Options::default();
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    let g: Vec<(&str, usize, usize, usize, usize)> = m
+        .groups
+        .iter()
+        .map(|g| {
+            (
+                g.title.as_str(),
+                g.online,
+                g.total,
+                g.attention,
+                g.rows.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        g,
+        vec![
+            ("Docker Machines", 2, 3, 2, 3),
+            ("Docker Machines / Edge", 1, 1, 0, 1),
+            ("Home", 1, 1, 0, 1),
+        ]
+    );
+    // Collapsed state comes from the options.
+    opts.collapsed = HashSet::from([m.groups[0].key.clone()]);
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert!(m.groups[0].collapsed && !m.groups[1].collapsed);
+    opts.grouping = Grouping::None;
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert_eq!(m.groups.len(), 1);
+    assert_eq!(m.groups[0].total, 5);
+}
+
+#[test]
+fn filter_by_text_and_attention() {
+    let mut w = World::new();
+    w.add("web-1", Some(HostStatus::Up), Some(probe(1.0, 1, 1)));
+    w.add("web-2", Some(HostStatus::NeedsSignIn), None);
+    w.add("db", Some(HostStatus::Up), Some(probe(1.0, 1, 1)));
+    let mut opts = Options {
+        filter: Filter {
+            text: "WEB".into(),
+            attention_only: false,
+        },
+        ..Options::default()
+    };
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert_eq!(m.hosts.len(), 2);
+    // Addresses match too.
+    opts.filter.text = "db.lan".into();
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert_eq!(m.hosts.len(), 1);
+    opts.filter = Filter {
+        text: String::new(),
+        attention_only: true,
+    };
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert_eq!(m.hosts.len(), 1);
+    assert_eq!(m.hosts[0].name, "web-2");
+}
+
+#[test]
+fn summary_ignores_filter() {
+    let mut w = World::new();
+    w.add("web-1", Some(HostStatus::Up), None);
+    w.add("web-2", Some(HostStatus::NeedsSignIn), None);
+    w.add("db", Some(HostStatus::Up), None);
+    let opts = Options {
+        filter: Filter {
+            text: "nothing matches".into(),
+            attention_only: true,
+        },
+        ..Options::default()
+    };
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert!(m.hosts.is_empty());
+    assert!(m.groups.is_empty());
+    assert_eq!(m.summary.total, 3);
+    assert_eq!(m.summary.online, 3);
+    assert_eq!(m.summary.attention, 1);
+    assert_eq!(m.attention.len(), 1);
+}
+
+#[test]
+fn five_hundred_hosts_build_under_10ms() {
+    let mut w = World::new();
+    let folders: Vec<(FolderId, String)> = (0..25)
+        .map(|i| (FolderId::new(), format!("Folder {i}")))
+        .collect();
+    for i in 0..500 {
+        let f = &folders[i % folders.len()];
+        let v = view(w.ws, &format!("host-{i}"), Some((f.0, f.1.as_str())));
+        // Ten minutes of history per host, every 30 s.
+        for k in 0..20 {
+            let status = if i % 50 == 0 {
+                HostStatus::Down
+            } else {
+                HostStatus::Up
+            };
+            w.samples.push(sample(
+                v.host,
+                NOW - k * 30_000,
+                status,
+                Some(probe((i % 100) as f32, (i % 97) as u64, (i % 91) as u64)),
+            ));
+        }
+        w.hosts.push(v);
+    }
+    let activity: Vec<Activity> = (0..500)
+        .map(|i| Activity {
+            workspace: Some(w.ws),
+            host: Some(w.hosts[i].host),
+            at_ms: NOW - i as i64 * 1000,
+            kind: "host_up".into(),
+            detail: None,
+        })
+        .collect();
+    let opts = Options {
+        sort: HostSort::Status,
+        ..Options::default()
+    };
+    // Warm up, then take the best of a few runs.
+    let mut best = Duration::MAX;
+    let mut m = None;
+    for _ in 0..5 {
+        let t = std::time::Instant::now();
+        m = Some(build_with(
+            &w.scope(),
+            &w.hosts,
+            &w.samples,
+            &activity,
+            NOW,
+            &opts,
+        ));
+        best = best.min(t.elapsed());
+    }
+    let m = m.unwrap();
+    assert_eq!(m.summary.total, 500);
+    assert_eq!(m.hosts.len(), 500);
+    assert_eq!(m.activity.len(), 50);
+    #[cfg(not(debug_assertions))]
+    assert!(best < Duration::from_millis(10), "took {best:?}");
+    let _ = best;
+}
+
+#[test]
+fn no_samples_shows_unknown() {
+    let mut w = World::new();
+    let h = w.add("new", None, None);
+    let mut telnet = view(w.ws, "router", None);
+    telnet.protocol = Protocol::Telnet;
+    telnet.coverage = Coverage::NotChecked;
+    // Even a stray sample does not make a not-checked host Down.
+    w.samples
+        .push(sample(telnet.host, NOW, HostStatus::Down, None));
+    w.hosts.push(telnet);
+    let mut rdp = view(w.ws, "desk", None);
+    rdp.protocol = Protocol::Rdp;
+    rdp.coverage = Coverage::StatusOnly;
+    w.samples.push(sample(
+        rdp.host,
+        NOW,
+        HostStatus::Up,
+        Some(probe(99.0, 99, 99)),
+    ));
+    w.hosts.push(rdp);
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    let r = &m.hosts[0];
+    assert_eq!(r.host, h);
+    assert_eq!(r.status, HostStatus::Unknown);
+    assert_eq!(r.badge, Badge::Unknown);
+    assert_eq!((r.cpu, r.mem, r.age), (None, None, None));
+    assert_eq!(m.hosts[1].badge, Badge::NotChecked);
+    // Status only: no figures, no probe alerts.
+    assert_eq!(m.hosts[2].badge, Badge::Reachable);
+    assert_eq!(m.hosts[2].cpu, None);
+    assert!(m.attention.is_empty());
+    assert_eq!(m.summary.online, 1);
+
+    // A first failed check of a new host: Unknown, not Down yet. A Down
+    // read from the device store is the host's confirmed state.
+    let mut w = World::new();
+    let h = w.add("fresh", Some(HostStatus::Down), None);
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(m.hosts[0].badge, Badge::Unknown);
+    assert!(m.attention.is_empty());
+    let mut history = Vec::new();
+    seed_history(&mut history, sample(h, NOW - 1000, HostStatus::Down, None));
+    let m = build(&w.scope(), &w.hosts, &history, &[], NOW, HostSort::Default);
+    assert_eq!(m.hosts[0].badge, Badge::Down);
+}
+
+/// Several checked hosts with the same history, through the history the
+/// app keeps (`push_history`, `seed_history`).
+fn hosts_with(w: &mut World, n: usize, steps: &[(i64, HostStatus, Option<ProbeResult>, bool)]) {
+    for i in 0..n {
+        let h = w.add(&format!("h{i}"), None, None);
+        let mut history = Vec::new();
+        for (at, status, p, stored) in steps {
+            let s = sample(h, *at - i as i64, *status, p.clone());
+            if *stored {
+                seed_history(&mut history, s);
+            } else {
+                push_history(&mut history, s);
+            }
+        }
+        w.samples.extend(history);
+    }
+}
+
+/// The computer offline: rows show their last known state with its age and
+/// a neutral badge, and there are no Down alerts.
+fn device_offline_shows_last_values() {
+    const MIN: i64 = 60_000;
+    // Offline for 35 minutes, longer than the history kept.
+    let mut w = World::new();
+    let mut steps = vec![
+        (
+            NOW - 41 * MIN,
+            HostStatus::Up,
+            Some(probe(1.0, 1, 1)),
+            false,
+        ),
+        (
+            NOW - 40 * MIN,
+            HostStatus::Up,
+            Some(probe(1.0, 1, 1)),
+            false,
+        ),
+    ];
+    for k in (0..=70).rev() {
+        // The collector's Down samples carry the last figures.
+        steps.push((
+            NOW - k * 30_000,
+            HostStatus::Down,
+            Some(probe(1.0, 1, 1)),
+            false,
+        ));
+    }
+    hosts_with(&mut w, 3, &steps);
+    // Down long before the others: does not stop the rule.
+    let gone = w.add("gone", None, None);
+    let mut history = Vec::new();
+    seed_history(
+        &mut history,
+        sample(gone, NOW - 90 * MIN, HostStatus::Down, None),
+    );
+    push_history(&mut history, sample(gone, NOW - 5, HostStatus::Down, None));
+    w.samples.extend(history);
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert!(m.summary.offline);
+    assert!(m.attention.is_empty());
+    assert!(m.hosts.iter().all(|r| r.badge == Badge::LastKnown));
+    assert_eq!(m.hosts[0].age.map(|a| a.as_secs() / 60), Some(40));
+    // Last known figures, kept whole in the history.
+    assert_eq!(m.hosts[0].mem, Some((GIB, 100 * GIB)));
+    assert_eq!(m.hosts[3].age.map(|a| a.as_secs() / 60), Some(90));
+    assert_eq!(m.hosts[3].cpu, None);
+
+    // Restarted while offline: only stored Down samples (with the figures
+    // they carry), then failing checks.
+    let mut w = World::new();
+    hosts_with(
+        &mut w,
+        3,
+        &[
+            (
+                NOW - 20 * MIN,
+                HostStatus::Down,
+                Some(probe(7.0, 30, 40)),
+                true,
+            ),
+            (
+                NOW - 30_000,
+                HostStatus::Down,
+                Some(probe(7.0, 30, 40)),
+                false,
+            ),
+            (NOW, HostStatus::Down, Some(probe(7.0, 30, 40)), false),
+        ],
+    );
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert!(m.summary.offline);
+    assert!(m.attention.is_empty());
+    let r = &m.hosts[0];
+    assert_eq!(r.badge, Badge::LastKnown);
+    assert_eq!(r.cpu, Some(7.0));
+    assert_eq!(r.age.map(|a| a.as_secs() / 60), Some(20));
+
+    // Two hosts down in the scope while a host of another workspace
+    // answers: a real outage, with Down alerts.
+    let mut w = World::new();
+    let steps = [
+        (NOW - 30_000, HostStatus::Down, None, false),
+        (NOW, HostStatus::Down, None, false),
+    ];
+    hosts_with(&mut w, 2, &steps);
+    let mut far = view(w.other, "far", None);
+    far.workspace_name = "Work".into();
+    w.samples
+        .push(sample(far.host, NOW - 30_000, HostStatus::Down, None));
+    w.samples
+        .push(sample(far.host, NOW - 10_000, HostStatus::Up, None));
+    w.hosts.push(far);
+    let home = scope(&[w.ws]);
+    let m = build(&home, &w.hosts, &w.samples, &[], NOW, HostSort::Default);
+    assert!(!m.summary.offline);
+    assert_eq!(m.attention.len(), 2);
+    assert!(m.attention.iter().all(|a| a.kind == Attention::Down));
+
+    // Five hosts refusing the connection at once: they answered, so the
+    // network works. A real outage, with Down alerts.
+    let mut w = World::new();
+    for i in 0..5 {
+        let h = w.add(&format!("r{i}"), None, None);
+        for at in [NOW - 30_000 - i, NOW - i] {
+            let mut s = sample(h, at, HostStatus::Down, None);
+            s.refused = true;
+            w.samples.push(s);
+        }
+    }
+    let m = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert!(!m.summary.offline);
+    assert_eq!(m.attention.len(), 5);
+    assert!(m.hosts.iter().all(|r| r.badge == Badge::Down));
+
+    // 500 hosts timing out 16 at a time over ~94 s: one round, offline.
+    let limits = Limits::default();
+    let round: Vec<Liveness> = (0..500)
+        .map(|i| Liveness {
+            down_since: Some(NOW - 94_000 + i * 188),
+            last_answer: Some(NOW - 200_000),
+        })
+        .collect();
+    assert!(device_offline(&round, NOW, limits));
+    // Failures spread over far more than a round: not one event.
+    let spread: Vec<Liveness> = (0..500)
+        .map(|i| Liveness {
+            down_since: Some(NOW - 1_000_000 + i * 2000),
+            last_answer: Some(NOW - 2_000_000),
+        })
+        .collect();
+    assert!(!device_offline(&spread, NOW, limits));
+    // Fewer than three hosts never count as offline.
+    assert!(!device_offline(&round[..2], NOW, limits));
+}
+
+#[test]
+fn age_and_bytes_text() {
+    assert_eq!(age_text(Duration::from_secs(5)), "just now");
+    assert_eq!(age_text(Duration::from_secs(180)), "3 min ago");
+    assert_eq!(age_text(Duration::from_secs(2 * 3600 + 5)), "2 h ago");
+    assert_eq!(age_text(Duration::from_secs(30 * 3600)), "yesterday");
+    assert_eq!(age_text(Duration::from_secs(3 * 86_400)), "3 days ago");
+    assert_eq!(bytes_text(8 * GIB), "8.0 GiB");
+    assert_eq!(bytes_text(3 * GIB + GIB / 10 + 1), "3.1 GiB");
+    assert_eq!(bytes_text(1536 * GIB), "1.5 TiB");
+    assert_eq!(bytes_text(0), "0.0 GiB");
+}

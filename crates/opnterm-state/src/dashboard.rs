@@ -1,0 +1,1457 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Dashboard's view model (Task 4 of the Dashboard plan). Pure: no
+//! GPUI, no I/O, no clock; the caller passes the hosts in view, the samples
+//! it knows, the device's activity log and the time.
+//!
+//! Rules:
+//!
+//! - Only hosts in the current data (the [`HostView`]s) get a row; samples
+//!   of deleted hosts that are still on the device are ignored.
+//! - `samples` may hold several samples per host (the newest is shown, the
+//!   older ones are its history for the thresholds), in any order.
+//! - **Down after two failures:** the collector saves a Down sample after a
+//!   single failed check. A Down sample whose previous sample is not Down
+//!   shows that previous state, with its age, until the next check fails
+//!   too. A first Down sample with nothing before it shows Unknown until
+//!   the next check. A Down sample read from the device store counts as
+//!   confirmed, as the collector counts it: add it with [`seed_history`].
+//! - **Device offline** ([`device_offline`], shared with the collector):
+//!   decided over every checked host of every unlocked workspace, not just
+//!   the scope. Never while any host answered in the last up/down
+//!   interval; every checked host must be failing, and at least
+//!   [`OFFLINE_MIN_HOSTS`] of them, and most of them, must have begun
+//!   failing within one round ([`offline_window_ms`], which allows for
+//!   rounds of timeouts with many hosts). Then: no Down alerts, each row shows its last known state
+//!   (the last reachable sample, or the figures a Down sample carries) with
+//!   its age and a neutral "Last known" badge, and [`Summary::offline`]
+//!   asks for the note "Offline — showing last known values".
+//! - Hosts that are not checked (a routed Telnet host, a routed SSH host
+//!   with metrics off, serial lines) show "Not checked", never Unknown or
+//!   Down. RDP, VNC and hosts with metrics off get up/down only.
+//! - Figures (CPU, memory, disk, Docker, uptime, load) are shown only for a
+//!   host shown Up with metrics collected; otherwise the row has none (the
+//!   list draws an empty track and "—").
+//! - Summary cards count every host in scope, whatever the filter.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_core::metrics_store::Activity;
+use opnterm_core::model::{Protocol, WorkspaceKind};
+use opnterm_core::order::{NodeRef, sorted_children};
+use opnterm_core::repo::WorkspaceSnapshot;
+pub use opnterm_metrics::{Attention, HostSample, HostStatus};
+use opnterm_metrics::{ContainerState, DockerState, ProbeResult, attention};
+use serde_json::{Value, json};
+
+use crate::appdata::AppData;
+use crate::collector::Limits;
+use crate::host_draft::{effective, jump_hops};
+use crate::sidebar::{SidebarScope, server_host};
+
+/// How many activity entries the Dashboard shows.
+pub const ACTIVITY_SHOWN: usize = 50;
+/// History kept per host for the thresholds (CPU needs 5 minutes plus the
+/// anchor's slack).
+pub const HISTORY_MS: i64 = opnterm_metrics::attention::CPU_ANCHOR_MAX_AGE_MS;
+/// At most this many samples of history per host.
+pub const HISTORY_MAX: usize = 64;
+
+/// The workspaces the Dashboard shows (the sidebar's account switcher).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    /// "All workspaces", "Local" or "email · host".
+    pub name: String,
+    pub workspaces: Vec<WorkspaceId>,
+}
+
+impl Scope {
+    pub fn contains(&self, ws: WorkspaceId) -> bool {
+        self.workspaces.contains(&ws)
+    }
+}
+
+/// How much the app checks of a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Coverage {
+    /// Up/down and metrics (SSH, "Collect metrics" on).
+    Metrics,
+    /// Up/down only (RDP, VNC, Telnet, SSH with metrics off).
+    StatusOnly,
+    /// Nothing: a routed Telnet host, a routed SSH host with metrics off,
+    /// a serial line.
+    NotChecked,
+}
+
+/// A host in view, in sidebar order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostView {
+    pub host: HostId,
+    pub workspace: WorkspaceId,
+    pub workspace_name: String,
+    /// The host's folder (`None`: the workspace's top level).
+    pub folder: Option<FolderId>,
+    /// "Parent / Child" for a folder; empty at the top level.
+    pub folder_path: String,
+    pub name: String,
+    pub address: String,
+    pub protocol: Protocol,
+    pub coverage: Coverage,
+}
+
+/// The order of the host list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostSort {
+    /// Sidebar order.
+    #[default]
+    Default,
+    Name,
+    /// Down hosts first, then those needing attention, then the rest.
+    Status,
+    /// Highest first; hosts without a figure last.
+    Cpu,
+    Memory,
+    Disk,
+}
+
+impl HostSort {
+    pub const ALL: [HostSort; 6] = [
+        HostSort::Default,
+        HostSort::Name,
+        HostSort::Status,
+        HostSort::Cpu,
+        HostSort::Memory,
+        HostSort::Disk,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HostSort::Default => "Sidebar order",
+            HostSort::Name => "Name",
+            HostSort::Status => "Status",
+            HostSort::Cpu => "CPU",
+            HostSort::Memory => "Memory",
+            HostSort::Disk => "Disk",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            HostSort::Default => "default",
+            HostSort::Name => "name",
+            HostSort::Status => "status",
+            HostSort::Cpu => "cpu",
+            HostSort::Memory => "memory",
+            HostSort::Disk => "disk",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.key() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// How the host list is grouped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grouping {
+    #[default]
+    Folder,
+    Workspace,
+    None,
+}
+
+impl Grouping {
+    pub const ALL: [Grouping; 3] = [Grouping::Folder, Grouping::Workspace, Grouping::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Grouping::Folder => "Folder",
+            Grouping::Workspace => "Workspace",
+            Grouping::None => "None",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Grouping::Folder => "folder",
+            Grouping::Workspace => "workspace",
+            Grouping::None => "none",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.key() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// The filter box and the All / Needs attention chips.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Matches the name or the address, ignoring case.
+    pub text: String,
+    pub attention_only: bool,
+}
+
+/// Everything besides the data that shapes the model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    pub sort: HostSort,
+    pub grouping: Grouping,
+    pub filter: Filter,
+    /// Keys of collapsed groups ([`HostGroup::key`]).
+    pub collapsed: HashSet<String>,
+    /// Intervals and parallel limits (for the offline rule).
+    pub limits: Limits,
+    /// A value older than this shows its age.
+    pub fresh_ms: i64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options::from_limits(Limits::default())
+    }
+}
+
+impl Options {
+    /// Default options for these intervals: fresh for two metrics
+    /// intervals.
+    pub fn from_limits(l: Limits) -> Self {
+        let l = l.clamped();
+        Options {
+            sort: HostSort::Default,
+            grouping: Grouping::Folder,
+            filter: Filter::default(),
+            collapsed: HashSet::new(),
+            limits: l,
+            fresh_ms: 2 * i64::from(l.metrics_interval_s.max(l.status_interval_s)) * 1000,
+        }
+    }
+}
+
+/// Sync state of an account (filled in once sync status is wired; empty
+/// until then).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncBadge {
+    UpToDate,
+    Syncing,
+    Offline,
+    Error,
+}
+
+/// The summary cards.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// Hosts that answer (up, or reachable but needing sign-in, a key
+    /// check or not supporting metrics).
+    pub online: usize,
+    /// Every host in scope.
+    pub total: usize,
+    /// Hosts with at least one reason to look.
+    pub attention: usize,
+    pub sync: Vec<(String, SyncBadge)>,
+    /// The newest sample of any host in scope.
+    pub last_update_ms: Option<i64>,
+    /// The computer looks offline (see the module docs).
+    pub offline: bool,
+}
+
+/// What the row's last column says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Badge {
+    Online,
+    Down,
+    /// "Sign in needed" (connect once from the app).
+    SignIn,
+    HostKeyChanged,
+    /// Up, but metrics are not collected (not Linux).
+    NotSupported,
+    /// Up/down only (not SSH, or metrics off): up.
+    Reachable,
+    NotChecked,
+    /// No sample yet.
+    Unknown,
+    /// The computer is offline: the last known state is shown.
+    LastKnown,
+}
+
+impl Badge {
+    pub fn text(self) -> &'static str {
+        match self {
+            Badge::Online => "Online",
+            Badge::Down => "Down",
+            Badge::SignIn => "Sign in needed",
+            Badge::HostKeyChanged => "Host key changed",
+            Badge::NotSupported => "Status only",
+            Badge::Reachable => "Online",
+            Badge::NotChecked => "Not checked",
+            Badge::Unknown => "Unknown",
+            Badge::LastKnown => "Last known",
+        }
+    }
+}
+
+/// One host of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostRow {
+    pub host: HostId,
+    pub workspace: WorkspaceId,
+    pub name: String,
+    pub address: String,
+    pub protocol: Protocol,
+    pub coverage: Coverage,
+    /// The status shown (after the two-failures and offline rules).
+    pub status: HostStatus,
+    pub badge: Badge,
+    pub cpu: Option<f32>,
+    /// Used and total KiB.
+    pub mem: Option<(u64, u64)>,
+    /// The fullest mount and its percent.
+    pub disk_worst: Option<(String, u8)>,
+    /// Healthy (running or healthy) and total containers.
+    pub docker: Option<(usize, usize)>,
+    pub uptime: Option<u64>,
+    pub load: Option<[f32; 3]>,
+    pub rtt_ms: Option<u32>,
+    /// `None` when fresh (or never seen); else how old the shown state is.
+    pub age: Option<Duration>,
+    pub attention: Vec<Attention>,
+    /// Index in sidebar order.
+    order: usize,
+}
+
+impl HostRow {
+    pub fn needs_attention(&self) -> bool {
+        !self.attention.is_empty()
+    }
+
+    /// Memory in percent, floored.
+    pub fn mem_percent(&self) -> Option<u8> {
+        self.mem.and_then(|(u, t)| percent(u, t))
+    }
+}
+
+/// A group of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostGroup {
+    /// Remembered per device for the collapsed state.
+    pub key: String,
+    pub title: String,
+    /// Counted over every host of the group, filtered or not.
+    pub online: usize,
+    pub total: usize,
+    pub attention: usize,
+    pub collapsed: bool,
+    /// The group's rows that pass the filter, sorted.
+    pub rows: Vec<HostRow>,
+}
+
+/// One line of "Needs attention".
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttentionRow {
+    pub host: HostId,
+    pub name: String,
+    pub kind: Attention,
+    /// "Disk / 93 %", "container nginx unhealthy".
+    pub text: String,
+    pub critical: bool,
+}
+
+/// One line of "Recent activity".
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivityRow {
+    pub at_ms: i64,
+    pub host: Option<HostId>,
+    /// "web-1 went down".
+    pub text: String,
+    /// "3 min ago".
+    pub when: String,
+}
+
+/// Everything the Dashboard tab draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DashboardModel {
+    pub scope: String,
+    pub summary: Summary,
+    pub attention: Vec<AttentionRow>,
+    /// Every row that passes the filter, in list order (all groups).
+    pub hosts: Vec<HostRow>,
+    pub groups: Vec<HostGroup>,
+    pub activity: Vec<ActivityRow>,
+    /// No host in scope at all.
+    pub no_hosts: bool,
+    /// Every host in scope has metrics off (or is not SSH).
+    pub all_metrics_off: bool,
+}
+
+/// [`build_with`] with the default options and `sort`.
+pub fn build(
+    scope: &Scope,
+    hosts: &[HostView],
+    samples: &[HostSample],
+    activity: &[Activity],
+    now_ms: i64,
+    sort: HostSort,
+) -> DashboardModel {
+    let opts = Options {
+        sort,
+        ..Options::default()
+    };
+    build_with(scope, hosts, samples, activity, now_ms, &opts)
+}
+
+fn percent(used: u64, total: u64) -> Option<u8> {
+    if total == 0 {
+        return None;
+    }
+    Some((used as u128 * 100 / total as u128).min(100) as u8)
+}
+
+/// What a host's samples say, after the two-failures rule.
+struct Shown<'a> {
+    /// The sample whose state is shown.
+    sample: Option<&'a HostSample>,
+    status: Option<HostStatus>,
+    /// The newest sample is Down, confirmed (two in a row, or stored).
+    confirmed_down: bool,
+}
+
+fn shown(history: &[HostSample]) -> Shown<'_> {
+    let Some(latest) = history.last() else {
+        return Shown {
+            sample: None,
+            status: None,
+            confirmed_down: false,
+        };
+    };
+    if latest.status != HostStatus::Down {
+        return Shown {
+            sample: Some(latest),
+            status: Some(latest.status),
+            confirmed_down: false,
+        };
+    }
+    match history.len().checked_sub(2).map(|i| &history[i]) {
+        // One failed check: the state before it, until a second one.
+        Some(prev) if prev.status != HostStatus::Down => Shown {
+            sample: Some(prev),
+            status: Some(prev.status),
+            confirmed_down: false,
+        },
+        Some(_) => Shown {
+            sample: Some(latest),
+            status: Some(HostStatus::Down),
+            confirmed_down: true,
+        },
+        // A single failed check of a host never seen before.
+        None => Shown {
+            sample: Some(latest),
+            status: Some(HostStatus::Unknown),
+            confirmed_down: false,
+        },
+    }
+}
+
+/// The newest sample in `history` that is not Down.
+fn last_reachable(history: &[HostSample]) -> Option<&HostSample> {
+    history.iter().rev().find(|s| s.status != HostStatus::Down)
+}
+
+/// The first sample of the current run of Down samples (the newest
+/// sample when it is not Down).
+fn streak_start(history: &[HostSample]) -> Option<&HostSample> {
+    let i = history
+        .iter()
+        .rposition(|s| s.status != HostStatus::Down)
+        .map_or(0, |i| i + 1);
+    history.get(i).or(history.last())
+}
+
+// --- Device offline ------------------------------------------------------
+
+/// The fewest checked hosts that must fail together before the computer
+/// is taken to be offline.
+pub const OFFLINE_MIN_HOSTS: usize = 3;
+
+/// What one host's checks say about the computer's network.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Liveness {
+    /// When the current run of failed checks began; `None` when the latest
+    /// check did not fail.
+    pub down_since: Option<i64>,
+    /// When a check last got an answer (up, a changed host key, not
+    /// supporting metrics, or a refused connection; "needs sign-in" can be
+    /// decided offline, so it does not count).
+    pub last_answer: Option<i64>,
+}
+
+impl Liveness {
+    /// Takes the next sample of the host into account (in time order).
+    pub fn observe(&mut self, s: &HostSample) {
+        match s.status {
+            HostStatus::Down => {
+                self.down_since.get_or_insert(s.at_ms);
+                // Refused: the host answered "nothing listens here", so
+                // the network works.
+                if s.refused {
+                    self.last_answer = Some(self.last_answer.map_or(s.at_ms, |t| t.max(s.at_ms)));
+                }
+            }
+            HostStatus::Unknown => self.down_since = None,
+            // Decided without the network too (a credential that must be
+            // typed): proves nothing either way.
+            HostStatus::NeedsSignIn => {}
+            _ => {
+                self.down_since = None;
+                self.last_answer = Some(self.last_answer.map_or(s.at_ms, |t| t.max(s.at_ms)));
+            }
+        }
+    }
+
+    /// The liveness a host's history (oldest first) shows; `None` for none.
+    pub fn of(history: &[HostSample]) -> Option<Liveness> {
+        if history.is_empty() {
+            return None;
+        }
+        let mut l = Liveness::default();
+        for s in history {
+            l.observe(s);
+        }
+        Some(l)
+    }
+}
+
+/// How far apart the failures of one round may begin: an up/down interval,
+/// or longer when the checks of all `hosts` take longer to time out with
+/// the parallel limit.
+pub fn offline_window_ms(hosts: usize, limits: Limits) -> i64 {
+    let l = limits.clamped();
+    let interval = i64::from(l.status_interval_s) * 1000;
+    let parallel = i64::from(l.status_parallel).max(1);
+    let rounds = (hosts as i64 + parallel - 1) / parallel;
+    let timeouts = rounds * opnterm_metrics::CHECK_TIMEOUT.as_millis() as i64;
+    interval.max(timeouts)
+}
+
+/// Whether the computer looks offline, from every checked host of every
+/// unlocked workspace (see the module docs). Pure, so the collector and the
+/// Dashboard decide alike.
+pub fn device_offline(hosts: &[Liveness], now_ms: i64, limits: Limits) -> bool {
+    if hosts.len() < OFFLINE_MIN_HOSTS {
+        return false;
+    }
+    let interval = i64::from(limits.clamped().status_interval_s) * 1000;
+    // An answer in the last interval: the network works.
+    if hosts
+        .iter()
+        .any(|h| h.last_answer.is_some_and(|t| t >= now_ms - interval))
+    {
+        return false;
+    }
+    // Every checked host is failing.
+    let Some(starts) = hosts
+        .iter()
+        .map(|h| h.down_since)
+        .collect::<Option<Vec<i64>>>()
+    else {
+        return false;
+    };
+    let window = offline_window_ms(hosts.len(), limits);
+    let newest = starts.iter().copied().max().unwrap_or(0);
+    // The failures of one round: at least three, and most hosts (a few
+    // that were down long before do not stop the rule; failures spread
+    // over a long time are not one event).
+    let fresh: Vec<i64> = starts
+        .into_iter()
+        .filter(|t| *t >= newest - window)
+        .collect();
+    if fresh.len() < OFFLINE_MIN_HOSTS || fresh.len() * 2 < hosts.len() {
+        return false;
+    }
+    // Nothing answered since that round began.
+    let began = fresh.iter().copied().min().unwrap_or(newest);
+    !hosts
+        .iter()
+        .any(|h| h.last_answer.is_some_and(|t| t >= began))
+}
+
+fn docker_counts(p: &ProbeResult) -> Option<(usize, usize)> {
+    match &p.docker {
+        DockerState::Containers(list) if !list.is_empty() => {
+            let ok = list
+                .iter()
+                .filter(|c| matches!(c.state, ContainerState::Running | ContainerState::Healthy))
+                .count();
+            Some((ok, list.len()))
+        }
+        _ => None,
+    }
+}
+
+fn badge(coverage: Coverage, status: Option<HostStatus>) -> Badge {
+    if coverage == Coverage::NotChecked {
+        return Badge::NotChecked;
+    }
+    match status {
+        None | Some(HostStatus::Unknown) => Badge::Unknown,
+        Some(HostStatus::Up) if coverage == Coverage::Metrics => Badge::Online,
+        Some(HostStatus::Up) => Badge::Reachable,
+        Some(HostStatus::Down) => Badge::Down,
+        Some(HostStatus::NeedsSignIn) => Badge::SignIn,
+        Some(HostStatus::HostKeyChanged) => Badge::HostKeyChanged,
+        Some(HostStatus::NotSupported) => Badge::NotSupported,
+    }
+}
+
+fn is_online(b: Badge) -> bool {
+    matches!(
+        b,
+        Badge::Online
+            | Badge::Reachable
+            | Badge::SignIn
+            | Badge::HostKeyChanged
+            | Badge::NotSupported
+    )
+}
+
+/// Order of attention reasons: worst first.
+fn severity(a: &Attention) -> u8 {
+    match a {
+        Attention::Down => 0,
+        Attention::HostKeyChanged => 1,
+        Attention::DiskHigh { critical: true, .. } => 2,
+        Attention::Container { .. } => 3,
+        Attention::DiskHigh { .. } => 4,
+        Attention::MemHigh => 5,
+        Attention::CpuHigh => 6,
+        Attention::NeedsSignIn => 7,
+    }
+}
+
+fn critical(a: &Attention) -> bool {
+    matches!(
+        a,
+        Attention::Down | Attention::HostKeyChanged | Attention::DiskHigh { critical: true, .. }
+    )
+}
+
+/// The text of an attention line.
+pub fn attention_text(a: &Attention, row: Option<&HostRow>) -> String {
+    match a {
+        Attention::Down => "Down".into(),
+        Attention::CpuHigh => {
+            let c = row.and_then(|r| r.cpu).map_or(90.0, |c| c.floor());
+            format!("CPU {c:.0} % for 5 min")
+        }
+        Attention::MemHigh => match row.and_then(HostRow::mem_percent) {
+            Some(p) => format!("Memory {p} %"),
+            None => "Memory high".into(),
+        },
+        Attention::DiskHigh { mount, percent, .. } => format!("Disk {mount} {percent} %"),
+        Attention::Container { name, state } => {
+            let what = match state {
+                ContainerState::Unhealthy => "unhealthy".to_string(),
+                ContainerState::Restarting => "restarting".to_string(),
+                ContainerState::Exited(code) => format!("exited ({code})"),
+                _ => "not running".to_string(),
+            };
+            format!("container {name} {what}")
+        }
+        Attention::NeedsSignIn => "Sign in needed".into(),
+        Attention::HostKeyChanged => "Host key changed".into(),
+    }
+}
+
+/// Sort rank for [`HostSort::Status`]: down first, then attention, then
+/// sign-in problems, then the rest; not checked last.
+fn status_rank(r: &HostRow) -> u8 {
+    match r.badge {
+        Badge::Down => 0,
+        Badge::HostKeyChanged => 1,
+        _ if r.needs_attention() => 2,
+        Badge::SignIn => 3,
+        Badge::Unknown | Badge::LastKnown => 4,
+        Badge::NotSupported => 5,
+        Badge::Online | Badge::Reachable => 6,
+        Badge::NotChecked => 7,
+    }
+}
+
+fn sort_rows(rows: &mut [HostRow], sort: HostSort) {
+    fn desc<T: PartialOrd>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        match (a, b) {
+            (Some(a), Some(b)) => b.partial_cmp(&a).unwrap_or(Equal),
+            (Some(_), None) => Less,
+            (None, Some(_)) => Greater,
+            (None, None) => Equal,
+        }
+    }
+    match sort {
+        HostSort::Default => rows.sort_by_key(|r| r.order),
+        HostSort::Name => rows.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.order.cmp(&b.order))
+        }),
+        HostSort::Status => rows.sort_by(|a, b| {
+            status_rank(a)
+                .cmp(&status_rank(b))
+                .then(a.order.cmp(&b.order))
+        }),
+        HostSort::Cpu => rows.sort_by(|a, b| desc(a.cpu, b.cpu).then(a.order.cmp(&b.order))),
+        HostSort::Memory => {
+            rows.sort_by(|a, b| desc(a.mem_percent(), b.mem_percent()).then(a.order.cmp(&b.order)))
+        }
+        HostSort::Disk => rows.sort_by(|a, b| {
+            desc(
+                a.disk_worst.as_ref().map(|d| d.1),
+                b.disk_worst.as_ref().map(|d| d.1),
+            )
+            .then(a.order.cmp(&b.order))
+        }),
+    }
+}
+
+fn matches(r: &HostRow, filter: &Filter, needle: &str) -> bool {
+    if filter.attention_only && !r.needs_attention() {
+        return false;
+    }
+    needle.is_empty()
+        || r.name.to_lowercase().contains(needle)
+        || r.address.to_lowercase().contains(needle)
+}
+
+/// Builds the model from samples in any order (grouped and sorted here).
+/// See the module docs for the rules.
+pub fn build_with(
+    scope: &Scope,
+    hosts: &[HostView],
+    samples: &[HostSample],
+    activity: &[Activity],
+    now_ms: i64,
+    opts: &Options,
+) -> DashboardModel {
+    let wanted: HashSet<HostId> = hosts.iter().map(|h| h.host).collect();
+    let mut by_host: HashMap<HostId, Vec<HostSample>> = HashMap::with_capacity(wanted.len());
+    for s in samples {
+        if wanted.contains(&s.host) {
+            by_host.entry(s.host).or_default().push(s.clone());
+        }
+    }
+    for v in by_host.values_mut() {
+        v.sort_by_key(|s| s.at_ms);
+    }
+    build_from_history(scope, hosts, &by_host, activity, now_ms, opts)
+}
+
+/// Builds the model from each host's history, oldest first (as
+/// [`push_history`] keeps it), without copying it.
+///
+/// `hosts` are the hosts of every unlocked workspace, so the offline rule
+/// sees them all; only those in `scope` get rows and count in the summary.
+pub fn build_from_history(
+    scope: &Scope,
+    hosts: &[HostView],
+    history: &HashMap<HostId, Vec<HostSample>>,
+    activity: &[Activity],
+    now_ms: i64,
+    opts: &Options,
+) -> DashboardModel {
+    let empty: Vec<HostSample> = Vec::new();
+    let history_of = |h: &HostView| -> &[HostSample] {
+        if h.coverage == Coverage::NotChecked {
+            &empty
+        } else {
+            history.get(&h.host).unwrap_or(&empty)
+        }
+    };
+
+    let live: Vec<Liveness> = hosts
+        .iter()
+        .filter_map(|h| Liveness::of(history_of(h)))
+        .collect();
+    let offline = device_offline(&live, now_ms, opts.limits);
+
+    let in_scope: Vec<(usize, &HostView)> = hosts
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| scope.contains(h.workspace))
+        .collect();
+
+    let mut rows: Vec<HostRow> = Vec::with_capacity(in_scope.len());
+    for (order, h) in &in_scope {
+        let history = history_of(h);
+        let mut s = shown(history);
+        let mut last_known = false;
+        if offline && s.confirmed_down {
+            // The last known state, not N Down alerts: the last reachable
+            // sample, or the figures the run of Down samples carries.
+            last_known = true;
+            s = match last_reachable(history) {
+                Some(last) => Shown {
+                    sample: Some(last),
+                    status: Some(last.status),
+                    confirmed_down: false,
+                },
+                None => Shown {
+                    sample: streak_start(history),
+                    status: Some(HostStatus::Down),
+                    confirmed_down: false,
+                },
+            };
+        }
+        let status = s.status;
+        let b = if last_known {
+            Badge::LastKnown
+        } else {
+            badge(h.coverage, status)
+        };
+        let figures = (b == Badge::Online
+            || (b == Badge::LastKnown && h.coverage == Coverage::Metrics))
+            .then(|| s.sample.and_then(|x| x.probe.as_ref()))
+            .flatten();
+        let mut row = HostRow {
+            host: h.host,
+            workspace: h.workspace,
+            name: h.name.clone(),
+            address: h.address.clone(),
+            protocol: h.protocol,
+            coverage: h.coverage,
+            status: status.unwrap_or(HostStatus::Unknown),
+            badge: b,
+            cpu: figures.and_then(|p| p.cpu_percent),
+            mem: figures.and_then(|p| p.mem.as_ref().map(|m| (m.used_kib, m.total_kib))),
+            disk_worst: figures.and_then(|p| {
+                p.disks
+                    .iter()
+                    .filter_map(|d| {
+                        percent(d.used_kib, d.total_kib).map(|pc| (d.mount.clone(), pc))
+                    })
+                    .max_by_key(|(_, pc)| *pc)
+            }),
+            docker: figures.and_then(docker_counts),
+            uptime: figures.and_then(|p| p.uptime_secs),
+            load: figures.and_then(|p| p.load),
+            rtt_ms: (is_online(b))
+                .then(|| s.sample.and_then(|x| x.rtt_ms))
+                .flatten(),
+            age: s.sample.and_then(|x| {
+                let age = now_ms - x.at_ms;
+                (age >= opts.fresh_ms || last_known)
+                    .then(|| Duration::from_millis(age.max(0) as u64))
+            }),
+            attention: Vec::new(),
+            order: *order,
+        };
+        if h.coverage != Coverage::NotChecked
+            && !last_known
+            && let Some(sample) = s.sample
+        {
+            row.attention = if s.confirmed_down {
+                vec![Attention::Down]
+            } else if status != Some(HostStatus::Down) {
+                // `attention` itself only looks at earlier samples.
+                attention(sample, history, now_ms)
+                    .into_iter()
+                    .filter(|a| !matches!(a, Attention::Down))
+                    // Up/down only: the probe thresholds do not apply.
+                    .filter(|a| {
+                        h.coverage == Coverage::Metrics
+                            || matches!(a, Attention::NeedsSignIn | Attention::HostKeyChanged)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        }
+        rows.push(row);
+    }
+
+    let mut summary = Summary {
+        online: rows.iter().filter(|r| is_online(r.badge)).count(),
+        total: rows.len(),
+        attention: rows.iter().filter(|r| r.needs_attention()).count(),
+        sync: Vec::new(),
+        last_update_ms: in_scope
+            .iter()
+            .filter_map(|(_, h)| history_of(h).last().map(|s| s.at_ms))
+            .max(),
+        offline,
+    };
+    if offline {
+        summary.online = 0;
+    }
+
+    let mut attention_rows: Vec<AttentionRow> = rows
+        .iter()
+        .flat_map(|r| {
+            r.attention.iter().map(move |a| AttentionRow {
+                host: r.host,
+                name: r.name.clone(),
+                kind: a.clone(),
+                text: attention_text(a, Some(r)),
+                critical: critical(a),
+            })
+        })
+        .collect();
+    attention_rows.sort_by(|a, b| {
+        severity(&a.kind)
+            .cmp(&severity(&b.kind))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    // Groups, in sidebar order of their first host.
+    // Folders of several workspaces may share a name: say whose.
+    let several = in_scope
+        .iter()
+        .any(|(_, h)| h.workspace != in_scope[0].1.workspace);
+    let group_of = |h: &HostView| -> (String, String) {
+        match opts.grouping {
+            Grouping::Folder => match h.folder {
+                Some(f) if several => (
+                    format!("f:{}", f.0),
+                    format!("{} / {}", h.workspace_name, h.folder_path),
+                ),
+                Some(f) => (format!("f:{}", f.0), h.folder_path.clone()),
+                None => (format!("w:{}", h.workspace.0), h.workspace_name.clone()),
+            },
+            Grouping::Workspace => (format!("w:{}", h.workspace.0), h.workspace_name.clone()),
+            Grouping::None => ("all".into(), String::new()),
+        }
+    };
+    let mut groups: Vec<HostGroup> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let needle = opts.filter.text.trim().to_lowercase();
+    for ((_, h), row) in in_scope.iter().zip(rows) {
+        let (key, title) = group_of(h);
+        let i = *index.entry(key.clone()).or_insert_with(|| {
+            groups.push(HostGroup {
+                collapsed: opts.collapsed.contains(&key),
+                key,
+                title,
+                online: 0,
+                total: 0,
+                attention: 0,
+                rows: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        let g = &mut groups[i];
+        g.total += 1;
+        if is_online(row.badge) && !offline {
+            g.online += 1;
+        }
+        if row.needs_attention() {
+            g.attention += 1;
+        }
+        if matches(&row, &opts.filter, &needle) {
+            g.rows.push(row);
+        }
+    }
+    groups.retain(|g| !g.rows.is_empty());
+    for g in &mut groups {
+        sort_rows(&mut g.rows, opts.sort);
+    }
+    let flat: Vec<HostRow> = groups.iter().flat_map(|g| g.rows.iter().cloned()).collect();
+
+    let names: HashMap<HostId, &str> = hosts.iter().map(|h| (h.host, h.name.as_str())).collect();
+    let activity_rows = activity
+        .iter()
+        .filter(|a| a.workspace.is_none_or(|w| scope.contains(w)))
+        .filter_map(|a| {
+            let name = a
+                .host
+                .map(|h| names.get(&h).copied().unwrap_or("A removed host"));
+            activity_text(&a.kind, name, a.detail.as_deref()).map(|text| ActivityRow {
+                at_ms: a.at_ms,
+                host: a.host,
+                text,
+                when: age_text(Duration::from_millis((now_ms - a.at_ms).max(0) as u64)),
+            })
+        })
+        .take(ACTIVITY_SHOWN)
+        .collect();
+
+    let checked_any = in_scope
+        .iter()
+        .any(|(_, h)| h.coverage == Coverage::Metrics);
+    DashboardModel {
+        scope: scope.name.clone(),
+        no_hosts: summary.total == 0,
+        all_metrics_off: summary.total > 0 && !checked_any,
+        summary,
+        attention: attention_rows,
+        hosts: flat,
+        groups,
+        activity: activity_rows,
+    }
+}
+
+/// The text of an activity entry; `None` for kinds this version does not
+/// know.
+fn activity_text(kind: &str, host: Option<&str>, detail: Option<&str>) -> Option<String> {
+    let h = host.unwrap_or("A host");
+    let text = match kind {
+        "host_down" => format!("{h} went down"),
+        "host_up" => format!("{h} is back up"),
+        "hosts_down" => match detail {
+            Some(n) => format!("{n} hosts went down"),
+            None => "Several hosts went down".into(),
+        },
+        "hosts_up" => match detail {
+            Some(n) => format!("{n} hosts are back up"),
+            None => "Several hosts are back up".into(),
+        },
+        "connected" if detail == Some("Files") => format!("Opened files on {h}"),
+        "disconnected" if detail == Some("Files") => format!("Closed files on {h}"),
+        "connected" => format!("Connected to {h}"),
+        "disconnected" => format!("Disconnected from {h}"),
+        "transfer" => format!("File transfer with {h} finished"),
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// "just now", "3 min ago", "2 h ago", "yesterday", "5 days ago".
+pub fn age_text(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        86_400..172_800 => "yesterday".into(),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+/// KiB as GiB (or TiB from 1024 GiB), one decimal: "7.8 GiB", "1.5 TiB".
+pub fn bytes_text(kib: u64) -> String {
+    let gib = kib as f64 / (1024.0 * 1024.0);
+    if gib >= 1024.0 {
+        format!("{:.1} TiB", gib / 1024.0)
+    } else {
+        format!("{gib:.1} GiB")
+    }
+}
+
+/// "3 d 4 h", "5 h 12 min", "12 min".
+pub fn uptime_text(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else {
+        format!("{m} min")
+    }
+}
+
+/// Keeps a host's sample history for the thresholds: newest last, at most
+/// [`HISTORY_MAX`], nothing older than [`HISTORY_MS`] before the newest,
+/// except the two newest (for the two-failures rule) and the newest
+/// reachable one (the last known state offline).
+pub fn push_history(history: &mut Vec<HostSample>, sample: HostSample) {
+    if history
+        .last()
+        .is_some_and(|l| l.at_ms == sample.at_ms && *l == sample)
+    {
+        return;
+    }
+    let pos = history.partition_point(|s| s.at_ms <= sample.at_ms);
+    history.insert(pos, sample);
+    let newest = history.last().map_or(0, |s| s.at_ms);
+    let keep_from = history
+        .iter()
+        .position(|s| s.at_ms >= newest - HISTORY_MS)
+        .unwrap_or(0)
+        .max(history.len().saturating_sub(HISTORY_MAX))
+        .min(history.len().saturating_sub(2));
+    // The newest reachable sample is kept whatever its age (offline, it is
+    // the host's last known state); with none, the first Down sample (when
+    // the host went down, and the figures it carried).
+    let reachable = history
+        .iter()
+        .rposition(|s| s.status != HostStatus::Down)
+        .or((!history.is_empty()).then_some(0))
+        .filter(|i| *i < keep_from)
+        .map(|i| history[i].clone());
+    history.drain(..keep_from);
+    if let Some(r) = reachable {
+        history.insert(0, r);
+        if history.len() > HISTORY_MAX {
+            history.remove(1);
+        }
+    }
+    // Older samples only matter for their status and CPU reading: drop
+    // the rest, so copying the history stays cheap.
+    // The newest reachable sample stays whole too: offline, it is the last
+    // known state.
+    let full_from = history.len().saturating_sub(2);
+    let reachable = history[..full_from]
+        .iter()
+        .rposition(|s| s.status != HostStatus::Down);
+    for (i, s) in history[..full_from].iter_mut().enumerate() {
+        if Some(i) == reachable {
+            continue;
+        }
+        if let Some(p) = &mut s.probe
+            && (p.os.is_some() || !p.disks.is_empty() || p.mem.is_some())
+        {
+            *p = ProbeResult {
+                cpu_percent: p.cpu_percent,
+                ..ProbeResult::default()
+            };
+        }
+    }
+}
+
+/// Adds a sample read from the device store. A stored Down sample is the
+/// host's confirmed state (the collector loads it so too), so it goes in
+/// twice: the two-failures rule then shows it as Down.
+pub fn seed_history(history: &mut Vec<HostSample>, stored: HostSample) {
+    if stored.status == HostStatus::Down && history.is_empty() {
+        let mut before = stored.clone();
+        before.at_ms -= 1;
+        history.push(before);
+    }
+    push_history(history, stored);
+}
+
+// --- Building the inputs from the app's data ---------------------------
+
+/// The scope for the sidebar's switcher choice, over the unlocked
+/// workspaces.
+pub fn scope_of(data: &AppData, scope: SidebarScope) -> Scope {
+    let name = match scope {
+        SidebarScope::All => "All workspaces".to_string(),
+        SidebarScope::Local => "Local".to_string(),
+        SidebarScope::Account(a) => data.account(a).map_or_else(
+            || "All workspaces".to_string(),
+            |a| format!("{} \u{b7} {}", a.email, server_host(&a.url)),
+        ),
+    };
+    // An account no longer on this computer falls back to everything.
+    let scope = match scope {
+        SidebarScope::Account(a) if data.account(a).is_none() => SidebarScope::All,
+        s => s,
+    };
+    let workspaces = data
+        .workspaces()
+        .iter()
+        .filter(|w| data.is_unlocked(w.id))
+        .filter(|w| match scope {
+            SidebarScope::All => true,
+            SidebarScope::Local => matches!(w.kind, WorkspaceKind::Local),
+            SidebarScope::Account(a) => data.account_of(w.id) == Some(a),
+        })
+        .map(|w| w.id)
+        .collect();
+    Scope { name, workspaces }
+}
+
+/// What the app checks of `host` (as the collector runner decides it).
+pub fn coverage_of(
+    host: &opnterm_core::model::Host,
+    snap: &WorkspaceSnapshot,
+    ws: &opnterm_core::model::Workspace,
+) -> Coverage {
+    if host.protocol == Protocol::Serial || host.effective_port().is_none() {
+        return Coverage::NotChecked;
+    }
+    let settings = effective(host, snap, ws);
+    let metrics = settings.metrics.value;
+    let routed = matches!(host.protocol, Protocol::Ssh | Protocol::Telnet)
+        && (settings.proxy_command.value.is_some()
+            || !matches!(jump_hops(host, snap, ws), Ok(j) if j.is_empty()));
+    match (host.protocol, routed, metrics) {
+        (Protocol::Ssh, _, true) => Coverage::Metrics,
+        (Protocol::Ssh, false, false) => Coverage::StatusOnly,
+        (_, true, _) => Coverage::NotChecked,
+        _ => Coverage::StatusOnly,
+    }
+}
+
+/// Every host of the unlocked workspaces in `scope`, in sidebar order
+/// (workspaces of one account together, folders before hosts, nested
+/// folders as "Parent / Child").
+pub fn host_views(data: &AppData, scope: &Scope) -> Vec<HostView> {
+    let mut out = Vec::new();
+    // The workspaces of an account stay together, where it first appears.
+    let mut order: Vec<&opnterm_core::model::Workspace> = Vec::new();
+    for w in data.workspaces() {
+        if order.iter().any(|o| o.id == w.id) {
+            continue;
+        }
+        order.push(w);
+        if let Some(a) = data.account_of(w.id) {
+            for o in data.workspaces() {
+                if o.id != w.id && data.account_of(o.id) == Some(a) {
+                    order.push(o);
+                }
+            }
+        }
+    }
+    for w in order {
+        if !scope.contains(w.id) {
+            continue;
+        }
+        let Some(snap) = data.snapshot(w.id) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        walk(
+            snap,
+            w,
+            None,
+            opnterm_core::model::SortMode::Custom,
+            String::new(),
+            &mut seen,
+            &mut out,
+        );
+    }
+    out
+}
+
+fn walk(
+    snap: &WorkspaceSnapshot,
+    ws: &opnterm_core::model::Workspace,
+    parent: Option<FolderId>,
+    mode: opnterm_core::model::SortMode,
+    path: String,
+    seen: &mut HashSet<FolderId>,
+    out: &mut Vec<HostView>,
+) {
+    for node in sorted_children(&snap.folders, &snap.hosts, parent, mode) {
+        match node {
+            NodeRef::Folder(fid) => {
+                if !seen.insert(fid) {
+                    continue;
+                }
+                let Some(f) = snap.folders.iter().find(|f| f.id == fid) else {
+                    continue;
+                };
+                let p = if path.is_empty() {
+                    f.name.clone()
+                } else {
+                    format!("{path} / {}", f.name)
+                };
+                walk(snap, ws, Some(fid), f.sort_mode, p, seen, out);
+            }
+            NodeRef::Host(hid) => {
+                let Some(h) = snap.hosts.iter().find(|h| h.id == hid) else {
+                    continue;
+                };
+                out.push(HostView {
+                    host: h.id,
+                    workspace: ws.id,
+                    workspace_name: ws.name.clone(),
+                    folder: h.folder,
+                    folder_path: path.clone(),
+                    name: h.name.clone(),
+                    address: h.address.clone(),
+                    protocol: h.protocol,
+                    coverage: coverage_of(h, snap, ws),
+                });
+            }
+        }
+    }
+}
+
+// --- Settings -----------------------------------------------------------
+
+/// Settings → General → "On start, open".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartScreen {
+    #[default]
+    Dashboard,
+    LocalShell,
+    Nothing,
+}
+
+impl StartScreen {
+    pub const ALL: [StartScreen; 3] = [
+        StartScreen::Dashboard,
+        StartScreen::LocalShell,
+        StartScreen::Nothing,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            StartScreen::Dashboard => "dashboard",
+            StartScreen::LocalShell => "local-shell",
+            StartScreen::Nothing => "nothing",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.key() == s)
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartScreen::Dashboard => "Dashboard",
+            StartScreen::LocalShell => "Local shell",
+            StartScreen::Nothing => "Nothing",
+        }
+    }
+}
+
+/// Settings → Dashboard, and the list's choices remembered per device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DashboardPrefs {
+    pub limits: Limits,
+    pub compact: bool,
+    pub grouping: Grouping,
+    pub sort: HostSort,
+    pub attention_only: bool,
+    /// Keys of collapsed groups.
+    pub collapsed: Vec<String>,
+}
+
+impl Default for DashboardPrefs {
+    fn default() -> Self {
+        DashboardPrefs {
+            limits: Limits::default(),
+            compact: false,
+            grouping: Grouping::Folder,
+            sort: HostSort::Default,
+            attention_only: false,
+            collapsed: Vec::new(),
+        }
+    }
+}
+
+/// Collapsed groups remembered at most.
+const COLLAPSED_MAX: usize = 500;
+
+impl DashboardPrefs {
+    /// Reads the `dashboard` object of the settings file leniently: a
+    /// missing or invalid field keeps its default; limits are clamped.
+    pub fn from_json(v: Option<&Value>) -> Self {
+        let d = DashboardPrefs::default();
+        let Some(o) = v.and_then(Value::as_object) else {
+            return d;
+        };
+        let num = |k: &str, def: u32| {
+            o.get(k)
+                .and_then(Value::as_u64)
+                .map_or(def, |n| n.min(u64::from(u32::MAX)) as u32)
+        };
+        let flag = |k: &str, def: bool| o.get(k).and_then(Value::as_bool).unwrap_or(def);
+        let limits = Limits {
+            status_interval_s: num("status_interval_s", d.limits.status_interval_s),
+            metrics_interval_s: num("metrics_interval_s", d.limits.metrics_interval_s),
+            status_parallel: num("status_parallel", u32::from(d.limits.status_parallel)).min(255)
+                as u8,
+            metrics_parallel: num("metrics_parallel", u32::from(d.limits.metrics_parallel)).min(255)
+                as u8,
+        }
+        .clamped();
+        DashboardPrefs {
+            limits,
+            compact: flag("compact", d.compact),
+            grouping: o
+                .get("group_by")
+                .and_then(Value::as_str)
+                .map_or(d.grouping, Grouping::from_key),
+            sort: o
+                .get("sort")
+                .and_then(Value::as_str)
+                .map_or(d.sort, HostSort::from_key),
+            attention_only: flag("attention_only", d.attention_only),
+            collapsed: o
+                .get("collapsed")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter(|s| s.len() <= 64)
+                        .take(COLLAPSED_MAX)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "status_interval_s": self.limits.status_interval_s,
+            "metrics_interval_s": self.limits.metrics_interval_s,
+            "status_parallel": self.limits.status_parallel,
+            "metrics_parallel": self.limits.metrics_parallel,
+            "compact": self.compact,
+            "group_by": self.grouping.key(),
+            "sort": self.sort.key(),
+            "attention_only": self.attention_only,
+            "collapsed": self.collapsed,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefs_round_trip_and_clamp() {
+        let p = DashboardPrefs {
+            compact: true,
+            grouping: Grouping::Workspace,
+            sort: HostSort::Disk,
+            collapsed: vec!["f:x".into()],
+            ..Default::default()
+        };
+        assert_eq!(DashboardPrefs::from_json(Some(&p.to_json())), p);
+        let wild = json!({"status_interval_s": 1, "metrics_parallel": 900, "group_by": 3});
+        let r = DashboardPrefs::from_json(Some(&wild));
+        assert_eq!(r.limits.status_interval_s, 10);
+        assert_eq!(r.limits.metrics_parallel, 16);
+        assert_eq!(r.grouping, Grouping::Folder);
+        assert_eq!(
+            StartScreen::from_key("local-shell"),
+            StartScreen::LocalShell
+        );
+        assert_eq!(StartScreen::from_key("??"), StartScreen::Dashboard);
+    }
+
+    fn s(at: i64, status: HostStatus) -> HostSample {
+        HostSample {
+            refused: false,
+            host: HostId(uuid::Uuid::nil()),
+            at_ms: at,
+            source: opnterm_metrics::SampleSource::App,
+            status,
+            rtt_ms: None,
+            probe: None,
+        }
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut h = Vec::new();
+        for i in 0..200 {
+            push_history(&mut h, s(i * 1000, HostStatus::Up));
+        }
+        assert!(h.len() <= HISTORY_MAX);
+        assert_eq!(h.last().unwrap().at_ms, 199_000);
+        // Old samples go, but the two newest always stay.
+        let mut h = vec![s(0, HostStatus::Up)];
+        push_history(&mut h, s(HISTORY_MS * 10, HostStatus::Down));
+        assert_eq!(h.len(), 2);
+        // Out of order arrivals are sorted in.
+        push_history(&mut h, s(HISTORY_MS * 10 - 5, HostStatus::Up));
+        assert_eq!(h.last().unwrap().status, HostStatus::Down);
+    }
+}

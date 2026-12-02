@@ -15,6 +15,7 @@ fn host() -> HostId {
 
 fn status(at_ms: i64, status: HostStatus) -> HostSample {
     HostSample {
+        refused: false,
         host: host(),
         at_ms,
         source: SampleSource::App,
@@ -26,6 +27,7 @@ fn status(at_ms: i64, status: HostStatus) -> HostSample {
 
 fn with_probe(at_ms: i64, probe: ProbeResult) -> HostSample {
     HostSample {
+        refused: false,
         probe: Some(probe),
         rtt_ms: Some(3),
         ..status(at_ms, HostStatus::Up)
@@ -259,6 +261,7 @@ fn probe_thresholds_need_an_up_sample() {
         HostStatus::HostKeyChanged,
     ] {
         let s = HostSample {
+            refused: false,
             status,
             ..up.clone()
         };
@@ -275,6 +278,7 @@ fn probe_thresholds_need_an_up_sample() {
     let mut down_hist = history.clone();
     down_hist.push(status(NOW - 30_000, HostStatus::Down));
     let down = HostSample {
+        refused: false,
         status: HostStatus::Down,
         ..up
     };

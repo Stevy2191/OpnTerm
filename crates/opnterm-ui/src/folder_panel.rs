@@ -345,6 +345,33 @@ impl Render for FolderPanel {
             );
         }
 
+        // Collect Dashboard metrics for every SSH host inside.
+        let metrics_state = match &d.metrics {
+            Inheritable::Inherit => 0,
+            Inheritable::Value(true) => 1,
+            Inheritable::Value(false) => 2,
+        };
+        let mut metrics = segments(&theme).w(px(300.0));
+        for (i, label) in ["Inherit", "On", "Off"].into_iter().enumerate() {
+            metrics = metrics.child(
+                segment(
+                    ("folder-metrics", i),
+                    label,
+                    metrics_state == i,
+                    true,
+                    &theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.folder.defaults.metrics = match i {
+                        0 => Inheritable::Inherit,
+                        1 => Inheritable::Value(true),
+                        _ => Inheritable::Value(false),
+                    };
+                    cx.notify();
+                })),
+            );
+        }
+
         // Connect through a jump host, for every host inside.
         let host_name = |id: HostId| {
             snap.hosts
@@ -494,6 +521,13 @@ impl Render for FolderPanel {
             .child(Self::row("Legacy SSH algorithms", legacy, &theme))
             .child(Self::row("Start in tmux (SSH)", tmux, &theme))
             .child(Self::row("Fill sudo password", sudo, &theme))
+            .child(
+                Self::row("Collect metrics (SSH)", metrics, &theme).child(caption(
+                    "Dashboard CPU, memory, disk and Docker for the hosts inside. Off stops \
+                     every sign-in for metrics; up/down checks go on.",
+                    &theme,
+                )),
+            )
             .child(Self::row("Connect through", jump_dd, &theme).child(caption(
                 "A jump host the hosts inside connect through, unless they set their \
                      own. A jump host in this folder connects directly itself.",

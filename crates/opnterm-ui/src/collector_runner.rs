@@ -34,7 +34,10 @@
 //!   latest sample (device-local) when the status changes, a probe ran, or
 //!   the stored one is older than [`SAVE_EVERY_MS`]; writes are gathered
 //!   and made once per [`collector_tick`], in one transaction. Up/down
-//!   changes go to the activity log (no text, no names).
+//!   changes go to the activity log in the same transaction (no text, no
+//!   names): a "host down" waits one round and is dropped if the computer
+//!   turns out to be offline (the Dashboard's rule, `device_offline`), and
+//!   more than a few changes at once become one entry with a count.
 //! - **Locking** stops the checks, closes the kept connections and drops
 //!   the results of checks still running and writes not made yet: nothing
 //!   is written after a lock. Nothing is written for a host deleted
@@ -53,12 +56,14 @@ use gpui::{App, AsyncApp, BorrowAppContext, Entity, Global};
 use opnterm_connect::{Client, NeverPrompt, Target, open_client, probe_error};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
+use opnterm_core::metrics_store::NewActivity;
 use opnterm_core::model::{Credential, CredentialKind, Host, Protocol, Route};
 use opnterm_metrics::{
-    HostSample, HostStatus, PROBE_COMMAND, ProbeError, ProbeResult, SampleSource, parse_probe,
-    tcp_check,
+    CheckError, HostSample, HostStatus, PROBE_COMMAND, ProbeError, ProbeResult, SampleSource,
+    parse_probe, tcp_check,
 };
 use opnterm_state::approvals::Approvals;
+use opnterm_state::dashboard::{Liveness, device_offline, offline_window_ms};
 use opnterm_state::{AppData, Collector, ConnectPlan, Job, Limits, Polled, connect_plan, now_ms};
 
 use crate::offload::spawn_async;
@@ -182,8 +187,9 @@ enum Outcome {
     /// The port answered (in this many ms, when measured), or the kept
     /// connection is alive.
     Reached(Option<u32>),
-    /// The port did not answer.
-    Down,
+    /// The port did not answer; `true` when the host refused the
+    /// connection (it answered, so the network works).
+    Down(bool),
     /// The probe ran.
     Probed(ProbeResult),
     /// The probe did not run.
@@ -200,9 +206,15 @@ enum Outcome {
 struct DownState {
     /// Down samples in a row.
     streak: u32,
-    /// "host_down" was logged and "host_up" not yet.
+    /// "host_down" was logged (or is waiting to be) and "host_up" not yet.
     logged: bool,
+    /// What its checks say about the computer's network (the offline rule).
+    live: Liveness,
 }
+
+/// More up/down changes than this in one write become one entry with a
+/// count ("12 hosts went down"), never a list of names.
+const COALESCE_OVER: usize = 3;
 
 /// The app's collector, a GPUI global. Drive it with [`collector_tick`].
 pub struct CollectorRunner {
@@ -218,6 +230,11 @@ pub struct CollectorRunner {
     /// Samples to store at the next tick, with the unlock they belong to.
     dirty: HashMap<HostId, (WorkspaceId, u64)>,
     down: HashMap<HostId, DownState>,
+    /// "host_down" entries waiting one round ([`offline_window_ms`]): if the
+    /// computer turns out to be offline meanwhile, they are dropped.
+    pending_down: HashMap<HostId, (WorkspaceId, u64, i64)>,
+    /// "host_up" entries for the next write.
+    pending_up: Vec<(WorkspaceId, u64, HostId)>,
     subscribers: Vec<async_channel::Sender<HostUpdate>>,
     /// Proxy commands approved on this computer (others are not run).
     approvals: Option<Arc<Approvals>>,
@@ -239,6 +256,8 @@ impl Default for CollectorRunner {
             saved_at: HashMap::new(),
             dirty: HashMap::new(),
             down: HashMap::new(),
+            pending_down: HashMap::new(),
+            pending_up: Vec::new(),
             subscribers: Vec::new(),
             approvals: None,
             keyed: RandomState::new(),
@@ -268,11 +287,13 @@ impl CollectorRunner {
             .and_then(|r| r.latest.get(&host).cloned())
     }
 
-    /// Intervals and parallel limits (clamped into their ranges).
+    /// Intervals and parallel limits (clamped into their ranges). The same
+    /// limits again change nothing.
     pub fn set_limits(limits: Limits, cx: &mut App) {
-        cx.default_global::<CollectorRunner>()
-            .collector
-            .set_limits(limits);
+        let r = cx.default_global::<CollectorRunner>();
+        if r.collector.limits() != limits.clamped() {
+            r.collector.set_limits(limits);
+        }
     }
 
     /// Proxy commands approved on this computer may run for probes.
@@ -299,6 +320,8 @@ impl CollectorRunner {
         self.saved_at.clear();
         self.dirty.clear();
         self.down.clear();
+        self.pending_down.clear();
+        self.pending_up.clear();
         self.built_from = None;
         lock(&self.kept).retain(HashMap::new())
     }
@@ -367,14 +390,25 @@ impl CollectorRunner {
             }
             // The last samples stored on this device, until new ones come.
             if fresh && let Ok(stored) = data.store().samples::<HostSample>(*ws) {
+                // A stored Down host counts as logged only if its "went down"
+                // is in the log (not when it was dropped while offline).
+                let logged: std::collections::HashSet<HostId> = data
+                    .store()
+                    .logged_down(*ws)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
                 for s in stored {
                     if hosts.contains_key(&s.host) && !self.latest.contains_key(&s.host) {
                         let down = s.status == HostStatus::Down;
+                        let mut live = Liveness::default();
+                        live.observe(&s);
                         self.down.insert(
                             s.host,
                             DownState {
                                 streak: if down { 2 } else { 0 },
-                                logged: down,
+                                logged: down && logged.contains(&s.host),
+                                live,
                             },
                         );
                         self.saved_at.insert(s.host, s.at_ms);
@@ -387,6 +421,8 @@ impl CollectorRunner {
         self.saved_at.retain(|h, _| hosts.contains_key(h));
         self.dirty.retain(|h, _| hosts.contains_key(h));
         self.down.retain(|h, _| hosts.contains_key(h));
+        self.pending_down.retain(|h, _| hosts.contains_key(h));
+        self.pending_up.retain(|(_, _, h)| hosts.contains_key(h));
         let valid = hosts.iter().map(|(h, w)| (*h, w.token)).collect();
         self.hosts = hosts;
         self.collector.set_hosts(polled);
@@ -398,32 +434,105 @@ impl CollectorRunner {
         lock(&self.kept).retain(valid)
     }
 
-    /// Stores the samples gathered since the last tick, one transaction per
-    /// workspace, for workspaces still unlocked by the same unlock and
-    /// hosts still watched.
-    fn flush(&mut self, data: &AppData) {
-        if self.dirty.is_empty() {
+    /// Whether the computer looks offline, by the Dashboard's rule, from
+    /// every watched host's checks.
+    fn offline(&self, now: i64) -> bool {
+        let live: Vec<Liveness> = self.down.values().map(|d| d.live).collect();
+        device_offline(&live, now, self.collector.limits())
+    }
+
+    /// Stores the samples gathered since the last tick and the up/down
+    /// changes that are due, one transaction per workspace, for workspaces
+    /// still unlocked by the same unlock and hosts still watched.
+    ///
+    /// A "host_down" waits one round: when the computer is offline, the
+    /// waiting ones are dropped (the hosts are not down, the network is).
+    /// More than [`COALESCE_OVER`] changes of one kind in one write become
+    /// one entry with a count.
+    fn flush(&mut self, data: &AppData, now: i64) {
+        let mut downs: HashMap<(WorkspaceId, u64), Vec<HostId>> = HashMap::new();
+        if !self.pending_down.is_empty() {
+            if self.offline(now) {
+                for h in self.pending_down.keys() {
+                    if let Some(d) = self.down.get_mut(h) {
+                        d.logged = false;
+                    }
+                }
+                self.pending_down.clear();
+            } else {
+                let window = offline_window_ms(self.down.len(), self.collector.limits());
+                let ready: Vec<HostId> = self
+                    .pending_down
+                    .iter()
+                    .filter(|(_, (_, _, at))| *at <= now - window)
+                    .map(|(h, _)| *h)
+                    .collect();
+                for h in ready {
+                    if let Some((ws, generation, _)) = self.pending_down.remove(&h) {
+                        downs.entry((ws, generation)).or_default().push(h);
+                    }
+                }
+            }
+        }
+        let mut ups: HashMap<(WorkspaceId, u64), Vec<HostId>> = HashMap::new();
+        for (ws, generation, h) in self.pending_up.drain(..) {
+            ups.entry((ws, generation)).or_default().push(h);
+        }
+        if self.dirty.is_empty() && downs.is_empty() && ups.is_empty() {
             return;
         }
         let mut by_ws: HashMap<(WorkspaceId, u64), Vec<HostId>> = HashMap::new();
         for (host, key) in self.dirty.drain() {
             by_ws.entry(key).or_default().push(host);
         }
+        for key in downs.keys().chain(ups.keys()) {
+            by_ws.entry(*key).or_default();
+        }
         for ((ws, generation), hosts) in by_ws {
             if data.unlock_generation(ws) != Some(generation) {
                 continue;
             }
+            let watched = |h: &HostId| {
+                self.hosts
+                    .get(h)
+                    .is_some_and(|w| w.workspace == ws && w.generation == generation)
+            };
             let rows: Vec<(HostId, &HostSample)> = hosts
                 .iter()
-                .filter(|h| {
-                    self.hosts
-                        .get(h)
-                        .is_some_and(|w| w.workspace == ws && w.generation == generation)
-                })
+                .filter(|h| watched(h))
                 .filter_map(|h| self.latest.get(h).map(|s| (*h, s)))
                 .collect();
-            // A failed write only loses these samples; nothing to show.
-            if data.store().save_samples(ws, &rows).is_ok() {
+            let mut entries = Vec::new();
+            for (kind, many, list) in [
+                ("host_down", "hosts_down", downs.get(&(ws, generation))),
+                ("host_up", "hosts_up", ups.get(&(ws, generation))),
+            ] {
+                let list: Vec<HostId> = list
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|h| watched(h))
+                    .collect();
+                if list.len() > COALESCE_OVER {
+                    entries.push(NewActivity {
+                        host: None,
+                        kind: many.into(),
+                        detail: Some(list.len().to_string()),
+                    });
+                } else {
+                    entries.extend(list.into_iter().map(|h| NewActivity {
+                        host: Some(h),
+                        kind: kind.into(),
+                        detail: None,
+                    }));
+                }
+            }
+            // A failed write only loses these samples and entries.
+            if data
+                .store()
+                .save_samples_logged(ws, &rows, &entries)
+                .is_ok()
+            {
                 for (h, s) in rows {
                     self.saved_at.insert(h, s.at_ms);
                 }
@@ -592,7 +701,7 @@ pub fn collector_tick(data: &Entity<AppData>, cx: &mut App) {
             return (gone, Vec::new());
         }
         let gone = r.refresh(d);
-        r.flush(d);
+        r.flush(d, now);
         r.collector.resume(now);
         (gone, r.collector.due(now))
     });
@@ -672,7 +781,7 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
 async fn tcp_status(p: &Polled) -> Outcome {
     match tcp_check(&p.address, p.port, STATUS_TIMEOUT).await {
         Ok(took) => Outcome::Reached(Some(took.as_millis().min(u32::MAX as u128) as u32)),
-        Err(_) => Outcome::Down,
+        Err(e) => Outcome::Down(e == CheckError::Refused),
     }
 }
 
@@ -775,7 +884,7 @@ fn sample_for(
                 prev_probe,
             )
         }
-        Outcome::Down => (HostStatus::Down, None, prev_probe),
+        Outcome::Down(_) => (HostStatus::Down, None, prev_probe),
         Outcome::Probed(p) => {
             let status = if supported(p) {
                 HostStatus::Up
@@ -790,6 +899,7 @@ fn sample_for(
         Outcome::Unchecked => return None,
     };
     Some(HostSample {
+        refused: matches!(outcome, Outcome::Down(true)),
         host,
         at_ms: now,
         source: SampleSource::App,
@@ -857,7 +967,7 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
             .is_some_and(|s| s.hosts.iter().any(|h| h.id == host));
         (d.unlock_generation(w.workspace), exists)
     };
-    cx.update_global::<CollectorRunner, _>(|r, cx| {
+    cx.update_global::<CollectorRunner, _>(|r, _| {
         let wants_metrics = r.collector.polled(host).is_some_and(Polled::wants_metrics);
         let sample = sample_for(
             host,
@@ -873,6 +983,7 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
             (_, Some(s)) => Ok(s.clone()),
             // Unchecked: nothing was wrong with the host.
             (_, None) => Ok(HostSample {
+                refused: false,
                 host,
                 at_ms: now,
                 source: SampleSource::App,
@@ -905,20 +1016,37 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
         if decision == Keep::Save {
             r.dirty.insert(host, (w.workspace, w.generation));
         }
-        let store = data.read(cx).store();
+        // Only checks that reached for the host say whether it is up: a
+        // probe that stopped at the credential (needs sign-in) or a broken
+        // route can happen offline, and changes neither the log nor the
+        // offline rule.
+        let says_updown = !matches!(
+            outcome,
+            Outcome::BrokenRoute
+                | Outcome::Failed(
+                    ProbeError::NeedsSignIn | ProbeError::HostKeyChanged | ProbeError::Failed
+                )
+        );
         let st = r.down.entry(host).or_default();
-        if sample.status == HostStatus::Down {
+        if says_updown && sample.status == HostStatus::Down {
+            st.live.observe(&sample);
             st.streak = st.streak.saturating_add(1);
-            // Down after two failed checks in a row, as the Dashboard shows.
+            // Down after two failed checks in a row, as the Dashboard
+            // shows; written at a later tick unless the computer is offline.
             if st.streak >= 2 && !st.logged {
                 st.logged = true;
-                let _ = store.log_activity(Some(w.workspace), Some(host), "host_down", None);
+                r.pending_down
+                    .insert(host, (w.workspace, w.generation, sample.at_ms));
             }
-        } else {
+        } else if says_updown {
+            st.live.observe(&sample);
             st.streak = 0;
             if st.logged {
                 st.logged = false;
-                let _ = store.log_activity(Some(w.workspace), Some(host), "host_up", None);
+                // Back before its "host_down" was written: neither is.
+                if r.pending_down.remove(&host).is_none() {
+                    r.pending_up.push((w.workspace, w.generation, host));
+                }
             }
         }
         r.latest.insert(host, sample.clone());
@@ -951,6 +1079,7 @@ mod tests {
 
     fn prev(status: HostStatus) -> HostSample {
         HostSample {
+            refused: false,
             host: HostId::new(),
             at_ms: 1,
             source: SampleSource::App,
@@ -977,7 +1106,12 @@ mod tests {
         assert_eq!(s.probe, p.probe);
         assert_eq!(s.at_ms, 10);
         // Down still says Down, with the last figures for display.
-        let s = sample_for(p.host, &Outcome::Down, Some(&p), true, false, 11).unwrap();
+        let s = sample_for(p.host, &Outcome::Down(false), Some(&p), true, false, 11).unwrap();
+        assert!(!s.refused);
+        // Refused: still Down, but marked (the network works).
+        let r = sample_for(p.host, &Outcome::Down(true), Some(&p), true, false, 11).unwrap();
+        assert_eq!(r.status, HostStatus::Down);
+        assert!(r.refused);
         assert_eq!(s.status, HostStatus::Down);
         assert_eq!(s.rtt_ms, None);
         assert_eq!(s.probe, p.probe);
@@ -1097,6 +1231,7 @@ mod tests {
         let w = watched(3);
         let old = prev(HostStatus::Up);
         let new = HostSample {
+            refused: false,
             status: HostStatus::Down,
             at_ms: 10,
             ..old.clone()
@@ -1124,10 +1259,12 @@ mod tests {
     fn stored_only_when_something_changed() {
         let w = watched(1);
         let old = HostSample {
+            refused: false,
             at_ms: 1_000,
             ..prev(HostStatus::Up)
         };
         let at = |ms: i64| HostSample {
+            refused: false,
             at_ms: ms,
             ..old.clone()
         };
@@ -1139,6 +1276,7 @@ mod tests {
         // A probe result, a status change, an old or no stored sample.
         assert_eq!(k(&at(31_000), true, Some(1_000)), Keep::Save);
         let down = HostSample {
+            refused: false,
             status: HostStatus::Down,
             ..at(31_000)
         };

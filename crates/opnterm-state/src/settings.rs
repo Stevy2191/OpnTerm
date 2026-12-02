@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
+use crate::dashboard::{DashboardPrefs, StartScreen};
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
 use crate::sidebar::SidebarScope;
 
@@ -152,6 +153,10 @@ pub struct Settings {
     pub update_check: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
+    /// What opens at start (Settings > General).
+    pub start_screen: StartScreen,
+    /// Settings > Dashboard and the Dashboard list's choices.
+    pub dashboard: DashboardPrefs,
 }
 
 impl Default for Settings {
@@ -177,6 +182,8 @@ impl Default for Settings {
             sidebar_scope: SidebarScope::All,
             update_check: true,
             last_update_check: None,
+            start_screen: StartScreen::Dashboard,
+            dashboard: DashboardPrefs::default(),
         }
     }
 }
@@ -242,6 +249,8 @@ const KNOWN: &[&str] = &[
     "sidebar_scope",
     "update_check",
     "last_update_check",
+    "start_screen",
+    "dashboard",
 ];
 
 fn font_name(v: Option<&Value>) -> Option<String> {
@@ -306,6 +315,10 @@ impl SettingsFile {
                 .map_or(d.sidebar_scope, SidebarScope::from_key),
             update_check: flag("update_check", d.update_check),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
+            start_screen: get("start_screen")
+                .and_then(Value::as_str)
+                .map_or(d.start_screen, StartScreen::from_key),
+            dashboard: DashboardPrefs::from_json(get("dashboard")),
         };
         let version = get("version")
             .and_then(Value::as_u64)
@@ -356,6 +369,8 @@ impl SettingsFile {
             "sidebar_scope": s.sidebar_scope.key(),
             "update_check": s.update_check,
             "last_update_check": s.last_update_check,
+            "start_screen": s.start_screen.key(),
+            "dashboard": s.dashboard.to_json(),
         });
         if let Value::Object(k) = known {
             obj.extend(k);

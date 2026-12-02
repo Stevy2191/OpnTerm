@@ -151,9 +151,12 @@ pub fn plan_send(
         }
     };
     candidates.retain(|id| {
-        wb.tab(*id)
-            .is_some_and(|t| !matches!(t.kind, TabKind::Files(_) | TabKind::Tmux(_)))
-            && terminal_tabs(*id)
+        wb.tab(*id).is_some_and(|t| {
+            !matches!(
+                t.kind,
+                TabKind::Files(_) | TabKind::Tmux(_) | TabKind::Dashboard
+            )
+        }) && terminal_tabs(*id)
     });
     let (send_to, skipped): (Vec<TabId>, Vec<TabId>) = candidates.into_iter().partition(|id| {
         !matches!(

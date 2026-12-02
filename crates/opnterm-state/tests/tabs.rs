@@ -202,3 +202,18 @@ fn closing_a_tab_with_forwards_asks_first() {
     assert!(w.tab(plain).is_none());
     assert!(!w.request_close(plain), "already gone");
 }
+
+#[test]
+fn one_dashboard_per_window() {
+    let mut w = Workbench::new();
+    let d = w.open_dashboard();
+    let l = w.open(TabKind::Local, "l".into());
+    assert_eq!(w.active_tab(), Some(l));
+    // Opening it again shows the same tab.
+    assert_eq!(w.open_dashboard(), d);
+    assert_eq!(w.active_tab(), Some(d));
+    assert_eq!(w.tabs().filter(|t| t.kind == TabKind::Dashboard).count(), 1);
+    // Closed like any tab, then opened anew.
+    w.close(d);
+    assert_ne!(w.open_dashboard(), d);
+}

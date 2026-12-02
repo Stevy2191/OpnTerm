@@ -9,6 +9,7 @@ pub mod chrome;
 pub mod collector_runner;
 pub mod connector;
 pub mod credentials;
+pub mod dashboard;
 pub mod dialogs;
 pub mod files;
 pub mod folder_panel;
@@ -45,6 +46,7 @@ pub mod workspace_settings;
 
 pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};
+pub use dashboard::DashboardView;
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
 pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
 pub use folder_panel::FolderPanel;
@@ -136,5 +138,9 @@ gpui::actions!(
         ZoomOut,
         /// Reset the terminal font size.
         ZoomReset,
+        /// Show the Dashboard tab (opens it if closed).
+        OpenDashboard,
+        /// Focus the Dashboard's host filter.
+        FocusDashboardFilter,
     ]
 );

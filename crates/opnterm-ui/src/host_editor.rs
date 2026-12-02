@@ -900,6 +900,7 @@ impl HostEditor {
         inherit_e.settings.log_session = Inheritable::Inherit;
         inherit_e.settings.tmux = Inheritable::Inherit;
         inherit_e.settings.sudo_autofill = Inheritable::Inherit;
+        inherit_e.settings.metrics = Inheritable::Inherit;
         let ie = effective(&inherit_e, &snap, &ws);
         let sb_hint = format!(
             "{} lines \u{2014} {}",
@@ -1248,6 +1249,7 @@ impl HostEditor {
         let Some((ws, snap)) = self.workspace(cx).map(|(w, s)| (w.clone(), s.clone())) else {
             return div().into_any_element();
         };
+        let metrics = self.metrics_section(&ws, &snap, theme, cx);
         let through = self.connect_through(&ws, &snap, theme, cx);
         let proxy = self.proxy_command_section(&ws, &snap, theme, cx);
         let rest = if self.form.protocol == Protocol::Ssh {
@@ -1262,9 +1264,69 @@ impl HostEditor {
             .flex()
             .flex_col()
             .gap(px(20.0))
+            .child(metrics)
             .child(through)
             .child(proxy)
             .child(rest)
+            .into_any_element()
+    }
+
+    /// "Collect metrics" (Dashboard): inherited from the folder and the
+    /// workspace unless set here. Off stops every sign-in for metrics.
+    fn metrics_section(
+        &mut self,
+        ws: &Workspace,
+        snap: &WorkspaceSnapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
+        preview.settings.metrics = Inheritable::Inherit;
+        let ie = effective(&preview, snap, ws);
+        let hint = inherited_hint(
+            &preview,
+            InheritField::Metrics,
+            &snap.folders,
+            ws,
+            &snap.credentials,
+        );
+        let inherit_label = format!(
+            "Inherit ({}, {})",
+            if ie.metrics.value { "on" } else { "off" },
+            hint
+        );
+        let current = self.form.settings.metrics.clone();
+        let mut seg = segments(theme).w(px(460.0));
+        for (i, (label, value)) in [
+            (inherit_label, Inheritable::Inherit),
+            ("On".to_string(), Inheritable::Value(true)),
+            ("Off".to_string(), Inheritable::Value(false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = current == value;
+            seg = seg.child(
+                segment(("metrics", i), label, selected, true, theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.form.settings.metrics = value.clone();
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let note = if self.form.protocol == Protocol::Ssh {
+            "The Dashboard signs in with this host\u{2019}s saved credential (never asking) and reads CPU, memory, disk and Docker once a minute. Off: up/down only."
+        } else {
+            "Metrics apply to SSH hosts; this host gets up/down only."
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(caption("Collect metrics (Dashboard)", theme))
+            .child(seg)
+            .child(caption(note, theme))
             .into_any_element()
     }
 

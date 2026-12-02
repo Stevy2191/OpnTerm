@@ -104,6 +104,8 @@ struct EditSession {
 pub enum FilesEvent {
     /// Reconnect (the connection failed or dropped).
     Reconnect,
+    /// A transfer finished (for the Dashboard's activity; no names).
+    TransferDone,
 }
 
 /// A toolbar button's action.
@@ -1142,6 +1144,7 @@ impl FilesView {
             Box::new(move |r, cx| {
                 let _ = this.update(cx, |v, cx| {
                     v.cancels.remove(&id);
+                    let finished = r.is_ok();
                     if let Some(row) = v.transfers.iter_mut().find(|r| r.id == id) {
                         row.state = match r {
                             Ok(n) => {
@@ -1152,6 +1155,9 @@ impl FilesView {
                             Err(e) if e == "Cancelled" => TransferState::Cancelled,
                             Err(e) => TransferState::Failed(e),
                         };
+                    }
+                    if finished {
+                        cx.emit(FilesEvent::TransferDone);
                     }
                     // Show the new file on the side it arrived at.
                     match direction {

@@ -22,12 +22,12 @@ use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, LockDecision,
-    SendTarget, SettingsFile, SplitDir, Startup, StatusLine, StatusSource, TabId, TabKind,
-    TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text, close_confirm_text,
-    connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row, forwards_elsewhere_line,
-    forwards_in_tunnel_line, forwards_line, forwards_to_start, lock_allowed, lock_decision,
-    mismatch_replacement, plan_send, send_summary, settings_path, should_check, startup,
-    startup_error_text, status_line, to_wire, update_confirm_text,
+    SendTarget, SettingsFile, SplitDir, StartScreen, Startup, StatusLine, StatusSource, TabId,
+    TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text,
+    close_confirm_text, connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row,
+    forwards_elsewhere_line, forwards_in_tunnel_line, forwards_line, forwards_to_start,
+    lock_allowed, lock_decision, mismatch_replacement, plan_send, send_summary, settings_path,
+    should_check, startup, startup_error_text, status_line, to_wire, update_confirm_text,
 };
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
@@ -35,13 +35,14 @@ use opnterm_ui::terminal_view::INITIAL_SIZE;
 use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
-    ConnectorHandle, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog, HostKeyChangedDialog,
-    ImportHosts, InstallUpdate, LockVault, ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab,
-    NextTab, Offload, OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab,
-    PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle,
-    SettingsView, SetupDialog, ShowForwards, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
-    SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
-    ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, skinned_status_bar,
+    ConnectorHandle, DashboardView, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog,
+    HostKeyChangedDialog, ImportHosts, InstallUpdate, LockVault, ModalLayer, ModalsClosed,
+    NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard, OpenFilesHere, OpenSettings,
+    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
+    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards, ShowTunnels, SidebarEvent,
+    SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView,
+    TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance,
+    skinned_status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
@@ -498,6 +499,9 @@ struct Shell {
     forwards_dialog: Option<(TabId, WeakEntity<ForwardsDialog>)>,
     /// Hosts' forwards running without a terminal tab.
     tunnels: Tunnels,
+    /// Host and Files tabs that are connected (closing one logs
+    /// "disconnected" for the Dashboard).
+    connected_tabs: HashSet<TabId>,
 }
 
 /// Dragged by the sidebar's edge to resize it.
@@ -511,11 +515,22 @@ impl Render for SidebarResize {
 
 impl Shell {
     fn new(data: Entity<AppData>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Settings > General > "On start, open".
+        let start = AppSettings::get(cx).start_screen;
         let workbench = cx.new(|_| {
             let mut w = Workbench::new();
-            w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+            match start {
+                StartScreen::Dashboard => {
+                    w.open_dashboard();
+                }
+                StartScreen::LocalShell => {
+                    w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+                }
+                StartScreen::Nothing => {}
+            }
             w
         });
+        let dashboard = cx.new(|cx| DashboardView::new(data.clone(), workbench.clone(), cx));
         let observe = cx.observe(&workbench, |this: &mut Shell, _, cx| {
             this.sync_terminals(cx);
             this.confirm_close(cx);
@@ -550,6 +565,10 @@ impl Shell {
             cx.subscribe(&sidebar, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
                 this.sidebar_event(ev, cx)
             }),
+            // The Dashboard's rows open terminals and Files tabs.
+            cx.subscribe(&dashboard, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
+                this.sidebar_event(ev, cx)
+            }),
             cx.subscribe(&modals, |this: &mut Shell, _, _: &ModalsClosed, cx| {
                 // Give the keyboard back to the active terminal.
                 this.focused_tab = None;
@@ -570,6 +589,10 @@ impl Shell {
         let tunnels = Tunnels::new(cx);
         opnterm_ui::collector_runner::CollectorRunner::set_approvals(
             crate::prompter::approvals(),
+            cx,
+        );
+        opnterm_ui::collector_runner::CollectorRunner::set_limits(
+            AppSettings::get(cx).dashboard.limits,
             cx,
         );
         let settings = AppSettings::get(cx);
@@ -644,7 +667,10 @@ impl Shell {
             _subs: subs,
             focus: cx.focus_handle(),
             _observe: observe,
-            content: Rc::new(PaneContent::default()),
+            content: Rc::new(PaneContent {
+                dashboard: Some(dashboard),
+                ..PaneContent::default()
+            }),
             starting: HashSet::new(),
             auto_attempts: HashSet::new(),
             subscriptions: HashMap::new(),
@@ -665,6 +691,7 @@ impl Shell {
             forwards_elsewhere: HashMap::new(),
             forwards_dialog: None,
             tunnels,
+            connected_tabs: HashSet::new(),
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -811,6 +838,8 @@ impl Shell {
         if self.auto_lock.timeout() != s.auto_lock() {
             self.auto_lock = AutoLock::new(s.auto_lock());
         }
+        // Settings > Dashboard: intervals and parallel checks, applied live.
+        opnterm_ui::collector_runner::CollectorRunner::set_limits(s.dashboard.limits, cx);
         let prefs = s.terminal_prefs();
         if prefs != self.prefs {
             self.prefs = prefs.clone();
@@ -1094,6 +1123,17 @@ impl Shell {
             line.connection = "tmux sessions".into();
             line.size = String::new();
         }
+        let dashboard = self
+            .workbench
+            .read(cx)
+            .tab(tab)
+            .is_some_and(|t| t.kind == TabKind::Dashboard);
+        if dashboard {
+            line.connection = "Dashboard".into();
+            line.size = String::new();
+            line.encoding = "";
+            line.device = None;
+        }
         if let Some(ht) = self.host_tabs.get(&tab) {
             match &ht.connection {
                 Some(c) => line.connection = c.clone(),
@@ -1342,6 +1382,33 @@ impl Shell {
         // A closed Files tab signs out.
         for v in closed_files {
             v.update(cx, |v, cx| v.close(cx));
+        }
+        // A connected tab closed: "disconnected" for the Dashboard.
+        let closed: Vec<TabId> = self
+            .connected_tabs
+            .iter()
+            .filter(|t| !open.contains(t))
+            .copied()
+            .collect();
+        for t in closed {
+            self.connected_tabs.remove(&t);
+            let target = self
+                .host_tabs
+                .get(&t)
+                .map(|h| (h.workspace, h.host, None))
+                .or_else(|| {
+                    self.files_tabs
+                        .get(&t)
+                        .map(|f| (f.workspace, f.host, Some("Files")))
+                });
+            if let Some((ws, host, detail)) = target {
+                let _ = self.data.read(cx).store().log_activity(
+                    Some(ws),
+                    Some(host),
+                    "disconnected",
+                    detail,
+                );
+            }
         }
         self.files_tabs.retain(|t, _| open.contains(t));
         self.subscriptions.retain(|t, _| open.contains(t));
@@ -1695,6 +1762,17 @@ impl Shell {
             &view,
             move |this: &mut Shell, _, ev: &FilesEvent, cx| match ev {
                 FilesEvent::Reconnect => this.start_files(tab, cx),
+                FilesEvent::TransferDone => {
+                    // The Dashboard's Recent activity: the host only.
+                    if let Some(f) = this.files_tabs.get(&tab).copied() {
+                        let _ = this.data.read(cx).store().log_activity(
+                            Some(f.workspace),
+                            Some(f.host),
+                            "transfer",
+                            None,
+                        );
+                    }
+                }
             },
         );
         self.subscriptions.insert(tab, sub);
@@ -2077,12 +2155,45 @@ impl Shell {
     }
 
     fn set_status(&mut self, tab: TabId, status: TabStatus, cx: &mut Context<Self>) {
-        self.workbench.update(cx, |w, cx| {
-            if w.tab(tab).is_some_and(|t| t.status != status) {
-                w.set_status(tab, status);
+        let (was_connected, changed) = self.workbench.update(cx, |w, cx| {
+            let before = w.tab(tab).map(|t| t.status.clone());
+            let changed = before.as_ref().is_some_and(|s| *s != status);
+            if changed {
+                w.set_status(tab, status.clone());
                 cx.notify();
             }
+            (before == Some(TabStatus::Connected), changed)
         });
+        // The Dashboard's Recent activity (device-local): the host by id,
+        // never a name, address or error text.
+        let target = self
+            .host_tabs
+            .get(&tab)
+            .map(|h| (h.workspace, h.host, None))
+            .or_else(|| {
+                self.files_tabs
+                    .get(&tab)
+                    .map(|f| (f.workspace, f.host, Some("Files")))
+            });
+        if status == TabStatus::Connected && target.is_some() {
+            self.connected_tabs.insert(tab);
+        } else {
+            self.connected_tabs.remove(&tab);
+        }
+        if let (true, Some((ws, host, detail))) = (changed, target) {
+            let kind = match status {
+                TabStatus::Connected => Some("connected"),
+                TabStatus::Disconnected(_) if was_connected => Some("disconnected"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let _ = self
+                    .data
+                    .read(cx)
+                    .store()
+                    .log_activity(Some(ws), Some(host), kind, detail);
+            }
+        }
     }
 
     /// Gives keyboard focus to the active tab's terminal when the active tab
@@ -2095,7 +2206,18 @@ impl Shell {
         if active == self.focused_tab {
             return;
         }
+        let dashboard = active
+            .filter(|t| {
+                self.workbench
+                    .read(cx)
+                    .tab(*t)
+                    .is_some_and(|t| t.kind == TabKind::Dashboard)
+            })
+            .and(self.content.dashboard.clone());
         if let Some(view) = active.and_then(|t| self.content.terminals.get(&t)) {
+            view.focus_handle(cx).focus(window, cx);
+            self.focused_tab = active;
+        } else if let Some(view) = dashboard {
             view.focus_handle(cx).focus(window, cx);
             self.focused_tab = active;
         } else if active.is_none() {
@@ -2119,7 +2241,7 @@ impl Shell {
             .tabs()
             .filter(|t| match t.kind {
                 TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) => hosts.contains(&h),
-                TabKind::Local => false,
+                TabKind::Local | TabKind::Dashboard => false,
             })
             .map(|t| t.id)
             .collect();
@@ -2220,6 +2342,11 @@ impl Render for Shell {
                     this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));
                 }))
                 .key_context("Workbench")
+                .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
+                    this.update(cx, |w| {
+                        w.open_dashboard();
+                    });
+                }))
                 .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
                     this.update(cx, |w| {
                         w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());

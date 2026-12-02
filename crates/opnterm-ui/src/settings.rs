@@ -20,8 +20,8 @@ use opnterm_core::words::THIS_COMPUTER;
 use opnterm_skin::package::{SkinSource, install, read_package, write_package};
 use opnterm_skin::{Builtin, LoadedSkin, builtin, load_skin_dir};
 use opnterm_state::{
-    AppData, CheckStatus, Settings, SettingsFile, SkinChoice, check_status_text, font_choice_label,
-    mono_families, sort_families,
+    AppData, CheckStatus, Settings, SettingsFile, SkinChoice, StartScreen, check_status_text,
+    font_choice_label, mono_families, sort_families,
 };
 
 use crate::LockVault;
@@ -32,7 +32,7 @@ use crate::theme::{Theme, ThemeOverrides};
 use crate::vault_dialogs::ChangePasswordDialog;
 use crate::widgets::{
     ButtonKind, DropdownItem, backdrop, button, caption, disabled, dropdown, modal_footer,
-    modal_panel, segment, switch,
+    modal_panel, segment, segments, switch,
 };
 
 /// The settings file, as a GPUI global.
@@ -76,6 +76,24 @@ impl AppSettings {
         if changed {
             apply_appearance(cx);
         }
+    }
+
+    /// Changes and saves settings that do not affect the appearance (the
+    /// Dashboard's list choices): the theme is left alone.
+    pub fn update_quietly(cx: &mut App, f: impl FnOnce(&mut Settings)) {
+        if !cx.has_global::<AppSettings>() {
+            cx.set_global(AppSettings::new(SettingsFile::default(), None));
+        }
+        cx.update_global::<AppSettings, _>(|s, _| {
+            let before = s.file.settings.clone();
+            f(&mut s.file.settings);
+            if before != s.file.settings
+                && let Some(p) = &s.path
+                && let Err(e) = s.file.save(p)
+            {
+                eprintln!("OpnTerm: could not save settings: {e}");
+            }
+        });
     }
 }
 
@@ -246,15 +264,17 @@ enum Section {
     Workspaces,
     Appearance,
     Terminal,
+    Dashboard,
     Security,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::General,
         Section::Workspaces,
         Section::Appearance,
         Section::Terminal,
+        Section::Dashboard,
         Section::Security,
     ];
 
@@ -264,6 +284,7 @@ impl Section {
             Section::Workspaces => "Workspaces",
             Section::Appearance => "Appearance & highlighting",
             Section::Terminal => "Terminal",
+            Section::Dashboard => "Dashboard",
             Section::Security => "Security",
         }
     }
@@ -276,6 +297,27 @@ enum Menu {
     TerminalFont,
     TerminalSize,
     AutoLock,
+    StatusInterval,
+    MetricsInterval,
+    StatusParallel,
+    MetricsParallel,
+}
+
+/// Settings > Dashboard choices (each within the collector's ranges).
+const STATUS_INTERVALS: [u32; 6] = [10, 15, 30, 60, 120, 300];
+const METRICS_INTERVALS: [u32; 5] = [30, 60, 120, 300, 600];
+const STATUS_PARALLEL: [u8; 6] = [1, 4, 8, 16, 32, 64];
+const METRICS_PARALLEL: [u8; 5] = [1, 2, 4, 8, 16];
+
+fn seconds_label(s: u32) -> String {
+    if s >= 60 && s.is_multiple_of(60) {
+        match s / 60 {
+            1 => "1 minute".into(),
+            m => format!("{m} minutes"),
+        }
+    } else {
+        format!("{s} seconds")
+    }
 }
 
 const SIZES: [f32; 10] = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0, 20.0, 24.0];
@@ -587,10 +629,120 @@ impl SettingsView {
         )
     }
 
-    fn general(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+    /// Settings > Dashboard: how often hosts are checked, and how many at
+    /// once. Applied at once (the app follows the settings).
+    fn dashboard(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let l = s.dashboard.limits;
+        let status_interval = self.select(
+            "dash-status-interval",
+            Menu::StatusInterval,
+            seconds_label(l.status_interval_s),
+            STATUS_INTERVALS
+                .into_iter()
+                .map(|v| (seconds_label(v), v))
+                .collect(),
+            &l.status_interval_s,
+            |s, v| s.dashboard.limits.status_interval_s = v,
+            cx,
+            theme,
+        );
+        let metrics_interval = self.select(
+            "dash-metrics-interval",
+            Menu::MetricsInterval,
+            seconds_label(l.metrics_interval_s),
+            METRICS_INTERVALS
+                .into_iter()
+                .map(|v| (seconds_label(v), v))
+                .collect(),
+            &l.metrics_interval_s,
+            |s, v| s.dashboard.limits.metrics_interval_s = v,
+            cx,
+            theme,
+        );
+        let status_parallel = self.select(
+            "dash-status-parallel",
+            Menu::StatusParallel,
+            l.status_parallel.to_string(),
+            STATUS_PARALLEL
+                .into_iter()
+                .map(|v| (v.to_string(), v))
+                .collect(),
+            &l.status_parallel,
+            |s, v| s.dashboard.limits.status_parallel = v,
+            cx,
+            theme,
+        );
+        let metrics_parallel = self.select(
+            "dash-metrics-parallel",
+            Menu::MetricsParallel,
+            l.metrics_parallel.to_string(),
+            METRICS_PARALLEL
+                .into_iter()
+                .map(|v| (v.to_string(), v))
+                .collect(),
+            &l.metrics_parallel,
+            |s, v| s.dashboard.limits.metrics_parallel = v,
+            cx,
+            theme,
+        );
         div()
             .flex()
             .flex_col()
+            .child(Self::row(
+                "Check up/down every",
+                Some("A plain connection to the host\u{2019}s port, no sign-in."),
+                status_interval,
+                theme,
+            ))
+            .child(Self::row(
+                "Collect metrics every",
+                Some("CPU, memory, disk and Docker of SSH hosts with \u{201c}Collect metrics\u{201d} on, signed in with the saved credential."),
+                metrics_interval,
+                theme,
+            ))
+            .child(Self::row(
+                "Up/down checks at once",
+                None,
+                status_parallel,
+                theme,
+            ))
+            .child(Self::row(
+                "Metrics checks at once",
+                Some("Each one is an SSH sign-in."),
+                metrics_parallel,
+                theme,
+            ))
+            .child(div().pt(px(14.0)).child(caption(
+                "Status and metrics stay on this device: nothing is sent to a server or synced. Checks never ask for a password and never trust a new host key; checking stops while the vault is locked.",
+                theme,
+            )))
+    }
+
+    fn general(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let mut start = segments(theme);
+        for (i, choice) in StartScreen::ALL.into_iter().enumerate() {
+            start = start.child(
+                segment(
+                    ("start-screen", i),
+                    choice.label(),
+                    s.start_screen == choice,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set(cx, |s| s.start_screen = choice)),
+                ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(Self::row(
+                "On start, open",
+                Some("What the window shows when OpnTerm starts. The local shell stays one click away (New Tab)."),
+                start,
+                theme,
+            ))
             .child(Self::row(
                 "Check for updates at launch",
                 Some("Asks GitHub for the latest release, at most once a day."),
@@ -1047,6 +1199,7 @@ impl Render for SettingsView {
             Section::Workspaces => div().child(self.workspaces.clone()),
             Section::Appearance => self.appearance(&s, cx, &theme),
             Section::Terminal => self.terminal(&s, cx, &theme),
+            Section::Dashboard => self.dashboard(&s, cx, &theme),
             Section::Security => self.security(&s, cx, &theme),
         };
         let title: SharedString = theme.strings.get("settings", false).to_string().into();

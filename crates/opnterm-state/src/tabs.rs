@@ -15,6 +15,8 @@ pub enum TabKind {
     Files(HostId),
     /// The tmux session browser of an SSH host.
     Tmux(HostId),
+    /// The Dashboard (one per window).
+    Dashboard,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -50,6 +52,9 @@ pub struct Tab {
     pub status: TabStatus,
     pub forwards: ForwardMark,
 }
+/// Title of the Dashboard tab.
+pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
+
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
     "zsh \u{2014} This Mac"
@@ -220,6 +225,23 @@ impl Workbench {
             tabs.push(id);
             *active = Some(id);
         }
+        id
+    }
+
+    /// Shows the Dashboard: activates the open one, or opens it in the
+    /// focused pane (there is one per window).
+    pub fn open_dashboard(&mut self) -> TabId {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Dashboard)
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return id;
+        }
+        let id = self.open(TabKind::Dashboard, DASHBOARD_TAB_TITLE.to_string());
+        self.set_status(id, TabStatus::Connected);
         id
     }
 

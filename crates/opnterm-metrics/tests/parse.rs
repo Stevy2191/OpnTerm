@@ -247,6 +247,7 @@ fn cpu_percent_from_two_lines() {
 fn newer_prefers_later_then_app() {
     let host = HostId::new();
     let sample = |at_ms, source| HostSample {
+        refused: false,
         host,
         at_ms,
         source,
@@ -268,6 +269,7 @@ fn newer_prefers_later_then_app() {
 #[test]
 fn sample_round_trips_through_json() {
     let sample = HostSample {
+        refused: false,
         host: HostId::new(),
         at_ms: 1_764_590_400_000,
         source: SampleSource::App,
@@ -300,6 +302,7 @@ fn garbage_never_panics_or_breaks_json() {
     assert_eq!(load.load, None);
     assert_eq!(load.uptime_secs, Some(100));
     let sample = HostSample {
+        refused: false,
         host: HostId::new(),
         at_ms: 1,
         source: SampleSource::App,

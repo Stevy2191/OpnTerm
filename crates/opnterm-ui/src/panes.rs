@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
 };
-use opnterm_state::{Layout, SplitDir, TabId, Workbench};
+use opnterm_state::{Layout, SplitDir, TabId, TabKind, Workbench};
 
 use crate::files::FilesView;
 use crate::terminal_view::TerminalView;
@@ -22,6 +22,8 @@ pub struct PaneContent {
     pub files: HashMap<TabId, Entity<FilesView>>,
     pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
     pub messages: HashMap<TabId, String>,
+    /// The window's Dashboard (shown by its Dashboard tab).
+    pub dashboard: Option<Entity<crate::dashboard::DashboardView>>,
 }
 
 /// Renders a [`Workbench`] layout: splits with 1 px dividers, and panes.
@@ -82,6 +84,9 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
             let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
             let files = active.and_then(|t| cx.content.files.get(&t)).cloned();
             let tmux = active.and_then(|t| cx.content.tmux.get(&t)).cloned();
+            let dashboard = active
+                .filter(|t| cx.wb.tab(*t).is_some_and(|t| t.kind == TabKind::Dashboard))
+                .and(cx.content.dashboard.clone());
             let title: SharedString = active
                 .and_then(|t| {
                     cx.content
@@ -123,6 +128,17 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                         }
                     });
                 });
+            if let Some(view) = dashboard {
+                return pane_div
+                    .min_w_0()
+                    .min_h_0()
+                    .items_stretch()
+                    .justify_start()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .child(view)
+                    .into_any_element();
+            }
             match (terminal, files) {
                 (Some(view), _) => {
                     pane_div
