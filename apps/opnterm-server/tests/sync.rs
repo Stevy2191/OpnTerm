@@ -334,8 +334,24 @@ fn request_limits() {
     let big: Vec<Value> = (0..25)
         .map(|n| item(n, 0, 1, &vec![1; MAX_ITEM_BYTES]))
         .collect();
-    let (st, v) = s.post_auth(ITEMS, &at, &json!({ "items": big }));
-    assert_eq!((st, code(&v)), (413, "payload_too_large"));
+    // The server answers 413 and closes before reading the whole body, so
+    // the client may see the connection reset while it is still sending
+    // (macOS, with its smaller socket buffers). Either way nothing is written.
+    let sent = s
+        .client
+        .post(format!("{}{ITEMS}", s.base))
+        .header("OpnTerm-Api", "1")
+        .bearer_auth(&at)
+        .json(&json!({ "items": big }))
+        .send();
+    match sent {
+        Ok(r) => {
+            let st = r.status().as_u16();
+            let v: Value = r.json().unwrap_or(Value::Null);
+            assert_eq!((st, code(&v)), (413, "payload_too_large"));
+        }
+        Err(e) => assert!(e.is_request(), "unexpected error: {e}"),
+    }
     assert_eq!(pull(&s, &at, 0)["server_revision"], 0, "nothing written");
     // Other routes keep their small limit.
     let (st, v) = s.post("/v1/prelogin", &json!({"email": "x".repeat(200_000)}));
