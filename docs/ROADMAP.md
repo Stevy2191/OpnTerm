@@ -1,0 +1,40 @@
+# Roadmap
+
+Back to the [README](../README.md).
+
+| Phase | Scope | Status |
+|---|---|---|
+| **1a** | Mac and Linux app: tabs and splits, sidebar and folders, local shell, SSH (agent, vault, legacy), Telnet, vault, credentials and inheritance, import/export, network scan, in-app updates (Mac); Debian/Ubuntu, Fedora and Arch packages | Done |
+| **1b** | SFTP Files tab: folder tree, grid and list views, multi-select, transfers, drag and drop from Finder, Open files here, Edit on my Mac | Done |
+| **1e** | tmux: start sessions in tmux, session browser, mouse support | Done |
+| **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
+| **D** | Dashboard: host status, CPU, memory, disk and Docker at a glance, device-local | Done |
+| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | In progress: 3.1 (server, accounts, invites, two-factor sign-in) built; 3.2 (sync) next |
+| **4** | Gateway: reach home and private networks with no port forwarding (see below) | Planned |
+| **1c** | RDP | Later (the Windows app covers it for now) |
+| **1d** | Serial console (USB console cables) | Later |
+| **5** | VNC | Planned |
+| **6** | Organizations: shared folders and credentials | Planned |
+| **7** | Automation scripts | Planned |
+| **A** | Android app: vault with fingerprint unlock, hosts, SSH/Telnet terminal with an extra-keys row, background sessions, signed APK updates (Obtainium works too); host sync and QR pairing once the server is ready | In progress |
+
+## Phase 4: the gateway
+
+The goal is to reach servers at home or behind NAT, from anywhere, with no port
+forwarding, Cloudflare tunnel or VPN setup:
+
+1. **A small connector** runs on any machine on that network (a Raspberry Pi, a NAS, a
+   VM) and dials *out* to a relay: the OpnTerm server or a cheap VPS. Outbound
+   connections get through home NAT and CGNAT, so nothing is opened on the router.
+2. **WireGuard built into OpnTerm**, in user space (no admin rights, no system VPN).
+   Only OpnTerm's own connections use the tunnel.
+3. **Direct when possible, relayed when not**: both sides try NAT hole-punching for a
+   peer-to-peer path, and fall back to the relay, which only ever sees encrypted
+   WireGuard packets.
+4. **SSH stays end to end** inside the tunnel, so even a compromised relay sees
+   nothing.
+
+Hosts get a "Route: via connector" choice next to today's "Route through a server"
+toggle, set per host or per folder. Routing through the server and a jump host together
+(the jump host reached through the relay) comes with the gateway. Until then, OpnTerm works over an existing
+Tailscale, Headscale or WireGuard network like any other connection.

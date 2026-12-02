@@ -24,7 +24,7 @@ Every OpnTerm APK is signed with the release certificate whose SHA-256 fingerpri
 With the Android SDK's `apksigner verify --print-certs OpnTerm-<version>.apk` the
 "certificate SHA-256 digest" line shows it (lowercase, without colons). Android itself
 refuses an update signed with any other certificate. The release's `SHA256SUMS`
-(signed, see [Verify a download](../../README.md#verify-a-download)) lists the APK too.
+(signed, see [Verify a download](../../docs/INSTALLING.md#verify-a-download)) lists the APK too.
 
 ## Updates
 

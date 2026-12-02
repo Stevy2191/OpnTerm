@@ -1,0 +1,254 @@
+# Features
+
+Everything OpnTerm does today, and how to use it. Back to the [README](../README.md).
+
+**Terminal**
+- Local shell tab (your login shell), tabs and split panes
+- Scrollback (10,000 lines by default), search, selection, copy and paste with a
+  confirmation for multi-line pastes, zoom, clickable URLs
+- Optional copy on select and right-click paste (Settings > Terminal); otherwise a
+  right-click opens a menu with Copy, Paste and Open files here
+- Dragging a selection past the top or bottom edge scrolls the terminal (faster the
+  further you go), so long output can be selected without the scroll wheel
+- Mouse support for programs that ask for it (tmux, vim, htop, mc): clicks, drags and
+  the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
+  may copy to the clipboard (OSC 52) but can never read it.
+- Optional plain-text session logs in `~/OpnTerm Logs/`
+- **Fill sudo password** (per host or folder, SSH): when sudo asks for a password, the
+  terminal offers the password the host signs in with. Press Enter to fill it, or Esc
+  (or just start typing) to enter it yourself. Off by default; works inside tmux too.
+- Six built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
+  iron, copper and patina, Classic (the original cyan look), Copper,
+  Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
+  Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
+  Skins can be shared as `.opnskin` files (see [Customizing](CUSTOMIZING.md#make-a-skin))
+
+**Highlighting**
+- Output is coloured by device type: interfaces, up/down, IP and MAC addresses, VLANs,
+  log messages, prompts, errors. Built-in profiles for Cisco IOS, Junos and Linux.
+- The profile is set per host or folder (Device type), or auto-detected from the first
+  lines of the session; the status bar shows it ("Cisco IOS · auto-detected")
+- Only text the device left uncoloured is changed, so `ls --color` and coloured prompts
+  stay as they are, and full-screen programs (vim, htop, less) are never recoloured.
+  Copied text, search and session logs are unchanged.
+- Settings > Appearance & highlighting has an editor with a live preview: rules,
+  patterns, colours, bold/italic/underline, whole-line rules, new profiles, import and
+  export (see [Customizing](CUSTOMIZING.md#highlighting-profiles))
+
+**Dashboard**
+- The Dashboard tab (View > Dashboard, ⌘0; Ctrl+Shift+0 on Linux) shows how your
+  hosts are doing: hosts online, what needs attention (down, CPU at 90 % or more for 5 minutes,
+  memory or a disk at 90 % or more, an unhealthy, restarting or failed container, a
+  sign-in or host key problem),
+  recent activity on this computer, and a host list with CPU, memory, disk, Docker and
+  uptime. Filter it (⌘F), show only hosts that need attention, group by folder, sort,
+  or switch to compact rows. Double-click a host for a terminal; right-click for files,
+  copying the address or turning its metrics off.
+- Every host gets a quick up/down check (30 s by default). SSH hosts also run one
+  read-only command every 60 s that reads CPU, memory, disks and Docker containers;
+  it never uses sudo and changes nothing. Turn this off per host or folder (host
+  editor > Advanced > Collect metrics), and set the intervals and how many hosts are
+  checked at once in Settings > Dashboard.
+- Background checks never ask anything: a host whose saved sign-in fails, or whose
+  host key is unknown or changed, shows "Sign in needed" or "Host key changed", and
+  OpnTerm stops trying it until its credentials change, so a wrong saved password
+  can't lock the account.
+- Status and metrics stay on this computer; nothing is sent to a server or synced.
+  Offline, the Dashboard shows the last known values with their age.
+- Settings > General > On start, open: Dashboard (the default), Local shell or
+  Nothing.
+
+**Snippets**
+- A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
+  often. Send to this tab, to tabs you picked with ⌘-click, or to all tabs; sending to
+  several tabs asks first, and disconnected tabs are skipped and reported
+  ("Sent to 2 of 3 tabs (1 disconnected)")
+- `{name}` in a snippet asks for a value before sending (`int {port}`). Other braces,
+  such as JSON, Junos `{ … }` blocks and `${VAR}`, are sent as written, and `{{port}}`
+  sends the text `{port}`
+- A snippet can be shown for one device type only; snippets are stored in the
+  encrypted vault and included in whole-workspace exports
+
+**SSH**
+- Password, private key, keyboard-interactive, and SSH agent sign-in
+  (including the Bitwarden SSH agent)
+- Known hosts with a clear warning if a server's key changes
+- Legacy device support, off by default and switchable per host or per folder (see
+  [legacy SSH support](legacy-ssh-support.md)): `diffie-hellman-group14-sha1`,
+  `diffie-hellman-group1-sha1`, `ssh-rsa` (SHA-1), `ssh-dss`, `aes128-cbc`,
+  `aes256-cbc`, `3des-cbc`, `hmac-sha1`
+- **Port forwarding**: set forwards per host (host editor > Forwarding). A **local**
+  forward (like `ssh -L`) makes a port on your computer reach a host and port as the
+  server sees them, for example `localhost:5433` to `db.internal:5432`; a **SOCKS**
+  forward (like `ssh -D`) is a SOCKS5 proxy, so a browser set to `localhost:1080`
+  browses from the server's network, with names looked up by the server; a **remote**
+  forward (like `ssh -R`) opens a port on the server whose connections come back to
+  a host and port as your computer sees them, for example port 8080 on the server to
+  `localhost:3000` here. Forwards start when the host's terminal tab connects and stop
+  when it closes (closing asks first), riding the tab's own connection with no second
+  sign-in. Local and SOCKS forwards listen on this computer only, and remote forwards
+  on the server only, unless you allow other computers for a local or remote forward
+  (a remote one also needs `GatewayPorts clientspecified` on the server). Remote
+  forwards and forwards that allow other computers open your network to others, so
+  each one asks once on this computer before it first starts (and again if it
+  changes). The tab
+  shows a mark while they run, and the status bar shows how many are running (click
+  it for each forward's state and connections) and why one could not start, for
+  example "port 8080 is already in use". A second tab to the same host leaves them
+  to the first tab.
+- **Tunnels**: run a host's forwards without a terminal tab (right-click the host >
+  Start tunnels), or tick "Start as a tunnel when OpnTerm opens" in its Forwarding
+  tab. A tunnel signs in on its own connection and reconnects by itself when that
+  drops, waiting 1, 2, 5, 10, then 30 seconds between tries (at once when the
+  computer wakes). It never asks anything when it reconnects: if signing in again
+  would need a password or a host key check, or the server refuses, it stops and
+  says why. The sidebar marks the host, and the status bar counts the tunnels
+  whichever tab is open; click the count to stop, retry or restart them. Quitting
+  with forwards or tunnels running asks first.
+- **Jump hosts**: reach a host through another saved SSH host (a bastion, like
+  `ProxyJump`): host editor > Advanced > Connect through. Set it on a folder and every
+  host inside goes through it (a bastion inside that folder connects directly). A jump
+  host can itself go through another, up to 3 hosts. Each host on the way signs in
+  with its own credential and host key check, and any question names the host it is
+  for. Terminal tabs, files, tmux sessions, port forwards, tunnels and "Test
+  connection" all go through it, and so do Telnet hosts, so older switches behind an
+  SSH bastion work. The status bar shows "SSH via bastion", and an error says which
+  host on the way failed.
+- **Proxy commands**: reach a host through a command run on your computer whose input
+  and output carry the connection (like `ProxyCommand`), for example
+  `cloudflared access ssh --hostname %h`: host editor > Advanced > Proxy command, or on
+  a folder for every host inside. `%h` is the address, `%p` the port and `%r` the user
+  name. A command runs only after you approve it on this computer, once, and again if
+  it changes. A host that connects through a jump host does not use its own command;
+  the first jump host uses its own. The status bar shows "SSH via proxy command".
+
+**tmux**
+- **Start in tmux**: turn it on for a host or a whole folder (host editor > Terminal, or
+  folder settings) and every SSH tab attaches to its own tmux session on the server, or
+  makes one (`opnterm-<host>`, then `opnterm-<host>-2` for a second tab). Programs keep
+  running if the connection drops or you close the tab, and Reconnect, or opening the
+  host again, brings you back to the same session, even if you renamed it in tmux.
+- A server without tmux gets the normal shell and a one-line note. Highlighting keeps
+  working inside tmux, and tmux's mouse mode is on for these sessions: the wheel
+  scrolls tmux's history, clicks pick panes, and a drag selects and copies to the
+  clipboard. Hold Shift to select with OpnTerm instead.
+
+- **tmux sessions**: right-click an SSH host and choose tmux sessions (or Shell > tmux
+  Sessions) for a tab that lists every session, window and pane on the server, with a
+  live preview of the selected pane. Create, rename, split and kill sessions, windows
+  and panes, and **Attach** opens a terminal tab in that session at the window and pane
+  you picked.
+
+**Telnet**
+- Plain Telnet for switches, routers and other gear that still needs it
+
+**Files (SFTP)**
+- Every SSH host in the sidebar has a **>_** button (terminal) and a folder button
+  (files). The Files tab is a file manager for the server: a folder tree, Back /
+  Forward / Up, a clickable path (or type one), search, sort by name, size or date,
+  a grid of icons or a list (links show where they point), and a right-click menu.
+  Select several items with ⌘-click or Shift-click (Ctrl-click on Linux), and drag
+  files or folders from Finder onto the server pane, or onto a folder in it, to upload
+  them. Upload and download files or whole folders with progress, new folder or file,
+  rename, delete (with a confirmation), hidden files. Upload picks files with the
+  Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
+  side-by-side view with your Mac's folders (remembered).
+- **Edit on my Mac**: double-click a server file (or right-click it) to open it in its
+  Mac app. Every save uploads it back to the server, and if someone changed the file on
+  the server since you opened it, OpnTerm asks before replacing their change. The Mac
+  copy lives in a private temporary folder and is removed when you stop editing or
+  close the tab.
+- **Open files here**: in an SSH terminal, right-click (or ⇧⌘O) to open the Files
+  tab at the folder the shell is in, for example after `cd /opt/stacks/app`. It reads
+  the folder from the shell's OSC 7 report, the window title (set by Ubuntu's and
+  Debian's default prompt), or the prompt itself.
+
+**Organising hosts**
+- Sidebar with folders and folders inside folders, drag and drop reordering, and A-Z
+  sorting. Drag its right edge to make it wider (hover a host for its full name), or
+  hide it with ⌘B (Ctrl+Shift+B on Linux) or the button in the title bar. Create a folder with the **+** next to the workspace name, by right-clicking
+  the sidebar (or a folder, to nest one inside it), or from the Folder list in the host
+  editor
+- Saved credentials, and folder defaults that hosts inherit (credential, terminal
+  options, legacy SSH). The host editor shows where each value comes from.
+- Import and export of hosts and folders as `.opnterm` files
+- **Scan network**: find devices on a subnet (picked from your Mac's networks, or
+  typed as `192.168.1.0/24` or `10.0.9.10-50`) and add the ones you tick as hosts.
+  It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
+  suggests SSH or Telnet, and marks devices you already have. Right-click a folder,
+  or Shell > Scan Network for Hosts.
+- **Import SSH config**: add the hosts from your `~/.ssh/config` (right-click a folder,
+  or Shell > Import SSH Config). It reads `HostName`, `Port`, `User` and
+  `IdentityFile`, follows `Include`, and applies `Host *` defaults the way `ssh` does.
+  A key without a passphrase is copied into the encrypted vault; a key with one is
+  used through the SSH agent (load it with `ssh-add`); hosts with no key ask for the
+  password. Hosts you already have start unticked. `Match` blocks are skipped.
+  `ProxyJump` becomes "Connect through" when the jump host is in the same file or
+  already saved; a line with several jump hosts is added as a direct connection with a
+  note. `ProxyCommand` becomes the host's proxy command (asked about before it first
+  runs). `LocalForward`, `DynamicForward` and `RemoteForward` become the host's
+  forwards (never started by importing); ones OpnTerm cannot run, such as Unix sockets
+  or a remote SOCKS forward, are listed in a note.
+
+RDP, VNC and Serial show up in the host editor as "Coming in a later release".
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| New local tab / close tab | ⌘T / ⌘W |
+| Previous / next tab | ⇧⌘[ / ⇧⌘] |
+| Split right / split down | ⌘D / ⇧⌘D |
+| Search hosts | ⌘K |
+| Find in terminal | ⌘F |
+| Open files here (SSH tab) | ⇧⌘O |
+| Snippets panel | ⌥⌘S |
+| Show or hide the sidebar | ⌘B |
+| Pick tabs for a snippet | ⌘-click a tab |
+| Copy / paste | ⌘C / ⌘V |
+| Dashboard | ⌘0 |
+| Zoom in / out / reset | ⌘= / ⌘- / ⌥⌘0 |
+| Lock the vault | ⌘L |
+| Settings | ⌘, (or the ⚙ button under the sidebar) |
+| Quit | ⌘Q |
+
+On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K search hosts,
+Ctrl+Shift+0 Dashboard, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal.
+
+## Bitwarden SSH agent
+
+OpnTerm can sign in with keys held by the Bitwarden desktop app, so the private key
+never leaves Bitwarden.
+
+1. In Bitwarden desktop, open Settings, turn on **Enable SSH agent**, and add your SSH
+   key to your vault.
+2. In OpnTerm, open **Credentials**, create a credential, and choose the SSH agent
+   sign-in type. Click **Detect Bitwarden agent** to fill in the socket path.
+3. Use that credential on a host, or set it as a folder default so every host below
+   inherits it.
+
+OpnTerm looks for the agent socket in these places: your `SSH_AUTH_SOCK`,
+`~/Library/Containers/com.bitwarden.desktop/Data/.bitwarden-ssh-agent.sock` (App Store
+build), `~/.bitwarden-ssh-agent.sock`, and the 1Password agent socket. Depending on your Bitwarden settings it may ask
+you to approve sign-ins.
+
+## Import and export
+
+- **Export** a whole workspace, or a single folder or host, from the sidebar's
+  context menu. The result is an `.opnterm` file with the folder tree, host settings,
+  folder defaults and known host keys.
+- By default an export contains **no secrets**: credentials keep their name, username
+  and type, and the importer marks them "needs secret".
+- Tick **Include passwords and keys** to add secrets. The whole file is then encrypted
+  with a passphrase you choose (at least 12 characters), using Argon2id and
+  XChaCha20-Poly1305. Without the passphrase the file is unreadable.
+- **Import** shows a preview of what will be added. If a host with the same name and
+  address already exists, you choose to keep both, skip, or replace.
+- Host keys in the file are **not trusted unless you tick** "Trust the host keys in
+  this file" in the preview (only do that for a file from you or someone you trust).
+  Otherwise OpnTerm shows each host's fingerprint the first time you connect. A saved
+  key is never replaced by an import, and a key of a new type for a host you already
+  trust is never imported.
+- The file format is versioned and documented in [docs/export-format.md](export-format.md),
+  so other tools can read and write it. Newer versions of OpnTerm always import older files.
+
