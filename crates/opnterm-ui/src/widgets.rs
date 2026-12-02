@@ -251,6 +251,14 @@ pub fn backdrop() -> Div {
         .occlude()
 }
 
+/// The most a modal panel may be tall in `window`: the window's height less
+/// a margin, so the header and the footer buttons always stay on screen
+/// (the panel's body scrolls). `max_h_full()` alone does not cap a panel
+/// inside the centring backdrop, so dialogs set this from the real size.
+pub fn modal_room(window: &gpui::Window) -> gpui::Pixels {
+    (window.viewport_size().height - px(48.0)).max(px(220.0))
+}
+
 /// A modal panel (mockups: 640 px wide, radius 14).
 pub fn modal_panel(width: f32, theme: &Theme) -> Div {
     div()

@@ -168,7 +168,7 @@ impl FolderPanel {
 }
 
 impl Render for FolderPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let s = theme.strings.clone();
         let Some(snap) = self.data.read(cx).snapshot(self.workspace).cloned() else {
@@ -506,6 +506,7 @@ impl Render for FolderPanel {
 
         backdrop().child(
             modal_panel(460.0, &theme)
+                .max_h(crate::widgets::modal_room(window))
                 .id("folder-panel")
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {

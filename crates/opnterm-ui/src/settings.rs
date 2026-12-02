@@ -1008,7 +1008,7 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let s = AppSettings::get(cx);
         let mut nav = div()
@@ -1052,6 +1052,7 @@ impl Render for SettingsView {
         let title: SharedString = theme.strings.get("settings", false).to_string().into();
         backdrop().child(
             modal_panel(980.0, &theme)
+                .max_h(crate::widgets::modal_room(window))
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                     if e.keystroke.key == "escape" {
@@ -1073,16 +1074,23 @@ impl Render for SettingsView {
                         .child(title),
                 )
                 .child(
-                    div().flex().flex_row().h(px(560.0)).child(nav).child(
-                        div()
-                            .id("settings-content")
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(22.0))
-                            .py(px(8.0))
-                            .overflow_y_scroll()
-                            .child(content),
-                    ),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .h(px(560.0))
+                        .flex_shrink(1.0)
+                        .min_h_0()
+                        .child(nav)
+                        .child(
+                            div()
+                                .id("settings-content")
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(22.0))
+                                .py(px(8.0))
+                                .overflow_y_scroll()
+                                .child(content),
+                        ),
                 )
                 .child(
                     modal_footer(&theme).child(div().flex_1()).child(

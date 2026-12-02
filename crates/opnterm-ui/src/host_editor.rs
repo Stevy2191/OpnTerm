@@ -1641,7 +1641,7 @@ impl HostEditor {
 }
 
 impl Render for HostEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let s = theme.strings.clone();
         let title = match &self.base {
@@ -1728,6 +1728,7 @@ impl Render for HostEditor {
 
         crate::widgets::backdrop().child(
             modal_panel(640.0, &theme)
+                .max_h(crate::widgets::modal_room(window))
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
                     if e.keystroke.key == "escape" {
@@ -1765,7 +1766,11 @@ impl Render for HostEditor {
                         .px(px(22.0))
                         .py(px(18.0))
                         // Fixed height: switching tabs must not move the dialog.
+                        // In a short window it shrinks (and scrolls) so the
+                        // footer stays visible.
                         .h(px(500.0))
+                        .flex_shrink(1.0)
+                        .min_h_0()
                         .overflow_y_scroll()
                         .child(body),
                 )
