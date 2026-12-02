@@ -3,6 +3,8 @@
 #[cfg(feature = "sqlite")]
 pub mod accounts;
 pub mod algorithms;
+#[cfg(feature = "sqlite")]
+pub mod backup;
 pub mod credentials;
 #[cfg(feature = "sqlite")]
 pub mod export;

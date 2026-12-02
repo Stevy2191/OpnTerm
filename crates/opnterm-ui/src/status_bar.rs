@@ -5,10 +5,12 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    AnyElement, Bounds, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, canvas, div, point, px, size,
 };
-use opnterm_state::{ForwardsLine, StatusLine};
+use opnterm_state::{ForwardsLine, StatusLine, gauge_fraction, rate_label};
+
+use crate::terminal_view::Throughput;
 
 use crate::{ShowForwards, ShowTunnels};
 
@@ -17,8 +19,18 @@ use crate::theme::Theme;
 /// Height of the status bar.
 pub const STATUS_BAR_HEIGHT: f32 = 30.0;
 
-/// The bar for the active tab; empty when no tab is open.
-pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
+/// The bar for the active tab; empty when no tab is open. Like the
+/// decorated skins' gauges and heartbeat, it shows the tab's traffic: a
+/// small activity graph and the rates in and out.
+pub fn status_bar(line: Option<&StatusLine>, traffic: &Throughput, theme: &Theme) -> Div {
+    slim_bar(line, theme, || traffic_meter(traffic, theme))
+}
+
+/// The 30 px bar shared by the plain, forge, waveform, lights and current
+/// styles: `meter` (the style's traffic display), the connection, device
+/// profile, forwards and tunnels on the left; size and encoding on the
+/// right.
+fn slim_bar(line: Option<&StatusLine>, theme: &Theme, meter: impl FnOnce() -> Div) -> Div {
     let bar = div()
         .flex()
         .flex_row()
@@ -33,7 +45,8 @@ pub fn status_bar(line: Option<&StatusLine>, theme: &Theme) -> Div {
         .text_color(theme.text_muted)
         .text_size(px(11.5));
     let Some(l) = line else { return bar };
-    bar.child(div().child(l.connection.clone()))
+    bar.child(meter())
+        .child(div().child(l.connection.clone()))
         .when_some(l.device.clone(), |b, d| {
             b.child(div().text_color(theme.accent).child(d))
         })
@@ -98,18 +111,66 @@ fn chip(
     }
 }
 
-/// The status bar in the skin's style: plain, Steampunk's instruments or
-/// Cursed's heartbeat. `traffic` is the active tab's.
-pub fn skinned_status_bar(
-    line: Option<&StatusLine>,
-    traffic: &crate::terminal_view::Throughput,
-    theme: &Theme,
-) -> Div {
+/// The status bar in the skin's style: each built-in skin shows the
+/// tab's traffic its own way (see [`opnterm_skin::StatusBarStyle`]).
+/// `traffic` is the active tab's.
+pub fn skinned_status_bar(line: Option<&StatusLine>, traffic: &Throughput, theme: &Theme) -> Div {
+    use crate::gauges::{self, flow};
+    use opnterm_skin::StatusBarStyle as S;
     match theme.variants.status_bar {
-        opnterm_skin::StatusBarStyle::Plain => status_bar(line, theme),
-        opnterm_skin::StatusBarStyle::Instruments => {
-            crate::gauges::instruments(line, traffic, theme)
-        }
-        opnterm_skin::StatusBarStyle::Heartbeat => crate::gauges::heartbeat(line, traffic, theme),
+        S::Plain => status_bar(line, traffic, theme),
+        S::Instruments => gauges::instruments(line, traffic, theme),
+        S::Heartbeat => gauges::heartbeat(line, traffic, theme),
+        S::Forge => slim_bar(line, theme, || flow::forge(traffic, theme)),
+        S::Waveform => slim_bar(line, theme, || flow::waveform(traffic, theme)),
+        S::Lights => slim_bar(line, theme, || flow::lights(traffic, theme)),
+        S::Current => slim_bar(line, theme, || flow::current(traffic, theme)),
     }
+}
+
+/// The plain style's traffic (imported skins without a style): the last 30 seconds as small bars in the
+/// accent colour, then "↓ 304 B/s  ↑ 2 B/s".
+fn traffic_meter(t: &Throughput, theme: &Theme) -> Div {
+    let history: Vec<f64> = t.history.iter().rev().take(30).rev().copied().collect();
+    let (accent, track) = (theme.accent, theme.border);
+    let graph = canvas(
+        |_, _, _| {},
+        move |b: Bounds<Pixels>, _, window, _| {
+            let n = 30.0;
+            let w = b.size.width / n;
+            // Right-aligned: the newest second is at the right edge.
+            let start = 30usize.saturating_sub(history.len());
+            for i in 0..30usize {
+                let x = b.origin.x + w * i as f32;
+                let v = i.checked_sub(start).and_then(|j| history.get(j)).copied();
+                let frac = match v {
+                    Some(v) if v > 0.0 => 0.2 + 0.8 * gauge_fraction(v),
+                    _ => 0.0,
+                };
+                let h = (b.size.height * frac).max(px(1.0));
+                let color = if frac > 0.0 { accent } else { track };
+                window.paint_quad(gpui::fill(
+                    Bounds::new(
+                        point(x, b.origin.y + b.size.height - h),
+                        size((w - px(1.0)).max(px(1.0)), h),
+                    ),
+                    color,
+                ));
+            }
+        },
+    )
+    .w(px(60.0))
+    .h(px(12.0));
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.0))
+        .child(graph)
+        .child(div().whitespace_nowrap().child(format!(
+            "\u{2193} {}  \u{2191} {}",
+            rate_label(t.rate_in),
+            rate_label(t.rate_out)
+        )))
 }

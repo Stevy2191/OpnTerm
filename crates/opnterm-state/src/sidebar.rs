@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
-use opnterm_core::model::{Folder, Host, Protocol, SortMode, Workspace, WorkspaceKind};
+use opnterm_core::inherit::folder_chain;
+use opnterm_core::model::{
+    CredentialChoice, Folder, Host, HostSettings, Protocol, SortMode, Workspace, WorkspaceKind,
+};
 use opnterm_core::order::{NodeRef, OrderKey, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
 use std::collections::HashSet;
@@ -113,6 +116,9 @@ pub enum Row {
         depth: u8,
         name: String,
         protocol: Protocol,
+        /// "user@address", with ":port" when it is not the protocol's
+        /// default; just the address when no user name is known.
+        address: String,
         /// Set to server sessions (its own setting or a folder's): the
         /// "Server" badge.
         badge: Option<&'static str>,
@@ -171,11 +177,52 @@ fn mark_chain(snap: &WorkspaceSnapshot, start: Option<FolderId>, out: &mut HashS
 
 struct Walk<'a> {
     snap: &'a WorkspaceSnapshot,
-    workspace: &'a opnterm_core::model::Workspace,
+    workspace: &'a Workspace,
     filter: Option<&'a str>,
     visible: Option<HashSet<FolderId>>,
     expanded: &'a HashSet<FolderId>,
     seen: HashSet<FolderId>,
+}
+
+/// The line under a host's name: "user@address[:port]". The user is the
+/// one its credential would sign in as, inherited from its folders or the
+/// workspace like a connection would; the port only when it is not the
+/// protocol's default.
+pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspace) -> String {
+    let chain = folder_chain(&snap.folders, h.folder);
+    let layers = std::iter::once(&h.settings)
+        .chain(chain.iter().map(|f| &f.defaults))
+        .chain(std::iter::once(&workspace.defaults));
+    let user = layers
+        .map(|s: &HostSettings| &s.credential)
+        .find(|c| !matches!(c, CredentialChoice::Inherit))
+        .and_then(|c| match c {
+            CredentialChoice::Own(c) => Some(c.username.clone()),
+            CredentialChoice::Saved(id) => snap
+                .credentials
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.username.clone()),
+            CredentialChoice::Inherit => None,
+        })
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    let port = h
+        .port
+        .filter(|p| Some(*p) != h.protocol.default_port())
+        .map(|p| format!(":{p}"))
+        .unwrap_or_default();
+    let addr = h.address.trim();
+    // An IPv6 address takes brackets before a port: "[fd00::5]:2222".
+    let addr = if !port.is_empty() && addr.contains(':') && !addr.starts_with('[') {
+        format!("[{addr}]")
+    } else {
+        addr.to_string()
+    };
+    match user {
+        Some(u) => format!("{u}@{addr}{port}"),
+        None => format!("{addr}{port}"),
+    }
 }
 
 fn host_matches(h: &Host, needle: &str) -> bool {
@@ -235,6 +282,7 @@ impl Walk<'_> {
                         depth,
                         name: h.name.clone(),
                         protocol: h.protocol,
+                        address: host_address_line(h, snap, self.workspace),
                         badge,
                     });
                 }

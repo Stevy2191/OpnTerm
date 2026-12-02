@@ -24,6 +24,12 @@
 //!   [`Collector::unpark`] (the caller does this when the host's
 //!   connection data changes), "Collect metrics" is turned off, or the host
 //!   is forgotten (on lock). Its up/down checks go on.
+//! - A host that answers but gives no metrics (a switch or router CLI, a
+//!   refused command; see [`ProbeError::lasting`]) is **parked until** a
+//!   time ([`Collector::park_until`], [`METRICS_RETRY_MS`] later): no
+//!   sign-ins for it until then, so a switch is not logged into every
+//!   minute; [`Collector::unpark`] ends it early. A network failure never
+//!   parks.
 //! - Paused (the workspace is locked) nothing is due. When more than an
 //!   interval passed between two calls (paused, the computer slept, or the
 //!   app was throttled), the hosts that missed a whole interval are
@@ -40,6 +46,10 @@ pub use opnterm_metrics::{HostSample, ProbeError};
 pub const BACKOFF_FIRST_MS: i64 = 60_000;
 /// The longest wait after repeated failures.
 pub const BACKOFF_MAX_MS: i64 = 5 * 60_000;
+
+/// How long a host that gives no metrics waits before it is tried again
+/// (its firmware may have changed).
+pub const METRICS_RETRY_MS: i64 = 30 * 60_000;
 
 /// Intervals and parallel limits (Settings → Dashboard).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +156,8 @@ struct Track {
     woken: bool,
     /// Metrics only: no probes until unparked (see the module docs).
     parked: bool,
+    /// Metrics only: parked until `next` ([`Collector::park_until`]).
+    resting: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -223,7 +235,7 @@ impl Collector {
             let interval = self.interval_ms(kind);
             for (id, e) in self.hosts.iter_mut() {
                 let t = e.track(kind);
-                if t.failures == 0 && t.next.is_some_and(|n| n > seen + interval) {
+                if t.failures == 0 && !t.resting && t.next.is_some_and(|n| n > seen + interval) {
                     t.next = Some(seen + offset(*id, interval));
                 }
             }
@@ -263,12 +275,31 @@ impl Collector {
         }
     }
 
+    /// Stops the host's metrics probes until `until_ms` (or
+    /// [`Collector::unpark`]): for a host that answers but gives no
+    /// metrics. A probe already in flight still reports back.
+    pub fn park_until(&mut self, host: HostId, until_ms: i64) {
+        if let Some(e) = self.hosts.get_mut(&host) {
+            e.metrics.next = Some(until_ms);
+            e.metrics.resting = true;
+            e.metrics.woken = false;
+        }
+    }
+
+    /// When the host's metrics probes are parked until, if they are.
+    pub fn parked_until(&self, host: HostId) -> Option<i64> {
+        self.hosts
+            .get(&host)
+            .filter(|e| e.metrics.resting)
+            .and_then(|e| e.metrics.next)
+    }
+
     /// Lets the host's metrics probes run again (its connection data
     /// changed): the next one is due at its offset in the next interval,
     /// with no backoff left.
     pub fn unpark(&mut self, host: HostId) {
         if let Some(e) = self.hosts.get_mut(&host)
-            && e.metrics.parked
+            && (e.metrics.parked || e.metrics.resting)
         {
             e.metrics = Track::default();
         }
@@ -414,6 +445,7 @@ impl Collector {
         };
         let t = e.track(kind);
         t.woken = false;
+        t.resting = false;
         match result {
             Ok(_) => {
                 t.failures = 0;

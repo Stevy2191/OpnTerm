@@ -408,6 +408,63 @@ pub fn apply_import(
     policy: ConflictPolicy,
     trust_host_keys: bool,
 ) -> Result<ImportPreview, ExportError> {
+    apply_import_mapped(bundle, repo, target_folder, policy, trust_host_keys).map(|(p, _)| p)
+}
+
+/// Where an import put the file's credentials and hosts (old id → new
+/// id), so settings that refer to them from outside the bundle (a
+/// restored workspace's defaults) can follow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportMaps {
+    pub credentials: HashMap<CredentialId, CredentialId>,
+    pub hosts: HashMap<HostId, HostId>,
+}
+
+impl ImportMaps {
+    /// Rewrites `s` like the import rewrites a folder's or host's settings
+    /// in workspace `ws`: references follow the maps (or inherit again when
+    /// their target was not imported), an own credential gets a new id, and
+    /// forwards do not start on their own.
+    pub fn remap_settings(&self, s: &mut HostSettings, ws: crate::ids::WorkspaceId) {
+        s.start_tunnels = false;
+        if let Inheritable::Value(Some(id)) = s.jump_host {
+            s.jump_host = match self.hosts.get(&id) {
+                Some(n) => Inheritable::Value(Some(*n)),
+                None => Inheritable::Inherit,
+            };
+        }
+        match &mut s.credential {
+            CredentialChoice::Saved(id) => {
+                s.credential = match self.credentials.get(id) {
+                    Some(n) => CredentialChoice::Saved(*n),
+                    None => CredentialChoice::Inherit,
+                }
+            }
+            CredentialChoice::Own(c) => {
+                c.id = CredentialId::new();
+                c.workspace = ws;
+            }
+            CredentialChoice::Inherit => {}
+        }
+    }
+}
+
+/// [`apply_import`], also returning where the records went.
+pub fn apply_import_mapped(
+    bundle: ExportBundle,
+    repo: &WorkspaceRepo,
+    target_folder: Option<FolderId>,
+    policy: ConflictPolicy,
+    trust_host_keys: bool,
+) -> Result<(ImportPreview, ImportMaps), ExportError> {
+    // Bundles from a file were checked when read; one handed over another
+    // way (a backup) is checked here too.
+    if bundle.format > FORMAT_VERSION {
+        return Err(ExportError::NewerFormat {
+            found: bundle.format,
+            supported: FORMAT_VERSION,
+        });
+    }
     let existing = repo.snapshot()?;
     let preview = preview_import(&bundle, &existing);
     let conflict_of: HashMap<HostId, HostId> = preview.conflicts.iter().copied().collect();
@@ -595,5 +652,11 @@ pub fn apply_import(
             repo.save_known_host(k)?;
         }
     }
-    Ok(preview)
+    Ok((
+        preview,
+        ImportMaps {
+            credentials: cred_map,
+            hosts: host_map,
+        },
+    ))
 }

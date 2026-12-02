@@ -41,7 +41,7 @@ use opnterm_core::metrics_store::Activity;
 use opnterm_core::model::{Protocol, WorkspaceKind};
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
-pub use opnterm_metrics::{Attention, HostSample, HostStatus};
+pub use opnterm_metrics::{Attention, HostSample, HostStatus, MetricsIssue};
 use opnterm_metrics::{ContainerState, DockerState, ProbeResult, attention};
 use serde_json::{Value, json};
 
@@ -112,17 +112,21 @@ pub enum HostSort {
     /// Highest first; hosts without a figure last.
     Cpu,
     Memory,
+    /// All the host's filesystems together.
     Disk,
+    /// The fullest filesystem.
+    Fullest,
 }
 
 impl HostSort {
-    pub const ALL: [HostSort; 6] = [
+    pub const ALL: [HostSort; 7] = [
         HostSort::Default,
         HostSort::Name,
         HostSort::Status,
         HostSort::Cpu,
         HostSort::Memory,
         HostSort::Disk,
+        HostSort::Fullest,
     ];
 
     pub fn label(self) -> &'static str {
@@ -133,6 +137,7 @@ impl HostSort {
             HostSort::Cpu => "CPU",
             HostSort::Memory => "Memory",
             HostSort::Disk => "Disk",
+            HostSort::Fullest => "Fullest disk",
         }
     }
 
@@ -144,6 +149,7 @@ impl HostSort {
             HostSort::Cpu => "cpu",
             HostSort::Memory => "memory",
             HostSort::Disk => "disk",
+            HostSort::Fullest => "fullest",
         }
     }
 
@@ -312,7 +318,11 @@ pub struct HostRow {
     pub cpu: Option<f32>,
     /// Used and total KiB.
     pub mem: Option<(u64, u64)>,
-    /// The fullest mount and its percent.
+    /// Used and total KiB of all the host's filesystems together (each
+    /// filesystem once). Space not in any filesystem, such as unallocated
+    /// room in an LVM volume group, is not counted.
+    pub disk_total: Option<(u64, u64)>,
+    /// The fullest mount and its percent; of two equally full, the bigger.
     pub disk_worst: Option<(String, u8)>,
     /// Healthy (running or healthy) and total containers.
     pub docker: Option<(usize, usize)>,
@@ -322,6 +332,10 @@ pub struct HostRow {
     /// `None` when fresh (or never seen); else how old the shown state is.
     pub age: Option<Duration>,
     pub attention: Vec<Attention>,
+    /// Why the host gives no metrics although they are collected for it
+    /// (a switch or router CLI, a refused command…): it is then shown as
+    /// up/down only, and this is the row's quiet explanation.
+    pub issue: Option<MetricsIssue>,
     /// Index in sidebar order.
     order: usize,
 }
@@ -334,6 +348,54 @@ impl HostRow {
     /// Memory in percent, floored.
     pub fn mem_percent(&self) -> Option<u8> {
         self.mem.and_then(|(u, t)| percent(u, t))
+    }
+
+    pub fn disk_percent(&self) -> Option<u8> {
+        self.disk_total.and_then(|(u, t)| percent(u, t))
+    }
+
+    /// A plain-words note on the row's status for its tooltip: why a
+    /// host is up/down only, or what a sign-in problem needs. `None` when
+    /// there is nothing to explain.
+    pub fn explanation(&self) -> Option<&'static str> {
+        match (self.badge, self.issue) {
+            (Badge::SignIn, _) => Some(
+                "Sign in needed: connect once from the app. Background checks never ask for a password.",
+            ),
+            (Badge::HostKeyChanged, _) => Some(
+                "Host key changed: connect from the app to check the new key. Background checks never trust a new key.",
+            ),
+            (_, Some(issue)) => Some(issue_text(issue)),
+            (Badge::NotSupported, None) => {
+                Some("No metrics for this host. Up/down is still checked.")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Why a host is up/down only, in plain words.
+pub fn issue_text(issue: MetricsIssue) -> &'static str {
+    match issue {
+        MetricsIssue::NoUnixShell => {
+            "Up/down only: this device's SSH opens a command-line interface, not a Unix shell (common on switches and routers), so no metrics can be read."
+        }
+        MetricsIssue::CommandRefused => {
+            "Up/down only: the device refused to run a command over SSH, so no metrics can be read."
+        }
+        MetricsIssue::TimedOut => {
+            "Up/down only: signing in worked, but the metrics command did not finish in time."
+        }
+        MetricsIssue::NoCommonAlgorithm => {
+            "Up/down only: no SSH algorithm in common with this device. Turn on legacy SSH support for this host (host editor > Advanced) to collect metrics."
+        }
+        MetricsIssue::ProxyCommand => {
+            "No metrics: the proxy command cannot be used or could not start."
+        }
+        MetricsIssue::BrokenRoute => {
+            "No metrics: the jump hosts for this host cannot be worked out (deleted, not SSH, or a loop)."
+        }
+        MetricsIssue::Other => "Up/down only: the metrics check failed.",
     }
 }
 
@@ -710,7 +772,9 @@ fn sort_rows(rows: &mut [HostRow], sort: HostSort) {
         HostSort::Memory => {
             rows.sort_by(|a, b| desc(a.mem_percent(), b.mem_percent()).then(a.order.cmp(&b.order)))
         }
-        HostSort::Disk => rows.sort_by(|a, b| {
+        HostSort::Disk => rows
+            .sort_by(|a, b| desc(a.disk_percent(), b.disk_percent()).then(a.order.cmp(&b.order))),
+        HostSort::Fullest => rows.sort_by(|a, b| {
             desc(
                 a.disk_worst.as_ref().map(|d| d.1),
                 b.disk_worst.as_ref().map(|d| d.1),
@@ -809,13 +873,20 @@ pub fn build_from_history(
             };
         }
         let status = s.status;
+        // A host that gives no metrics (a switch CLI, a refused command…)
+        // is shown like an up/down-only host.
+        let issue = s.sample.and_then(|x| x.issue);
+        let coverage = match (h.coverage, issue) {
+            (Coverage::Metrics, Some(_)) => Coverage::StatusOnly,
+            (c, _) => c,
+        };
         let b = if last_known {
             Badge::LastKnown
         } else {
-            badge(h.coverage, status)
+            badge(coverage, status)
         };
         let figures = (b == Badge::Online
-            || (b == Badge::LastKnown && h.coverage == Coverage::Metrics))
+            || (b == Badge::LastKnown && coverage == Coverage::Metrics))
             .then(|| s.sample.and_then(|x| x.probe.as_ref()))
             .flatten();
         let mut row = HostRow {
@@ -824,18 +895,26 @@ pub fn build_from_history(
             name: h.name.clone(),
             address: h.address.clone(),
             protocol: h.protocol,
-            coverage: h.coverage,
+            coverage,
             status: status.unwrap_or(HostStatus::Unknown),
             badge: b,
             cpu: figures.and_then(|p| p.cpu_percent),
             mem: figures.and_then(|p| p.mem.as_ref().map(|m| (m.used_kib, m.total_kib))),
+            disk_total: figures.and_then(|p| {
+                let (used, total) = p.disks.iter().fold((0u64, 0u64), |(u, t), d| {
+                    (u.saturating_add(d.used_kib), t.saturating_add(d.total_kib))
+                });
+                (total > 0).then_some((used, total))
+            }),
             disk_worst: figures.and_then(|p| {
                 p.disks
                     .iter()
                     .filter_map(|d| {
-                        percent(d.used_kib, d.total_kib).map(|pc| (d.mount.clone(), pc))
+                        percent(d.used_kib, d.total_kib)
+                            .map(|pc| (d.mount.clone(), pc, d.total_kib))
                     })
-                    .max_by_key(|(_, pc)| *pc)
+                    .max_by_key(|(_, pc, total)| (*pc, *total))
+                    .map(|(mount, pc, _)| (mount, pc))
             }),
             docker: figures.and_then(docker_counts),
             uptime: figures.and_then(|p| p.uptime_secs),
@@ -849,9 +928,10 @@ pub fn build_from_history(
                     .then(|| Duration::from_millis(age.max(0) as u64))
             }),
             attention: Vec::new(),
+            issue: issue.filter(|_| h.coverage == Coverage::Metrics),
             order: *order,
         };
-        if h.coverage != Coverage::NotChecked
+        if coverage != Coverage::NotChecked
             && !last_known
             && let Some(sample) = s.sample
         {
@@ -864,7 +944,7 @@ pub fn build_from_history(
                     .filter(|a| !matches!(a, Attention::Down))
                     // Up/down only: the probe thresholds do not apply.
                     .filter(|a| {
-                        h.coverage == Coverage::Metrics
+                        coverage == Coverage::Metrics
                             || matches!(a, Attention::NeedsSignIn | Attention::HostKeyChanged)
                     })
                     .collect()
@@ -1435,6 +1515,7 @@ mod tests {
             status,
             rtt_ms: None,
             probe: None,
+            issue: None,
         }
     }
 

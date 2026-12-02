@@ -97,9 +97,15 @@ pub struct SetupDialog {
     intro: (String, String),
     /// First run: offer "Connect to a server instead".
     first_run: bool,
+    /// Restoring from a backup: the new vault goes here on Continue
+    /// instead of becoming a workspace.
+    on_vault: Option<OnVault>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
+
+/// Receives the vault a restore-mode [`SetupDialog`] made.
+pub type OnVault = Box<dyn FnOnce(UnlockedVault, opnterm_vault::VaultHeader, &mut App)>;
 
 impl EventEmitter<Dismissed> for SetupDialog {}
 
@@ -107,6 +113,11 @@ impl EventEmitter<Dismissed> for SetupDialog {}
 pub struct ConnectInstead;
 
 impl EventEmitter<ConnectInstead> for SetupDialog {}
+
+/// First run: the user wants to restore a backup instead.
+pub struct RestoreInstead;
+
+impl EventEmitter<RestoreInstead> for SetupDialog {}
 
 impl Focusable for SetupDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -145,6 +156,7 @@ impl SetupDialog {
                     .into(),
             ),
             first_run: true,
+            on_vault: None,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -159,6 +171,22 @@ impl SetupDialog {
                 .into(),
         );
         self.first_run = false;
+        self
+    }
+
+    /// Restoring a backup: the master password for the restored
+    /// workspaces. On Continue `on_vault` gets the new vault (and the
+    /// dialog closes) instead of a workspace being made. Cancel is offered.
+    pub fn for_restore(mut self, on_vault: OnVault) -> Self {
+        self.intro = (
+            "Restore from a backup".into(),
+            "First choose a master password for the restored workspaces. They all use it \
+             (and one recovery key). It stays on this computer and OpnTerm cannot recover \
+             it for you. The backup\u{2019}s own passphrase comes next."
+                .into(),
+        );
+        self.first_run = false;
+        self.on_vault = Some(on_vault);
         self
     }
 
@@ -237,6 +265,12 @@ impl SetupDialog {
         let Some((vault, header)) = self.pending.take() else {
             return;
         };
+        if let Some(f) = self.on_vault.take() {
+            self.recovery = None;
+            f(vault, header, cx);
+            cx.emit(Dismissed);
+            return;
+        }
         let name = self.workspace_name.clone();
         let saved = self.data.update(cx, |d, cx| {
             let r = d.add_workspace(&name, WorkspaceKind::Local, vault, header.clone());
@@ -324,6 +358,18 @@ impl Render for SetupDialog {
                     );
                 }
                 if self.first_run && !busy {
+                    footer = footer.child(
+                        button(
+                            "setup-restore",
+                            "Restore from a backup\u{2026}",
+                            ButtonKind::Ghost,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(RestoreInstead);
+                            cx.emit(Dismissed);
+                        })),
+                    );
                     footer = footer.child(
                         button(
                             "setup-server",

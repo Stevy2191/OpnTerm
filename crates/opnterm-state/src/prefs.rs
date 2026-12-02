@@ -2,6 +2,8 @@
 //! Terminal preferences, built from the app settings
 //! ([`crate::Settings::terminal_prefs`]) and handed to every terminal view.
 
+use crate::scrollbar::ScrollBarMode;
+
 /// Default scrollback, in lines.
 pub const DEFAULT_SCROLLBACK: u32 = 10_000;
 
@@ -22,6 +24,8 @@ pub struct TerminalPrefs {
     pub font_size: Option<f32>,
     /// Session logs start each line with the time.
     pub log_timestamps: bool,
+    /// When the scroll bar shows.
+    pub scroll_bar: ScrollBarMode,
 }
 
 impl TerminalPrefs {
@@ -33,6 +37,7 @@ impl TerminalPrefs {
         scrollback: DEFAULT_SCROLLBACK,
         font_family: None,
         font_size: None,
+        scroll_bar: ScrollBarMode::WhenScrolling,
     };
 }
 

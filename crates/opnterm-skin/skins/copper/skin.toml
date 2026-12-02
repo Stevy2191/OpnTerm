@@ -34,10 +34,12 @@ radius = 6.0
 "warning" = "#d9b36c"
 "danger" = "#f2b48a"
 "danger.bg" = "#3a1f12"
+# The ammeter's red zone in the status bar.
+"ember" = "#e0533a"
 
 [variants]
 tab = "rect"
-status_bar = "plain"
+status_bar = "current"
 button = "flat"
 section_header = "label"
 

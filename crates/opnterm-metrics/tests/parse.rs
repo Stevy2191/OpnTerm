@@ -254,6 +254,7 @@ fn newer_prefers_later_then_app() {
         status: HostStatus::Up,
         rtt_ms: Some(3),
         probe: None,
+        issue: None,
     };
     let app_old = sample(1_000, SampleSource::App);
     let server_new = sample(2_000, SampleSource::Server);
@@ -276,6 +277,7 @@ fn sample_round_trips_through_json() {
         status: HostStatus::Up,
         rtt_ms: Some(4),
         probe: Some(fixture("docker_statuses_all_kinds")),
+        issue: None,
     };
     let json = serde_json::to_string(&sample).unwrap();
     assert_eq!(serde_json::from_str::<HostSample>(&json).unwrap(), sample);
@@ -309,6 +311,7 @@ fn garbage_never_panics_or_breaks_json() {
         status: HostStatus::Up,
         rtt_ms: None,
         probe: Some(load),
+        issue: None,
     };
     let json = serde_json::to_string(&sample).unwrap();
     assert_eq!(serde_json::from_str::<HostSample>(&json).unwrap(), sample);
@@ -345,4 +348,64 @@ fn same_source_different_filesystems_kept() {
     );
     let mounts: Vec<&str> = out.disks.iter().map(|d| d.mount.as_str()).collect();
     assert_eq!(mounts, vec!["/mnt/a", "/mnt/b", "/data"]);
+}
+
+#[test]
+fn metrics_issue_round_trips_and_older_samples_read_none() {
+    let sample = HostSample {
+        refused: false,
+        host: HostId::new(),
+        at_ms: 1,
+        source: SampleSource::App,
+        status: HostStatus::NotSupported,
+        rtt_ms: None,
+        probe: None,
+        issue: Some(opnterm_metrics::MetricsIssue::NoUnixShell),
+    };
+    let json = serde_json::to_string(&sample).unwrap();
+    assert_eq!(serde_json::from_str::<HostSample>(&json).unwrap(), sample);
+    // No issue: the field is left out, as in samples stored before it.
+    let none = HostSample {
+        issue: None,
+        ..sample.clone()
+    };
+    let json = serde_json::to_string(&none).unwrap();
+    assert!(!json.contains("issue"));
+    let mut old: serde_json::Value = serde_json::to_value(&sample).unwrap();
+    old.as_object_mut().unwrap().remove("issue");
+    assert_eq!(
+        serde_json::from_value::<HostSample>(old).unwrap().issue,
+        None
+    );
+}
+
+#[test]
+fn probe_errors_say_why_there_are_no_metrics() {
+    use opnterm_metrics::{MetricsIssue, ProbeError};
+    for (e, issue) in [
+        (ProbeError::NoUnixShell, MetricsIssue::NoUnixShell),
+        (ProbeError::CommandRefused, MetricsIssue::CommandRefused),
+        (ProbeError::TimedOut, MetricsIssue::TimedOut),
+        (
+            ProbeError::NoCommonAlgorithm,
+            MetricsIssue::NoCommonAlgorithm,
+        ),
+        (ProbeError::ProxyCommand, MetricsIssue::ProxyCommand),
+        (ProbeError::Failed, MetricsIssue::Other),
+    ] {
+        assert_eq!(e.issue(), Some(issue));
+        assert_eq!(e.status(), Some(HostStatus::NotSupported));
+    }
+    for e in [
+        ProbeError::NeedsSignIn,
+        ProbeError::HostKeyChanged,
+        ProbeError::Unreachable,
+    ] {
+        assert_eq!(e.issue(), None);
+        assert!(!e.lasting());
+    }
+    // A network failure is never "lasting": it is retried as usual.
+    assert_eq!(ProbeError::Unreachable.status(), None);
+    assert!(!ProbeError::Failed.lasting());
+    assert!(ProbeError::CommandRefused.lasting() && ProbeError::NoUnixShell.lasting());
 }

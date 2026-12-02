@@ -19,6 +19,7 @@ use opnterm_core::ids::WorkspaceId;
 use opnterm_core::words::THIS_COMPUTER;
 use opnterm_skin::package::{SkinSource, install, read_package, write_package};
 use opnterm_skin::{Builtin, LoadedSkin, builtin, load_skin_dir};
+use opnterm_state::scrollbar::ScrollBarMode;
 use opnterm_state::{
     AppData, CheckStatus, Settings, SettingsFile, SkinChoice, StartScreen, check_status_text,
     font_choice_label, mono_families, sort_families,
@@ -806,6 +807,28 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child(Self::row(
+                "Backup",
+                Some("One encrypted file with your Local workspaces, settings, highlighting profiles and skins, to set OpnTerm up again on a new computer."),
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        button("backup-now", "Back up\u{2026}", ButtonKind::Secondary, theme)
+                            .h(px(30.0))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::BackUpOpnTerm), cx)
+                            }),
+                    )
+                    .child(
+                        button("restore-now", "Restore\u{2026}", ButtonKind::Secondary, theme)
+                            .h(px(30.0))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::RestoreFromBackup), cx)
+                            }),
+                    ),
+                theme,
+            ))
             .child(div().pt(px(14.0)).child(caption(
                 format!("OpnTerm {}", env!("CARGO_PKG_VERSION")),
                 theme,
@@ -1043,6 +1066,19 @@ impl SettingsView {
         } else {
             "Use Alt as Meta"
         };
+        let mut scroll_bar = segments(theme);
+        for (i, mode) in ScrollBarMode::ALL.into_iter().enumerate() {
+            scroll_bar = scroll_bar.child(
+                segment(
+                    ("scroll-bar", i),
+                    mode.label(),
+                    s.scroll_bar == mode,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.scroll_bar = mode))),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -1060,6 +1096,12 @@ impl SettingsView {
                 switch("copy-on-select", s.copy_on_select, true, theme).on_click(cx.listener(
                     |this, _, _, cx| this.set(cx, |s| s.copy_on_select = !s.copy_on_select),
                 )),
+                theme,
+            ))
+            .child(Self::row(
+                "Scroll bar",
+                Some("When scrolling: shows while you scroll or point at the right edge. Hidden in full-screen programs such as vim and less."),
+                scroll_bar,
                 theme,
             ))
             .child(Self::row(

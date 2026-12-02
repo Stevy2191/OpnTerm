@@ -717,13 +717,8 @@ impl Shell {
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(GAUGE_REFRESH).await;
-                    let alive = this.update(cx, |_, cx| {
-                        let decorated = Theme::get(cx).variants.status_bar
-                            != opnterm_skin::StatusBarStyle::Plain;
-                        if decorated {
-                            cx.notify();
-                        }
-                    });
+                    // Every status bar style shows the tab's traffic.
+                    let alive = this.update(cx, |_, cx| cx.notify());
                     if alive.is_err() {
                         break;
                     }
@@ -751,6 +746,11 @@ impl Shell {
                     },
                 )
                 .detach();
+                cx.subscribe(
+                    &view,
+                    |this: &mut Shell, _, _: &opnterm_ui::RestoreInstead, cx| this.show_restore(cx),
+                )
+                .detach();
                 self.setup = Some(view.downgrade());
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
@@ -765,6 +765,35 @@ impl Shell {
         let data = self.data.clone();
         let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Restore from a backup (menu, Settings, or first run). Whenever the
+    /// restore ends, or the new master password step before it is
+    /// cancelled, with still no workspace, the first-run setup comes back.
+    fn show_restore(&mut self, cx: &mut Context<Self>) {
+        let shell = cx.entity().downgrade();
+        let on_close = move |cx: &mut App| {
+            let _ = shell.update(cx, |this: &mut Shell, cx| {
+                if this.data.read(cx).needs_setup() && !this.modals.read(cx).is_open() {
+                    this.show_startup(cx);
+                }
+            });
+        };
+        let Some(view) = opnterm_ui::open_restore(&self.data, &self.modals, on_close, cx) else {
+            return;
+        };
+        cx.subscribe(&view, |_: &mut Shell, _, _: &opnterm_ui::Dismissed, cx| {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |this: &mut Shell, cx| {
+                    if this.data.read(cx).needs_setup() && !this.modals.read(cx).is_open() {
+                        this.show_startup(cx);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
+        self.setup = Some(view.downgrade());
     }
 
     /// Add workspace: local, or a server account (mockup 4).
@@ -816,6 +845,12 @@ impl Shell {
             // Recovery codes from Settings → Workspaces, or a sign-in again.
             || opnterm_ui::server_sessions::HeldSecrets::any(cx);
         if !lock_allowed(setup_open, self.data.read(cx).any_unlocked()) {
+            return;
+        }
+        // A restore being applied (seconds) finishes first: locking would
+        // close its dialog half way. The lock timer retries.
+        if opnterm_ui::restore_in_progress(cx) {
+            self.lock_pending = Some(waiting_since.unwrap_or_else(Instant::now));
             return;
         }
         // A server call may still rotate a refresh token that must be stored
@@ -2384,6 +2419,17 @@ impl Render for Shell {
                 .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                     this.sidebar.update(cx, |s, cx| s.import_current(cx));
                 }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::ExportWorkspace, _, cx| {
+                    this.sidebar.update(cx, |s, cx| s.export_current(cx));
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::BackUpOpnTerm, _, cx| {
+                    opnterm_ui::open_backup(&this.data, &this.modals, cx);
+                }))
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::RestoreFromBackup, _, cx| {
+                        this.show_restore(cx);
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &OpenFilesHere, _, cx| {
                     if let Some(tab) = this.workbench.read(cx).active_tab() {
                         this.open_files_here(tab, cx);

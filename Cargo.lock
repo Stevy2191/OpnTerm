@@ -4998,7 +4998,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opnterm-connect"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "bytes",
  "futures",
@@ -5014,8 +5014,9 @@ dependencies = [
 
 [[package]]
 name = "opnterm-core"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "fractional_index",
  "opnterm-vault",
@@ -5030,7 +5031,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-highlight"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "regex",
  "regex-lite",
@@ -5040,7 +5041,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-mac"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5064,7 +5065,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-metrics"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "opnterm-core",
  "serde",
@@ -5075,7 +5076,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-mobile"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "bytes",
  "futures",
@@ -5094,7 +5095,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-proto"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -5109,7 +5110,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-scan"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "dns-lookup",
  "if-addrs",
@@ -5119,7 +5120,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-server"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "argon2",
  "axum",
@@ -5155,7 +5156,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-skin"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "opnterm-core",
  "opnterm-highlight",
@@ -5168,7 +5169,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-ssh"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "bytes",
  "futures",
@@ -5181,7 +5182,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-state"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -5190,6 +5191,7 @@ dependencies = [
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",
+ "opnterm-skin",
  "opnterm-sync",
  "opnterm-vault",
  "qrcode",
@@ -5203,7 +5205,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-sync"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "base64 0.22.1",
  "opnterm-core",
@@ -5223,7 +5225,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-sysevents"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -5235,7 +5237,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-telnet"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "bytes",
  "opnterm-core",
@@ -5244,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-term"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "alacritty_terminal",
  "bytes",
@@ -5258,7 +5260,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-ui"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "async-channel",
  "bytes",
@@ -5284,7 +5286,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-vault"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -5299,7 +5301,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-web"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "console_error_panic_hook",
  "futures",
@@ -5316,7 +5318,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-web-core"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "futures",
  "getrandom 0.2.17",

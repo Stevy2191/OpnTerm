@@ -41,6 +41,40 @@ pub struct HostSample {
     /// in older samples: `false`.
     #[serde(default)]
     pub refused: bool,
+    /// Why there are no metrics although the host answers (with status
+    /// [`HostStatus::NotSupported`]). Missing in older samples: `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<MetricsIssue>,
+}
+
+/// Why a reachable host gives no metrics. Carries no text from the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MetricsIssue {
+    /// The command ran but printed none of the probe's sections: SSH opens
+    /// a vendor command-line interface (a switch, a router), not a Unix
+    /// shell.
+    NoUnixShell,
+    /// The host refused to run a command over SSH, or closed the command
+    /// at once without any output.
+    CommandRefused,
+    /// Signed in, but the command did not finish in time.
+    TimedOut,
+    /// No SSH algorithm in common: legacy SSH support may help.
+    NoCommonAlgorithm,
+    /// The proxy command cannot be used or could not start.
+    ProxyCommand,
+    /// The jump hosts cannot be worked out (deleted, not SSH, a loop).
+    BrokenRoute,
+    /// Anything else.
+    Other,
+}
+
+impl MetricsIssue {
+    /// Whether trying again soon would only repeat it (the host or its
+    /// settings must change first): see [`ProbeError::lasting`].
+    pub fn lasting(self) -> bool {
+        !matches!(self, Self::BrokenRoute | Self::Other)
+    }
 }
 
 /// Picks the sample to show: the later one wins; on a tie the app's own sample wins.
@@ -69,7 +103,19 @@ pub enum ProbeError {
     HostKeyChanged,
     /// The host (or a jump host) could not be reached.
     Unreachable,
-    /// Anything else: the command timed out, no common algorithm, …
+    /// Signed in, but the command printed nothing we recognise (a vendor
+    /// command-line interface rather than a Unix shell).
+    NoUnixShell,
+    /// Signed in, but the host refused to run the command (or closed it at
+    /// once with no output) on a connection that is still alive.
+    CommandRefused,
+    /// Signed in, but the command did not finish in time.
+    TimedOut,
+    /// No SSH algorithm in common with the host.
+    NoCommonAlgorithm,
+    /// The proxy command cannot be used or could not start.
+    ProxyCommand,
+    /// Anything else.
     Failed,
 }
 
@@ -80,8 +126,50 @@ impl ProbeError {
         match self {
             Self::NeedsSignIn => Some(HostStatus::NeedsSignIn),
             Self::HostKeyChanged => Some(HostStatus::HostKeyChanged),
-            Self::Unreachable | Self::Failed => None,
+            Self::Unreachable => None,
+            Self::NoUnixShell
+            | Self::CommandRefused
+            | Self::TimedOut
+            | Self::NoCommonAlgorithm
+            | Self::ProxyCommand
+            | Self::Failed => Some(HostStatus::NotSupported),
         }
+    }
+
+    /// Why there are no metrics, for a failure that is neither the network
+    /// nor a sign-in problem.
+    pub fn issue(self) -> Option<MetricsIssue> {
+        match self {
+            Self::NeedsSignIn | Self::HostKeyChanged | Self::Unreachable => None,
+            Self::NoUnixShell => Some(MetricsIssue::NoUnixShell),
+            Self::CommandRefused => Some(MetricsIssue::CommandRefused),
+            Self::TimedOut => Some(MetricsIssue::TimedOut),
+            Self::NoCommonAlgorithm => Some(MetricsIssue::NoCommonAlgorithm),
+            Self::ProxyCommand => Some(MetricsIssue::ProxyCommand),
+            Self::Failed => Some(MetricsIssue::Other),
+        }
+    }
+
+    /// Whether the host itself answered (the network works): the sign-in
+    /// got far enough to talk SSH with it.
+    pub fn host_answered(self) -> bool {
+        matches!(
+            self,
+            Self::NoUnixShell | Self::CommandRefused | Self::TimedOut | Self::NoCommonAlgorithm
+        )
+    }
+
+    /// Whether retrying soon would only repeat the same failure (the host
+    /// or its settings must change first): metrics are then retried rarely.
+    pub fn lasting(self) -> bool {
+        matches!(
+            self,
+            Self::NoUnixShell
+                | Self::CommandRefused
+                | Self::TimedOut
+                | Self::NoCommonAlgorithm
+                | Self::ProxyCommand
+        )
     }
 }
 
@@ -91,6 +179,11 @@ impl std::fmt::Display for ProbeError {
             Self::NeedsSignIn => "needs sign-in once",
             Self::HostKeyChanged => "host key changed",
             Self::Unreachable => "unreachable",
+            Self::NoUnixShell => "no Unix shell",
+            Self::CommandRefused => "the command was refused",
+            Self::TimedOut => "the command timed out",
+            Self::NoCommonAlgorithm => "no common SSH algorithm",
+            Self::ProxyCommand => "the proxy command failed",
             Self::Failed => "the probe failed",
         })
     }

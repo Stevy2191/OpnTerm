@@ -10,13 +10,52 @@ pub enum TabShape {
     Tag,
 }
 
+/// The status bar, and how it shows the active tab's traffic ("flow
+/// rates").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusBarStyle {
+    /// A small bar sparkline and "↓ … ↑ …".
     #[default]
     Plain,
+    /// Round brass gauges for traffic in and out (Steampunk).
     Instruments,
+    /// An ECG line drawn from the last minute of traffic (Cursed).
     Heartbeat,
+    /// Heat bars that glow from iron through copper to ember (Default Dark).
+    Forge,
+    /// A soft filled waveform: in above the axis, out below (Default Light).
+    Waveform,
+    /// RX and TX activity lights, like a modem's (Classic).
+    Lights,
+    /// A small analog ammeter for the total (Copper).
+    Current,
+}
+
+impl StatusBarStyle {
+    /// Every style, in the order the docs list them.
+    pub const ALL: [StatusBarStyle; 7] = [
+        StatusBarStyle::Plain,
+        StatusBarStyle::Instruments,
+        StatusBarStyle::Heartbeat,
+        StatusBarStyle::Forge,
+        StatusBarStyle::Waveform,
+        StatusBarStyle::Lights,
+        StatusBarStyle::Current,
+    ];
+
+    /// The value written in `skin.toml`.
+    pub fn key(self) -> &'static str {
+        match self {
+            StatusBarStyle::Plain => "plain",
+            StatusBarStyle::Instruments => "instruments",
+            StatusBarStyle::Heartbeat => "heartbeat",
+            StatusBarStyle::Forge => "forge",
+            StatusBarStyle::Waveform => "waveform",
+            StatusBarStyle::Lights => "lights",
+            StatusBarStyle::Current => "current",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

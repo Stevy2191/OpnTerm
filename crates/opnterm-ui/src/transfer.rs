@@ -64,6 +64,8 @@ pub struct ExportDialog {
     overwrite: Option<PathBuf>,
     busy: bool,
     message: Option<(bool, String)>,
+    /// What is exported, under the title (a whole workspace).
+    note: Option<SharedString>,
     _subs: Vec<Subscription>,
 }
 
@@ -120,8 +122,21 @@ impl ExportDialog {
             overwrite: None,
             busy: false,
             message: None,
+            note: None,
             _subs: subs,
         }
+    }
+
+    /// For a whole workspace (an empty selection): says so in the title
+    /// and what the file holds.
+    pub fn whole_workspace(mut self, name: &str) -> Self {
+        self.title = format!("Export workspace \u{201c}{name}\u{201d}").into();
+        self.note = Some(
+            "Every folder, host, credential, snippet and trusted host key of this workspace \
+             goes into one .opnterm file."
+                .into(),
+        );
+        self
     }
 
     fn fail(&mut self, m: impl Into<String>, cx: &mut Context<Self>) {
@@ -239,6 +254,7 @@ impl Render for ExportDialog {
             .gap(px(14.0))
             .p(px(20.0))
             .child(title(self.title.clone()))
+            .children(self.note.clone().map(|n| caption(n, &theme)))
             .child(
                 checkbox(
                     "include-secrets",

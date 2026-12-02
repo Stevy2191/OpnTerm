@@ -58,7 +58,8 @@ forget the master password.
 | Imported skins | `~/Library/Application Support/OpnTerm/skins/<id>/` |
 | Session logs (if enabled) | `~/OpnTerm Logs/<host>-<date>_<time>.log` |
 
-The data directory is private to your user (mode 0700). Back it up by copying that folder.
+The data directory is private to your user (mode 0700). Back it up by copying that folder,
+or with **Back up OpnTerm…** (see [Moving to a new computer](#moving-to-a-new-computer)).
 
 ## Linux
 
@@ -96,6 +97,25 @@ update is downloaded and checked in the background and **Install now** only has 
 install it. You can always install the new release's package by hand as above. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K
 search hosts, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
 in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
+
+## Moving to a new computer
+
+1. On the old computer, unlock every Local workspace you want to take along, then
+   choose **Shell > Back Up OpnTerm…** (or Settings > General > Backup > Back up…).
+   Pick a passphrase of at least 12 characters and save the
+   `OpnTerm-backup-YYYY-MM-DD.opnbackup` file somewhere you can reach from the new
+   computer. The file is encrypted, but it holds your saved passwords and keys: keep it
+   (and its passphrase) safe.
+2. Install OpnTerm on the new computer and start it. In the first-run window choose
+   **Restore from a backup…**, choose a master password (and store the new recovery key),
+   then pick the backup file and enter its passphrase.
+3. Check the preview and press **Restore**. Your Local workspaces, settings, highlighting
+   profiles and skins come back; trusted host keys too, so hosts connect without asking
+   again.
+4. Server workspaces are not in the backup: sign in to each server account the restore
+   lists (Add workspace > Connect to a server) and they sync back.
+
+Session logs (`~/OpnTerm Logs`) and the Dashboard's history stay on the old computer.
 
 ## Android
 

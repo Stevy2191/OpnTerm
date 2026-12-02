@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Signing in with no one to ask: background work (the Dashboard's metrics
 //! probes) uses [`NeverPrompt`], and [`probe_error`] says what a failure
-//! means for the host's status.
+//! means for the host's status. [`run_probe`] runs the metrics probe on a
+//! signed-in connection and says why it gave nothing ([`probe_output`],
+//! [`exec_error`]).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
-use opnterm_metrics::ProbeError;
-use opnterm_ssh::client::{Prompter, SshError};
+use opnterm_metrics::{PROBE_COMMAND, ProbeError, ProbeResult, parse_probe};
+use opnterm_ssh::client::{ExecOutput, Prompter, SshClient, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 
 use crate::{ConnectError, CredentialPrompter};
@@ -88,6 +91,9 @@ impl CredentialPrompter for NeverPrompt {
 ///   approved yet) → [`ProbeError::NeedsSignIn`], "Needs sign-in once";
 /// - the host key differs from the trusted one → [`ProbeError::HostKeyChanged`];
 /// - the network → [`ProbeError::Unreachable`];
+/// - no SSH algorithm in common → [`ProbeError::NoCommonAlgorithm`] (legacy
+///   SSH support may help);
+/// - the proxy command cannot be used or start → [`ProbeError::ProxyCommand`];
 /// - anything else → [`ProbeError::Failed`].
 ///
 /// A failure at a jump host counts the same way.
@@ -104,8 +110,56 @@ pub fn probe_error(e: &ConnectError) -> ProbeError {
         ConnectError::Io(_) | ConnectError::Ssh(SshError::Io(_) | SshError::Disconnected) => {
             ProbeError::Unreachable
         }
-        ConnectError::Ssh(SshError::NoCommonAlgorithm(_))
-        | ConnectError::NotAvailableYet(_)
-        | ConnectError::ProxyCommand(_) => ProbeError::Failed,
+        ConnectError::Ssh(SshError::NoCommonAlgorithm(_)) => ProbeError::NoCommonAlgorithm,
+        ConnectError::ProxyCommand(_) => ProbeError::ProxyCommand,
+        ConnectError::NotAvailableYet(_) => ProbeError::Failed,
+    }
+}
+
+/// Runs [`PROBE_COMMAND`] on a signed-in `client`, giving up after
+/// `timeout`. Only the parsed figures, or a [`ProbeError`] without text,
+/// leave here: the output itself is never logged or kept.
+pub async fn run_probe(client: &SshClient, timeout: Duration) -> Result<ProbeResult, ProbeError> {
+    match tokio::time::timeout(timeout, client.exec_output(PROBE_COMMAND)).await {
+        Ok(Ok(out)) => probe_output(&out),
+        Ok(Err(e)) => Err(exec_error(&e, client.is_closed())),
+        // A connection that died meanwhile is the network; one still open
+        // signed in and then did not answer the command.
+        Err(_) if client.is_closed() => Err(ProbeError::Unreachable),
+        Err(_) => Err(ProbeError::TimedOut),
+    }
+}
+
+/// What the probe's output says:
+/// - figures we recognise → the parsed result;
+/// - no output at all (the channel closed at once, as a device does that
+///   runs no commands over SSH) → [`ProbeError::CommandRefused`];
+/// - output, but none of the probe's sections (a switch or router CLI
+///   answering "% Invalid input", a non-Unix shell) →
+///   [`ProbeError::NoUnixShell`].
+///
+/// Looks at the output only to decide this; none of it is kept.
+pub fn probe_output(out: &ExecOutput) -> Result<ProbeResult, ProbeError> {
+    let blank = |b: &[u8]| b.iter().all(u8::is_ascii_whitespace);
+    if blank(&out.stdout) && blank(&out.stderr) {
+        return Err(ProbeError::CommandRefused);
+    }
+    let parsed = parse_probe(&String::from_utf8_lossy(&out.stdout));
+    if parsed.found_anything() {
+        Ok(parsed)
+    } else {
+        Err(ProbeError::NoUnixShell)
+    }
+}
+
+/// What a failed command means, given whether the connection is closed
+/// now: a dead connection is the network ([`ProbeError::Unreachable`]); a
+/// live one refused the session or the command
+/// ([`ProbeError::CommandRefused`]).
+pub fn exec_error(e: &SshError, closed: bool) -> ProbeError {
+    match e {
+        _ if closed => ProbeError::Unreachable,
+        SshError::Disconnected => ProbeError::Unreachable,
+        _ => ProbeError::CommandRefused,
     }
 }

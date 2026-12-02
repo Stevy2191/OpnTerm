@@ -31,6 +31,7 @@ fn ok(job: Job, now: i64) -> Result<HostSample, ProbeError> {
         status: HostStatus::Up,
         rtt_ms: Some(1),
         probe: None,
+        issue: None,
     })
 }
 
@@ -89,8 +90,13 @@ fn schedules_status_30s_metrics_60s() {
     assert!(metrics.len() >= 4, "{metrics:?}");
     assert!(diffs(&status).iter().all(|d| *d == 30 * S), "{status:?}");
     assert!(diffs(&metrics).iter().all(|d| *d == 60 * S), "{metrics:?}");
-    // The first round starts within the first interval.
-    assert!(status[0] < 30 * S && metrics[0] < 60 * S);
+    // The first round starts within the first interval (the ticks are a
+    // second apart, so an offset just under the interval runs on the tick
+    // that ends it).
+    assert!(
+        status[0] <= 30 * S && metrics[0] <= 60 * S,
+        "{status:?} {metrics:?}"
+    );
 }
 
 #[test]
@@ -525,4 +531,66 @@ fn sign_in_failures_park_metrics() {
     let log = run_instant(&mut c, t, t + 300 * S);
     assert!(times(&log, Job::Metrics(b)).is_empty());
     assert!(!times(&log, Job::Status(b)).is_empty());
+}
+
+#[test]
+fn hosts_without_metrics_are_parked_for_a_while() {
+    use opnterm_state::collector::METRICS_RETRY_MS;
+    let hosts = ssh(2);
+    let (sw, linux) = (hosts[0].host, hosts[1].host);
+    let mut c = collector(hosts);
+    let mut t = 0;
+    let mut probes: HashMap<HostId, usize> = HashMap::new();
+    let mut status = 0;
+    // Two hours: the switch answers every probe with a CLI, as the runner
+    // does it (done, then parked until the retry time).
+    while t <= 7200 * S {
+        for job in c.due(t) {
+            match job {
+                Job::Metrics(h) if h == sw => {
+                    *probes.entry(h).or_default() += 1;
+                    c.done(job, Err(ProbeError::NoUnixShell), t);
+                    c.park_until(h, t + METRICS_RETRY_MS);
+                    assert_eq!(c.parked_until(h), Some(t + METRICS_RETRY_MS));
+                }
+                Job::Metrics(h) => {
+                    *probes.entry(h).or_default() += 1;
+                    c.done(job, ok(job, t), t);
+                }
+                Job::Status(h) => {
+                    if h == sw {
+                        status += 1;
+                    }
+                    c.done(job, ok(job, t), t);
+                }
+            }
+        }
+        t += S;
+    }
+    // About one sign-in every 30 minutes, not one a minute.
+    let n = probes.get(&sw).copied().unwrap_or(0);
+    assert!((4..=5).contains(&n), "{n}");
+    assert!(probes.get(&linux).copied().unwrap_or(0) >= 119);
+    // Up/down checks go on.
+    assert!(status >= 239);
+    // Changing the limits does not cut the wait short. (Park it afresh:
+    // where the last retry fell depends on the host's random spread, so
+    // the earlier park may already have run out at the end of the loop.)
+    c.park_until(sw, t + METRICS_RETRY_MS);
+    c.set_limits(Limits {
+        metrics_interval_s: 30,
+        ..Limits::default()
+    });
+    let until = c.parked_until(sw).unwrap();
+    assert!(until > t);
+    let log = run_instant(&mut c, t, until - S);
+    assert!(times(&log, Job::Metrics(sw)).is_empty());
+    // Unparked (its connection data changed): tried again within an
+    // interval, and no longer parked once it worked.
+    c.park_until(sw, until + METRICS_RETRY_MS);
+    c.unpark(sw);
+    assert_eq!(c.parked_until(sw), None);
+    let log = run_instant(&mut c, until, until + 31 * S);
+    assert!(!times(&log, Job::Metrics(sw)).is_empty());
+    assert_eq!(c.parked_until(sw), None);
 }

@@ -81,6 +81,20 @@ impl ThroughputMeter {
             })
             .collect()
     }
+
+    /// Like [`ThroughputMeter::history`] but per direction: `(in, out)`
+    /// bytes per second for each of the last `buckets` seconds.
+    pub fn history_split(&self, now: Instant, buckets: usize) -> Vec<(f64, f64)> {
+        let sec = self.second_of(now);
+        (0..buckets as u64)
+            .rev()
+            .map(|back| {
+                let want = sec.checked_sub(back);
+                want.and_then(|w| self.buckets.iter().find(|b| b.0 == w))
+                    .map_or((0.0, 0.0), |b| (b.1 as f64, b.2 as f64))
+            })
+            .collect()
+    }
 }
 
 /// The top of the gauge scale: 10 MB/s.

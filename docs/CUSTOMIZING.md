@@ -41,7 +41,8 @@ highlighting. Export a built-in skin to get a working example. The format is in
   `blood.dark`
 - `[tokens]` sets fonts and sizes, and `display_font` for headings
 - `[variants]` picks the decorations: `tab` (rect, arched, tag), `status_bar` (plain,
-  instruments, heartbeat), `button` (flat, pill, seal), `section_header` (label,
+  instruments, heartbeat, forge, waveform, lights, current: how the bar shows the
+  tab's traffic), `button` (flat, pill, seal), `section_header` (label,
   plaque, blackletter), `frame` (none, brass, drips), `title` (plain, nameplate,
   blackletter), `status_dot` (dot, bulb, candle), `terminal_frame` (none, porthole,
   mirror), `card` (card, index_card, slab)
