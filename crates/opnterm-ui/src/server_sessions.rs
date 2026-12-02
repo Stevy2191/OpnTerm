@@ -9,8 +9,7 @@ use std::sync::Arc;
 use std::collections::HashSet;
 
 use gpui::{App, Entity, EntityId, Global};
-use opnterm_core::ids::WorkspaceId;
-use opnterm_core::model::WorkspaceKind;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_state::{
     AppData, ResumeStart, ResumeTracker, ResumeVerdict, ServerStatus, SessionLockState,
     SettleAction, lock_must_wait, resume_start, settle_action,
@@ -24,7 +23,7 @@ use crate::offload::spawn_async;
 
 pub type Client = ServerClient<HttpTransport>;
 
-/// A signed-in server workspace.
+/// A signed-in server account.
 pub struct LiveSession {
     pub client: Arc<Client>,
     pub session: SharedSession,
@@ -51,39 +50,54 @@ impl LiveSession {
     }
 }
 
-/// Sessions by workspace. Locking clears them (but not the record of
-/// resumes still running, which must outlive a lock).
+/// Sessions by account (one sign-in serves all of an account's
+/// workspaces). Locking clears them (but not the record of resumes still
+/// running, which must outlive a lock).
 #[derive(Default)]
 pub struct ServerSessions {
-    live: HashMap<WorkspaceId, LiveSession>,
+    live: HashMap<AccountId, LiveSession>,
     resumes: ResumeTracker,
 }
 
 impl Global for ServerSessions {}
+
+/// The account of a server workspace.
+pub fn account_of(data: &Entity<AppData>, ws: WorkspaceId, cx: &App) -> Option<AccountId> {
+    data.read(cx).account_of(ws)
+}
 
 impl ServerSessions {
     pub fn get(cx: &App) -> Option<&ServerSessions> {
         cx.try_global::<ServerSessions>()
     }
 
-    pub fn session(&self, ws: WorkspaceId) -> Option<&LiveSession> {
-        self.live.get(&ws)
+    pub fn session(&self, a: AccountId) -> Option<&LiveSession> {
+        self.live.get(&a)
     }
 
-    pub fn insert(ws: WorkspaceId, live: LiveSession, cx: &mut App) {
-        cx.default_global::<ServerSessions>().live.insert(ws, live);
+    pub fn insert(a: AccountId, live: LiveSession, cx: &mut App) {
+        cx.default_global::<ServerSessions>().live.insert(a, live);
     }
 
-    /// The client and session of a signed-in workspace.
-    pub fn live(ws: WorkspaceId, cx: &App) -> Option<(Arc<Client>, SharedSession)> {
-        let l = Self::get(cx)?.live.get(&ws)?;
+    /// The client and session of a signed-in account.
+    pub fn live(a: AccountId, cx: &App) -> Option<(Arc<Client>, SharedSession)> {
+        let l = Self::get(cx)?.live.get(&a)?;
         Some((l.client.clone(), l.session.clone()))
+    }
+
+    /// [`Self::live`] for the account of server workspace `ws`.
+    pub fn live_for(
+        data: &Entity<AppData>,
+        ws: WorkspaceId,
+        cx: &App,
+    ) -> Option<(Arc<Client>, SharedSession)> {
+        Self::live(account_of(data, ws, cx)?, cx)
     }
 
     /// [`Self::live`], with the session marked busy until the returned guard
     /// is dropped (move it into the call): locking waits for it.
-    pub fn live_busy(ws: WorkspaceId, cx: &App) -> Option<(Arc<Client>, SharedSession, Busy)> {
-        let (client, session) = Self::live(ws, cx)?;
+    pub fn live_busy(a: AccountId, cx: &App) -> Option<(Arc<Client>, SharedSession, Busy)> {
+        let (client, session) = Self::live(a, cx)?;
         let busy = session.begin();
         Some((client, session, busy))
     }
@@ -100,10 +114,10 @@ impl ServerSessions {
         lock_must_wait(&states, s.resumes.any_running())
     }
 
-    /// Forgets the session of `ws` (signed out).
-    pub fn remove(ws: WorkspaceId, cx: &mut App) {
-        if Self::get(cx).is_some_and(|s| s.live.contains_key(&ws)) {
-            cx.default_global::<ServerSessions>().live.remove(&ws);
+    /// Forgets the session of the account (signed out).
+    pub fn remove(a: AccountId, cx: &mut App) {
+        if Self::get(cx).is_some_and(|s| s.live.contains_key(&a)) {
+            cx.default_global::<ServerSessions>().live.remove(&a);
         }
     }
 
@@ -117,11 +131,11 @@ impl ServerSessions {
     }
 }
 
-/// After a call with the session of `ws`: stores a rotated refresh token,
-/// or, when the server ended the session, forgets it and shows the
-/// workspace as signed out.
-pub fn settle(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
-    let Some(l) = ServerSessions::get(cx).and_then(|s| s.live.get(&ws)) else {
+/// After a call with the session of account `a`: stores a rotated refresh
+/// token, or, when the server ended the session, forgets it and shows the
+/// account as signed out.
+pub fn settle(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
+    let Some(l) = ServerSessions::get(cx).and_then(|s| s.live.get(&a)) else {
         return;
     };
     let state = l.lock_state();
@@ -129,19 +143,19 @@ pub fn settle(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
     let mut stored = None;
     if settle_action(signed_out, state, None) == SettleAction::Store {
         let token = l.session.refresh_token();
-        let record = data.read(cx).server_session(ws).ok().flatten();
+        let record = data.read(cx).account_session(a).ok().flatten();
         let ok = record.is_some_and(|mut record| {
             record.refresh_token = token;
-            data.update(cx, |d, _| d.save_server_session(ws, &record))
+            data.update(cx, |d, _| d.save_account_session(a, &record))
                 .is_ok()
         });
         stored = Some(ok);
     }
     match settle_action(signed_out, state, stored) {
-        SettleAction::SignOut => sign_out_here(data, ws, cx),
+        SettleAction::SignOut => sign_out_here(data, a, cx),
         SettleAction::Store | SettleAction::Keep => {
             if stored == Some(true)
-                && let Some(l) = cx.default_global::<ServerSessions>().live.get_mut(&ws)
+                && let Some(l) = cx.default_global::<ServerSessions>().live.get_mut(&a)
             {
                 l.saved_rotation = l.saved_rotation.max(state.rotation);
             }
@@ -149,24 +163,24 @@ pub fn settle(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
     }
 }
 
-/// Ends the session of `ws` on this computer: the server is told in the
-/// background (best effort, after any refresh in flight), the session and
-/// its stored record are dropped, and the workspace shows signed out.
-fn sign_out_here(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
-    if let Some((client, shared)) = ServerSessions::live(ws, cx)
+/// Ends the session of account `a` on this computer: the server is told in
+/// the background (best effort, after any refresh in flight), the session
+/// and its stored sign-in are dropped, and the account shows signed out.
+pub fn sign_out_here(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
+    if let Some((client, shared)) = ServerSessions::live(a, cx)
         && !shared.is_signed_out()
     {
         drop(spawn_async(cx, async move {
             opnterm_sync::sign_out(&client, &shared).await
         }));
     }
-    ServerSessions::remove(ws, cx);
-    let _ = data.update(cx, |d, _| d.clear_server_session(ws));
-    set_status(data, ws, ServerStatus::SignedOut, cx);
+    ServerSessions::remove(a, cx);
+    let _ = data.update(cx, |d, _| d.clear_account_session(a));
+    set_status(data, a, ServerStatus::SignedOut, cx);
 }
 
 /// Before a forced lock (sleep, screen lock, or a lock that waited too
-/// long): every workspace whose session still has work in flight, an
+/// long): every account whose session still has work in flight, an
 /// unstored refresh token or a resume running is signed out here, so its
 /// next unlock does not resume with a token that may already be used.
 /// "Sign in again" recovers it.
@@ -174,23 +188,23 @@ pub fn prepare_forced_lock(data: &Entity<AppData>, cx: &mut App) {
     let Some(s) = ServerSessions::get(cx) else {
         return;
     };
-    let mut todo: Vec<WorkspaceId> = s
+    let mut todo: Vec<AccountId> = s
         .live
         .iter()
         .filter(|(_, l)| l.lock_state().unsettled())
-        .map(|(ws, _)| *ws)
+        .map(|(a, _)| *a)
         .collect();
     todo.extend(s.resumes.running());
-    for ws in todo {
-        sign_out_here(data, ws, cx);
+    for a in todo {
+        sign_out_here(data, a, cx);
     }
 }
 
-/// Runs a call with the session of `ws` on the app's runtime. The session
-/// counts as busy (locking waits) from now until the result is back on this
-/// thread and a rotated refresh token is stored ([`settle`]), whether or not
-/// the view that asked still exists; then the result is passed on. `None`:
-/// not signed in.
+/// Runs a call with the session of server workspace `ws`'s account on the
+/// app's runtime. The session counts as busy (locking waits) from now until
+/// the result is back on this thread and a rotated refresh token is stored
+/// ([`settle`]), whether or not the view that asked still exists; then the
+/// result is passed on. `None`: not signed in.
 pub fn session_call<R, Fut>(
     data: &Entity<AppData>,
     ws: WorkspaceId,
@@ -201,7 +215,22 @@ where
     R: Send + 'static,
     Fut: std::future::Future<Output = R> + Send + 'static,
 {
-    let (client, shared, busy) = ServerSessions::live_busy(ws, cx)?;
+    let a = account_of(data, ws, cx)?;
+    account_call(data, a, cx, call)
+}
+
+/// [`session_call`] for an account.
+pub fn account_call<R, Fut>(
+    data: &Entity<AppData>,
+    a: AccountId,
+    cx: &mut App,
+    call: impl FnOnce(Arc<Client>, SharedSession) -> Fut,
+) -> Option<async_channel::Receiver<R>>
+where
+    R: Send + 'static,
+    Fut: std::future::Future<Output = R> + Send + 'static,
+{
+    let (client, shared, busy) = ServerSessions::live_busy(a, cx)?;
     let fut = call(client, shared);
     let rx = spawn_async(cx, async move { (fut.await, busy) });
     let (tx, out) = async_channel::bounded(1);
@@ -211,7 +240,7 @@ where
             return;
         };
         cx.update(|cx| {
-            settle(&data, ws, cx);
+            settle(&data, a, cx);
             drop(busy);
         });
         let _ = tx.send(r).await;
@@ -260,85 +289,90 @@ pub fn client_for(url: &str) -> Result<Arc<Client>, SyncError> {
     )?)))
 }
 
-/// For every unlocked server workspace without a sign-in state yet (just
+/// For every unlocked account without a sign-in state yet (just
 /// unlocked), starts its session again from the stored refresh token, in
-/// the background. Offline is not an error: the workspace works without
-/// the server, and shows "offline".
+/// the background. Offline is not an error: the account's workspaces work
+/// without the server, and show "offline".
 ///
-/// At most one resume runs per workspace: a refresh token is single-use,
-/// and a second resume with the same token (lock and unlock quickly) would
-/// make the server revoke the session. A result is applied whenever the
-/// workspace is unlocked when it arrives (an unlock that found the resume
-/// running shows "connecting" meanwhile); one that ends while locked is
-/// signed out again.
+/// At most one resume runs per account: a refresh token is single-use, and
+/// a second resume with the same token (lock and unlock quickly) would make
+/// the server revoke the session. A result is applied whenever the account
+/// is unlocked when it arrives (an unlock that found the resume running
+/// shows "connecting" meanwhile); one that ends while locked is signed out
+/// again.
 pub fn resume_sessions(data: &Entity<AppData>, cx: &mut App) {
     let mut connecting = Vec::new();
-    let todo: Vec<(WorkspaceId, String, u64)> = {
+    let todo: Vec<(AccountId, String, u64)> = {
         let d = data.read(cx);
-        let running = |ws| ServerSessions::get(cx).is_some_and(|s| s.resumes.is_running(ws));
-        d.workspaces()
+        let running = |a| ServerSessions::get(cx).is_some_and(|s| s.resumes.is_running(a));
+        d.accounts()
             .iter()
-            .filter_map(|w| match &w.kind {
-                WorkspaceKind::Server { url } => {
-                    match resume_start(d.server_status(w.id), running(w.id), d.is_unlocked(w.id)) {
-                        ResumeStart::Start => Some((w.id, url.clone(), d.unlock_generation(w.id)?)),
-                        ResumeStart::ShowConnecting => {
-                            connecting.push(w.id);
-                            None
-                        }
-                        ResumeStart::Nothing => None,
+            .filter_map(|acct| {
+                let a = acct.id;
+                match resume_start(d.account_status(a), running(a), d.is_account_unlocked(a)) {
+                    ResumeStart::Start => Some((a, acct.url.clone(), d.account_generation(a)?)),
+                    ResumeStart::ShowConnecting => {
+                        connecting.push(a);
+                        None
                     }
+                    ResumeStart::Nothing => None,
                 }
-                WorkspaceKind::Local => None,
             })
             .collect()
     };
     // Unlocked while a resume from an earlier unlock still runs: it will
     // be applied to this unlock when it ends.
-    for ws in connecting {
-        set_status(data, ws, ServerStatus::Connecting, cx);
+    for a in connecting {
+        set_status(data, a, ServerStatus::Connecting, cx);
     }
-    for (ws, url, generation) in todo {
-        start_resume(data, ws, &url, generation, cx);
+    for (a, url, generation) in todo {
+        start_resume(data, a, &url, generation, cx);
     }
 }
 
-/// Tries to reach the server again for an offline workspace.
+/// Tries to reach the server again for an offline server workspace.
 pub fn retry(data: &Entity<AppData>, ws: WorkspaceId, cx: &mut App) {
+    if let Some(a) = account_of(data, ws, cx) {
+        retry_account(data, a, cx);
+    }
+}
+
+/// Tries to reach the server again for an offline account.
+pub fn retry_account(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     let (url, generation) = {
         let d = data.read(cx);
-        let Some(WorkspaceKind::Server { url }) = d.workspace(ws).map(|w| w.kind.clone()) else {
+        let Some(url) = d.account(a).map(|r| r.url.clone()) else {
             return;
         };
-        let Some(g) = d.unlock_generation(ws) else {
+        let Some(g) = d.account_generation(a) else {
             return;
         };
         (url, g)
     };
-    if ServerSessions::live(ws, cx).is_some() {
+    if ServerSessions::live(a, cx).is_some() {
         return;
     }
-    start_resume(data, ws, &url, generation, cx);
+    start_resume(data, a, &url, generation, cx);
 }
 
-fn start_resume(data: &Entity<AppData>, ws: WorkspaceId, url: &str, generation: u64, cx: &mut App) {
-    let record = data.read(cx).server_session(ws).ok().flatten();
+fn start_resume(data: &Entity<AppData>, a: AccountId, url: &str, generation: u64, cx: &mut App) {
+    let record = data.read(cx).account_session(a).ok().flatten();
     let Some(record) = record else {
-        set_status(data, ws, ServerStatus::SignedOut, cx);
+        set_status(data, a, ServerStatus::SignedOut, cx);
         return;
     };
     let Ok(client) = client_for(url) else {
-        set_status(data, ws, ServerStatus::Offline, cx);
+        set_status(data, a, ServerStatus::Offline, cx);
         return;
     };
     if !cx
         .default_global::<ServerSessions>()
         .resumes
-        .start(ws, generation)
+        .start(a, generation)
     {
         return;
     }
-    set_status(data, ws, ServerStatus::Connecting, cx);
+    set_status(data, a, ServerStatus::Connecting, cx);
     let token = record.refresh_token.clone();
     let c2 = client.clone();
     let rx = spawn_async(cx, async move { resume_session(&c2, &token).await });
@@ -349,14 +383,14 @@ fn start_resume(data: &Entity<AppData>, ws: WorkspaceId, url: &str, generation: 
             .await
             .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
         cx.update(|cx| {
-            let current = data.read(cx).unlock_generation(ws);
+            let current = data.read(cx).account_generation(a);
             let verdict = cx
                 .default_global::<ServerSessions>()
                 .resumes
-                .finish(ws, current);
+                .finish(a, current);
             match verdict {
                 ResumeVerdict::Apply | ResumeVerdict::ApplyLate => {
-                    apply(&data, ws, record, client, r, cx)
+                    apply(&data, a, record, client, r, cx)
                 }
                 ResumeVerdict::Stale => stale(client, r, cx),
             }
@@ -365,18 +399,18 @@ fn start_resume(data: &Entity<AppData>, ws: WorkspaceId, url: &str, generation: 
     .detach();
 }
 
-fn set_status(data: &Entity<AppData>, ws: WorkspaceId, status: ServerStatus, cx: &mut App) {
+fn set_status(data: &Entity<AppData>, a: AccountId, status: ServerStatus, cx: &mut App) {
     data.update(cx, |d, cx| {
-        d.set_server_status(ws, status);
+        d.set_account_status(a, status);
         cx.notify();
     });
 }
 
-/// The resume ended while the workspace is unlocked (the unlock it
-/// started in, or a later one: no other resume ran meanwhile).
+/// The resume ended while the account is unlocked (the unlock it started
+/// in, or a later one: no other resume ran meanwhile).
 fn apply(
     data: &Entity<AppData>,
-    ws: WorkspaceId,
+    a: AccountId,
     mut record: opnterm_core::server_session::ServerSessionRecord,
     client: Arc<Client>,
     r: Result<Option<Session>, SyncError>,
@@ -385,9 +419,9 @@ fn apply(
     let status = match r {
         Ok(Some(session)) => {
             record.refresh_token = session.refresh_token.clone();
-            let saved = data.update(cx, |d, _| d.save_server_session(ws, &record));
+            let saved = data.update(cx, |d, _| d.save_account_session(a, &record));
             if saved.is_ok() {
-                ServerSessions::insert(ws, LiveSession::new(client, session), cx);
+                ServerSessions::insert(a, LiveSession::new(client, session), cx);
                 ServerStatus::SignedIn
             } else {
                 // The new token could not be stored: end that session
@@ -400,18 +434,18 @@ fn apply(
             }
         }
         Ok(None) => {
-            let _ = data.update(cx, |d, _| d.clear_server_session(ws));
+            let _ = data.update(cx, |d, _| d.clear_account_session(a));
             ServerStatus::SignedOut
         }
         Err(_) => ServerStatus::Offline,
     };
-    set_status(data, ws, status, cx);
+    set_status(data, a, status, cx);
 }
 
-/// The resume ended while the workspace is locked: its new refresh token
+/// The resume ended while the account is locked: its new refresh token
 /// cannot be stored (the vault is locked), and the stored one is used up.
 /// End the new session on the server; the next unlock finds the stored
-/// token refused and shows the workspace as signed out.
+/// token refused and shows the account as signed out.
 fn stale(client: Arc<Client>, r: Result<Option<Session>, SyncError>, cx: &mut App) {
     if let Ok(Some(session)) = r {
         drop(spawn_async(

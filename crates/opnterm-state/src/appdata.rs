@@ -8,10 +8,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use opnterm_core::accounts::{AccountRow, open_session, seal_session};
 use opnterm_core::export::{
     ConflictPolicy, ExportBundle, ExportError, ImportPreview, apply_import,
 };
-use opnterm_core::ids::{FolderId, SnippetId, WorkspaceId};
+use opnterm_core::ids::{AccountId, FolderId, SnippetId, WorkspaceId};
 use opnterm_core::model::{
     Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
 };
@@ -23,7 +24,7 @@ use uuid::Uuid;
 
 use crate::library::subtree;
 use crate::server_flow::ServerStatus;
-use crate::sidebar::WorkspaceView;
+use crate::sidebar::{AccountLabel, WorkspaceView, server_host};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
@@ -63,20 +64,39 @@ impl From<VaultError> for DataError {
 /// decrypted snapshot; every read or write then fails with
 /// [`DataError::Locked`] until it is unlocked again. Sessions that are
 /// already open keep running: they hold no vault data.
+///
+/// A Local workspace has its own vault. The server workspaces of one
+/// account share the account's vault: they unlock and lock together, and
+/// the account has one sign-in and one status.
 pub struct AppData {
     store: Store,
     /// In store order, with `defaults` loaded for unlocked workspaces.
     workspaces: Vec<Workspace>,
     headers: HashMap<WorkspaceId, VaultHeader>,
-    vaults: HashMap<WorkspaceId, UnlockedVault>,
+    /// Server accounts on this device, in store order.
+    accounts: Vec<AccountRow>,
+    /// The account of each server workspace (a 3.1 workspace gets one on
+    /// its first unlock).
+    ws_account: HashMap<WorkspaceId, AccountId>,
+    local_vaults: HashMap<WorkspaceId, UnlockedVault>,
+    account_vaults: HashMap<AccountId, UnlockedVault>,
     snapshots: HashMap<WorkspaceId, WorkspaceSnapshot>,
-    /// Sign-in state of unlocked server workspaces (not stored).
-    server_status: HashMap<WorkspaceId, ServerStatus>,
-    /// A new number for every unlock of a workspace (forgotten on lock), so
-    /// background work started during one unlock can tell it is stale.
+    /// Sign-in state of unlocked accounts (not stored).
+    server_status: HashMap<AccountId, ServerStatus>,
+    /// A new number for every unlock (forgotten on lock), so background
+    /// work started during one unlock can tell it is stale. All workspaces
+    /// of an account share their account's number.
     unlock_gen: HashMap<WorkspaceId, u64>,
+    account_gen: HashMap<AccountId, u64>,
     next_gen: u64,
     revision: u64,
+}
+
+/// A workspace of the account as the server knows it (its synced name).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteWorkspace {
+    pub id: WorkspaceId,
+    pub name: String,
 }
 
 impl AppData {
@@ -101,14 +121,24 @@ impl AppData {
             headers.insert(w.id, h);
             workspaces.push(w);
         }
+        let ws_account = store
+            .workspace_accounts()?
+            .into_iter()
+            .filter_map(|(w, a)| Some((w, a?)))
+            .collect();
+        let accounts = store.accounts()?;
         Ok(Self {
             store,
             workspaces,
             headers,
-            vaults: HashMap::new(),
+            accounts,
+            ws_account,
+            local_vaults: HashMap::new(),
+            account_vaults: HashMap::new(),
             snapshots: HashMap::new(),
             server_status: HashMap::new(),
             unlock_gen: HashMap::new(),
+            account_gen: HashMap::new(),
             next_gen: 0,
             revision: 0,
         })
@@ -138,23 +168,42 @@ impl AppData {
         vault: UnlockedVault,
         header: VaultHeader,
     ) -> Result<WorkspaceId, DataError> {
+        let id = self.insert_workspace_row(WorkspaceId::new(), name, kind, header, None)?;
+        self.unlock_with(id, vault)?;
+        Ok(id)
+    }
+
+    fn insert_workspace_row(
+        &mut self,
+        id: WorkspaceId,
+        name: &str,
+        kind: WorkspaceKind,
+        header: VaultHeader,
+        account: Option<AccountId>,
+    ) -> Result<WorkspaceId, DataError> {
         let ws = Workspace {
-            id: WorkspaceId::new(),
+            id,
             name: name.to_string(),
             kind,
             defaults: HostSettings::default(),
         };
         self.store.create_workspace(&ws, &header)?;
-        let id = ws.id;
+        if let Some(a) = account {
+            if let Err(e) = self.store.set_workspace_account(id, Some(a.0)) {
+                let _ = self.store.remove_workspace(id);
+                return Err(e.into());
+            }
+            self.ws_account.insert(id, a);
+        }
         self.workspaces.push(ws);
         self.headers.insert(id, header);
-        self.unlock_with(id, vault)?;
+        self.revision += 1;
         Ok(id)
     }
 
-    /// Stores a new server workspace (format-2 header, cached here so it
-    /// unlocks offline) with its sign-in, and leaves it unlocked and
-    /// signed in.
+    /// Stores a new server account (format-2 header, cached here so it
+    /// unlocks offline) with its sign-in and a first workspace, and leaves
+    /// it unlocked and signed in.
     pub fn add_server_workspace(
         &mut self,
         name: &str,
@@ -166,42 +215,335 @@ impl AppData {
         if !header.is_server() {
             return Err(DataError::Vault(VaultError::Malformed));
         }
+        let account = AccountId(session.user_id);
+        if self.account(account).is_some() {
+            return Err(DataError::Store(StoreError::Corrupt(
+                "this account is already on this computer".into(),
+            )));
+        }
+        let row = AccountRow {
+            id: account,
+            url: url.to_string(),
+            email: session.email.clone(),
+            vault_header: header.clone(),
+            session: Some(seal_session(&vault, account, session)?),
+        };
+        self.store.save_account(&row)?;
+        self.accounts.push(row);
         let kind = WorkspaceKind::Server {
             url: url.to_string(),
         };
-        let id = self.add_workspace(name, kind, vault, header)?;
-        // The workspace exists either way; without a stored session it
-        // shows "signed out" and the user signs in again.
-        match self.save_server_session(id, session) {
-            Ok(()) => self.set_server_status(id, ServerStatus::SignedIn),
+        let id = match self.insert_workspace_row(
+            WorkspaceId::new(),
+            name,
+            kind,
+            header,
+            Some(account),
+        ) {
+            Ok(id) => id,
             Err(e) => {
-                self.set_server_status(id, ServerStatus::SignedOut);
+                let _ = self.store.delete_account(account);
+                self.accounts.retain(|a| a.id != account);
                 return Err(e);
             }
-        }
+        };
+        self.unlock_account_with(account, vault)?;
+        self.set_account_status(account, ServerStatus::SignedIn);
         Ok(id)
     }
 
-    /// The stored sign-in of an unlocked server workspace.
+    // ----- accounts -----
+
+    /// The server accounts on this device.
+    pub fn accounts(&self) -> &[AccountRow] {
+        &self.accounts
+    }
+
+    pub fn account(&self, a: AccountId) -> Option<&AccountRow> {
+        self.accounts.iter().find(|r| r.id == a)
+    }
+
+    /// The account a server workspace belongs to (`None` for Local ones,
+    /// and for a 3.1 server workspace until its first unlock).
+    pub fn account_of(&self, ws: WorkspaceId) -> Option<AccountId> {
+        self.ws_account.get(&ws).copied()
+    }
+
+    /// The account's workspaces, in store order.
+    pub fn workspaces_of(&self, a: AccountId) -> Vec<WorkspaceId> {
+        self.workspaces
+            .iter()
+            .map(|w| w.id)
+            .filter(|w| self.ws_account.get(w) == Some(&a))
+            .collect()
+    }
+
+    /// (server base URL, email) of every account here, for refusing the
+    /// same account twice.
+    pub fn account_pairs(&self) -> Vec<(String, String)> {
+        self.accounts
+            .iter()
+            .map(|a| (a.url.clone(), a.email.clone()))
+            .collect()
+    }
+
+    pub fn is_account_unlocked(&self, a: AccountId) -> bool {
+        self.account_vaults.contains_key(&a)
+    }
+
+    /// The vault of an unlocked account (sync seals and opens items with it).
+    pub fn account_vault(&self, a: AccountId) -> Option<&UnlockedVault> {
+        self.account_vaults.get(&a)
+    }
+
+    /// The store, for sync rounds (they only run while the account is
+    /// unlocked, on the app's thread).
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// The stored sign-in of an unlocked account.
+    pub fn account_session(&self, a: AccountId) -> Result<Option<ServerSessionRecord>, DataError> {
+        let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+        let row = self.account(a).ok_or(DataError::Locked)?;
+        match &row.session {
+            Some(sealed) => Ok(Some(open_session(vault, a, sealed)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Stores the account's sign-in (e.g. a rotated refresh token). A
+    /// sign-in for a different user id gives the account that id (a 3.1
+    /// workspace upgraded while signed out had a stand-in id).
+    pub fn save_account_session(
+        &mut self,
+        a: AccountId,
+        s: &ServerSessionRecord,
+    ) -> Result<AccountId, DataError> {
+        if !self.account_vaults.contains_key(&a) {
+            return Err(DataError::Locked);
+        }
+        let real = AccountId(s.user_id);
+        let a = if real != a {
+            self.rekey_account(a, real)?;
+            real
+        } else {
+            a
+        };
+        let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+        let sealed = seal_session(vault, a, s)?;
+        self.store.set_account_session(a, Some(&sealed))?;
+        if let Some(row) = self.accounts.iter_mut().find(|r| r.id == a) {
+            row.session = Some(sealed);
+            if row.email != s.email {
+                row.email = s.email.clone();
+                self.store.save_account(row)?;
+            }
+        }
+        Ok(a)
+    }
+
+    /// Forgets the account's sign-in (signed out).
+    pub fn clear_account_session(&mut self, a: AccountId) -> Result<(), DataError> {
+        if !self.account_vaults.contains_key(&a) {
+            return Err(DataError::Locked);
+        }
+        self.store.set_account_session(a, None)?;
+        if let Some(row) = self.accounts.iter_mut().find(|r| r.id == a) {
+            row.session = None;
+        }
+        Ok(())
+    }
+
+    fn rekey_account(&mut self, old: AccountId, new: AccountId) -> Result<(), DataError> {
+        self.store.rekey_account(old, new)?;
+        for row in self.accounts.iter_mut().filter(|r| r.id == old) {
+            row.id = new;
+            row.session = None;
+        }
+        for v in self.ws_account.values_mut().filter(|v| **v == old) {
+            *v = new;
+        }
+        if let Some(v) = self.account_vaults.remove(&old) {
+            self.account_vaults.insert(new, v);
+        }
+        if let Some(s) = self.server_status.remove(&old) {
+            self.server_status.insert(new, s);
+        }
+        if let Some(g) = self.account_gen.remove(&old) {
+            self.account_gen.insert(new, g);
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Which unlock of the account this is (`None` while locked).
+    pub fn account_generation(&self, a: AccountId) -> Option<u64> {
+        self.account_gen.get(&a).copied()
+    }
+
+    pub fn account_status(&self, a: AccountId) -> Option<ServerStatus> {
+        self.server_status.get(&a).copied()
+    }
+
+    /// Ignored while the account is locked (locking forgets the state).
+    pub fn set_account_status(&mut self, a: AccountId, status: ServerStatus) {
+        if self.is_account_unlocked(a) && self.server_status.insert(a, status) != Some(status) {
+            self.revision += 1;
+        }
+    }
+
+    /// Unlocks every workspace of the account with its (already derived)
+    /// vault, and loads their data.
+    pub fn unlock_account_with(
+        &mut self,
+        a: AccountId,
+        vault: UnlockedVault,
+    ) -> Result<(), DataError> {
+        if self.account(a).is_none() {
+            return Err(DataError::Locked);
+        }
+        self.account_vaults.insert(a, vault);
+        let list = self.workspaces_of(a);
+        for ws in &list {
+            if let Err(e) = self.reload(*ws) {
+                self.account_vaults.remove(&a);
+                for w in &list {
+                    self.snapshots.remove(w);
+                }
+                return Err(e);
+            }
+        }
+        self.next_gen += 1;
+        self.account_gen.insert(a, self.next_gen);
+        for ws in list {
+            self.unlock_gen.insert(ws, self.next_gen);
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Gives a 3.1 server workspace (its sign-in kept as a record of the
+    /// workspace) an account row: the sign-in moves into the row, sealed
+    /// with the account key, and the record is deleted. A workspace that
+    /// was signed out gets a stand-in account id until the next sign-in.
+    fn migrate_3_1(
+        &mut self,
+        ws: WorkspaceId,
+        vault: &UnlockedVault,
+    ) -> Result<AccountId, DataError> {
+        let w = self.workspace(ws).ok_or(DataError::Locked)?.clone();
+        let WorkspaceKind::Server { url } = &w.kind else {
+            return Err(DataError::Locked);
+        };
+        let header = self.headers.get(&ws).ok_or(DataError::Locked)?.clone();
+        let repo = WorkspaceRepo {
+            store: &self.store,
+            vault,
+            workspace: ws,
+        };
+        let record = repo.server_session()?;
+        let (id, email) = match &record {
+            Some(r) => (AccountId(r.user_id), r.email.clone()),
+            None => (AccountId(ws.0), w.name.clone()),
+        };
+        if self.account(id).is_none() {
+            let row = AccountRow {
+                id,
+                url: url.clone(),
+                email,
+                vault_header: header,
+                session: record
+                    .as_ref()
+                    .map(|r| seal_session(vault, id, r))
+                    .transpose()?,
+            };
+            self.store.save_account(&row)?;
+            self.accounts.push(row);
+        }
+        self.store.set_workspace_account(ws, Some(id.0))?;
+        self.ws_account.insert(ws, id);
+        repo.delete_server_session()?;
+        Ok(id)
+    }
+
+    /// After the first pull of a device: adds the account's workspaces this
+    /// device does not have yet, and drops a workspace of the account that
+    /// never synced and holds nothing (the empty one a sign-in created) in
+    /// favour of them. A workspace with records is kept, and uploaded as one
+    /// more workspace of the account by the next push.
+    pub fn adopt_remote_workspaces(
+        &mut self,
+        a: AccountId,
+        remote: &[RemoteWorkspace],
+    ) -> Result<(), DataError> {
+        let row = self.account(a).ok_or(DataError::Locked)?.clone();
+        for r in remote {
+            if self.workspace(r.id).is_some() {
+                continue;
+            }
+            let kind = WorkspaceKind::Server {
+                url: row.url.clone(),
+            };
+            self.insert_workspace_row(r.id, &r.name, kind, row.vault_header.clone(), Some(a))?;
+            if self.is_account_unlocked(a) {
+                self.reload(r.id)?;
+                if let Some(g) = self.account_gen.get(&a) {
+                    self.unlock_gen.insert(r.id, *g);
+                }
+            }
+        }
+        if !remote.is_empty() {
+            for ws in self.workspaces_of(a) {
+                if remote.iter().any(|r| r.id == ws) {
+                    continue;
+                }
+                if !self.store.workspace_ever_synced(ws)?
+                    && !self.store.workspace_has_records(ws)?
+                {
+                    self.forget_workspace(ws)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes a workspace from this device (its records too).
+    fn forget_workspace(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
+        self.store.remove_workspace(ws)?;
+        self.workspaces.retain(|w| w.id != ws);
+        self.headers.remove(&ws);
+        self.ws_account.remove(&ws);
+        self.local_vaults.remove(&ws);
+        self.snapshots.remove(&ws);
+        self.unlock_gen.remove(&ws);
+        self.revision += 1;
+        Ok(())
+    }
+
+    // ----- per workspace (server workspaces act on their account) -----
+
+    /// The stored sign-in of an unlocked server workspace's account.
     pub fn server_session(
         &self,
         ws: WorkspaceId,
     ) -> Result<Option<ServerSessionRecord>, DataError> {
-        Ok(self.repo(ws)?.server_session()?)
+        self.account_session(self.account_of(ws).ok_or(DataError::Locked)?)
     }
 
-    /// Stores the sign-in (e.g. a rotated refresh token).
+    /// Stores the sign-in of the workspace's account.
     pub fn save_server_session(
         &mut self,
         ws: WorkspaceId,
         s: &ServerSessionRecord,
     ) -> Result<(), DataError> {
-        Ok(self.repo(ws)?.save_server_session(s)?)
+        let a = self.account_of(ws).ok_or(DataError::Locked)?;
+        self.save_account_session(a, s).map(|_| ())
     }
 
-    /// Forgets the sign-in (signed out).
+    /// Forgets the sign-in of the workspace's account (signed out).
     pub fn clear_server_session(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
-        Ok(self.repo(ws)?.delete_server_session()?)
+        self.clear_account_session(self.account_of(ws).ok_or(DataError::Locked)?)
     }
 
     /// Which unlock of `ws` this is (`None` while locked). Each unlock gets
@@ -210,15 +552,15 @@ impl AppData {
         self.unlock_gen.get(&ws).copied()
     }
 
-    /// The sign-in state of an unlocked server workspace.
+    /// The sign-in state of an unlocked server workspace's account.
     pub fn server_status(&self, ws: WorkspaceId) -> Option<ServerStatus> {
-        self.server_status.get(&ws).copied()
+        self.account_status(self.account_of(ws)?)
     }
 
     /// Ignored while `ws` is locked (locking forgets the state).
     pub fn set_server_status(&mut self, ws: WorkspaceId, status: ServerStatus) {
-        if self.is_unlocked(ws) && self.server_status.insert(ws, status) != Some(status) {
-            self.revision += 1;
+        if let Some(a) = self.account_of(ws) {
+            self.set_account_status(a, status);
         }
     }
 
@@ -227,7 +569,8 @@ impl AppData {
         self.headers.get(&ws)
     }
 
-    /// Saves a new vault header for `ws` (a changed master password).
+    /// Saves a new vault header for `ws` (a changed master password); for a
+    /// server workspace, for its whole account.
     pub fn set_vault_header(
         &mut self,
         ws: WorkspaceId,
@@ -236,8 +579,21 @@ impl AppData {
         if !self.headers.contains_key(&ws) {
             return Err(DataError::Locked);
         }
-        self.store.set_vault_header(ws, &header)?;
-        self.headers.insert(ws, header);
+        match self.account_of(ws) {
+            Some(a) => {
+                self.store.set_account_header(a, &header)?;
+                for w in self.workspaces_of(a) {
+                    self.headers.insert(w, header.clone());
+                }
+                if let Some(row) = self.accounts.iter_mut().find(|r| r.id == a) {
+                    row.vault_header = header;
+                }
+            }
+            None => {
+                self.store.set_vault_header(ws, &header)?;
+                self.headers.insert(ws, header);
+            }
+        }
         self.revision += 1;
         Ok(())
     }
@@ -247,12 +603,30 @@ impl AppData {
         self.workspaces.is_empty()
     }
 
-    /// Locks `ws`: drops its vault key and decrypted data.
+    /// Locks `ws` (a server workspace: its whole account): drops the vault
+    /// key and decrypted data.
     pub fn lock(&mut self, ws: WorkspaceId) {
-        let had = self.vaults.remove(&ws).is_some();
+        if let Some(a) = self.account_of(ws) {
+            self.lock_account(a);
+            return;
+        }
+        let had = self.local_vaults.remove(&ws).is_some();
         self.snapshots.remove(&ws);
-        self.server_status.remove(&ws);
         self.unlock_gen.remove(&ws);
+        if had {
+            self.revision += 1;
+        }
+    }
+
+    /// Locks every workspace of the account.
+    pub fn lock_account(&mut self, a: AccountId) {
+        let had = self.account_vaults.remove(&a).is_some();
+        for ws in self.workspaces_of(a) {
+            self.snapshots.remove(&ws);
+            self.unlock_gen.remove(&ws);
+        }
+        self.server_status.remove(&a);
+        self.account_gen.remove(&a);
         if had {
             self.revision += 1;
         }
@@ -260,11 +634,13 @@ impl AppData {
 
     /// Locks every workspace. Returns whether anything was unlocked.
     pub fn lock_all(&mut self) -> bool {
-        let any = !self.vaults.is_empty();
-        self.vaults.clear();
+        let any = self.any_unlocked();
+        self.local_vaults.clear();
+        self.account_vaults.clear();
         self.snapshots.clear();
         self.server_status.clear();
         self.unlock_gen.clear();
+        self.account_gen.clear();
         if any {
             self.revision += 1;
         }
@@ -273,17 +649,28 @@ impl AppData {
 
     /// Whether any workspace is unlocked.
     pub fn any_unlocked(&self) -> bool {
-        !self.vaults.is_empty()
+        !self.local_vaults.is_empty() || !self.account_vaults.is_empty()
     }
 
-    /// Unlocks `ws` with an already-derived vault key and loads its data.
+    /// Unlocks `ws` with an already-derived vault key and loads its data. A
+    /// server workspace unlocks its whole account (one vault); a 3.1 one is
+    /// given its account row first.
     pub fn unlock_with(&mut self, ws: WorkspaceId, vault: UnlockedVault) -> Result<(), DataError> {
-        if !self.workspaces.iter().any(|w| w.id == ws) {
+        let Some(w) = self.workspace(ws) else {
             return Err(DataError::Locked);
+        };
+        let server = matches!(w.kind, WorkspaceKind::Server { .. });
+        let account = match self.account_of(ws) {
+            Some(a) => Some(a),
+            None if server => Some(self.migrate_3_1(ws, &vault)?),
+            None => None,
+        };
+        if let Some(a) = account {
+            return self.unlock_account_with(a, vault);
         }
-        self.vaults.insert(ws, vault);
+        self.local_vaults.insert(ws, vault);
         if let Err(e) = self.reload(ws) {
-            self.vaults.remove(&ws);
+            self.local_vaults.remove(&ws);
             return Err(e);
         }
         self.next_gen += 1;
@@ -291,8 +678,15 @@ impl AppData {
         Ok(())
     }
 
+    fn vault(&self, ws: WorkspaceId) -> Option<&UnlockedVault> {
+        match self.account_of(ws) {
+            Some(a) => self.account_vaults.get(&a),
+            None => self.local_vaults.get(&ws),
+        }
+    }
+
     fn repo(&self, ws: WorkspaceId) -> Result<WorkspaceRepo<'_>, DataError> {
-        let vault = self.vaults.get(&ws).ok_or(DataError::Locked)?;
+        let vault = self.vault(ws).ok_or(DataError::Locked)?;
         Ok(WorkspaceRepo {
             store: &self.store,
             vault,
@@ -300,7 +694,8 @@ impl AppData {
         })
     }
 
-    fn reload(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
+    /// Reloads a workspace's decrypted data (after a sync round wrote to it).
+    pub fn reload(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
         let repo = self.repo(ws)?;
         let snapshot = repo.snapshot()?;
         let defaults = repo.workspace_defaults()?.unwrap_or_default();
@@ -326,7 +721,7 @@ impl AppData {
     }
 
     pub fn is_unlocked(&self, ws: WorkspaceId) -> bool {
-        self.vaults.contains_key(&ws)
+        self.vault(ws).is_some()
     }
 
     /// The decrypted data of an unlocked workspace.
@@ -342,6 +737,14 @@ impl AppData {
                 workspace: w.clone(),
                 locked: !self.is_unlocked(w.id),
                 snapshot: self.snapshots.get(&w.id).cloned(),
+                account: self
+                    .account_of(w.id)
+                    .and_then(|a| self.account(a))
+                    .map(|a| AccountLabel {
+                        id: a.id,
+                        email: a.email.clone(),
+                        host: server_host(&a.url),
+                    }),
             })
             .collect()
     }

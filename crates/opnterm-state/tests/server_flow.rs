@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::model::{HostSettings, Workspace, WorkspaceKind};
 use opnterm_proto::{ApiError, ErrorCode, InfoResponse};
 use opnterm_state::*;
@@ -373,15 +373,18 @@ fn plain_http_warning_does_not_overpromise() {
 }
 
 #[test]
-fn one_resume_per_workspace_and_stale_results() {
-    let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+fn one_resume_per_account_and_stale_results() {
+    let (a, b) = (
+        AccountId(uuid::Uuid::new_v4()),
+        AccountId(uuid::Uuid::new_v4()),
+    );
     let mut t = ResumeTracker::default();
     assert!(t.start(a, 1));
     assert!(t.is_running(a));
     // Locked and unlocked again (generation 2) while the first runs: no
     // second resume with the same refresh token.
     assert!(!t.start(a, 2));
-    assert!(t.start(b, 1), "other workspaces are independent");
+    assert!(t.start(b, 1), "other accounts are independent");
     // The first one ends in generation 2 (unlocked again): applied late.
     assert_eq!(t.finish(a, Some(2)), ResumeVerdict::ApplyLate);
     assert!(!t.is_running(a));

@@ -2147,6 +2147,9 @@ impl Render for Shell {
                 .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                     this.sidebar.update(cx, |s, cx| s.focus_search(window, cx));
                 }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::SwitchAccount, _, cx| {
+                    this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));
+                }))
                 .key_context("Workbench")
                 .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
                     this.update(cx, |w| {

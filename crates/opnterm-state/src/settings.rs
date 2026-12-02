@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
+use crate::sidebar::SidebarScope;
 
 /// Version written by this build.
 pub const SETTINGS_VERSION: u64 = 1;
@@ -146,6 +147,8 @@ pub struct Settings {
     pub sidebar_width: Option<f32>,
     /// The sidebar is hidden.
     pub sidebar_collapsed: bool,
+    /// What the sidebar shows (the account switcher).
+    pub sidebar_scope: SidebarScope,
     pub update_check: bool,
     /// Unix seconds of the last update check.
     pub last_update_check: Option<u64>,
@@ -171,6 +174,7 @@ impl Default for Settings {
             log_timestamps: false,
             sidebar_width: None,
             sidebar_collapsed: false,
+            sidebar_scope: SidebarScope::All,
             update_check: true,
             last_update_check: None,
         }
@@ -235,6 +239,7 @@ const KNOWN: &[&str] = &[
     "log_timestamps",
     "sidebar_width",
     "sidebar_collapsed",
+    "sidebar_scope",
     "update_check",
     "last_update_check",
 ];
@@ -296,6 +301,9 @@ impl SettingsFile {
                 .and_then(Value::as_f64)
                 .map(|w| clamp_sidebar_width(w as f32)),
             sidebar_collapsed: flag("sidebar_collapsed", d.sidebar_collapsed),
+            sidebar_scope: get("sidebar_scope")
+                .and_then(Value::as_str)
+                .map_or(d.sidebar_scope, SidebarScope::from_key),
             update_check: flag("update_check", d.update_check),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
         };
@@ -345,6 +353,7 @@ impl SettingsFile {
             "log_timestamps": s.log_timestamps,
             "sidebar_width": s.sidebar_width,
             "sidebar_collapsed": s.sidebar_collapsed,
+            "sidebar_scope": s.sidebar_scope.key(),
             "update_check": s.update_check,
             "last_update_check": s.last_update_check,
         });

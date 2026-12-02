@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
 use opnterm_core::model::{Folder, Host, Protocol, SortMode, Workspace, WorkspaceKind};
 use opnterm_core::order::{NodeRef, OrderKey, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
@@ -10,10 +10,89 @@ pub struct WorkspaceView {
     pub workspace: Workspace,
     pub locked: bool,
     pub snapshot: Option<WorkspaceSnapshot>,
+    /// The server account the workspace belongs to.
+    pub account: Option<AccountLabel>,
+}
+
+/// What the sidebar shows over an account's workspaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountLabel {
+    pub id: AccountId,
+    pub email: String,
+    /// The server's host name.
+    pub host: String,
+}
+
+/// What the sidebar (and host search) shows: everything, one account, or
+/// the Local workspaces. Kept per device in the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarScope {
+    #[default]
+    All,
+    Account(AccountId),
+    Local,
+}
+
+impl SidebarScope {
+    /// The settings value: "all", "local" or "account:<uuid>".
+    pub fn key(self) -> String {
+        match self {
+            Self::All => "all".into(),
+            Self::Local => "local".into(),
+            Self::Account(a) => format!("account:{}", a.0),
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "local" => Self::Local,
+            _ => s
+                .strip_prefix("account:")
+                .and_then(|u| uuid::Uuid::parse_str(u).ok())
+                .map_or(Self::All, |u| Self::Account(AccountId(u))),
+        }
+    }
+
+    /// Whether a workspace is shown in this scope. A 3.1 server workspace
+    /// not yet tied to an account shows under "All" only.
+    pub fn shows(self, v: &WorkspaceView) -> bool {
+        match self {
+            Self::All => true,
+            Self::Local => matches!(v.workspace.kind, WorkspaceKind::Local),
+            Self::Account(a) => v.account.as_ref().is_some_and(|l| l.id == a),
+        }
+    }
+}
+
+/// The views in `scope`.
+pub fn scope_views(views: Vec<WorkspaceView>, scope: SidebarScope) -> Vec<WorkspaceView> {
+    views.into_iter().filter(|v| scope.shows(v)).collect()
+}
+
+/// The entries of the account switcher: "All", each account by
+/// "email · host", and "Local".
+pub fn scope_choices(accounts: &[AccountLabel]) -> Vec<(SidebarScope, String)> {
+    let mut out = vec![(SidebarScope::All, "All".to_string())];
+    for a in accounts {
+        out.push((
+            SidebarScope::Account(a.id),
+            format!("{} \u{b7} {}", a.email, a.host),
+        ));
+    }
+    out.push((SidebarScope::Local, "Local".to_string()));
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
+    /// Over the workspaces of one server account.
+    AccountHeader {
+        account: AccountId,
+        email: String,
+        host: String,
+        /// The account's first workspace below (for the row's actions).
+        first: WorkspaceId,
+    },
     WorkspaceHeader {
         id: WorkspaceId,
         name: String,
@@ -49,14 +128,19 @@ pub enum DropError {
     AlphabeticalFolder,
 }
 
+/// The host part of a server URL.
+pub fn server_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .to_string()
+}
+
 fn subtitle(kind: &WorkspaceKind) -> Option<String> {
     match kind {
         WorkspaceKind::Local => None,
-        WorkspaceKind::Server { url } => {
-            let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
-            let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-            Some(host.to_string())
-        }
+        WorkspaceKind::Server { url } => Some(server_host(url)),
     }
 }
 
@@ -147,12 +231,46 @@ impl Walk<'_> {
 pub fn build_rows(views: &[WorkspaceView], filter: &str, expanded: &HashSet<FolderId>) -> Vec<Row> {
     let needle = filter.trim().to_lowercase();
     let filter = (!needle.is_empty()).then_some(needle.as_str());
-    let mut out = Vec::new();
+    // The workspaces of an account stay together under its header, where
+    // the account first appears.
+    let mut order: Vec<&WorkspaceView> = Vec::with_capacity(views.len());
     for v in views {
+        if order.iter().any(|o| std::ptr::eq(*o, v)) {
+            continue;
+        }
+        match &v.account {
+            Some(a) => order.extend(
+                views
+                    .iter()
+                    .filter(|x| x.account.as_ref().is_some_and(|l| l.id == a.id)),
+            ),
+            None => order.push(v),
+        }
+    }
+    let mut out = Vec::new();
+    let mut last_account = None;
+    for v in order {
+        let account = v.account.as_ref().map(|a| a.id);
+        if let Some(a) = &v.account
+            && last_account != Some(a.id)
+        {
+            out.push(Row::AccountHeader {
+                account: a.id,
+                email: a.email.clone(),
+                host: a.host.clone(),
+                first: v.workspace.id,
+            });
+        }
+        last_account = account;
         out.push(Row::WorkspaceHeader {
             id: v.workspace.id,
             name: v.workspace.name.clone(),
-            subtitle: subtitle(&v.workspace.kind),
+            // The account header names the server.
+            subtitle: if v.account.is_some() {
+                None
+            } else {
+                subtitle(&v.workspace.kind)
+            },
         });
         if v.locked {
             out.push(Row::Locked {

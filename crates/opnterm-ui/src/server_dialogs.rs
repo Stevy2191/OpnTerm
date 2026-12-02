@@ -142,7 +142,9 @@ impl AddWorkspaceDialog {
             .collect();
         let id = cx.entity_id();
         subs.push(cx.on_release(move |_, cx| HeldSecrets::set(id, false, cx)));
-        let flow = AddServerFlow::default().with_existing(data.read(cx).workspaces());
+        let flow = AddServerFlow::default()
+            .with_existing(data.read(cx).workspaces())
+            .with_accounts(data.read(cx).account_pairs());
         AddWorkspaceDialog {
             data,
             modals,
@@ -394,6 +396,7 @@ impl AddWorkspaceDialog {
             session,
         } = s;
         if let Some(ws) = self.reauth {
+            let old_account = self.data.read(cx).account_of(ws);
             let saved = self.data.update(cx, |d, cx| {
                 let r = apply_sign_in_again(d, ws, vault, header, &record);
                 cx.notify();
@@ -404,12 +407,17 @@ impl AddWorkspaceDialog {
                     self.saved = true;
                     // Signed in already (the password changed elsewhere):
                     // end the session this one replaces.
-                    if let Some((old_client, old)) = ServerSessions::live(ws, cx) {
-                        drop(spawn_async(cx, async move {
-                            opnterm_sync::sign_out(&old_client, &old).await
-                        }));
+                    if let Some(old_account) = old_account {
+                        if let Some((old_client, old)) = ServerSessions::live(old_account, cx) {
+                            drop(spawn_async(cx, async move {
+                                opnterm_sync::sign_out(&old_client, &old).await
+                            }));
+                        }
+                        ServerSessions::remove(old_account, cx);
                     }
-                    ServerSessions::insert(ws, LiveSession::new(client, session), cx);
+                    if let Some(a) = self.data.read(cx).account_of(ws) {
+                        ServerSessions::insert(a, LiveSession::new(client, session), cx);
+                    }
                 }
                 Err(e) => {
                     self.save_error = Some(e);
@@ -437,7 +445,9 @@ impl AddWorkspaceDialog {
         match saved {
             Ok(ws) => {
                 self.saved = true;
-                ServerSessions::insert(ws, LiveSession::new(client, session), cx);
+                if let Some(a) = self.data.read(cx).account_of(ws) {
+                    ServerSessions::insert(a, LiveSession::new(client, session), cx);
+                }
             }
             Err(e) => {
                 self.save_error = Some(format!(

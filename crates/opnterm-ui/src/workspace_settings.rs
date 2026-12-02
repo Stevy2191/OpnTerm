@@ -199,7 +199,7 @@ impl WorkspacesPane {
 
     /// Loads the admin settings and users of `ws` (admins only).
     fn load_admin(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
-        let Some((_, shared)) = ServerSessions::live(ws, cx) else {
+        let Some((_, shared)) = ServerSessions::live_for(&self.data, ws, cx) else {
             return;
         };
         if !shared.user().is_admin {
@@ -473,7 +473,7 @@ impl WorkspacesPane {
     }
 
     fn sign_out(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
-        let Some((client, shared)) = ServerSessions::live(ws, cx) else {
+        let Some((client, shared)) = ServerSessions::live_for(&self.data, ws, cx) else {
             return;
         };
         if self.busy.is_some() {
@@ -492,7 +492,9 @@ impl WorkspacesPane {
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
                 // Signed out here either way: the token is forgotten.
-                ServerSessions::remove(ws, cx);
+                if let Some(a) = this.data.read(cx).account_of(ws) {
+                    ServerSessions::remove(a, cx);
+                }
                 this.data.update(cx, |d, cx| {
                     let _ = d.clear_server_session(ws);
                     d.set_server_status(ws, ServerStatus::SignedOut);
@@ -567,7 +569,7 @@ impl WorkspacesPane {
                     true,
                 ),
             };
-            let role = ServerSessions::live(id, cx)
+            let role = ServerSessions::live_for(&self.data, id, cx)
                 .map(|(_, s)| if s.user().is_admin { "Admin" } else { "Member" });
             let state = if locked {
                 theme.strings.get("vault_locked", false).to_string()
@@ -661,7 +663,7 @@ impl WorkspacesPane {
             ));
         }
         self.load_version(ws, cx);
-        let live = ServerSessions::live(ws, cx);
+        let live = ServerSessions::live_for(&self.data, ws, cx);
         let signed_in = live.is_some() && status == Some(ServerStatus::SignedIn);
         let user = live.as_ref().map(|(_, s)| s.user());
         let version = self.versions.get(&ws).cloned().unwrap_or_default();
@@ -816,7 +818,7 @@ impl WorkspacesPane {
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> Option<gpui::Div> {
-        let (_, shared) = ServerSessions::live(ws, cx)?;
+        let (_, shared) = ServerSessions::live_for(&self.data, ws, cx)?;
         let me = shared.user();
         if !me.is_admin {
             return None;

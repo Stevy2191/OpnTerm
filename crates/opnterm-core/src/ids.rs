@@ -22,3 +22,7 @@ macro_rules! id_type {
 }
 
 id_type!(WorkspaceId, FolderId, HostId, CredentialId, SnippetId);
+
+/// A server account on this device (= the server's user id).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct AccountId(pub Uuid);

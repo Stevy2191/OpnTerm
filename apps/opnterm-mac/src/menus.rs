@@ -10,7 +10,8 @@ use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     AddWorkspace, CloseTab, Copy, Find, FocusHostSearch, ImportHosts, ImportSshConfig, LockVault,
     NewLocalTab, NextTab, OpenFilesHere, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit,
-    ScanNetwork, SplitDown, SplitRight, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
+    ScanNetwork, SplitDown, SplitRight, SwitchAccount, ToggleSidebar, ToggleSnippets, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -38,6 +39,7 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-k", FocusHostSearch, None),
+        KeyBinding::new("cmd-shift-a", SwitchAccount, None),
         KeyBinding::new("cmd-shift-o", OpenFilesHere, None),
         KeyBinding::new("cmd-alt-s", ToggleSnippets, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
@@ -71,6 +73,7 @@ fn other_bindings() -> Vec<KeyBinding> {
         // Ctrl+Shift+, arrives as Ctrl+< on most layouts.
         KeyBinding::new("ctrl-<", OpenSettings, None),
         KeyBinding::new("ctrl-shift-k", FocusHostSearch, None),
+        KeyBinding::new("ctrl-shift-a", SwitchAccount, None),
         KeyBinding::new("ctrl-shift-o", OpenFilesHere, None),
         KeyBinding::new("ctrl-alt-s", ToggleSnippets, None),
         KeyBinding::new("ctrl-shift-b", ToggleSidebar, None),
@@ -161,8 +164,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 23);
-        assert_eq!(other_bindings().len(), 26);
+        assert_eq!(mac_bindings().len(), 24);
+        assert_eq!(other_bindings().len(), 27);
         assert_eq!(app_menus().len(), 5);
     }
 
