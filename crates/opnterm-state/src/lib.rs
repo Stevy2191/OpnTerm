@@ -4,6 +4,7 @@ pub mod account;
 pub mod appdata;
 pub mod approvals;
 pub mod backup;
+pub mod copied_note;
 pub mod credentials;
 pub mod files;
 pub mod folder_settings;

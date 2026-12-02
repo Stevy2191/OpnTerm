@@ -45,6 +45,7 @@ use crate::profiles::Profiles;
 use crate::terminal_element::TerminalElement;
 use crate::theme::Theme;
 use crate::{Copy, Find, Paste, ZoomIn, ZoomOut, ZoomReset};
+use opnterm_state::copied_note::{CopySource, copied_note};
 
 /// How the session ended, as the banner shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +99,8 @@ pub const QUIET_AFTER: Duration = Duration::from_secs(30);
 
 /// How long a short note ("Log saved to …") stays in the corner.
 const NOTE_FOR: Duration = Duration::from_secs(5);
+/// How long "Copied 42 characters" stays up.
+const COPIED_NOTE_FOR: Duration = Duration::from_millis(1500);
 
 /// Where the grid sits in the window, measured by the element each frame.
 #[derive(Debug, Clone, Copy)]
@@ -572,9 +575,14 @@ impl TerminalView {
 
     /// Shows a short note in the corner.
     fn show_note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.show_note_for(text, NOTE_FOR, cx);
+    }
+
+    /// Shows a short note for `how_long`; a new note replaces the old one.
+    fn show_note_for(&mut self, text: String, how_long: Duration, cx: &mut Context<Self>) {
         self.note = Some((text, Instant::now()));
         self._note_timer = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(NOTE_FOR).await;
+            cx.background_executor().timer(how_long).await;
             let _ = this.update(cx, |v, cx| {
                 v.note = None;
                 cx.notify();
@@ -899,7 +907,11 @@ impl TerminalView {
             self.model.take_bell();
             // A program copied text (OSC 52), e.g. a tmux selection.
             if let Some(text) = self.model.take_clipboard() {
+                let note = copied_note(&text, CopySource::Program);
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
+                if let Some(note) = note {
+                    self.show_note_for(note, COPIED_NOTE_FOR, cx);
+                }
             }
             self.check_sudo_prompt();
         }
@@ -1108,14 +1120,18 @@ impl TerminalView {
         }
     }
 
-    fn copy_selection(&self, cx: &mut Context<Self>) {
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self
             .selection
             .as_ref()
             .and_then(|s| self.model.selected_text(s))
             .filter(|t| !t.is_empty())
         {
+            let note = copied_note(&text, CopySource::Selection);
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if let Some(note) = note {
+                self.show_note_for(note, COPIED_NOTE_FOR, cx);
+            }
         }
     }
 
