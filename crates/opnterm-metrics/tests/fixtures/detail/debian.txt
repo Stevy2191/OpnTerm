@@ -1,0 +1,77 @@
+@@t1
+1000.00 3900.00
+@@cpu1
+cpu  500 0 300 9000 100 0 10 40 0 0
+cpu0 500 0 300 9000 100 0 10 40 0 0
+@@disk1
+   8       0 sda 5000 100 400000 7000 3000 200 240000 9000 0 8000 16000 0 0 0 0 0 0
+   8       1 sda1 4900 100 399000 6900 3000 200 240000 9000 0 7900 15900 0 0 0 0 0 0
+   8      16 sdb 10 0 80 5 0 0 0 0 0 5 5 0 0 0 0 0 0
+@@net1
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:    1000      10    0    0    0     0          0         0     1000      10    0    0    0     0       0          0
+  ens3:  500000    1000    0    0    0     0          0         0   300000     800    0    0    0     0       0          0
+@@t2
+1001.00 3903.90
+@@cpu2
+cpu  510 0 305 9080 102 0 11 42 0 0
+cpu0 510 0 305 9080 102 0 11 42 0 0
+@@disk2
+   8       0 sda 5000 100 400000 7000 3000 200 240000 9000 0 8000 16000 0 0 0 0 0 0
+   8       1 sda1 4900 100 399000 6900 3000 200 240000 9000 0 7900 15900 0 0 0 0 0 0
+   8      16 sdb 10 0 80 5 0 0 0 0 0 5 5 0 0 0 0 0 0
+@@net2
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:    1000      10    0    0    0     0          0         0     1000      10    0    0    0     0       0          0
+  ens3:  502048    1004    0    0    0     0          0         0   301024     802    0    0    0     0       0          0
+@@nproc
+1
+@@cpuinfo
+model name	: QEMU Virtual CPU version 2.5+
+@@meminfo
+MemTotal:        1000000 kB
+MemFree:          200000 kB
+MemAvailable:     600000 kB
+Buffers:           50000 kB
+Cached:           300000 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+@@df
+Filesystem     Type     1024-blocks    Used Available Capacity Mounted on
+udev           devtmpfs      490000       0    490000       0% /dev
+/dev/sda1      ext4        20509264 4000000  15444512      21% /
+/dev/sda1      ext4        20509264 4000000  15444512      21% /srv/bind
+@@block
+sda|41943040|1|0|QEMU HARDDISK   
+sdb|2097152|1|1|
+@@ifaces
+/sys/class/net/ens3/operstate:up
+/sys/class/net/lo/operstate:unknown
+/sys/class/net/ens3/address:52:54:00:aa:bb:cc
+/sys/class/net/lo/address:00:00:00:00:00:00
+@@ifkind
+/sys/class/net/ens3/device
+@@addr
+1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever
+2: ens3    inet 192.168.1.20/24 brd 192.168.1.255 scope global ens3\       valid_lft forever preferred_lft forever
+@@hostname
+deb12
+@@osrel
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+@@os
+Linux 6.1.0-27-amd64
+@@arch
+x86_64
+@@load
+0.00 0.01 0.05 1/90 812
+@@virt
+kvm
+@@docker
+absent
+@@logins
+@@logins
+@@logins
+last: cannot open /var/log/wtmp: No such file or directory
+@@end

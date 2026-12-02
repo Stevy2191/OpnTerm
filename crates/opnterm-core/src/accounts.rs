@@ -221,8 +221,17 @@ impl Store {
         tx.execute("DELETE FROM sync_state WHERE workspace = ?1", params![b])?;
         tx.execute("DELETE FROM host_metrics WHERE workspace = ?1", params![b])?;
         tx.execute("DELETE FROM activity WHERE workspace = ?1", params![b])?;
+        tx.execute(
+            "DELETE FROM metrics_history WHERE workspace = ?1",
+            params![b],
+        )?;
+        tx.execute(
+            "DELETE FROM host_detail_latest WHERE workspace = ?1",
+            params![b],
+        )?;
         tx.execute("DELETE FROM workspaces WHERE id = ?1", params![b])?;
         tx.commit()?;
+        self.forget_compaction(ws);
         Ok(())
     }
 

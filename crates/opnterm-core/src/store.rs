@@ -73,6 +73,33 @@ const MIGRATIONS: &[&str] = &[
         detail TEXT
     );
 ",
+    // Device-local Metrics page data (see `metrics_history.rs`): never
+    // synced, never in a snapshot or an export.
+    "
+    CREATE TABLE metrics_history(
+        workspace BLOB NOT NULL,
+        host BLOB NOT NULL,
+        at INTEGER NOT NULL,
+        cpu REAL,
+        mem_used INTEGER,
+        mem_total INTEGER,
+        disk_used INTEGER,
+        disk_total INTEGER,
+        net_in INTEGER,
+        net_out INTEGER,
+        disk_read INTEGER,
+        disk_write INTEGER,
+        PRIMARY KEY(workspace, host, at)
+    ) WITHOUT ROWID;
+    CREATE INDEX metrics_history_at ON metrics_history(at);
+    CREATE TABLE host_detail_latest(
+        workspace BLOB NOT NULL,
+        host BLOB NOT NULL,
+        at INTEGER NOT NULL,
+        detail TEXT NOT NULL,
+        PRIMARY KEY(workspace, host)
+    );
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +204,8 @@ impl RecordKind {
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// In-memory state of metrics history compaction (`metrics_history.rs`).
+    pub(crate) compaction: std::sync::Mutex<crate::metrics_history::Compaction>,
 }
 
 impl Store {
@@ -221,7 +250,10 @@ impl Store {
             tx.pragma_update(None, "user_version", i as u32 + 1)?;
             tx.commit()?;
         }
-        Ok(Store { conn })
+        Ok(Store {
+            conn,
+            compaction: Default::default(),
+        })
     }
 
     /// Fold the WAL into the main database file.

@@ -1141,6 +1141,12 @@ impl AppData {
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == ws) {
             w.defaults = defaults;
         }
+        // Hosts gone from the data (deleted on another device and removed
+        // by a sync) leave no device-local metrics behind.
+        let live = snapshot.hosts.iter().map(|h| h.id).collect();
+        if let Err(e) = self.store.prune_metrics(ws, &live) {
+            eprintln!("opnterm: could not forget removed hosts' metrics: {e}");
+        }
         self.snapshots.insert(ws, snapshot);
         self.revision += 1;
         Ok(())
@@ -1289,11 +1295,15 @@ impl AppData {
         Ok(())
     }
 
-    /// Drops the device-local Dashboard samples of deleted hosts. A failure
-    /// only leaves a stale sample behind, so it never fails the delete.
+    /// Drops the device-local Dashboard samples, metrics history and
+    /// latest detail of deleted hosts. A failure only leaves stale figures
+    /// behind, so it never fails the delete.
     fn forget_samples(&self, ws: WorkspaceId, hosts: &[HostId]) {
         for h in hosts {
-            if let Err(e) = self.store.delete_samples_for_host(ws, *h) {
+            // Each is tried even if the other failed.
+            let samples = self.store.delete_samples_for_host(ws, *h);
+            let history = self.store.delete_history_for_host(ws, *h);
+            for e in [samples.err(), history.err()].into_iter().flatten() {
                 eprintln!("opnterm: could not forget a deleted host's metrics: {e}");
             }
         }

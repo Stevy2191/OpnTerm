@@ -8,6 +8,7 @@
 //! so samples are stored as any serde type (JSON text).
 
 use crate::ids::{HostId, WorkspaceId};
+use crate::metrics_history::{HistoryPoint, record_history_in};
 use crate::repo::now_ms;
 use crate::store::{Store, StoreError};
 use rusqlite::params;
@@ -138,7 +139,21 @@ impl Store {
         samples: &[(HostId, &T)],
         activity: &[NewActivity],
     ) -> Result<(), StoreError> {
-        if samples.is_empty() && activity.is_empty() {
+        self.save_samples_logged_history(ws, samples, activity, &[], now_ms())
+    }
+
+    /// [`Store::save_samples_logged`], also adding history points and
+    /// thinning those hosts' history at `now_ms` (see
+    /// [`Store::record_history`]), all in one transaction.
+    pub fn save_samples_logged_history<T: Serialize>(
+        &self,
+        ws: WorkspaceId,
+        samples: &[(HostId, &T)],
+        activity: &[NewActivity],
+        history: &[(HostId, HistoryPoint)],
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        if samples.is_empty() && activity.is_empty() && history.is_empty() {
             return Ok(());
         }
         let tx = self.tx()?;
@@ -152,14 +167,16 @@ impl Store {
                 stmt.execute(params![blob(ws.0), blob(host.0), json])?;
             }
         }
+        let update = record_history_in(&tx, &self.compaction(), ws, history, now_ms)?;
         if !activity.is_empty() {
-            let at = now_ms();
+            let at = now_ms;
             for a in activity {
                 insert_activity(&tx, Some(ws), a.host, at, &a.kind, a.detail.as_deref())?;
             }
             trim_activity(&tx)?;
         }
         tx.commit()?;
+        self.compaction().apply(update);
         Ok(())
     }
 

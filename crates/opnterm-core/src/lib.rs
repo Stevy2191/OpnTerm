@@ -10,6 +10,7 @@ pub mod ids;
 pub mod inherit;
 pub mod json;
 pub mod jump;
+pub mod metrics_history;
 pub mod metrics_store;
 pub mod model;
 pub mod order;

@@ -8,14 +8,18 @@
 use serde::{Deserialize, Serialize};
 
 /// The read-only POSIX sh command run on a host (one `exec`, no sudo, about 1 s).
+///
+/// `df` and `docker ps`, which can hang on a dead network mount or daemon,
+/// get `timeout 5` where the host has a working `timeout` (GNU or BusyBox).
 pub const PROBE_COMMAND: &str = r#"LC_ALL=C; export LC_ALL
+T=; if command -v timeout >/dev/null 2>&1 && timeout 5 true >/dev/null 2>&1; then T='timeout 5'; fi
 echo '@@os'; uname -sr
 echo '@@uptime'; cat /proc/uptime 2>/dev/null
 echo '@@load'; cat /proc/loadavg 2>/dev/null
 echo '@@cpu'; head -n1 /proc/stat 2>/dev/null; sleep 1; head -n1 /proc/stat 2>/dev/null
 echo '@@mem'; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
-echo '@@df'; df -P -k 2>/dev/null
-echo '@@docker'; if command -v docker >/dev/null 2>&1; then docker ps -a --format '{{.Names}}|{{.Status}}' 2>&1 | head -n 300; else echo 'absent'; fi
+echo '@@df'; $T df -P -k 2>/dev/null
+echo '@@docker'; if command -v docker >/dev/null 2>&1; then $T docker ps -a --format '{{.Names}}|{{.Status}}' 2>&1 | head -n 300; else echo 'absent'; fi
 echo '@@end'
 "#;
 
@@ -142,7 +146,7 @@ fn sections(output: &str) -> Vec<(&str, Vec<&str>)> {
     out
 }
 
-fn first_line<'a>(lines: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn first_line<'a>(lines: &[&'a str]) -> Option<&'a str> {
     lines.iter().map(|l| l.trim()).find(|l| !l.is_empty())
 }
 
@@ -151,13 +155,13 @@ fn parse_os(lines: &[&str]) -> Option<String> {
 }
 
 /// `/proc/uptime`: `350735.47 1382345.92` → 350735.
-fn parse_uptime(lines: &[&str]) -> Option<u64> {
+pub(crate) fn parse_uptime(lines: &[&str]) -> Option<u64> {
     let secs: f64 = first_line(lines)?.split_whitespace().next()?.parse().ok()?;
     (secs.is_finite() && secs >= 0.0).then_some(secs as u64)
 }
 
 /// `/proc/loadavg`: `0.52 0.58 0.59 1/389 12345`.
-fn parse_load(lines: &[&str]) -> Option<[f32; 3]> {
+pub(crate) fn parse_load(lines: &[&str]) -> Option<[f32; 3]> {
     let mut fields = first_line(lines)?.split_whitespace();
     let mut load = [0.0; 3];
     for slot in &mut load {
@@ -203,7 +207,7 @@ fn parse_cpu(lines: &[&str]) -> Option<f32> {
 }
 
 /// `/proc/meminfo` lines such as `MemTotal:       16318480 kB`.
-fn parse_mem(lines: &[&str]) -> Option<Mem> {
+pub(crate) fn parse_mem(lines: &[&str]) -> Option<Mem> {
     let field = |key: &str| -> Option<u64> {
         lines.iter().find_map(|line| {
             let (name, rest) = line.split_once(':')?;
@@ -234,35 +238,68 @@ fn parse_mem(lines: &[&str]) -> Option<Mem> {
 /// mount trees and zero-sized entries are dropped, and a filesystem mounted more
 /// than once (bind mounts) is listed only at its first mount.
 fn parse_df(lines: &[&str]) -> Vec<Disk> {
-    let mut disks = Vec::new();
+    real_filesystems(lines)
+        .into_iter()
+        .map(|(row, _)| Disk {
+            mount: row.mount.to_owned(),
+            total_kib: row.total_kib,
+            used_kib: row.used_kib,
+        })
+        .collect()
+}
+
+/// The real filesystems of `df -P -k` output, by the Dashboard's rule:
+/// pseudo filesystems, system mount trees and zero-sized entries are
+/// dropped, and a filesystem mounted more than once (bind mounts) is
+/// listed only at its first mount. With `df -P -k -T` output (a `Type`
+/// header), the type column is split off the source first and returned,
+/// so typed and untyped output give the same rows.
+pub(crate) fn real_filesystems<'a>(lines: &[&'a str]) -> Vec<(DfRow<'a>, Option<String>)> {
+    let typed = lines
+        .iter()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(|header| header.split_whitespace().any(|w| w == "Type"));
+    let mut out = Vec::new();
     // A bind mount repeats another row's source and figures; list it once.
     // Same source with different figures (several `none` or `/dev/fuse`
     // mounts) are different filesystems and are all kept.
     let mut seen: Vec<(String, u64, u64)> = Vec::new();
     for line in lines {
-        let Some(row) = df_row(line) else { continue };
+        let Some(mut row) = df_row(line) else {
+            continue;
+        };
+        let fs_type = if typed {
+            let Some((source, t)) = row.source.rsplit_once(char::is_whitespace) else {
+                continue;
+            };
+            let t = t.to_owned();
+            row.source = source.trim_end().to_owned();
+            if row.source.is_empty() {
+                continue;
+            }
+            Some(t)
+        } else {
+            None
+        };
         if row.total_kib == 0 || skip_filesystem(&row.source) || skip_mount(row.mount) {
             continue;
         }
-        let key = (row.source, row.total_kib, row.used_kib);
+        let key = (row.source.clone(), row.total_kib, row.used_kib);
         if seen.contains(&key) {
             continue;
         }
         seen.push(key);
-        disks.push(Disk {
-            mount: row.mount.to_owned(),
-            total_kib: row.total_kib,
-            used_kib: row.used_kib,
-        });
+        out.push((row, fs_type));
     }
-    disks
+    out
 }
 
-struct DfRow<'a> {
-    source: String,
-    total_kib: u64,
-    used_kib: u64,
-    mount: &'a str,
+pub(crate) struct DfRow<'a> {
+    pub(crate) source: String,
+    pub(crate) total_kib: u64,
+    pub(crate) used_kib: u64,
+    pub(crate) avail_kib: u64,
+    pub(crate) mount: &'a str,
 }
 
 /// Reads one `df -P` row: `source blocks used available capacity mount`.
@@ -271,7 +308,7 @@ struct DfRow<'a> {
 /// numbers, so a source with spaces (macOS `map auto_home`) still parses; the
 /// mount is the rest of the line after it, spaces included. The header and any
 /// line that does not fit are skipped.
-fn df_row(line: &str) -> Option<DfRow<'_>> {
+pub(crate) fn df_row(line: &str) -> Option<DfRow<'_>> {
     let tokens = tokens_with_offsets(line);
     for i in 4..tokens.len().saturating_sub(1) {
         let (cap_end, cap) = (tokens[i].0 + tokens[i].1.len(), tokens[i].1);
@@ -282,7 +319,7 @@ fn df_row(line: &str) -> Option<DfRow<'_>> {
         if !is_capacity {
             continue;
         }
-        let (Ok(total), Ok(used), Ok(_)) = (
+        let (Ok(total), Ok(used), Ok(avail)) = (
             tokens[i - 3].1.parse::<u64>(),
             tokens[i - 2].1.parse::<u64>(),
             tokens[i - 1].1.parse::<u64>(),
@@ -298,6 +335,7 @@ fn df_row(line: &str) -> Option<DfRow<'_>> {
             source,
             total_kib: total,
             used_kib: used,
+            avail_kib: avail,
             mount,
         });
     }
@@ -323,11 +361,11 @@ fn tokens_with_offsets(line: &str) -> Vec<(usize, &str)> {
     tokens
 }
 
-fn skip_filesystem(source: &str) -> bool {
+pub(crate) fn skip_filesystem(source: &str) -> bool {
     SKIP_FILESYSTEMS.contains(&source) || source.starts_with("cgroup")
 }
 
-fn skip_mount(mount: &str) -> bool {
+pub(crate) fn skip_mount(mount: &str) -> bool {
     let in_tree = |tree: &str| {
         mount == tree
             || mount
@@ -351,7 +389,7 @@ fn is_container_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-fn parse_docker(lines: &[&str]) -> DockerState {
+pub(crate) fn parse_docker(lines: &[&str]) -> DockerState {
     if first_line(lines) == Some("absent") {
         return DockerState::Absent;
     }

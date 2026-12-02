@@ -1,0 +1,75 @@
+@@t1
+200.00 700.00
+@@cpu1
+cpu  1000 0 500 20000 100 0 0 0 0 0
+cpu0 250 0 125 5000 25 0 0 0 0 0
+cpu1 250 0 125 5000 25 0 0 0 0 0
+cpu2 250 0 125 5000 25 0 0 0 0 0
+cpu3 250 0 125 5000 25 0 0 0 0 0
+@@disk1
+   8       0 sda 1000 0 20000 500 1000 0 20000 500 0 900 1000 0 0 0 0 0 0
+   8       1 sda1 1000 0 20000 500 1000 0 20000 500 0 900 1000 0 0 0 0 0 0
+ 259       0 nvme1n1 10 0 80 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+ 259       1 nvme1n1p1 10 0 80 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+@@net1
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0:    1000      10    0    0    0     0          0         0      500       5    0    0    0     0       0          0
+@@t2
+201.00 704.00
+@@cpu2
+cpu  1100 0 540 20260 100 0 0 0 0 0
+cpu0 275 0 135 5065 25 0 0 0 0 0
+cpu1 275 0 135 5065 25 0 0 0 0 0
+cpu2 275 0 135 5065 25 0 0 0 0 0
+cpu3 275 0 135 5065 25 0 0 0 0 0
+@@disk2
+   8       0 sda 1000 0 20000 500 1000 0 20000 500 0 900 1000 0 0 0 0 0 0
+   8       1 sda1 1000 0 20000 500 1000 0 20000 500 0 900 1000 0 0 0 0 0 0
+ 259       0 nvme1n1 10 0 80 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+ 259       1 nvme1n1p1 10 0 80 1 0 0 0 0 0 1 1 0 0 0 0 0 0
+@@net2
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0
+  eth0:    3000      20    0    0    0     0          0         0     1500      10    0    0    0     0       0          0
+@@nproc
+4
+@@cpuinfo
+model name	: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz
+@@meminfo
+MemTotal:        8000000 kB
+MemFree:         6000000 kB
+MemAvailable:    7000000 kB
+Buffers:           10000 kB
+Cached:           900000 kB
+SwapTotal:             0 kB
+SwapFree:              0 kB
+@@df
+Filesystem     Type    1024-blocks     Used Available Capacity Mounted on
+overlay        overlay    61255492 20000000  38114444      35% /
+tmpfs          tmpfs         65536        0     65536       0% /dev
+shm            tmpfs         65536        0     65536       0% /dev/shm
+/dev/sda1      ext4       61255492 20000000  38114444      35% /etc/hosts
+@@block
+@@ifaces
+@@ifkind
+@@addr
+@@hostname
+3f2a9c1d7b80
+@@osrel
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+@@os
+Linux 5.15.0-125-generic
+@@arch
+x86_64
+@@load
+2.10 1.80 1.50 4/300 99
+@@virt
+docker
+@@docker
+absent
+@@logins
+absent
+@@end

@@ -320,7 +320,7 @@ fn migration_2_keeps_existing_records() {
         .conn_for_tests()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 3, "upgraded to the newest version");
+    assert_eq!(v, 4, "upgraded to the newest version");
 }
 
 #[test]

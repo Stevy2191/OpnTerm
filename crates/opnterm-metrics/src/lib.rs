@@ -5,11 +5,17 @@
 //! GUI-free so the server can reuse it unchanged.
 
 pub mod attention;
+pub mod detail;
 pub mod probe;
 pub mod sample;
 pub mod status;
 
 pub use attention::{Attention, attention};
+pub use detail::{
+    BlockDevice, CpuDetail, CpuSplit, DETAIL_COMMAND, Filesystem, HostDetail, Login, Logins,
+    MemDetail, NetInterface, SystemInfo, parse_detail,
+};
+pub use opnterm_core::metrics_history::HistoryPoint;
 pub use probe::{
     Container, ContainerState, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult, parse_probe,
 };
