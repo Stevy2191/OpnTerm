@@ -17,6 +17,14 @@ setup() {
     stub docker 'exit 0'
     stub lsof 'exit 1'
     stub netstat 'exit 1'
+    # Nothing resolves; this machine is 192.168.1.10 on its LAN.
+    stub getent 'exit 2'
+    stub ip 'case "$*" in
+  *"route get"*) echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.10 uid 0" ;;
+  *"addr show"*) printf "%s\n" "1: lo    inet 127.0.0.1/8 scope host lo" "2: eth0    inet 192.168.1.10/24 brd 192.168.1.255 scope global eth0" ;;
+esac'
+    export OPNTERM_HELPER_LINK=$BATS_TEST_TMPDIR/bin/opnterm-server
+    mkdir -p "$BATS_TEST_TMPDIR/bin"
     ORIG_PATH=$PATH
     PATH=$STUBS:$PATH
     OPNTERM_INSTALL_SOURCE_ONLY=1 source "$REPO/deploy/install.sh"
@@ -223,7 +231,8 @@ esac'
     echo "$output"
     [ "$status" -eq 0 ]
     [[ $output == *"setup link: https://term.example.net/setup/TOKEN123"* ]]
-    [[ $output == *"Cloudflare Tunnel or your reverse proxy: point it at http://"*":8740"* ]]
+    [[ $output == *"Point your proxy at http://192.168.1.10:8740 with WebSockets on"* ]]
+    [[ $output == *"This will:"*"create $dir"*"on port 8740"*"https://term.example.net, through your reverse proxy"* ]]
     [ "$(stat -c %a "$dir/.env")" = 600 ]
     grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
     grep -qx 'OPNTERM_PORT=8740' "$dir/.env"
@@ -327,7 +336,7 @@ esac'
     [ -d "$dir/backups" ]
     [ "$(stat -c %a "$dir/backups")" = 700 ]
     grep -q "as_root chown 10001:10001 $dir/backups" "$STUB_LOG"
-    [[ $output == *"backups (to $dir/backups or a share)"* ]]
+    [[ $output == *"backups go to $dir/backups or a share"* ]]
     run grep -q OPNTERM_BACKUP_DIR "$dir/.env"
     [ "$status" -eq 1 ]
     local nas=$BATS_TEST_TMPDIR/nas
@@ -490,7 +499,8 @@ exit 0'
     grep -qx 'OPNTERM_HTTP_BIND=127.0.0.1' "$dir/.env"
     grep -qx 'term.example.net {' "$dir/Caddyfile"
     grep -q 'reverse_proxy opnterm-server:8740' "$dir/Caddyfile"
-    [[ $output == *"Caddy serves https://term.example.net"* ]]
+    [[ $output == *"Caddy gets its certificate on the first visit"* ]]
+    [[ $output == *"term.example.net does not resolve yet"* ]]
     # Re-run without flags: the choice and the domain are kept.
     run main --yes --dir "$dir" --no-pull
     [ "$status" -eq 0 ]
@@ -510,14 +520,14 @@ exit 0'
     [[ $output == *"port 443 is already in use"* ]]
 }
 
-@test "--proxy http without a URL uses this host's address" {
+@test "--proxy http without a URL uses this machine's LAN address" {
     stub_docker_ok
     as_root() { :; }
-    this_host() { echo box.lan; }
     local dir=$BATS_TEST_TMPDIR/inst
     run main --yes --proxy http --port 8750 --dir "$dir"
     [ "$status" -eq 0 ]
-    grep -qx 'OPNTERM_PUBLIC_URL=http://box.lan:8750' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8750' "$dir/.env"
+    grep -qx 'OPNTERM_PROXY=http' "$dir/.env"
     [[ $output == *"Plain HTTP"* ]]
 }
 
@@ -530,7 +540,7 @@ exit 0'
     [ "$status" -eq 0 ]
     grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=21100-21109' "$dir/.env"
     grep -qF -- '- "21100-21109:21100-21109"' "$dir/compose.yml"
-    [[ $output == *"Published tunnels: ports 21100-21109"* ]]
+    [[ $output == *"Published tunnel ports: 21100-21109."* ]]
     # Re-run: kept, and the running server's own mapping counts as free.
     fake_ss 21100
     run main --yes --dir "$dir" --no-pull
@@ -554,4 +564,410 @@ exit 0'
     run main --yes --url https://term.example.net --dir "$BATS_TEST_TMPDIR/b" --publish-ports 20500-20509
     [ "$status" -eq 2 ]
     [[ $output == *"overlap"* ]]
+}
+
+# ------------------------------------------ questions that follow the answers
+
+# answers LINE...: what the questions get, in order (an empty line takes the
+# default). Each prompt is written to $ASKED. Run main with run_main: running
+# out of answers stops it instead of looping.
+answers() {
+    ANSWERS=$BATS_TEST_TMPDIR/answers
+    ASKED=$BATS_TEST_TMPDIR/asked
+    printf '%s\n' "$@" >"$ANSWERS"
+    : >"$ASKED"
+    have_tty() { return 0; }
+    ask() {
+        printf '%s\n' "$1" >>"$ASKED"
+        if [[ ! -s $ANSWERS ]]; then
+            echo "ran out of answers at: $1" >&2
+            kill -TERM "$MAIN_PID"
+            return 1
+        fi
+        local a
+        a=$(head -n 1 "$ANSWERS")
+        sed -i 1d "$ANSWERS"
+        printf '%s\n' "${a:-${2:-}}"
+    }
+}
+
+run_main() {
+    MAIN_PID=$BASHPID
+    main "$@"
+}
+
+@test "trusted proxy lists: IPs and CIDRs only" {
+    [ "$(normalize_cidrs '192.168.1.20, 10.0.0.0/8')" = 192.168.1.20,10.0.0.0/8 ]
+    [ "$(normalize_cidrs 'fd00::/8 172.18.0.1')" = fd00::/8,172.18.0.1 ]
+    local bad
+    for bad in "" "300.1.1.1" "10.0.0.0/33" "10.0.0.0/" "proxy.lan" "1.2.3" "fd00::/129" "10.0.0.1;rm"; do
+        run normalize_cidrs "$bad"
+        [ "$status" -ne 0 ] || { echo "accepted: $bad"; false; }
+    done
+    parse_args --trusted-proxies 192.168.1.20 --proxy local --advanced --reconfigure
+    [ "$OPT_TRUSTED" = 192.168.1.20 ]
+    [ "$OPT_PROXY" = http ]
+    [ "$OPT_ADVANCED" = 1 ]
+    [ "$OPT_RECONFIGURE" = 1 ]
+    run parse_args --trusted-proxies nope
+    [ "$status" -eq 2 ]
+}
+
+@test "own proxy with flags: URL and trusted proxy in .env, summary, where to point the proxy" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --proxy own --url https://term.example.net --trusted-proxies 192.168.1.20 --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PROXY=own' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
+    grep -qx 'OPNTERM_HTTP_BIND=0.0.0.0' "$dir/.env"
+    cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
+    [[ $output == *"trust forwarded visitor addresses from 192.168.1.20 only"* ]]
+    [[ $output == *"Point your proxy at http://192.168.1.10:8740 with WebSockets on"* ]]
+    [ -x "$dir/opnterm-server" ]
+    # --trusted-proxies private takes the line away (the server's default).
+    run main --yes --dir "$dir" --trusted-proxies private --no-pull
+    [ "$status" -eq 0 ]
+    run grep -q OPNTERM_TRUSTED_PROXIES "$dir/.env"
+    [ "$status" -eq 1 ]
+}
+
+@test "--trusted-proxies docker writes the gateway of the server's Docker network" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/My.Inst
+    # The network exists only once compose has created the container.
+    stub docker 'case "$1" in
+  info) exit 0 ;;
+  inspect) echo healthy ;;
+  network)
+    [ "$3" = myinst_default ] && [ -e "'"$BATS_TEST_TMPDIR"'/created" ] && echo "172.18.0.1 " && exit 0
+    exit 1 ;;
+  compose)
+    case "$*" in
+      *" version"*) echo "Docker Compose version v2.30.0" ;;
+      *"up --no-start"*) touch "'"$BATS_TEST_TMPDIR"'/created" ;;
+      *" ps "*) echo cid123 ;;
+    esac ;;
+esac
+exit 0'
+    run main --yes --url https://term.example.net --trusted-proxies docker --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"the gateway of the server's Docker network"* ]]
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=172.18.0.1' "$dir/.env"
+    grep -q "up --no-start opnterm-server" "$STUB_LOG"
+}
+
+@test "Caddy with flags: DNS pointing at this machine is confirmed" {
+    stub_docker_ok
+    as_root() { :; }
+    stub getent 'echo "192.168.1.10    STREAM term.example.net"'
+    run main --yes --proxy caddy --domain term.example.net --dir "$BATS_TEST_TMPDIR/inst"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"DNS: term.example.net points at this machine (192.168.1.10)."* ]]
+    stub getent 'echo "203.0.113.7    STREAM term.example.net"'
+    run main --yes --proxy caddy --domain term.example.net --dir "$BATS_TEST_TMPDIR/b"
+    [ "$status" -eq 0 ]
+    [[ $output == *"points at 203.0.113.7, which is not an address of this machine"* ]]
+}
+
+@test "local network with flags (--proxy local): plain HTTP on the LAN address" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --proxy local --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PROXY=http' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8740' "$dir/.env"
+    [[ $output == *"http://192.168.1.10:8740, on your local network only (plain HTTP)"* ]]
+    run grep -q OPNTERM_TRUSTED_PROXIES "$dir/.env"
+    [ "$status" -eq 1 ]
+}
+
+@test "interactive, own proxy: asks the address and the proxy's IP, not the folder or port" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    answers 1 http://term.example.net https://term.example.net/ 2 192.168.1.20 ""
+    run run_main
+    echo "$output"
+    cat "$ASKED"
+    [ "$status" -eq 0 ]
+    [[ $output == *"How will people reach this server?"* ]]
+    [[ $output == *"Enter the https:// address your proxy serves"* ]]
+    [[ $output == *"This will:"*"trust forwarded visitor addresses from 192.168.1.20 only"* ]]
+    run grep -c . "$ASKED"
+    [ "$output" = 6 ]
+    run grep -Eq 'Install folder|Port for the server' "$ASKED"
+    [ "$status" -eq 1 ]
+    grep -q 'Continue? \[Y/n\]' "$ASKED"
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$DEFAULT_DIR/.env"
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$DEFAULT_DIR/.env"
+    grep -qx 'OPNTERM_PORT=8740' "$DEFAULT_DIR/.env"
+}
+
+@test "interactive, local network: no question but the confirmation" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    answers 3 y
+    run run_main
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c . "$ASKED")" = 2 ]
+    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8740' "$DEFAULT_DIR/.env"
+}
+
+@test "interactive, Caddy: asks the domain" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    answers 2 localhost term.example.net ""
+    run run_main
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Enter a domain name like term.example.net."* ]]
+    grep -qx 'COMPOSE_PROFILES=caddy' "$DEFAULT_DIR/.env"
+    grep -qx 'term.example.net {' "$DEFAULT_DIR/Caddyfile"
+}
+
+@test "interactive: answering no at the summary writes nothing" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    answers 3 n
+    run run_main
+    [ "$status" -eq 1 ]
+    [[ $output == *"This will:"* && $output == *"nothing was changed"* ]]
+    [ ! -e "$DEFAULT_DIR" ]
+    run grep -E " (up|pull) " "$STUB_LOG"
+    [ "$status" -eq 1 ]
+}
+
+@test "--advanced asks the folder and the port, with the port-taken handling" {
+    stub_docker_ok
+    as_root() { :; }
+    fake_ss 9000
+    local dir=$BATS_TEST_TMPDIR/custom
+    answers "$dir" 3 9000 9001 ""
+    run run_main --advanced
+    echo "$output"
+    cat "$ASKED"
+    [ "$status" -eq 0 ]
+    grep -q 'Install folder' "$ASKED"
+    [ "$(grep -c 'Port for the server' "$ASKED")" = 2 ]
+    [[ $output == *"Port 9000 is already in use by process web9000"* ]]
+    grep -qx 'OPNTERM_PORT=9001' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:9001' "$dir/.env"
+}
+
+@test "the default port, when taken, moves to the next free one without asking" {
+    stub_docker_ok
+    as_root() { :; }
+    fake_ss 8740 8741
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Port 8740 is in use by process web8740 (pid 48740); using 8742."* ]]
+    grep -qx 'OPNTERM_PORT=8742' "$dir/.env"
+}
+
+@test "interactive upgrade: asks only to confirm and says what is kept; --reconfigure asks again" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --trusted-proxies 192.168.1.20 --dir "$dir"
+    [ "$status" -eq 0 ]
+    export SETUP_NEEDED=false
+    answers ""
+    run run_main --dir "$dir" --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$ASKED")" = 'Continue? [Y/n]' ]
+    [[ $output == *"This will upgrade the OpnTerm server in $dir:"* ]]
+    [[ $output == *"keep data/, .env with the secret and sessions keys, and the backups"* ]]
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
+    # --reconfigure: the current answers are the defaults.
+    answers "" "" "" "" ""
+    run run_main --dir "$dir" --no-pull --reconfigure
+    echo "$output"
+    cat "$ASKED"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c . "$ASKED")" = 5 ]
+    grep -qx 'OPNTERM_PROXY=own' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
+    # Switch to the local network.
+    answers 3 ""
+    run run_main --dir "$dir" --no-pull --reconfigure
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PROXY=http' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8740' "$dir/.env"
+}
+
+@test "an install from before the proxy question upgrades without questions" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    mkdir -p "$dir"
+    printf '%s\n' 'OPNTERM_PUBLIC_URL=https://old.example.net' 'OPNTERM_SECRET_KEY=abc' 'OPNTERM_PORT=8745' >"$dir/.env"
+    compose_yml >"$dir/compose.yml"
+    export SETUP_NEEDED=false
+    answers ""
+    run run_main --dir "$dir" --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PROXY=own' "$dir/.env"
+    grep -qx 'OPNTERM_PORT=8745' "$dir/.env"
+    grep -qx 'OPNTERM_SECRET_KEY=abc' "$dir/.env"
+}
+
+# --------------------------------------------------------- opnterm-server helper
+
+# install_for_helper: a first install in $DIR (stubbed docker), for the helper.
+install_for_helper() {
+    stub_docker_ok
+    as_root() { :; }
+    DIR=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$DIR"
+    [ "$status" -eq 0 ]
+    : >"$STUB_LOG"
+}
+
+@test "the helper is written next to compose.yml and linked on PATH" {
+    stub_docker_ok
+    as_root() { echo "as_root $*" >>"$STUB_LOG"; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir"
+    [ "$status" -eq 0 ]
+    [ -x "$dir/opnterm-server" ]
+    head -n 2 "$dir/opnterm-server" | grep -qx '# SPDX-License-Identifier: AGPL-3.0-or-later'
+    grep -q "as_root ln -sfn $dir/opnterm-server $OPNTERM_HELPER_LINK" "$STUB_LOG"
+    [[ $output == *"Publish a tunnel on a port of this machine with: opnterm-server publish PORT"* ]]
+    run "$dir/opnterm-server" help
+    [ "$status" -eq 0 ]
+    [[ $output == *"publish PORT|A-B"* && $output == *"unpublish PORT|A-B|all"* ]]
+    run "$dir/opnterm-server" bogus
+    [ "$status" -eq 2 ]
+}
+
+@test "helper publish maps the port as install.sh would, and restarts the server" {
+    install_for_helper
+    run "$DIR/opnterm-server" publish 21100-21109
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=21100-21109' "$DIR/.env"
+    diff "$DIR/compose.yml" <(compose_yml 21100-21109)
+    grep -q "compose --project-directory $DIR -f $DIR/compose.yml up -d" "$STUB_LOG"
+    [ "$(stat -c %a "$DIR/.env")" = 600 ]
+    run "$DIR/opnterm-server" publish 21105
+    [ "$status" -eq 0 ]
+    [[ $output == *"already published"* ]]
+    run "$DIR/opnterm-server" ports
+    [ "$status" -eq 0 ]
+    [[ $output == *"Published for server tunnels: 21100-21109 (10 ports)"* ]]
+    [[ $output == *"Server: port 8740"* ]]
+}
+
+@test "helper publish widens the one range; unpublish takes ports off its ends" {
+    install_for_helper
+    run "$DIR/opnterm-server" publish 5432
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=5432' "$DIR/.env"
+    grep -qF -- '- "5432:5432"' "$DIR/compose.yml"
+    run "$DIR/opnterm-server" publish 5435
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=5432-5435' "$DIR/.env"
+    [[ $output == *"all of 5432-5435 is mapped"* ]]
+    [ "$(grep -c '^      # Tunnels an admin publishes' "$DIR/compose.yml")" = 1 ]
+    run "$DIR/opnterm-server" unpublish 5433
+    [ "$status" -eq 2 ]
+    [[ $output == *"only be taken off its ends"* ]]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=5432-5435' "$DIR/.env"
+    run "$DIR/opnterm-server" unpublish 5435
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=5432-5434' "$DIR/.env"
+    run "$DIR/opnterm-server" unpublish 5432
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=5433-5434' "$DIR/.env"
+    run "$DIR/opnterm-server" unpublish 9999
+    [ "$status" -eq 0 ]
+    [[ $output == *"not published"* ]]
+    run "$DIR/opnterm-server" unpublish all
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=' "$DIR/.env"
+    cmp "$DIR/compose.yml" "$REPO/deploy/compose.yml"
+    run "$DIR/opnterm-server" ports
+    [[ $output == *"No ports are published"* ]]
+}
+
+@test "helper publish refuses bad input and changes nothing" {
+    install_for_helper
+    fake_ss 30000
+    local bad
+    for bad in 80 abc 70000 21109-21100 20500 8740 30000-30200 30000 "1 2"; do
+        run "$DIR/opnterm-server" publish "$bad"
+        echo "$bad: $output"
+        [ "$status" -eq 2 ] || { echo "accepted: $bad"; false; }
+    done
+    run "$DIR/opnterm-server" publish 30000
+    [[ $output == *"port 30000 is already in use"* ]]
+    run "$DIR/opnterm-server" publish 20500
+    [[ $output == *"overlaps 20000-20999"* ]]
+    run "$DIR/opnterm-server" publish
+    [ "$status" -eq 2 ]
+    # Too far from what is published: more than 100 ports in one range.
+    run "$DIR/opnterm-server" publish 21100
+    [ "$status" -eq 0 ]
+    run "$DIR/opnterm-server" publish 21300
+    [ "$status" -eq 2 ]
+    [[ $output == *"at most 100"* ]]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=21100' "$DIR/.env"
+    # Only the good publish restarted the server.
+    [ "$(grep -c ' up -d' "$STUB_LOG")" = 1 ]
+}
+
+@test "helper upgrade re-runs the installer non-interactively" {
+    install_for_helper
+    printf '#!/usr/bin/env bash\necho "installer $*" >>"$STUB_LOG"\n' >"$BATS_TEST_TMPDIR/inst.sh"
+    OPNTERM_INSTALLER=$BATS_TEST_TMPDIR/inst.sh run "$DIR/opnterm-server" upgrade --no-pull
+    [ "$status" -eq 0 ]
+    grep -qx "installer --yes --dir $DIR --no-pull" "$STUB_LOG"
+    OPNTERM_INSTALLER=$BATS_TEST_TMPDIR/inst.sh run "$DIR/opnterm-server" upgrade --reconfigure
+    grep -qx "installer --dir $DIR --reconfigure" "$STUB_LOG"
+}
+
+@test "re-running the installer keeps the data and the ports the helper published" {
+    install_for_helper
+    touch "$DIR/data/marker"
+    local secret
+    secret=$(grep '^OPNTERM_SECRET_KEY=' "$DIR/.env")
+    run "$DIR/opnterm-server" publish 21100-21104
+    [ "$status" -eq 0 ]
+    # The running server publishes them itself now.
+    fake_ss 21100
+    export SETUP_NEEDED=false
+    run main --yes --dir "$DIR" --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"keep the published tunnel ports 21100-21104"* ]]
+    grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=21100-21104' "$DIR/.env"
+    grep -qF -- '- "21100-21104:21100-21104"' "$DIR/compose.yml"
+    [ -e "$DIR/data/marker" ]
+    [ "$(grep '^OPNTERM_SECRET_KEY=' "$DIR/.env")" = "$secret" ]
+}
+
+@test "the helper passes shellcheck" {
+    command -v shellcheck >/dev/null 2>&1 || skip "shellcheck is not installed"
+    PATH=$ORIG_PATH
+    helper_script >"$BATS_TEST_TMPDIR/opnterm-server"
+    shellcheck "$BATS_TEST_TMPDIR/opnterm-server"
 }

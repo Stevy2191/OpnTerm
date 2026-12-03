@@ -5,14 +5,16 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh | bash
 #
-# Checks for Docker and Compose (never installs them), asks for the install
-# directory, how people reach the server (your own reverse proxy or Cloudflare
-# Tunnel, Caddy set up here with automatic HTTPS, or plain HTTP for testing),
-# the public URL and port (checking ports are free) and the ports for tunnels
-# an admin publishes, writes compose.yml and .env, starts the server, waits for
-# its health check and prints the one-time admin setup link. Safe to re-run: it
-# upgrades in place, keeps the data directory and the secret keys, and asks
-# only what .env does not record yet. Everything else is set up in the app.
+# Checks for Docker and Compose (never installs them), asks how people will
+# reach the server (your own reverse proxy, Caddy set up here with automatic
+# HTTPS, or only your local network) and only the follow-up questions that
+# answer needs, shows what it will do and asks before writing anything. Then it
+# writes compose.yml, .env and the opnterm-server helper (publishing tunnel
+# ports, upgrades), starts the server, waits for its health check and prints
+# the one-time admin setup link. The install folder and port take defaults
+# unless --advanced. Safe to re-run: it upgrades in place, keeps the data
+# directory, .env with the secret keys and the published tunnel ports, and
+# asks nothing unless --reconfigure. Everything else is set up in the app.
 # Run with --help for the options.
 #
 # The whole script is functions until the last line, so a download cut short
@@ -20,7 +22,7 @@
 
 set -euo pipefail
 
-readonly DEFAULT_DIR=/opt/opnterm
+DEFAULT_DIR=/opt/opnterm # not readonly: the tests point it elsewhere
 readonly DEFAULT_PORT=8740
 readonly SERVER_UID=10001
 readonly SERVICE=opnterm-server
@@ -38,11 +40,20 @@ OPT_RESTORE=""
 OPT_PROXY=""
 OPT_DOMAIN=""
 OPT_PUBLISH=""
+OPT_ADVANCED=0
+OPT_RECONFIGURE=0
+OPT_TRUSTED=""
 
 # The ports the server's tunnels listen on inside the container when
 # OPNTERM_TUNNELS_PORTS is not set (never published on this host).
 readonly DEFAULT_TUNNEL_PORTS=20000-20999
 readonly DEFAULT_PUBLISH_PORTS=21100-21109
+
+# The helper written next to compose.yml, and where it is linked so that
+# "opnterm-server publish 5432" works from anywhere (the desktop app owns the
+# name "opnterm").
+readonly HELPER=opnterm-server
+HELPER_LINK=${OPNTERM_HELPER_LINK:-/usr/local/bin/opnterm-server}
 
 # Docker and Compose commands (set by check_docker; may be prefixed by sudo).
 DOCKER=(docker)
@@ -54,22 +65,34 @@ Install or upgrade the OpnTerm server (Docker).
 
 Usage: install.sh [options]
 
-  --dir PATH    install directory (default /opt/opnterm)
-  --url URL     public URL of the server, e.g. https://term.example.net
-  --port N      port to publish on this host (default 8740)
-  --proxy own|caddy|http
-                how people reach the server: own = your reverse proxy or
-                Cloudflare Tunnel does HTTPS (the default with --yes);
-                caddy = run Caddy here with automatic HTTPS for --domain
-                (needs ports 80 and 443 and the domain's DNS pointing here);
-                http = plain HTTP on a trusted network, for testing
+Asked unless given (nothing is written before you confirm):
+  --proxy own|caddy|local
+                how people reach the server: own = through your own reverse
+                proxy (Nginx Proxy Manager, Traefik, Cloudflare Tunnel, ...),
+                which does HTTPS (the default with --yes); caddy = run Caddy
+                here with automatic HTTPS for --domain (needs ports 80 and 443
+                and the domain's DNS pointing here); local = plain HTTP on
+                your local network only (http is the same)
+  --url URL     public address of the server, e.g. https://term.example.net
+  --trusted-proxies LIST|docker|private
+                with your own proxy: the IP or CIDR (comma-separated) the
+                proxy connects from, written as OPNTERM_TRUSTED_PROXIES; docker
+                finds the gateway of the server's Docker network (a proxy in
+                Docker on this machine); private trusts any private address
+                (the server's default)
   --domain NAME domain for --proxy caddy, e.g. term.example.net
-  --publish-ports RANGE|none
-                ports of this host an admin can publish server tunnels on,
-                e.g. 21100-21109 (at most 100 ports, 1024 or above); none
-                (the default with --yes) publishes nothing
+
+Defaults, asked only with --advanced:
+  --dir PATH    install folder (default /opt/opnterm)
+  --port N      port for the server on this machine (default 8740, or the
+                next free one)
+  --advanced    also ask for the install folder and the port
+
+Other options:
   --yes         non-interactive: take the options above, ask nothing
-                (needs --url on a first install)
+                (needs --url on a first install with your own proxy)
+  --reconfigure on an existing install, ask the questions again (the current
+                answers are the defaults)
   --image REF   run this image instead of ghcr.io/stevy2191/opnterm-server
   --no-pull     do not pull the image (use one that is already local)
   --backup-dir PATH
@@ -83,13 +106,16 @@ Usage: install.sh [options]
                 the whole backup, replaces the database (the old one is kept
                 in data/), puts the backup's secret key in .env and starts
                 the server again
+  --publish-ports RANGE|none
+                (older installs) ports of this host for published tunnels;
+                use "opnterm-server publish" instead
   -h, --help    show this help
 
-Re-running upgrades in place: the data directory and .env (with the secret
-key) are kept, and settings not given on the command line keep their values.
-Everything else is set up in the OpnTerm app as the admin (Settings >
-Workspaces): registration, two-factor, the web client, server sessions and
-who may use them, invites, backups and publishing tunnels.
+Re-running upgrades in place: data/, .env (with the secret keys) and the
+published tunnel ports are kept, and settings not given on the command line
+keep their values. Publishing a tunnel on a port of this machine:
+"opnterm-server publish PORT" (run "opnterm-server help"). Everything else is
+set up in the OpnTerm app as the admin (Settings > Workspaces).
 USAGE
 }
 
@@ -111,7 +137,7 @@ die() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports)
+            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies)
                 [[ $# -ge 2 && -n $2 ]] || die 2 "$1 needs a value (see --help)"
                 case $1 in
                     --dir) OPT_DIR=$2 ;;
@@ -123,10 +149,11 @@ parse_args() {
                     --proxy) OPT_PROXY=$2 ;;
                     --domain) OPT_DOMAIN=$2 ;;
                     --publish-ports) OPT_PUBLISH=$2 ;;
+                    --trusted-proxies) OPT_TRUSTED=$2 ;;
                 esac
                 shift 2
                 ;;
-            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=*)
+            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=*)
                 local name=${1%%=*} value=${1#*=}
                 [[ -n $value ]] || die 2 "$name needs a value (see --help)"
                 parse_args "$name" "$value"
@@ -138,6 +165,14 @@ parse_args() {
                 ;;
             --no-pull)
                 OPT_PULL=0
+                shift
+                ;;
+            --advanced)
+                OPT_ADVANCED=1
+                shift
+                ;;
+            --reconfigure)
+                OPT_RECONFIGURE=1
                 shift
                 ;;
             -h | --help)
@@ -155,7 +190,15 @@ parse_args() {
     fi
     case $OPT_PROXY in
         "" | own | caddy | http) ;;
-        *) die 2 "--proxy must be own, caddy or http, got '$OPT_PROXY'" ;;
+        local) OPT_PROXY=http ;;
+        *) die 2 "--proxy must be own, caddy or local, got '$OPT_PROXY'" ;;
+    esac
+    case $OPT_TRUSTED in
+        "" | docker | private) ;;
+        *)
+            OPT_TRUSTED=$(normalize_cidrs "$OPT_TRUSTED") ||
+                die 2 "--trusted-proxies must be IPs or CIDRs separated by commas (e.g. 192.168.1.20 or 172.18.0.0/16), docker or private"
+            ;;
     esac
     if [[ -n $OPT_DOMAIN ]]; then
         valid_domain "$OPT_DOMAIN" || die 2 "--domain must be a domain name like term.example.net, got '$OPT_DOMAIN'"
@@ -201,6 +244,38 @@ ranges_overlap() {
     ((10#${a%-*} <= 10#${b#*-} && 10#${b%-*} <= 10#${a#*-}))
 }
 
+# One IPv4 or IPv6 address, optionally with a /prefix.
+valid_cidr() {
+    local ip=${1%/*} bits="" o
+    if [[ $1 == */* ]]; then
+        bits=${1#*/}
+        [[ $bits =~ ^[0-9]{1,3}$ ]] || return 1
+    fi
+    if [[ $ip =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+        for o in "${BASH_REMATCH[@]:1}"; do
+            ((10#$o <= 255)) || return 1
+        done
+        [[ -z $bits ]] || ((10#$bits <= 32))
+    elif [[ $ip == *:* && $ip =~ ^[0-9A-Fa-f:.]{2,45}$ ]]; then
+        [[ -z $bits ]] || ((10#$bits <= 128))
+    else
+        return 1
+    fi
+}
+
+# Print a comma/space-separated list of IPs or CIDRs as "a,b", or fail.
+normalize_cidrs() {
+    local item out=() items
+    read -r -a items <<<"${1//,/ }"
+    ((${#items[@]} > 0)) || return 1
+    for item in "${items[@]}"; do
+        valid_cidr "$item" || return 1
+        out+=("$item")
+    done
+    local IFS=,
+    printf '%s\n' "${out[*]}"
+}
+
 url_help() {
     printf '%s' "the public URL must start with https:// or http:// and name a host, e.g. https://term.example.net"
 }
@@ -239,29 +314,42 @@ ask() {
     printf '%s\n' "${answer:-$default}"
 }
 
-ask_url() {
+# confirm "Question": yes unless the answer starts with n.
+confirm() {
+    local answer
+    answer=$(ask "$1 [Y/n]" "")
+    [[ $answer != [nN]* ]]
+}
+
+# ask_https_url default: the public https:// address behind your own proxy.
+ask_https_url() {
     local default=$1 url
+    [[ $default == https://* ]] || default=""
     while true; do
-        url=$(ask "Public URL of this server (e.g. https://term.example.net)" "$default")
-        if url=$(normalize_url "$url"); then
+        url=$(ask "Public address people will open (e.g. https://term.example.net)" "$default")
+        if url=$(normalize_url "$url") && [[ $url == https://* ]]; then
             printf '%s\n' "$url"
             return 0
         fi
-        say "$(url_help)."
+        say "Enter the https:// address your proxy serves, e.g. https://term.example.net."
+        say "(For plain HTTP on your own network, run the installer again and choose 3.)"
     done
 }
 
-# How people reach the server: own, caddy or http.
+# ask_proxy current: how people reach the server (own, caddy or http).
 ask_proxy() {
-    local answer
+    local answer default=1
+    case ${1:-} in
+        caddy) default=2 ;;
+        http) default=3 ;;
+    esac
     say ""
     say "How will people reach this server?"
-    say "  1) Through my own reverse proxy or Cloudflare Tunnel (it does HTTPS)"
-    say "  2) Set up Caddy here with automatic HTTPS (needs a domain whose DNS points"
-    say "     at this host, and ports 80 and 443 free and reachable)"
-    say "  3) Plain HTTP on this network only (testing)"
+    say "  1) Through my own reverse proxy (Nginx Proxy Manager, Traefik, Cloudflare Tunnel, ...)"
+    say "  2) Set up HTTPS for me (Caddy; needs a domain pointing here and ports 80 and 443)"
+    say "  3) Only on my local network (plain HTTP)"
     while true; do
-        answer=$(ask "Choice" 1)
+        answer=$(ask "Choice" "$default")
         case $answer in
             1) echo own && return 0 ;;
             2) echo caddy && return 0 ;;
@@ -283,30 +371,42 @@ ask_domain() {
     done
 }
 
-# Ports for tunnels an admin publishes; prints the range, or nothing for none.
-ask_publish() {
-    local default=$1 range
+# ask_trusted current: where your proxy connects from. Prints a CIDR list,
+# docker (find the Docker network's gateway) or private (the server's default).
+ask_trusted() {
+    local current=$1 answer default=1 cidrs
+    [[ -z $current ]] || default=2
     say ""
-    say "Server tunnels (like ssh -L, run by the server) are reachable only from its Docker"
-    say "network. An admin can publish one on a port of this host, from a range mapped now."
-    say "Nothing listens on these ports until one is published. Enter 'none' to skip."
+    say "The server limits sign-in attempts per visitor address. Behind a proxy every request"
+    say "comes from the proxy, so the server takes the visitor's address from the proxy's"
+    say "headers, but only from the addresses you trust here. Where does your proxy run?"
+    say "  1) In Docker on this machine (trust the gateway of the server's Docker network)"
+    say "  2) Somewhere else: I'll enter its IP address${current:+ (now: $current)}"
+    say "  3) Don't know: trust any private address (anyone on your network could fake theirs)"
     while true; do
-        range=$(ask "Ports for published tunnels" "${default:-none}")
-        if [[ $range == none ]]; then
-            return 0
-        fi
-        if valid_range "$range"; then
-            printf '%s\n' "$range"
-            return 0
-        fi
-        say "Enter none, or a range like $DEFAULT_PUBLISH_PORTS (1024 or above, at most 100 ports)."
+        answer=$(ask "Choice" "$default")
+        case $answer in
+            1) echo docker && return 0 ;;
+            3) echo private && return 0 ;;
+            2)
+                while true; do
+                    cidrs=$(ask "Proxy's IP address or CIDR (several: comma-separated)" "$current")
+                    if cidrs=$(normalize_cidrs "$cidrs"); then
+                        printf '%s\n' "$cidrs"
+                        return 0
+                    fi
+                    say "Enter an IP address like 192.168.1.20, or a CIDR like 192.168.1.0/24."
+                done
+                ;;
+        esac
+        say "Enter 1, 2 or 3."
     done
 }
 
 ask_port() {
     local default=$1 port
     while true; do
-        port=$(ask "Port to publish on this host" "$default")
+        port=$(ask "Port for the server on this machine" "$default")
         if valid_port "$port"; then
             printf '%s\n' "$((10#$port))"
             return 0
@@ -524,6 +624,17 @@ env_set() {
     mv -f "$tmp" "$file"
 }
 
+# env_unset FILE KEY: remove KEY= lines (an empty value is not the same: an
+# empty OPNTERM_TRUSTED_PROXIES trusts no proxy at all).
+env_unset() {
+    local file=$1 key=$2 tmp
+    env_has "$file" "$key" || return 0
+    tmp=$(mktemp "$file.XXXXXX")
+    chmod 600 "$tmp"
+    grep -vE "^$key=" "$file" >"$tmp" || true
+    mv -f "$tmp" "$file"
+}
+
 new_secret() {
     if command -v openssl >/dev/null 2>&1; then
         openssl rand -base64 32
@@ -606,13 +717,14 @@ ensure_sessions_key() {
 
 # compose_yml [RANGE]: the compose file. Without RANGE identical to
 # deploy/compose.yml (a test checks this), so curl | bash works without the
-# repository; with RANGE it also publishes those ports for tunnels.
+# repository; with RANGE it also publishes those ports for tunnels (the
+# helper writes the same lines; a test checks that too).
 compose_yml() {
     compose_base | awk -v r="${1:-}" '
         { print }
         r != "" && index($0, "OPNTERM_PORT:-8740}:8740") {
             print "      # Tunnels an admin publishes (OPNTERM_TUNNELS_PUBLISHED_PORTS in .env;"
-            print "      # install.sh writes this line). Nothing listens on them until then."
+            print "      # \"opnterm-server publish\" writes this line). Nothing listens until then."
             print "      - \"" r ":" r "\""
         }'
 }
@@ -701,6 +813,397 @@ $1 {
     reverse_proxy opnterm-server:8740
 }
 CADDY
+}
+
+# helper_script: the opnterm-server helper written next to compose.yml. It
+# publishes server tunnels on ports of this machine (Docker can't from inside
+# the container), lists them, shows the status and upgrades.
+helper_script() {
+    cat <<'HELPER'
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# opnterm-server: manage the OpnTerm server installed in this folder. Written
+# by install.sh next to compose.yml and .env (re-running install.sh rewrites
+# it). Docker can publish a port of this machine only from outside the
+# container, so publishing server tunnels on ports is done here.
+# Run "opnterm-server help".
+
+set -euo pipefail
+
+INSTALLER_URL=https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh
+DEFAULT_TUNNEL_PORTS=20000-20999
+MAX_PORTS=100
+
+SELF=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
+DIR=$(cd "$(dirname "$SELF")" && pwd)
+ENV=$DIR/.env
+YML=$DIR/compose.yml
+DOCKER=(docker)
+COMPOSE=(docker compose)
+LO=0
+HI=0
+
+usage() {
+    cat <<USAGE
+Manage the OpnTerm server in $DIR.
+
+Usage: opnterm-server COMMAND
+
+  publish PORT|A-B   let server tunnels be published on these ports of this
+                     machine (1024 or above, at most $MAX_PORTS), then restart
+                     the server
+  unpublish PORT|A-B|all
+                     stop publishing these ports, then restart the server
+  ports              list the published ports
+  status             show the server's state, address and ports
+  upgrade [OPTIONS]  upgrade the server: runs the installer again with --yes
+                     (OPTIONS go to it, e.g. --reconfigure without --yes)
+  help               show this help
+
+The server takes one range of published ports, so publishing a port away from
+the range widens it: the ports between are mapped too, and nothing listens on
+a port until a tunnel is published on it in OpnTerm (Settings > Workspaces,
+Tunnels on the server). Restarting the server takes a few seconds.
+USAGE
+}
+
+say() { printf '%s\n' "$*" >&2; }
+# die [exit-code] message
+die() {
+    local code=1
+    if [[ $# -gt 1 ]]; then
+        code=$1
+        shift
+    fi
+    printf 'Error: %s\n' "$*" >&2
+    exit "$code"
+}
+
+# env_get FILE KEY: the value of KEY= in an env file (last one wins), unquoted.
+env_get() {
+    local file=$1 key=$2 v
+    [[ -r $file ]] || return 0
+    v=$(sed -n "s/^${key}=//p" "$file" | tail -n 1)
+    v=${v%$'\r'}
+    if [[ $v == \"*\" || $v == \'*\' ]]; then
+        v=${v:1:${#v}-2}
+    fi
+    printf '%s' "$v"
+}
+
+# env_set FILE KEY VALUE: set KEY=VALUE (the file stays 0600).
+env_set() {
+    local file=$1 key=$2 value=$3 tmp
+    tmp=$(mktemp "$file.XXXXXX")
+    chmod 600 "$tmp"
+    {
+        grep -vE "^$key=" "$file" 2>/dev/null || true
+        printf '%s=%s\n' "$key" "$value"
+    } >"$tmp"
+    mv -f "$tmp" "$file"
+}
+
+# need_access r|w command args...: re-run with sudo when the server's files
+# belong to another user.
+need_access() {
+    local mode=$1
+    shift
+    if [[ $mode == w ]] && [[ -w $ENV && -w $YML && -w $DIR ]]; then
+        return 0
+    fi
+    if [[ $mode == r && -r $ENV ]]; then
+        return 0
+    fi
+    if ((EUID != 0)) && command -v sudo >/dev/null 2>&1; then
+        say "Running with sudo (the server's files in $DIR belong to another user)."
+        exec sudo "$SELF" "$@"
+    fi
+    die "cannot $([[ $mode == w ]] && echo write || echo read) $ENV; run this as the user who installed the server, or as root"
+}
+
+setup_docker() {
+    command -v docker >/dev/null 2>&1 || die "Docker is not installed"
+    if docker info >/dev/null 2>&1; then
+        DOCKER=(docker)
+    elif command -v sudo >/dev/null 2>&1 && sudo docker info >/dev/null 2>&1; then
+        DOCKER=(sudo docker)
+    else
+        die "cannot reach the Docker daemon (start Docker, or run this with sudo)"
+    fi
+    if "${DOCKER[@]}" compose version >/dev/null 2>&1; then
+        COMPOSE=("${DOCKER[@]}" compose)
+    elif command -v docker-compose >/dev/null 2>&1; then
+        COMPOSE=(docker-compose)
+        [[ ${DOCKER[0]} != sudo ]] || COMPOSE=(sudo docker-compose)
+    else
+        die "Docker Compose is not installed"
+    fi
+}
+
+# .env decides the port, image and version, not same-named shell variables.
+compose() {
+    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
+        -u OPNTERM_HTTP_BIND -u COMPOSE_PROFILES \
+        "${COMPOSE[@]}" --project-directory "$DIR" -f "$YML" "$@"
+}
+
+# TCP ports something on this machine listens on, or Docker publishes.
+used_ports() {
+    {
+        if command -v ss >/dev/null 2>&1; then
+            ss -ltn 2>/dev/null | tail -n +2 | awk '{ n = split($4, a, ":"); print a[n] }'
+        elif command -v lsof >/dev/null 2>&1; then
+            lsof -iTCP -sTCP:LISTEN -P -n 2>/dev/null | tail -n +2 | awk '{ n = split($9, a, ":"); print a[n] }'
+        elif command -v netstat >/dev/null 2>&1; then
+            netstat -ltn 2>/dev/null | awk '$1 ~ /^tcp/ { n = split($4, a, ":"); print a[n] }'
+        fi
+        "${DOCKER[@]}" ps --format '{{.Ports}}' 2>/dev/null | grep -oE ':[0-9]+->' | tr -d ':>-' || true
+        "${DOCKER[@]}" ps --format '{{.Ports}}' 2>/dev/null | grep -oE ':[0-9]+-[0-9]+->' | tr -d ':>' |
+            while IFS=- read -r lo hi _; do seq "$lo" "$hi"; done || true
+    } | { grep -E '^[0-9]+$' || true; } | sort -un
+}
+
+# parse_ports "P" or "A-B": sets LO and HI, or fails.
+parse_ports() {
+    [[ $1 =~ ^([0-9]{1,5})(-([0-9]{1,5}))?$ ]] || return 1
+    LO=$((10#${BASH_REMATCH[1]}))
+    HI=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+    ((LO >= 1024 && HI <= 65535 && LO <= HI))
+}
+
+# fmt LO HI: "LO" or "LO-HI".
+fmt() {
+    if (($1 == $2)); then
+        printf '%s\n' "$1"
+    else
+        printf '%s-%s\n' "$1" "$2"
+    fi
+}
+
+# compose_with RANGE: compose.yml mapping RANGE (none when empty), as
+# install.sh writes it.
+compose_with() {
+    awk -v r="$1" '
+        skip > 0 { skip--; next }
+        index($0, "# Tunnels an admin publishes (") { skip = 2; next }
+        { print }
+        r != "" && index($0, "OPNTERM_PORT:-8740}:8740") {
+            print "      # Tunnels an admin publishes (OPNTERM_TUNNELS_PUBLISHED_PORTS in .env;"
+            print "      # \"opnterm-server publish\" writes this line). Nothing listens until then."
+            print "      - \"" r ":" r "\""
+        }' "$YML"
+}
+
+mapped() { [[ -n $1 ]] && grep -qF -- "- \"$1:$1\"" "$YML"; }
+
+# apply RANGE: record and map RANGE (or nothing), then restart the server.
+apply() {
+    local range=$1
+    compose_with "$range" >"$YML.new"
+    mv -f "$YML.new" "$YML"
+    env_set "$ENV" OPNTERM_TUNNELS_PUBLISHED_PORTS "$range"
+    say "Restarting the server..."
+    compose up -d >&2
+}
+
+published() {
+    local cur
+    cur=$(env_get "$ENV" OPNTERM_TUNNELS_PUBLISHED_PORTS)
+    if [[ -n $cur ]] && ! parse_ports "$cur"; then
+        die "OPNTERM_TUNNELS_PUBLISHED_PORTS in $ENV is not a port or a range: '$cur'"
+    fi
+    printf '%s\n' "$cur"
+}
+
+cmd_publish() {
+    [[ $# -eq 1 ]] || die 2 "usage: opnterm-server publish PORT|A-B"
+    parse_ports "$1" || die 2 "'$1' is not a port or a range like 21100-21109 (1024 to 65535)"
+    local lo=$LO hi=$HI cur clo=0 chi=-1 nlo nhi range p port tunnels used
+    cur=$(published)
+    if [[ -n $cur ]]; then
+        parse_ports "$cur"
+        clo=$LO chi=$HI
+        nlo=$((lo < clo ? lo : clo))
+        nhi=$((hi > chi ? hi : chi))
+    else
+        nlo=$lo nhi=$hi
+    fi
+    range=$(fmt "$nlo" "$nhi")
+    if [[ $range == "$cur" ]] && mapped "$cur"; then
+        say "Ports $(fmt "$lo" "$hi") are already published (published: $cur)."
+        return 0
+    fi
+    if ((nhi - nlo + 1 > MAX_PORTS)); then
+        die 2 "that would publish $range, $((nhi - nlo + 1)) ports; at most $MAX_PORTS. The server takes one range, so choose ports${cur:+ near $cur}."
+    fi
+    tunnels=$(env_get "$ENV" OPNTERM_TUNNELS_PORTS)
+    tunnels=${tunnels:-$DEFAULT_TUNNEL_PORTS}
+    if parse_ports "$tunnels" && ((nlo <= HI && LO <= nhi)); then
+        die 2 "$range overlaps $tunnels, the ports the server's tunnels use inside Docker; choose ports outside them"
+    fi
+    port=$(env_get "$ENV" OPNTERM_PORT)
+    for p in ${port:-8740} 8740; do
+        if ((nlo <= p && p <= nhi)); then
+            die 2 "$range includes port $p, which the server itself uses; choose other ports"
+        fi
+    done
+    used=$(used_ports)
+    mapped "$cur" || chi=-1 # not mapped yet: its ports must be free too
+    for ((p = nlo; p <= nhi; p++)); do
+        if ((p >= clo && p <= chi)); then
+            continue
+        fi
+        if grep -qx "$p" <<<"$used"; then
+            die 2 "port $p is already in use on this machine; choose another"
+        fi
+    done
+    apply "$range"
+    say ""
+    say "Published: server tunnels can use ports $range of this machine."
+    if [[ $range != "$(fmt "$lo" "$hi")" ]]; then
+        say "(The server takes one range, so all of $range is mapped; nothing listens on a port"
+        say "until a tunnel is published on it.)"
+    fi
+    say "Anyone who can reach these ports can use a published tunnel: firewall them unless"
+    say "the service behind it has its own sign-in."
+}
+
+cmd_unpublish() {
+    [[ $# -eq 1 ]] || die 2 "usage: opnterm-server unpublish PORT|A-B|all"
+    local cur clo chi lo hi new
+    cur=$(published)
+    if [[ -z $cur ]]; then
+        say "No ports are published."
+        return 0
+    fi
+    parse_ports "$cur"
+    clo=$LO chi=$HI
+    if [[ $1 == all ]]; then
+        new=""
+    else
+        parse_ports "$1" || die 2 "'$1' is not a port, a range like 21100-21109, or all"
+        lo=$LO hi=$HI
+        if ((hi < clo || lo > chi)); then
+            say "$1 is not published (published: $cur)."
+            return 0
+        fi
+        if ((lo <= clo && hi >= chi)); then
+            new=""
+        elif ((lo <= clo)); then
+            new=$(fmt $((hi + 1)) "$chi")
+        elif ((hi >= chi)); then
+            new=$(fmt "$clo" $((lo - 1)))
+        else
+            die 2 "the server takes one range of published ports ($cur), so ports can only be taken off its ends: e.g. 'opnterm-server unpublish $(fmt "$lo" "$chi")', or 'opnterm-server unpublish all'"
+        fi
+    fi
+    apply "$new"
+    say ""
+    if [[ -n $new ]]; then
+        say "Unpublished. Still published: $new."
+    else
+        say "Unpublished. No ports are published now."
+    fi
+    say "A tunnel that was published on those ports is no longer reachable from outside."
+}
+
+cmd_ports() {
+    local cur tunnels
+    cur=$(published)
+    tunnels=$(env_get "$ENV" OPNTERM_TUNNELS_PORTS)
+    if [[ -n $cur ]]; then
+        parse_ports "$cur"
+        printf 'Published for server tunnels: %s (%s ports)\n' "$cur" $((HI - LO + 1))
+        mapped "$cur" || say "Warning: compose.yml does not map them yet; run 'opnterm-server publish $cur'."
+    else
+        printf '%s\n' "No ports are published for server tunnels. Publish some with: opnterm-server publish PORT"
+    fi
+    printf 'Server: port %s\n' "$(env_get "$ENV" OPNTERM_PORT)"
+    printf 'Tunnels not published listen on %s, inside Docker only.\n' "${tunnels:-$DEFAULT_TUNNEL_PORTS}"
+}
+
+cmd_status() {
+    printf 'OpnTerm server in %s\n' "$DIR"
+    printf 'Address: %s\n' "$(env_get "$ENV" OPNTERM_PUBLIC_URL)"
+    cmd_ports
+    echo
+    compose ps
+}
+
+cmd_upgrade() {
+    local args=(--dir "$DIR" "$@") a yes=1
+    for a in "$@"; do
+        [[ $a != --reconfigure && $a != --advanced ]] || yes=0
+    done
+    ((yes)) && args=(--yes "${args[@]}")
+    if [[ -n ${OPNTERM_INSTALLER:-} ]]; then
+        bash "$OPNTERM_INSTALLER" "${args[@]}"
+    elif command -v curl >/dev/null 2>&1; then
+        curl -fsSL "$INSTALLER_URL" | bash -s -- "${args[@]}"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO- "$INSTALLER_URL" | bash -s -- "${args[@]}"
+    else
+        die "need curl or wget to download the installer"
+    fi
+}
+
+main() {
+    local cmd=${1:-help}
+    [[ $# -eq 0 ]] || shift
+    case $cmd in
+        help | -h | --help)
+            usage
+            return 0
+            ;;
+        upgrade)
+            cmd_upgrade "$@"
+            return
+            ;;
+        publish | unpublish | ports | status) ;;
+        *) die 2 "unknown command: $cmd (run 'opnterm-server help')" ;;
+    esac
+    [[ -f $ENV && -f $YML ]] || die "no OpnTerm server is installed in $DIR"
+    case $cmd in
+        publish | unpublish)
+            need_access w "$cmd" "$@"
+            setup_docker
+            "cmd_$cmd" "$@"
+            ;;
+        ports)
+            need_access r "$cmd" "$@"
+            cmd_ports
+            ;;
+        status)
+            need_access r "$cmd" "$@"
+            setup_docker
+            cmd_status
+            ;;
+    esac
+}
+
+main "$@"
+HELPER
+}
+
+# install_helper DIR: write DIR/opnterm-server and link it on PATH. Prints the
+# command to run it by ("opnterm-server", or its full path when not linked).
+install_helper() {
+    local dir=$1 target=$1/$HELPER
+    helper_script >"$target.new"
+    chmod 755 "$target.new"
+    mv -f "$target.new" "$target"
+    if [[ -L $HELPER_LINK && $(readlink "$HELPER_LINK") == "$target" ]]; then
+        printf '%s\n' "$HELPER"
+        return 0
+    fi
+    if [[ -d ${HELPER_LINK%/*} ]] && [[ ! -e $HELPER_LINK || -L $HELPER_LINK ]] &&
+        { [[ $EUID -eq 0 ]] || command -v sudo >/dev/null 2>&1; } &&
+        as_root ln -sfn "$target" "$HELPER_LINK" 2>/dev/null; then
+        printf '%s\n' "$HELPER"
+    else
+        printf '%s\n' "$target"
+    fi
 }
 
 # The data directory, owned by the server's uid inside the container.
@@ -841,22 +1344,109 @@ this_host() {
     hostname -f 2>/dev/null || hostname 2>/dev/null || echo "<this-host>"
 }
 
+# This machine's address on the local network (the source address of its
+# default route), else its host name.
+lan_address() {
+    local a=""
+    if command -v ip >/dev/null 2>&1; then
+        a=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1) || a=""
+    fi
+    if [[ -z $a ]]; then
+        a=$(hostname -I 2>/dev/null | awk '{ print $1 }') || a=""
+    fi
+    printf '%s\n' "${a:-$(this_host)}"
+}
+
+# Addresses of this machine's interfaces, one per line.
+local_addresses() {
+    if command -v ip >/dev/null 2>&1; then
+        ip -o addr show 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }'
+    else
+        hostname -I 2>/dev/null | tr ' ' '\n'
+    fi
+}
+
+# Addresses a name resolves to, one per line; fails when nothing can resolve.
+resolve_host() {
+    if command -v getent >/dev/null 2>&1; then
+        { getent ahosts "$1" 2>/dev/null || true; } | awk '{ print $1 }' | sort -u
+    elif command -v dig >/dev/null 2>&1; then
+        { dig +short A "$1"; dig +short AAAA "$1"; } 2>/dev/null | { grep -E '^[0-9a-fA-F.:]+$' || true; } | sort -u
+    elif command -v host >/dev/null 2>&1; then
+        { host "$1" 2>/dev/null || true; } | awk '/has (IPv6 )?address/ { print $NF }' | sort -u
+    else
+        return 1
+    fi
+}
+
+# check_dns DOMAIN: say whether DOMAIN points at this machine. Only warns:
+# behind a router the public address is not on any of its interfaces.
+check_dns() {
+    local domain=$1 resolved mine a
+    if ! resolved=$(resolve_host "$domain"); then
+        warn "could not check $domain's DNS (no getent, dig or host here)."
+        return 0
+    fi
+    if [[ -z $resolved ]]; then
+        warn "$domain does not resolve yet. Point it (an A or AAAA record) at this machine's public address: Caddy can't get a certificate until it does."
+        return 0
+    fi
+    mine=$(local_addresses)
+    for a in $resolved; do
+        if grep -qxF "$a" <<<"$mine"; then
+            say "DNS: $domain points at this machine ($a)."
+            return 0
+        fi
+    done
+    warn "$domain points at $(tr '\n' ' ' <<<"$resolved" | sed 's/ $//'), which is not an address of this machine. That is fine behind a router that forwards ports 80 and 443 here (it is then your public address); otherwise fix the DNS record first."
+}
+
+# compose's project name for DIR (its network is <name>_default).
+project_name() {
+    local name=${1%/}
+    name=${name##*/}
+    name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+    printf '%s\n' "${name#[_-]}"
+}
+
+# docker_gateway DIR: the IPv4 gateway of the server's Docker network, which
+# a proxy in Docker on this machine connects from. Fails when there is none
+# (yet).
+docker_gateway() {
+    local gw
+    gw=$("${DOCKER[@]}" network inspect "$(project_name "$1")_default" \
+        -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' 2>/dev/null) || return 1
+    gw=$(tr ' ' '\n' <<<"$gw" | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 1) || return 1
+    [[ -n $gw ]] && printf '%s\n' "$gw"
+}
+
 # --------------------------------------------------------------------- main
+
+# describe_trusted VALUE: what OPNTERM_TRUSTED_PROXIES will be, in words.
+describe_trusted() {
+    case $1 in
+        docker) echo "the gateway of the server's Docker network (found once it exists)" ;;
+        private | "") echo "any private address (the server's default)" ;;
+        *) echo "$1 only" ;;
+    esac
+}
 
 main() {
     parse_args "$@"
-    if ((!OPT_YES)) && ! have_tty; then
-        die 2 "no terminal to ask questions on; run with --yes --url URL [--port N] [--dir PATH]"
+    local interactive=1
+    ((!OPT_YES)) || interactive=0
+    if ((interactive)) && ! have_tty; then
+        die 2 "no terminal to ask questions on; run with --yes --url URL [--proxy own|caddy|local] (see --help)"
     fi
     check_docker
 
-    local dir url port secret version image env own_port="" upgrade=0
-    dir=${OPT_DIR:-}
+    # Install folder: --dir, else the default (asked with --advanced).
+    local dir env upgrade=0 ask_all=0
+    dir=$OPT_DIR
     if [[ -z $dir ]]; then
-        if ((OPT_YES)); then
-            dir=$DEFAULT_DIR
-        else
-            dir=$(ask "Install directory" "$DEFAULT_DIR")
+        dir=$DEFAULT_DIR
+        if ((interactive && OPT_ADVANCED)); then
+            dir=$(ask "Install folder" "$DEFAULT_DIR")
         fi
     fi
     [[ $dir == /* ]] || dir=$PWD/$dir
@@ -872,62 +1462,47 @@ main() {
 
     if [[ -f $env ]]; then
         upgrade=1
-        say "Found an existing install in $dir: upgrading it (data and secret key are kept)."
+        say "Found an existing install in $dir: upgrading it (data/, .env and its secret keys are kept)."
+    fi
+    if ((interactive && (!upgrade || OPT_RECONFIGURE))); then
+        ask_all=1
     fi
 
-    # How people reach it: --proxy, else what .env recorded, else ask (with
-    # --yes: own, as installs before this question).
-    local proxy domain=""
-    proxy=${OPT_PROXY:-$(env_get "$env" OPNTERM_PROXY)}
+    # What the install has now (nothing on a first install). Installs from
+    # before the proxy question recorded no OPNTERM_PROXY.
+    local cur_url cur_proxy cur_port cur_trusted
+    cur_url=$(env_get "$env" OPNTERM_PUBLIC_URL)
+    if [[ -n $cur_url ]]; then
+        cur_url=$(normalize_url "$cur_url") || cur_url=""
+    fi
+    cur_proxy=$(env_get "$env" OPNTERM_PROXY)
+    if [[ -z $cur_proxy && -n $cur_url ]]; then
+        cur_proxy=own
+        [[ $cur_url != http://* ]] || cur_proxy=http
+    fi
+    cur_port=$(env_get "$env" OPNTERM_PORT)
+    valid_port "${cur_port:-x}" || cur_port=""
+    cur_trusted=$(env_get "$env" OPNTERM_TRUSTED_PROXIES)
+
+    # 1. How people reach it: --proxy, else asked, else kept (with --yes on a
+    # first install: your own proxy).
+    local proxy=$OPT_PROXY keep_url=""
     if [[ -z $proxy ]]; then
-        if ((OPT_YES)); then
+        if ((ask_all)); then
+            proxy=$(ask_proxy "$cur_proxy")
+        elif ((upgrade)); then
+            proxy=${cur_proxy:-own}
+        else
             proxy=own
-        else
-            proxy=$(ask_proxy)
         fi
     fi
+    [[ $proxy != "$cur_proxy" ]] || keep_url=$cur_url
 
-    # Public URL: Caddy's comes from its domain; else --url, else the
-    # existing one, else ask.
-    url=$OPT_URL
-    if [[ $proxy == caddy ]]; then
-        domain=$OPT_DOMAIN
-        if [[ -z $domain ]]; then
-            local was=${url:-$(env_get "$env" OPNTERM_PUBLIC_URL)}
-            was=${was#https://}
-            was=${was%%[:/]*}
-            valid_domain "$was" || was=""
-            if ((OPT_YES)); then
-                domain=$was
-                [[ -n $domain ]] || die 2 "--proxy caddy needs --domain"
-            else
-                domain=$(ask_domain "$was")
-            fi
-        fi
-        url=https://$domain
-    elif [[ -z $url ]]; then
-        url=$(env_get "$env" OPNTERM_PUBLIC_URL)
-        if [[ -n $url ]]; then
-            url=$(normalize_url "$url") || url=""
-        fi
-        if [[ -z $url && $proxy == http ]]; then
-            local p=${OPT_PORT:-$(env_get "$env" OPNTERM_PORT)}
-            url="http://$(this_host):${p:-$DEFAULT_PORT}"
-            ((OPT_YES)) || url=$(ask_url "$url")
-        elif ((OPT_YES)); then
-            [[ -n $url ]] || die 2 "--yes needs --url on a first install"
-        else
-            url=$(ask_url "$url")
-        fi
-    fi
-    if [[ $url == http://* ]]; then
-        warn "$url is plain http://. Use it only on a trusted network; otherwise put the server behind https:// (for example Cloudflare Tunnel)."
-    fi
-
-    # Port: --port, else the existing one, else ask; then check it is free.
-    port=$OPT_PORT
+    # 2. Port: --port, else kept, else 8740 or the next free one (asked with
+    # --advanced). The port our running server publishes counts as free.
+    local port port_from own_port="" owner next
     if ((upgrade)); then
-        own_port=$(env_get "$env" OPNTERM_PORT)
+        own_port=$cur_port
         if [[ -n $own_port && -f $dir/compose.yml ]] &&
             [[ -n $(compose "$dir" ps -q --status running "$SERVICE" 2>/dev/null) ]]; then
             : # our server is running and publishes own_port
@@ -935,36 +1510,103 @@ main() {
             own_port=""
         fi
     fi
-    if [[ -z $port ]]; then
-        port=$(env_get "$env" OPNTERM_PORT)
-        valid_port "${port:-x}" || port=$DEFAULT_PORT
-        ((OPT_YES)) || port=$(ask_port "$port")
+    if [[ -n $OPT_PORT ]]; then
+        port=$OPT_PORT port_from=flag
+    elif [[ -n $cur_port ]]; then
+        port=$cur_port port_from=kept
+    else
+        port=$DEFAULT_PORT port_from=default
     fi
-    port=$(choose_port "$((10#$port))" "$own_port")
+    if ((interactive && OPT_ADVANCED)) && [[ $port_from != flag ]]; then
+        port=$(ask_port "$port")
+        port_from=asked
+    fi
+    port=$((10#$port))
+    if [[ $port_from == default ]]; then
+        if [[ $port != "$own_port" ]] && owner=$(port_in_use "$port"); then
+            next=$(next_free_port "$port") || die 2 "no free port above $port"
+            say "Port $port is in use${owner:+ by $owner}; using $next."
+            port=$next
+        fi
+    else
+        port=$(choose_port "$port" "$own_port")
+    fi
 
-    # Caddy needs 80 and 443 (unless it is ours, already running).
-    if [[ $proxy == caddy ]] && ! { ((upgrade)) &&
-        [[ -n $(compose "$dir" ps -q --status running caddy 2>/dev/null) ]]; }; then
-        local taken owner
-        for taken in 80 443; do
-            if owner=$(port_in_use "$taken"); then
-                die 2 "port $taken is already in use${owner:+ by $owner}; Caddy needs 80 and 443. Free them, or choose your own reverse proxy (--proxy own)."
+    # 3. The questions that follow the answer.
+    local url domain="" trusted=$OPT_TRUSTED
+    case $proxy in
+        caddy)
+            domain=$OPT_DOMAIN
+            if [[ -z $domain ]]; then
+                local was=${OPT_URL:-$cur_url}
+                was=${was#https://}
+                was=${was%%[:/]*}
+                valid_domain "$was" || was=""
+                if ((ask_all)); then
+                    domain=$(ask_domain "$was")
+                else
+                    domain=$was
+                    [[ -n $domain ]] || die 2 "--proxy caddy needs --domain"
+                fi
             fi
-        done
+            url=https://$domain
+            # Caddy needs 80 and 443 (unless it is ours, already running).
+            if ! { ((upgrade)) && [[ -n $(compose "$dir" ps -q --status running caddy 2>/dev/null) ]]; }; then
+                local taken
+                for taken in 80 443; do
+                    if owner=$(port_in_use "$taken"); then
+                        die 2 "port $taken is already in use${owner:+ by $owner}; Caddy needs 80 and 443. Free them, or use your own reverse proxy (--proxy own)."
+                    fi
+                done
+            fi
+            # On a new install or a new domain only.
+            if ((!upgrade)) || [[ $url != "$cur_url" ]]; then
+                check_dns "$domain"
+            fi
+            ;;
+        own)
+            if [[ -n $OPT_URL ]]; then
+                url=$OPT_URL
+            elif ((ask_all)); then
+                url=$(ask_https_url "$keep_url")
+            elif [[ -n $keep_url ]]; then
+                url=$keep_url
+            else
+                die 2 "--yes needs --url on a first install"
+            fi
+            if [[ -z $trusted ]] && ((ask_all)); then
+                trusted=$(ask_trusted "$cur_trusted")
+            fi
+            ;;
+        http)
+            if [[ -n $OPT_URL ]]; then
+                url=$OPT_URL
+            elif [[ -n $keep_url ]]; then
+                url=$keep_url
+                # The port changed: so does the address.
+                if [[ -n $cur_port && $port != "$cur_port" && $url == *":$cur_port" ]]; then
+                    url=${url%:*}:$port
+                fi
+            else
+                url="http://$(lan_address):$port"
+            fi
+            ;;
+    esac
+    if [[ $url == http://* && $proxy != http ]]; then
+        warn "$url is plain http://. Use it only on a trusted network."
+    fi
+    if [[ $trusted == docker ]] && docker_gateway "$dir" >/dev/null; then
+        trusted=$(docker_gateway "$dir")
     fi
 
-    # Ports for published tunnels: --publish-ports, else what .env recorded,
-    # else ask (with --yes: none).
+    # Ports for published tunnels: kept (set by "opnterm-server publish"), or
+    # --publish-ports from older installs' scripts. Never asked.
     local publish tunnels
     if [[ -n $OPT_PUBLISH ]]; then
         publish=$OPT_PUBLISH
         [[ $publish != none ]] || publish=""
-    elif env_has "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS; then
-        publish=$(env_get "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS)
-    elif ((OPT_YES)); then
-        publish=""
     else
-        publish=$(ask_publish "$DEFAULT_PUBLISH_PORTS")
+        publish=$(env_get "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS)
     fi
     if [[ -n $publish ]]; then
         valid_range "$publish" ||
@@ -978,26 +1620,63 @@ main() {
             die 2 "published tunnel ports $publish include the server's port $port; choose another range"
         fi
         # Ours, if the running server already publishes them.
-        local mapped=""
+        local mapped="" taken
         if ((upgrade)) && [[ -f $dir/compose.yml ]] && grep -qF "\"$publish:$publish\"" "$dir/compose.yml" &&
             [[ -n $(compose "$dir" ps -q --status running "$SERVICE" 2>/dev/null) ]]; then
             mapped=1
         fi
         if [[ -z $mapped ]] && taken=$(range_in_use "$publish"); then
-            die 2 "port $taken (in the published tunnel ports $publish) is already in use; choose another range with --publish-ports"
+            die 2 "port $taken (in the published tunnel ports $publish) is already in use; free it, or unpublish it with $dir/$HELPER unpublish"
         fi
     fi
 
-    # Secrets: never rotate an existing key (sealed TOTP secrets depend on it).
+    local secret version image
     secret=$(env_get "$env" OPNTERM_SECRET_KEY)
-    if [[ -z $secret ]]; then
-        secret=$(new_secret)
-        say "Generated a new secret key."
-    fi
     version=$(env_get "$env" OPNTERM_VERSION)
     version=${version:-${OPNTERM_VERSION:-latest}}
     image=${OPT_IMAGE:-$(env_get "$env" OPNTERM_IMAGE)}
 
+    # What will happen, before anything is written.
+    local reach
+    case $proxy in
+        caddy) reach="$url, with HTTPS by Caddy here (ports 80 and 443; the server itself listens on 127.0.0.1:$port only)" ;;
+        http) reach="$url, on your local network only (plain HTTP)" ;;
+        *) reach="$url, through your reverse proxy" ;;
+    esac
+    say ""
+    if ((upgrade)); then
+        say "This will upgrade the OpnTerm server in $dir:"
+        say "  - keep data/, .env with the secret and sessions keys, and the backups"
+        if [[ -n $publish ]]; then
+            say "  - keep the published tunnel ports $publish"
+        fi
+    else
+        say "This will:"
+        say "  - create $dir with compose.yml, .env (new secret keys, private) and data/"
+    fi
+    say "  - $( ((OPT_PULL)) && echo "pull and run" || echo run) ${image:-ghcr.io/stevy2191/opnterm-server:$version} on port $port"
+    say "  - make it reachable at $reach"
+    if [[ $proxy == own ]]; then
+        if [[ -n $trusted ]]; then
+            say "  - trust forwarded visitor addresses from $(describe_trusted "$trusted")"
+        elif ((!upgrade)); then
+            say "  - trust forwarded visitor addresses from $(describe_trusted "${cur_trusted:-private}")"
+        fi
+    fi
+    if ((!upgrade)); then
+        say "  - add the $HELPER command (publishing tunnel ports, status, upgrades)"
+    fi
+    if ((interactive)); then
+        if ! confirm "Continue?"; then
+            say "Cancelled; nothing was changed."
+            exit 1
+        fi
+    fi
+
+    # Secrets: never rotate an existing key (sealed TOTP secrets depend on it).
+    if [[ -z $secret ]]; then
+        secret=$(new_secret)
+    fi
     prepare_dir "$dir"
     (
         umask 077
@@ -1012,6 +1691,11 @@ main() {
             env_set "$env" COMPOSE_PROFILES ""
             env_set "$env" OPNTERM_HTTP_BIND 0.0.0.0
         fi
+        case $trusted in
+            "" | docker) ;;
+            private) env_unset "$env" OPNTERM_TRUSTED_PROXIES ;;
+            *) env_set "$env" OPNTERM_TRUSTED_PROXIES "$trusted" ;;
+        esac
     )
     compose_yml "$publish" >"$dir/compose.yml.new"
     mv -f "$dir/compose.yml.new" "$dir/compose.yml"
@@ -1022,6 +1706,8 @@ main() {
         # Caddy chosen before, not now: stop it.
         compose "$dir" --profile caddy rm -sf caddy >/dev/null 2>&1 || true
     fi
+    local helper
+    helper=$(install_helper "$dir")
     prepare_data "$dir"
     local backups
     backups=$(prepare_backups "$dir")
@@ -1030,6 +1716,19 @@ main() {
     if ((OPT_PULL)); then
         compose "$dir" pull "$SERVICE"
     fi
+    if [[ $trusted == docker ]]; then
+        # The network exists once compose has created the container.
+        compose "$dir" up --no-start "$SERVICE" >/dev/null 2>&1 || true
+        if trusted=$(docker_gateway "$dir"); then
+            (
+                umask 077
+                env_set "$env" OPNTERM_TRUSTED_PROXIES "$trusted"
+            )
+            say "Trusting forwarded addresses from $trusted (the server's Docker network gateway)."
+        else
+            warn "could not find the server's Docker network gateway; any private address stays trusted. Set OPNTERM_TRUSTED_PROXIES in $env later (see docs/SERVER.md)."
+        fi
+    fi
     compose "$dir" up -d --remove-orphans
     wait_healthy "$dir" "$port"
     if [[ $proxy == caddy ]]; then
@@ -1037,12 +1736,23 @@ main() {
         compose "$dir" restart caddy >/dev/null 2>&1 || true
     fi
 
-    local host link
-    host=$(this_host)
+    local link lan
+    lan=$(lan_address)
     echo
-    echo "OpnTerm server is running."
-    echo "  Public URL: $url"
-    echo "  On this host: http://$host:$port"
+    echo "OpnTerm server is running: $url"
+    case $proxy in
+        caddy)
+            echo "  Caddy gets its certificate on the first visit: the domain's DNS must point here"
+            echo "  and ports 80 and 443 must reach this machine."
+            ;;
+        http)
+            echo "  Plain HTTP: use it only on a trusted network. For HTTPS, re-run with --reconfigure."
+            ;;
+        *)
+            echo "  Point your proxy at http://$lan:$port with WebSockets on"
+            echo "  (http://localhost:$port when the proxy runs on this machine outside Docker)."
+            ;;
+    esac
     case $(setup_needed "$port") in
         yes)
             link=$(setup_link "$dir")
@@ -1068,30 +1778,14 @@ main() {
             fi
             ;;
     esac
-    echo
-    case $proxy in
-        caddy)
-            echo "Caddy serves https://$domain and gets its certificate on the first visit:"
-            echo "the domain's DNS must point at this host and ports 80 and 443 must reach it."
-            echo "The server itself listens on 127.0.0.1:$port only."
-            ;;
-        http)
-            echo "Plain HTTP: use it only on a trusted network. Re-run with --proxy caddy or"
-            echo "--proxy own to put HTTPS in front."
-            ;;
-        *)
-            echo "Cloudflare Tunnel or your reverse proxy: point it at http://$host:$port"
-            echo "(or http://localhost:$port when it runs on this host). WebSockets are on by default."
-            ;;
-    esac
     if [[ -n $publish ]]; then
-        echo "Published tunnels: ports $publish of this host (nothing listens until an admin publishes one)."
+        echo "  Published tunnel ports: $publish."
     fi
     echo
-    echo "Set up the rest in the OpnTerm app, signed in as the admin (Settings > Workspaces):"
-    echo "registration and invites, two-factor, the web client, server sessions and who may"
-    echo "use them, backups (to $backups or a share) and publishing tunnels."
-    echo "Re-run this script any time to upgrade; $dir/data and $dir/.env are kept."
+    echo "Set up the rest in the OpnTerm app, signed in as the admin (Settings > Workspaces);"
+    echo "backups go to $backups or a share."
+    echo "Publish a tunnel on a port of this machine with: $helper publish PORT"
+    echo "Upgrade any time with: $helper upgrade (keeps data/, .env and published ports)."
 }
 
 if [[ ${OPNTERM_INSTALL_SOURCE_ONLY:-} == 1 ]]; then
