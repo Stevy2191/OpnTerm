@@ -1,0 +1,3 @@
+no:Neighbours\:5G
+yes:Home\:Net \\ 2
+no:

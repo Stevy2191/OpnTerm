@@ -107,6 +107,8 @@ pub struct DiscoveredDevice {
     pub user_name: Option<String>,
     /// The type the user gave it.
     pub user_kind: Option<DeviceKind>,
+    /// The user's notes about it.
+    pub user_notes: Option<String>,
     /// A hash of the signals `guess` was made from, so an unchanged
     /// device is not guessed again.
     pub guessed_from: u64,
@@ -203,10 +205,11 @@ impl DiscoveredDevice {
         }
     }
 
-    /// Takes the user's name and type for it (`None`: it has none).
+    /// Takes the user's name, type and notes for it (`None`: it has none).
     pub fn apply_override(&mut self, o: Option<&DeviceOverride>) {
         self.user_name = o.and_then(|o| o.name.clone());
         self.user_kind = o.and_then(|o| o.kind);
+        self.user_notes = o.and_then(|o| o.notes.clone());
     }
 
     /// Takes in newer details of the same device, seen at `now`. Names,
@@ -814,6 +817,7 @@ pub fn matches(d: &DiscoveredDevice, filter: &str) -> bool {
     let mut hay = vec![d.ip().to_string()];
     hay.extend(d.name.clone());
     hay.extend(d.user_name.clone());
+    hay.extend(d.user_notes.clone());
     if d.kind() != DeviceKind::Unknown {
         hay.push(d.kind().label().to_string());
     }
@@ -1243,6 +1247,7 @@ pub fn export_json(devices: &[DiscoveredDevice], rows: &[usize]) -> String {
             o.insert("ip".into(), json!(d.ip().to_string()));
             o.insert("name".into(), json!(d.display_name()));
             o.insert("user_name".into(), json!(d.user_name));
+            o.insert("user_notes".into(), json!(d.user_notes));
             o.insert(
                 "names".into(),
                 json!(

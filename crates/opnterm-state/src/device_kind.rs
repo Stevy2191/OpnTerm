@@ -720,9 +720,40 @@ impl DeviceKey {
         }
     }
 
+    /// How it is written in the Discovery store: `mac/a4:83:e7:01:02:03`,
+    /// `macip/a4:83:e7:01:02:03/192.168.1.20` or `ip/192.168.1.20`.
+    pub fn to_store(&self) -> String {
+        match self {
+            DeviceKey::Mac(m) => format!("mac/{m}"),
+            DeviceKey::MacIp(m, ip) => format!("macip/{m}/{ip}"),
+            DeviceKey::Ip(ip) => format!("ip/{ip}"),
+        }
+    }
+
+    /// Reads [`DeviceKey::to_store`]'s form back; `None` for anything else.
+    pub fn from_store(s: &str) -> Option<DeviceKey> {
+        let (kind, rest) = s.split_once('/')?;
+        let mac = |m: &str| {
+            let ok = m.len() == 17
+                && m.split(':').count() == 6
+                && m.split(':')
+                    .all(|b| b.len() == 2 && b.bytes().all(|c| c.is_ascii_hexdigit()));
+            ok.then(|| m.to_ascii_lowercase())
+        };
+        match kind {
+            "mac" => mac(rest).map(DeviceKey::Mac),
+            "macip" => {
+                let (m, ip) = rest.rsplit_once('/')?;
+                Some(DeviceKey::MacIp(mac(m)?, ip.parse().ok()?))
+            }
+            "ip" => rest.parse().ok().map(DeviceKey::Ip),
+            _ => None,
+        }
+    }
+
     /// The keys an override for `id` may be stored under, the one to use
     /// first. A MAC key is not used while the MAC is shared.
-    fn candidates(id: DeviceId) -> Vec<DeviceKey> {
+    pub(crate) fn candidates(id: DeviceId) -> Vec<DeviceKey> {
         let mut out = vec![DeviceKey::of(id)];
         if let DeviceKey::Mac(m) = &out[0] {
             out.push(DeviceKey::MacIp(m.clone(), id.ip));
@@ -734,21 +765,54 @@ impl DeviceKey {
     }
 }
 
-/// The user's own name and type for a device.
+/// The user's own name, type and notes for a device.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceOverride {
     pub name: Option<String>,
     pub kind: Option<DeviceKind>,
+    pub notes: Option<String>,
 }
 
 impl DeviceOverride {
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && self.kind.is_none()
+        self.name.is_none() && self.kind.is_none() && self.notes.is_none()
     }
 }
 
 /// The longest name the user can give a device, in characters.
 pub const MAX_USER_NAME: usize = 100;
+/// The longest notes the user can keep for a device, in characters.
+pub const MAX_USER_NOTES: usize = 2000;
+
+/// A name the user typed, made safe to keep: hidden characters dropped,
+/// runs of spaces made one, cut to [`MAX_USER_NAME`]; `None` when blank.
+pub fn clean_user_name(name: &str) -> Option<String> {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !hidden(*c))
+        .collect();
+    let joined = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!joined.is_empty()).then(|| joined.chars().take(MAX_USER_NAME).collect())
+}
+
+/// Notes the user typed, made safe to keep: line breaks and tabs stay,
+/// other hidden characters go, trailing spaces of each line and blank
+/// lines at either end are dropped, cut to [`MAX_USER_NOTES`]; `None` when
+/// blank.
+pub fn clean_user_notes(notes: &str) -> Option<String> {
+    let text = notes.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|l| {
+            let l: String = l.chars().filter(|c| *c == '\t' || !hidden(*c)).collect();
+            l.trim_end().to_string()
+        })
+        .collect();
+    let joined = lines.join("\n");
+    let trimmed = joined.trim_matches('\n');
+    (!trimmed.trim().is_empty()).then(|| trimmed.chars().take(MAX_USER_NOTES).collect())
+}
 
 /// Characters never kept in a name the user types: control characters and
 /// Unicode format characters (bidi controls, zero-width characters and the
@@ -784,8 +848,9 @@ fn hidden(c: char) -> bool {
             | '\u{FFA0}')
 }
 
-/// The user's names and types for devices, for this session (part 5 will
-/// keep them with the network's device inventory).
+/// The user's names, types and notes for devices. For a remembered
+/// network they come from, and are saved to, its device inventory
+/// ([`crate::inventory`]); otherwise they last for the session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceOverrides {
     map: HashMap<DeviceKey, DeviceOverride>,
@@ -815,18 +880,15 @@ impl DeviceOverrides {
     /// Sets (or, with `None`, clears) the name of a device. A blank name
     /// clears it; hidden characters are dropped and a long name is cut.
     pub fn set_name(&mut self, id: DeviceId, name: Option<&str>) {
-        let name = name
-            .map(|n| {
-                let clean: String = n
-                    .chars()
-                    .map(|c| if c.is_whitespace() { ' ' } else { c })
-                    .filter(|c| !hidden(*c))
-                    .collect();
-                clean.split_whitespace().collect::<Vec<_>>().join(" ")
-            })
-            .filter(|n| !n.is_empty())
-            .map(|n| n.chars().take(MAX_USER_NAME).collect());
+        let name = name.and_then(clean_user_name);
         self.edit(id, |o| o.name = name);
+    }
+
+    /// Sets (or, with `None`, clears) the notes for a device. Blank notes
+    /// clear them ([`clean_user_notes`]).
+    pub fn set_notes(&mut self, id: DeviceId, notes: Option<&str>) {
+        let notes = notes.and_then(clean_user_notes);
+        self.edit(id, |o| o.notes = notes);
     }
 
     /// Sets (or, with `None`, clears) the type of a device.
@@ -853,9 +915,24 @@ impl DeviceOverrides {
         }
     }
 
-    /// Every override, for storing (part 5).
+    /// Every override, for storing.
     pub fn iter(&self) -> impl Iterator<Item = (&DeviceKey, &DeviceOverride)> {
         self.map.iter()
+    }
+
+    /// The override stored under exactly `key`.
+    pub fn get_key(&self, key: &DeviceKey) -> Option<&DeviceOverride> {
+        self.map.get(key)
+    }
+
+    /// Stores `o` under `key` (an empty one removes it), as loaded from an
+    /// inventory.
+    pub fn insert(&mut self, key: DeviceKey, o: DeviceOverride) {
+        if o.is_empty() {
+            self.map.remove(&key);
+        } else {
+            self.map.insert(key, o);
+        }
     }
 
     pub fn is_empty(&self) -> bool {

@@ -23,6 +23,9 @@ use crate::store::{Store, StoreError};
 /// The `user_version` that added the Discovery tables.
 pub const DISCOVERY_SINCE: u32 = 5;
 
+/// How long a write waits for the other connection's write to finish.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A remembered network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkRow {
@@ -76,6 +79,8 @@ impl DiscoveryDb {
                 "the store has no Discovery tables yet".into(),
             ));
         }
+        // Wait for the app's own connection rather than fail at once.
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         // Cleared history is overwritten, not just unlinked.
         conn.pragma_update(None, "secure_delete", true)?;
         Ok(DiscoveryDb { conn })
@@ -143,7 +148,10 @@ impl DiscoveryDb {
 
     /// The devices remembered on a network, by key. Rows that no longer
     /// read as `T` are left out.
-    pub fn devices<T: DeserializeOwned>(&self, network: i64) -> Result<Vec<(String, T)>, StoreError> {
+    pub fn devices<T: DeserializeOwned>(
+        &self,
+        network: i64,
+    ) -> Result<Vec<(String, T)>, StoreError> {
         let mut stmt = self
             .conn
             .prepare("SELECT key, data FROM discovery_devices WHERE network = ?1 ORDER BY key")?;
@@ -163,7 +171,8 @@ impl DiscoveryDb {
     /// Stores what a scan of a network learned, in one transaction: the
     /// network was seen at `now` (with its gateway MAC and Wi-Fi name,
     /// when known), `devices` are written (replacing those keys) and
-    /// `removed` keys are dropped. Nothing is written if one fails.
+    /// `removed` keys are dropped. Nothing is written if one fails, or if
+    /// the network is not remembered (it was cleared meanwhile).
     pub fn save_scan<T: Serialize>(
         &self,
         network: i64,
@@ -174,12 +183,17 @@ impl DiscoveryDb {
         removed: &[String],
     ) -> Result<(), StoreError> {
         let tx = self.write()?;
-        tx.execute(
+        let known = tx.execute(
             "UPDATE discovery_networks SET last_seen = MAX(last_seen, ?1),
                  gateway_mac = COALESCE(?2, gateway_mac), wifi = COALESCE(?3, wifi)
              WHERE id = ?4",
             params![now, gateway_mac, wifi, network],
         )?;
+        if known == 0 {
+            return Err(StoreError::Corrupt(format!(
+                "no remembered network {network}"
+            )));
+        }
         {
             let mut put = tx.prepare(
                 "INSERT OR REPLACE INTO discovery_devices(network, key, data) VALUES (?1, ?2, ?3)",
