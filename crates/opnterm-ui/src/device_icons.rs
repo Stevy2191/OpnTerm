@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Small stroke icons for device types (Discovery tab), drawn with paths on
+//! a 16 × 16 grid in the colour given (a theme token), so they follow the
+//! theme and stay sharp at any size.
+
+use std::f32::consts::PI;
+
+use gpui::{Bounds, Div, Hsla, ParentElement, PathBuilder, Pixels, Styled, canvas, div, point, px};
+use opnterm_state::device_kind::DeviceKind;
+
+/// One stroke: a polyline on the 16 × 16 grid, closed or open.
+struct Stroke {
+    points: Vec<(f32, f32)>,
+    closed: bool,
+}
+
+fn line(points: &[(f32, f32)]) -> Stroke {
+    Stroke {
+        points: points.to_vec(),
+        closed: false,
+    }
+}
+
+fn shape(points: &[(f32, f32)]) -> Stroke {
+    Stroke {
+        points: points.to_vec(),
+        closed: true,
+    }
+}
+
+fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Stroke {
+    shape(&[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+}
+
+/// An arc from `a0` to `a1` degrees (0 is right, 90 down).
+fn arc(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Stroke {
+    let n = 12;
+    let points = (0..=n)
+        .map(|i| {
+            let a = (a0 + (a1 - a0) * i as f32 / n as f32) * PI / 180.0;
+            (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect();
+    Stroke {
+        points,
+        closed: false,
+    }
+}
+
+fn circle(cx: f32, cy: f32, r: f32) -> Stroke {
+    let mut s = arc(cx, cy, r, 0.0, 360.0);
+    s.closed = true;
+    s
+}
+
+/// The strokes of a type's icon.
+fn strokes(kind: DeviceKind) -> Vec<Stroke> {
+    match kind {
+        DeviceKind::Router => vec![
+            rect(1.5, 8.5, 14.5, 13.0),
+            line(&[(4.5, 8.5), (3.5, 3.0)]),
+            line(&[(11.5, 8.5), (12.5, 3.0)]),
+            line(&[(4.0, 10.75), (5.5, 10.75)]),
+            line(&[(7.0, 10.75), (8.5, 10.75)]),
+        ],
+        DeviceKind::Switch => vec![
+            rect(1.0, 5.5, 15.0, 11.0),
+            line(&[(3.0, 8.75), (4.5, 8.75)]),
+            line(&[(6.0, 8.75), (7.5, 8.75)]),
+            line(&[(9.0, 8.75), (10.5, 8.75)]),
+            line(&[(12.0, 8.75), (13.0, 8.75)]),
+        ],
+        DeviceKind::AccessPoint => vec![
+            arc(8.0, 12.5, 3.0, 225.0, 315.0),
+            arc(8.0, 12.5, 6.0, 225.0, 315.0),
+            arc(8.0, 12.5, 9.0, 230.0, 310.0),
+            circle(8.0, 12.5, 0.8),
+        ],
+        DeviceKind::Firewall => vec![
+            rect(1.5, 3.0, 14.5, 13.0),
+            line(&[(1.5, 6.33), (14.5, 6.33)]),
+            line(&[(1.5, 9.67), (14.5, 9.67)]),
+            line(&[(8.0, 3.0), (8.0, 6.33)]),
+            line(&[(5.0, 6.33), (5.0, 9.67)]),
+            line(&[(11.0, 6.33), (11.0, 9.67)]),
+            line(&[(8.0, 9.67), (8.0, 13.0)]),
+        ],
+        DeviceKind::Printer => vec![
+            shape(&[(4.5, 6.0), (4.5, 2.0), (11.5, 2.0), (11.5, 6.0)]),
+            rect(1.5, 6.0, 14.5, 11.0),
+            rect(4.5, 9.0, 11.5, 14.0),
+            line(&[(12.0, 8.0), (12.5, 8.0)]),
+        ],
+        DeviceKind::Nas => vec![
+            rect(3.5, 1.5, 12.5, 14.5),
+            line(&[(5.5, 4.5), (10.5, 4.5)]),
+            line(&[(5.5, 7.0), (10.5, 7.0)]),
+            circle(8.0, 11.0, 1.0),
+        ],
+        DeviceKind::Camera => vec![
+            rect(1.5, 5.0, 10.5, 11.5),
+            shape(&[(10.5, 7.25), (14.5, 5.0), (14.5, 11.5), (10.5, 9.25)]),
+            circle(4.0, 7.5, 0.6),
+        ],
+        DeviceKind::Phone => vec![
+            rect(4.5, 1.5, 11.5, 14.5),
+            line(&[(7.0, 12.5), (9.0, 12.5)]),
+        ],
+        DeviceKind::Tablet => vec![
+            rect(2.5, 2.0, 13.5, 14.0),
+            line(&[(7.0, 12.0), (9.0, 12.0)]),
+        ],
+        DeviceKind::Mac => vec![
+            rect(2.5, 3.0, 13.5, 10.0),
+            shape(&[(2.5, 10.0), (0.75, 13.0), (15.25, 13.0), (13.5, 10.0)]),
+        ],
+        DeviceKind::WindowsPc => vec![
+            rect(1.5, 2.0, 14.5, 11.0),
+            line(&[(8.0, 11.0), (8.0, 14.0)]),
+            line(&[(5.0, 14.0), (11.0, 14.0)]),
+            rect(5.5, 4.0, 10.5, 9.0),
+            line(&[(8.0, 4.0), (8.0, 9.0)]),
+            line(&[(5.5, 6.5), (10.5, 6.5)]),
+        ],
+        DeviceKind::LinuxServer => vec![
+            rect(1.5, 2.0, 14.5, 7.0),
+            rect(1.5, 9.0, 14.5, 14.0),
+            line(&[(3.5, 4.5), (6.0, 4.5)]),
+            line(&[(3.5, 11.5), (6.0, 11.5)]),
+            circle(12.0, 4.5, 0.6),
+            circle(12.0, 11.5, 0.6),
+        ],
+        DeviceKind::MediaPlayer => vec![
+            rect(1.0, 2.5, 15.0, 11.5),
+            line(&[(5.0, 14.0), (11.0, 14.0)]),
+            shape(&[(6.75, 5.0), (10.5, 7.0), (6.75, 9.0)]),
+        ],
+        DeviceKind::SmartHome => vec![
+            line(&[(1.5, 8.0), (8.0, 2.0), (14.5, 8.0)]),
+            line(&[(3.5, 6.5), (3.5, 14.0), (12.5, 14.0), (12.5, 6.5)]),
+            line(&[(6.5, 14.0), (6.5, 10.0), (9.5, 10.0), (9.5, 14.0)]),
+        ],
+        DeviceKind::GameConsole => vec![
+            shape(&[
+                (3.0, 4.5),
+                (13.0, 4.5),
+                (15.0, 12.0),
+                (12.5, 12.5),
+                (10.5, 10.0),
+                (5.5, 10.0),
+                (3.5, 12.5),
+                (1.0, 12.0),
+            ]),
+            line(&[(3.75, 7.25), (6.25, 7.25)]),
+            line(&[(5.0, 6.0), (5.0, 8.5)]),
+            circle(10.5, 6.75, 0.6),
+            circle(12.0, 8.0, 0.6),
+        ],
+        DeviceKind::Hypervisor => vec![
+            rect(5.0, 1.5, 14.5, 11.0),
+            line(&[
+                (5.0, 4.5),
+                (2.0, 4.5),
+                (2.0, 14.5),
+                (11.5, 14.5),
+                (11.5, 11.0),
+            ]),
+        ],
+        DeviceKind::Ups => vec![
+            rect(1.5, 4.5, 13.0, 11.5),
+            shape(&[(13.0, 6.5), (14.75, 6.5), (14.75, 9.5), (13.0, 9.5)]),
+            line(&[(8.5, 5.5), (6.25, 8.25), (8.75, 8.0), (6.75, 10.75)]),
+        ],
+        DeviceKind::Unknown => vec![
+            circle(8.0, 8.0, 6.5),
+            line(&[
+                (6.0, 6.25),
+                (6.4, 5.0),
+                (8.0, 4.25),
+                (9.6, 5.0),
+                (10.0, 6.25),
+                (9.0, 7.5),
+                (8.0, 8.25),
+                (8.0, 9.5),
+            ]),
+            circle(8.0, 11.6, 0.5),
+        ],
+    }
+}
+
+/// The icon of a type, `size` points square, drawn in `color`.
+pub fn device_icon(kind: DeviceKind, color: Hsla, size: f32) -> Div {
+    let paint = move |b: Bounds<Pixels>, _: (), window: &mut gpui::Window, _: &mut gpui::App| {
+        let scale = f32::from(b.size.width.min(b.size.height)) / 16.0;
+        let at = |(x, y): (f32, f32)| point(b.origin.x + px(x * scale), b.origin.y + px(y * scale));
+        let width = (1.25 * scale).max(1.0);
+        for s in strokes(kind) {
+            let mut p = PathBuilder::stroke(px(width));
+            for (i, q) in s.points.iter().enumerate() {
+                if i == 0 {
+                    p.move_to(at(*q));
+                } else {
+                    p.line_to(at(*q));
+                }
+            }
+            if s.closed {
+                p.close();
+            }
+            if let Ok(path) = p.build() {
+                window.paint_path(path, color);
+            }
+        }
+    };
+    div()
+        .flex_shrink_0()
+        .size(px(size))
+        .child(canvas(|_, _, _| {}, paint).size_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_type_has_an_icon_on_the_grid() {
+        for k in DeviceKind::ALL {
+            let s = strokes(k);
+            assert!(!s.is_empty(), "{k:?}");
+            for st in s {
+                assert!(st.points.len() >= 2, "{k:?}");
+                for (x, y) in st.points {
+                    assert!(
+                        (0.0..=16.0).contains(&x) && (0.0..=16.0).contains(&y),
+                        "{k:?}"
+                    );
+                }
+            }
+        }
+    }
+}

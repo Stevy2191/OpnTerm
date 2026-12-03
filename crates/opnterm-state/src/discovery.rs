@@ -2,7 +2,9 @@
 //! The Discovery tab's logic, kept apart from drawing so it can be tested:
 //!
 //! - **Devices** ([`DiscoveredDevice`]): what a scan found, merged as
-//!   details come in, with when it was first and last seen in this scan.
+//!   details come in, with when it was first and last seen in this scan,
+//!   its guessed type and OS ([`crate::device_kind`]) and the user's own
+//!   name and type for it, which win over what was found.
 //! - **Table**: the columns ([`Column`]), their order and which are shown
 //!   ([`DiscoveryPrefs`], kept in `settings.json`), sorting (the IP sorts
 //!   numerically) and the filter ([`view_rows`]).
@@ -18,15 +20,18 @@
 //! except the column choices and the saved address lists.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 
 use chrono::{Local, TimeZone, Utc};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
-use opnterm_core::model::{Host, Protocol};
+use opnterm_core::model::{DeviceProfile, Host, Inheritable, Protocol};
 use opnterm_core::repo::WorkspaceSnapshot;
 use serde_json::{Map, Value, json};
 
+use crate::device_kind::{
+    DeviceId, DeviceKind, DeviceOverride, DeviceOverrides, Guess, Signals, identify,
+};
 use crate::scan_import::{FoundDevice, ScanRow, hosts_from_rows};
 
 /// The most addresses one scan probes (a /22), as in the scanner.
@@ -86,6 +91,35 @@ pub struct DiscoveredDevice {
     pub last_seen: i64,
     /// It answered the last scan or rescan.
     pub answering: bool,
+    /// The SSH version line one of its ports sent, and that port.
+    pub ssh_banner: Option<String>,
+    pub ssh_port: Option<u16>,
+    /// The ports the scan that made this report tried (empty: not known).
+    /// A banner from a port tried and found closed is dropped on merge.
+    pub probed: Vec<u16>,
+    /// What its web servers say, by port.
+    pub web: Vec<WebPage>,
+    /// The TTL of its ping reply, where known.
+    pub ttl: Option<u8>,
+    /// Its guessed type and OS ([`DiscoveredDevice::refresh_guess`]).
+    pub guess: Guess,
+    /// The name the user gave it.
+    pub user_name: Option<String>,
+    /// The type the user gave it.
+    pub user_kind: Option<DeviceKind>,
+    /// A hash of the signals `guess` was made from, so an unchanged
+    /// device is not guessed again.
+    pub guessed_from: u64,
+}
+
+/// What a device's web server on one port says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WebPage {
+    pub port: u16,
+    pub server: Option<String>,
+    pub title: Option<String>,
+    /// The realm of its login prompt.
+    pub realm: Option<String>,
 }
 
 impl DiscoveredDevice {
@@ -94,9 +128,85 @@ impl DiscoveredDevice {
         self.addr.unwrap_or(Ipv4Addr::UNSPECIFIED)
     }
 
+    /// The name to show: the user's, else the best one found.
+    pub fn display_name(&self) -> Option<&str> {
+        self.user_name.as_deref().or(self.name.as_deref())
+    }
+
     /// The name to show, else the address.
     pub fn title(&self) -> String {
-        self.name.clone().unwrap_or_else(|| self.ip().to_string())
+        self.display_name()
+            .map_or_else(|| self.ip().to_string(), str::to_string)
+    }
+
+    /// Its type: the user's, else the guess.
+    pub fn kind(&self) -> DeviceKind {
+        self.user_kind.unwrap_or(self.guess.kind)
+    }
+
+    /// The type was set by the user.
+    pub fn kind_is_users(&self) -> bool {
+        self.user_kind.is_some()
+    }
+
+    /// The confidence to show with the type: none for the user's choice or
+    /// an unknown device.
+    pub fn confidence(&self) -> Option<u8> {
+        (self.user_kind.is_none() && self.guess.kind != DeviceKind::Unknown)
+            .then_some(self.guess.confidence)
+    }
+
+    /// What the scan learned that tells what it is.
+    pub fn signals(&self) -> Signals<'_> {
+        let mut names: Vec<&str> = self.names.iter().map(|(_, n)| n.as_str()).collect();
+        names.extend(self.host_names.iter().map(String::as_str));
+        let private = self.vendor.as_deref().is_some_and(|v| v == PRIVATE_ADDRESS);
+        Signals {
+            vendor: self.vendor.as_deref().filter(|_| !private),
+            private_mac: private,
+            upnp_manufacturer: self.upnp_manufacturer.as_deref(),
+            upnp_model: self.upnp_model.as_deref(),
+            upnp_type: self.upnp_type.as_deref(),
+            open_ports: &self.open_ports,
+            services: &self.services,
+            names,
+            ssh: self.ssh_banner.as_deref(),
+            http_server: self
+                .web
+                .iter()
+                .filter_map(|w| w.server.as_deref())
+                .collect(),
+            http_title: self
+                .web
+                .iter()
+                .flat_map(|w| [w.title.as_deref(), w.realm.as_deref()])
+                .flatten()
+                .collect(),
+            smb_os: None,
+            sys_descr: self.sys_descr.as_deref(),
+            ttl: self.ttl,
+        }
+    }
+
+    /// Guesses its type and OS again from what is known now.
+    /// Does nothing when the signals have not changed since the last guess.
+    pub fn refresh_guess(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let signals = self.signals();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        signals.hash(&mut h);
+        // Never 0, so a new device (0) is always guessed.
+        let key = h.finish() | 1;
+        if key != self.guessed_from {
+            self.guess = identify(&signals);
+            self.guessed_from = key;
+        }
+    }
+
+    /// Takes the user's name and type for it (`None`: it has none).
+    pub fn apply_override(&mut self, o: Option<&DeviceOverride>) {
+        self.user_name = o.and_then(|o| o.name.clone());
+        self.user_kind = o.and_then(|o| o.kind);
     }
 
     /// Takes in newer details of the same device, seen at `now`. Names,
@@ -125,19 +235,34 @@ impl DiscoveredDevice {
         keep(&mut self.sys_descr, newer.sys_descr);
         keep(&mut self.mac, newer.mac);
         keep(&mut self.vendor, newer.vendor);
+        if newer.ssh_banner.is_some() {
+            self.ssh_banner = newer.ssh_banner;
+            self.ssh_port = newer.ssh_port;
+        }
+        keep_list(&mut self.web, newer.web);
+        keep(&mut self.ttl, newer.ttl);
+        // A banner whose port the newer report tried and found closed no
+        // longer tells what the device is.
+        let closed = |p: u16| newer.probed.contains(&p) && !newer.open_ports.contains(&p);
+        if self.ssh_port.is_some_and(closed) {
+            self.ssh_banner = None;
+            self.ssh_port = None;
+        }
+        self.web.retain(|w| !closed(w.port));
         self.ping = newer.ping;
         self.rtt_us = newer.rtt_us;
         self.open_ports = newer.open_ports;
         self.arp_only = newer.arp_only;
         self.last_seen = now;
         self.answering = true;
+        self.refresh_guess();
     }
 
     /// The scan-import view of it, for Add as host and matching saved hosts.
     pub fn to_found(&self) -> FoundDevice {
         FoundDevice {
             addr: self.ip(),
-            name: self.name.clone(),
+            name: self.display_name().map(str::to_string),
             names: self.names.clone(),
             model: self.upnp_model.clone(),
             host_names: self.host_names.clone(),
@@ -149,6 +274,44 @@ impl DiscoveredDevice {
         }
     }
 }
+
+/// Applies the user's names and types to `devices`, keyed by MAC only
+/// where no other device in the list shows that MAC; an override saved by
+/// address before the MAC was learned moves to the MAC first.
+pub fn apply_overrides(devices: &mut [DiscoveredDevice], overrides: &mut DeviceOverrides) {
+    let counts = mac_counts(devices);
+    for d in devices.iter_mut() {
+        let id = device_id(d, &counts);
+        overrides.adopt(id);
+        let o = overrides.get(id).cloned();
+        d.apply_override(o.as_ref());
+    }
+}
+
+/// How many devices show each MAC (lower case).
+pub fn mac_counts(devices: &[DiscoveredDevice]) -> HashMap<String, usize> {
+    let mut counts = HashMap::new();
+    for m in devices.iter().filter_map(|d| d.mac.as_deref()) {
+        *counts.entry(m.trim().to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// The device as overrides see it, with `counts` from [`mac_counts`].
+pub fn device_id<'a>(d: &'a DiscoveredDevice, counts: &HashMap<String, usize>) -> DeviceId<'a> {
+    DeviceId {
+        mac: d.mac.as_deref(),
+        ip: d.ip(),
+        mac_unique: d
+            .mac
+            .as_deref()
+            .is_some_and(|m| counts.get(&m.trim().to_ascii_lowercase()).copied() == Some(1)),
+    }
+}
+
+/// The manufacturer shown for a randomised MAC address (as the scanner
+/// names it).
+pub const PRIVATE_ADDRESS: &str = "Private address";
 
 /// A port's service, for the table: "SSH", "HTTPS"; `None` for one
 /// without a common name (shown as its number).
@@ -217,7 +380,7 @@ pub fn time_text(ms: i64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Column {
     Status,
-    /// The device type (filled in by a later part; hidden by default).
+    /// The device type: an icon, the type and the confidence.
     Type,
     Name,
     Ip,
@@ -263,11 +426,11 @@ impl Column {
         Column::ALL.into_iter().find(|c| c.key() == k)
     }
 
-    /// The header ("" for the status dot and type icon).
+    /// The header ("" for the status dot).
     pub fn label(self) -> &'static str {
         match self {
             Column::Status => "",
-            Column::Type => "",
+            Column::Type => "Type",
             Column::Name => "Name",
             Column::Ip => "IP address",
             Column::Mac => "MAC address",
@@ -283,7 +446,6 @@ impl Column {
     pub fn title(self) -> &'static str {
         match self {
             Column::Status => "Status",
-            Column::Type => "Type",
             c => c.label(),
         }
     }
@@ -333,6 +495,9 @@ impl PortPreset {
     }
 }
 
+/// The version of the stored [`DiscoveryPrefs`].
+const PREFS_VERSION: u64 = 2;
+
 /// A named address list the user saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedTargets {
@@ -360,7 +525,7 @@ impl Default for DiscoveryPrefs {
     fn default() -> Self {
         DiscoveryPrefs {
             columns: Column::ALL.to_vec(),
-            hidden: vec![Column::Type],
+            hidden: Vec::new(),
             sort: Column::Ip,
             descending: false,
             ports: PortPreset::OpnTerm,
@@ -492,8 +657,15 @@ impl DiscoveryPrefs {
                 columns.push(c);
             }
         }
+        // Before version 2 the type column was an empty placeholder,
+        // hidden by default: it is shown now that it has content.
+        let old = o.get("v").and_then(Value::as_u64).unwrap_or(1) < PREFS_VERSION;
         let hidden = cols("hidden")
-            .map(|h| h.into_iter().filter(|c| c.can_hide()).collect())
+            .map(|h| {
+                h.into_iter()
+                    .filter(|c| c.can_hide() && !(old && *c == Column::Type))
+                    .collect()
+            })
             .unwrap_or_else(|| d.hidden.clone());
         let text = |k: &str, max: usize| {
             o.get(k)
@@ -555,6 +727,7 @@ impl DiscoveryPrefs {
     pub fn to_json(&self) -> Value {
         let keys = |c: &[Column]| c.iter().map(|c| c.key()).collect::<Vec<_>>();
         json!({
+            "v": PREFS_VERSION,
             "columns": keys(&self.columns),
             "hidden": keys(&self.hidden),
             "sort": self.sort.key(),
@@ -597,8 +770,23 @@ pub fn compare(a: &DiscoveredDevice, b: &DiscoveredDevice, col: Column, desc: bo
     let by = match col {
         // Answering first.
         Column::Status => opt_cmp(Some(!a.answering), Some(!b.answering), desc),
-        Column::Type => Ordering::Equal,
-        Column::Name => opt_cmp(lower(&a.name), lower(&b.name), desc),
+        // Known types first, by label, then by confidence (highest first).
+        Column::Type => {
+            let key = |d: &DiscoveredDevice| {
+                (d.kind() != DeviceKind::Unknown).then(|| {
+                    (
+                        d.kind().label(),
+                        std::cmp::Reverse(d.confidence().unwrap_or(101)),
+                    )
+                })
+            };
+            opt_cmp(key(a), key(b), desc)
+        }
+        Column::Name => opt_cmp(
+            a.display_name().map(str::to_lowercase),
+            b.display_name().map(str::to_lowercase),
+            desc,
+        ),
         Column::Ip => opt_cmp(Some(u32::from(a.ip())), Some(u32::from(b.ip())), desc),
         Column::Mac => opt_cmp(lower(&a.mac), lower(&b.mac), desc),
         Column::Vendor => opt_cmp(lower(&a.vendor), lower(&b.vendor), desc),
@@ -616,8 +804,8 @@ pub fn compare(a: &DiscoveredDevice, b: &DiscoveredDevice, col: Column, desc: bo
 }
 
 /// Whether `d` matches every word of `filter` (case-insensitive), in its
-/// address, names, MAC, manufacturer, model, workgroup, services or open
-/// ports (number or service name).
+/// address, names, MAC, manufacturer, model, workgroup, services, type,
+/// OS or open ports (number or service name).
 pub fn matches(d: &DiscoveredDevice, filter: &str) -> bool {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
@@ -625,6 +813,11 @@ pub fn matches(d: &DiscoveredDevice, filter: &str) -> bool {
     }
     let mut hay = vec![d.ip().to_string()];
     hay.extend(d.name.clone());
+    hay.extend(d.user_name.clone());
+    if d.kind() != DeviceKind::Unknown {
+        hay.push(d.kind().label().to_string());
+    }
+    hay.extend(d.guess.os_text());
     hay.extend(d.names.iter().map(|(_, n)| n.clone()));
     hay.extend(d.host_names.iter().cloned());
     hay.extend(d.mac.clone());
@@ -917,6 +1110,7 @@ pub fn host_from_device(
     if !name.is_empty() {
         device.name = Some(name.to_string());
     }
+    let profile = device_profile_hint(d);
     let row = ScanRow {
         device,
         protocol,
@@ -926,7 +1120,33 @@ pub fn host_from_device(
     };
     let mut host = hosts_from_rows(&[row], ws, folder, snap).pop()?;
     host.port = port.filter(|p| Some(*p) != protocol.default_port());
+    if let Some(p) = profile {
+        host.settings.device_profile = Inheritable::Value(DeviceProfile::Named(p.into()));
+    }
     Some(host)
+}
+
+/// The highlighting profile to preset for a new host: Cisco IOS for
+/// network gear whose SSH server says it is Cisco.
+pub fn device_profile_hint(d: &DiscoveredDevice) -> Option<&'static str> {
+    (d.kind().is_network_gear()
+        && d.ssh_banner
+            .as_deref()
+            .is_some_and(|b| b.to_ascii_lowercase().contains("cisco")))
+    .then_some("cisco-ios")
+}
+
+/// "Switch", "Switch (your choice)": the type, for the details.
+pub fn kind_text(d: &DiscoveredDevice) -> String {
+    match d.confidence() {
+        Some(c) => format!(
+            "{} \u{b7} {} confidence ({c}%)",
+            d.kind().label(),
+            crate::device_kind::confidence_label(c)
+        ),
+        None if d.kind_is_users() => format!("{} (set by you)", d.kind().label()),
+        None => d.kind().label().to_string(),
+    }
 }
 
 // --- Export -------------------------------------------------------------
@@ -957,8 +1177,11 @@ pub fn cell_text(d: &DiscoveredDevice, col: Column) -> String {
             "No answer"
         }
         .into(),
-        Column::Type => String::new(),
-        Column::Name => d.name.clone().unwrap_or_default(),
+        Column::Type => match d.kind() {
+            DeviceKind::Unknown => String::new(),
+            k => k.label().to_string(),
+        },
+        Column::Name => d.display_name().unwrap_or_default().to_string(),
         Column::Ip => d.ip().to_string(),
         Column::Mac => d.mac.clone().unwrap_or_default(),
         Column::Vendor => d.vendor.clone().unwrap_or_default(),
@@ -1018,7 +1241,8 @@ pub fn export_json(devices: &[DiscoveredDevice], rows: &[usize]) -> String {
         .map(|d| {
             let mut o = Map::new();
             o.insert("ip".into(), json!(d.ip().to_string()));
-            o.insert("name".into(), json!(d.name));
+            o.insert("name".into(), json!(d.display_name()));
+            o.insert("user_name".into(), json!(d.user_name));
             o.insert(
                 "names".into(),
                 json!(
@@ -1040,6 +1264,34 @@ pub fn export_json(devices: &[DiscoveredDevice], rows: &[usize]) -> String {
                     "device_type": d.upnp_type,
                 }),
             );
+            o.insert(
+                "type".into(),
+                json!({
+                    "type": d.kind().key(),
+                    "label": d.kind().label(),
+                    "set_by_user": d.kind_is_users(),
+                    "confidence": d.confidence(),
+                    "why": d.guess.why,
+                    "os": d.guess.os,
+                    "os_detail": d.guess.os_detail,
+                }),
+            );
+            o.insert("ssh_banner".into(), json!(d.ssh_banner));
+            o.insert(
+                "web".into(),
+                json!(
+                    d.web
+                        .iter()
+                        .map(|w| json!({
+                            "port": w.port,
+                            "server": w.server,
+                            "title": w.title,
+                            "realm": w.realm,
+                        }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+            o.insert("ttl".into(), json!(d.ttl));
             o.insert("workgroup".into(), json!(d.workgroup));
             o.insert("snmp_sys_descr".into(), json!(d.sys_descr));
             o.insert("ping".into(), json!(d.ping));

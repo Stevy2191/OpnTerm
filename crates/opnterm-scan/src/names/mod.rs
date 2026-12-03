@@ -203,8 +203,8 @@ pub fn clean_name(raw: &str) -> Option<String> {
 }
 
 /// The name to show for a device: the first name from the best source
-/// (see [`NameSource`]). A name the user gives a device (part 4 of the
-/// discovery plan) will come before all of these.
+/// (see [`NameSource`]). A name the user gives a device comes before all
+/// of these; the Discovery tab applies it (`opnterm_state::device_kind`).
 pub fn best_name(names: &[(NameSource, String)]) -> Option<&str> {
     names
         .iter()
@@ -228,6 +228,8 @@ pub enum Finding {
     SysDescr(String),
     /// Its Bonjour host names (`nas.local.`), which replace those it had.
     HostNames(Vec<String>),
+    /// What its web server on one port says; replaces what that port said.
+    Http(crate::banner::HttpInfo),
 }
 
 /// Applies a finding to `d`. Returns whether anything changed.
@@ -300,6 +302,18 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             d.mdns_hosts = hosts;
             changed
         }
+        Finding::Http(info) => {
+            if info.is_empty() || d.http.contains(&info) {
+                return false;
+            }
+            d.http.retain(|h| h.port != info.port);
+            if d.http.len() >= crate::banner::HTTP_PORTS.len() {
+                return false;
+            }
+            d.http.push(info);
+            d.http.sort_by_key(|h| h.port);
+            true
+        }
         Finding::SysDescr(s) => {
             let s = clean_text(&s, MAX_DESCR_CHARS);
             let changed = s.is_some() && d.sys_descr != s;
@@ -323,6 +337,8 @@ pub(crate) struct Plan {
     pub dns: bool,
     /// SNMP community, when SNMP is on.
     pub snmp: Option<String>,
+    /// Open web ports to read a page from (see [`crate::banner`]).
+    pub http: Vec<(Ipv4Addr, u16)>,
 }
 
 pub(crate) type Tx = mpsc::Sender<(Ipv4Addr, Finding)>;
@@ -347,6 +363,14 @@ pub(crate) async fn lookup(plan: Plan, tx: Tx) {
         netbios::lookup(addrs, &known, &tx),
         ssdp::lookup(addrs, &known, plan.multicast_if, &tx),
         snmp,
+        async {
+            // A stage that runs long (slow or tarpit servers) is cut off.
+            let _ = tokio::time::timeout(
+                crate::banner::HTTP_STAGE,
+                crate::banner::http_lookup(&plan.http, &known, &tx),
+            )
+            .await;
+        },
     );
 }
 

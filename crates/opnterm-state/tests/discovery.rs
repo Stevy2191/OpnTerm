@@ -112,7 +112,7 @@ fn filter_matches_every_word_anywhere() {
 #[test]
 fn column_prefs_round_trip_and_repair() {
     let mut p = DiscoveryPrefs::default();
-    assert!(!p.is_shown(Column::Type), "type is hidden by default");
+    assert!(p.is_shown(Column::Type), "type is shown by default");
     assert_eq!(p.visible()[0], Column::Status);
     p.toggle(Column::Mac);
     p.toggle(Column::Type);
@@ -135,7 +135,7 @@ fn column_prefs_round_trip_and_repair() {
     assert_eq!(p.saved_targets[0].name, "Office");
     assert_eq!(p.saved_targets.len(), 2);
     assert!(!p.is_shown(Column::Mac));
-    assert!(p.is_shown(Column::Type));
+    assert!(!p.is_shown(Column::Type));
     assert!(p.is_shown(Column::Name));
     let i = p.columns.iter().position(|c| *c == Column::Vendor).unwrap();
     assert_eq!(p.columns[i + 1], Column::Mac);
@@ -161,6 +161,19 @@ fn column_prefs_round_trip_and_repair() {
     assert_eq!(p.parallel, 1024);
     assert_eq!(p.saved_targets.len(), 1);
     assert_eq!(DiscoveryPrefs::from_json(None), DiscoveryPrefs::default());
+
+    // Saved before the type column had content (no version): it is shown
+    // again; hidden on purpose since, it stays hidden.
+    let old = serde_json::json!({"hidden": ["type", "mac"]});
+    assert_eq!(
+        DiscoveryPrefs::from_json(Some(&old)).hidden,
+        vec![Column::Mac]
+    );
+    let new = serde_json::json!({"v": 2, "hidden": ["type", "mac"]});
+    assert_eq!(
+        DiscoveryPrefs::from_json(Some(&new)).hidden,
+        vec![Column::Type, Column::Mac]
+    );
 }
 
 #[test]

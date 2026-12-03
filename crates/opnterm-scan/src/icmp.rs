@@ -3,7 +3,8 @@
 //!
 //! macOS hands such sockets the whole IP packet; Linux hands over just the
 //! ICMP message (and rewrites the identifier). Replies are therefore matched
-//! by their source address and type only.
+//! by their source address and type only, and the TTL a reply arrived with
+//! is known only where the IP header comes along (macOS).
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -16,14 +17,22 @@ use tokio::net::UdpSocket;
 const ECHO_REQUEST: u8 = 8;
 const ECHO_REPLY: u8 = 0;
 
-/// Pings every address, adding those that reply to `replied` with the
-/// round-trip time of their first reply. Returns false when ping is not
-/// available here (the socket could not be made).
+/// A device's first ping reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub rtt: Duration,
+    /// The TTL it arrived with, where the system tells.
+    pub ttl: Option<u8>,
+}
+
+/// Pings every address, adding those that reply to `replied` with their
+/// first reply. Returns false when ping is not available here (the socket
+/// could not be made).
 pub async fn sweep(
     targets: Vec<Ipv4Addr>,
     interval: Duration,
     wait: Duration,
-    replied: Arc<Mutex<HashMap<Ipv4Addr, Duration>>>,
+    replied: Arc<Mutex<HashMap<Ipv4Addr, Reply>>>,
 ) -> bool {
     let Ok(sock) = socket() else {
         return false;
@@ -49,7 +58,10 @@ pub async fn sweep(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .entry(ip)
-                        .or_insert_with(|| now.saturating_duration_since(*at));
+                        .or_insert_with(|| Reply {
+                            rtt: now.saturating_duration_since(*at),
+                            ttl: ip_ttl(&buf[..n]),
+                        });
                 }
             }
         })
@@ -128,6 +140,16 @@ pub fn icmp_type(pkt: &[u8]) -> Option<u8> {
     icmp.first().copied()
 }
 
+/// The TTL in a received datagram's IPv4 header, when the system included
+/// one (macOS does; Linux hands over the ICMP message only).
+pub fn ip_ttl(pkt: &[u8]) -> Option<u8> {
+    let first = *pkt.first()?;
+    if first >> 4 != 4 || usize::from(first & 0x0f) * 4 < 20 {
+        return None;
+    }
+    pkt.get(8).copied().filter(|t| *t > 0)
+}
+
 /// The Internet checksum (RFC 1071).
 pub fn checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = data
@@ -163,5 +185,16 @@ mod tests {
         assert_eq!(icmp_type(&ip), Some(ECHO_REPLY));
         assert_eq!(icmp_type(&[]), None);
         assert_eq!(icmp_type(&[0x45, 0, 0]), None);
+    }
+
+    #[test]
+    fn ttl_only_with_an_ip_header() {
+        let mut ip = vec![0x45u8, 0, 0, 84, 0, 0, 0, 0, 63, 1];
+        ip.extend_from_slice(&[0u8; 10]);
+        ip.extend_from_slice(&[ECHO_REPLY, 0, 0, 0]);
+        assert_eq!(ip_ttl(&ip), Some(63));
+        assert_eq!(ip_ttl(&[ECHO_REPLY, 0, 0, 0]), None);
+        assert_eq!(ip_ttl(&[0x45, 0, 0]), None);
+        assert_eq!(ip_ttl(&[0x41, 0, 0, 0, 0, 0, 0, 0, 64]), None);
     }
 }

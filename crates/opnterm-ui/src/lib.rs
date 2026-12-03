@@ -11,6 +11,7 @@ pub mod collector_runner;
 pub mod connector;
 pub mod credentials;
 pub mod dashboard;
+pub mod device_icons;
 pub mod dialogs;
 pub mod discovery;
 pub mod files;

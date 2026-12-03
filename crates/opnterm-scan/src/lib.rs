@@ -12,6 +12,10 @@
 //!   (a refusal means something answered at that address).
 //! - **Names** are asked of the devices found, all at once: Bonjour,
 //!   NetBIOS, UPnP, SNMP (when turned on) and reverse DNS ([`names`]).
+//! - **Banners** for the device-type guess ([`banner`]): the SSH version
+//!   line, read on the port probe's own connection, and the web page
+//!   title and `Server` header of open HTTP ports. Ping replies give the
+//!   received TTL where the system hands over the IP header (macOS).
 //! - **MAC addresses** come from the system's neighbour table, read after
 //!   the sweep (its packets fill the table), for devices on a directly
 //!   attached subnet; the **manufacturer** from the built-in IEEE registry.
@@ -19,6 +23,7 @@
 //! Scans run only when the user starts one, on the addresses they chose,
 //! and nothing is sent anywhere else.
 
+pub mod banner;
 mod icmp;
 pub mod mac;
 pub mod names;
@@ -45,6 +50,7 @@ const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "this computer"
 };
 
+pub use banner::HttpInfo;
 pub use mac::{MacAddr, Vendor, vendor_of};
 pub use names::{NameSource, UpnpInfo, best_name};
 pub use neigh::{Neighbour, attach_neighbours};
@@ -245,6 +251,16 @@ pub struct Device {
     pub ping: bool,
     /// The round-trip time of its first ping reply.
     pub rtt: Option<Duration>,
+    /// The TTL its first ping reply arrived with, where the system tells
+    /// (macOS; not Linux).
+    pub ttl: Option<u8>,
+    /// The SSH version line one of its open ports sent
+    /// (`SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13`).
+    pub ssh_banner: Option<String>,
+    /// The port that sent it.
+    pub ssh_port: Option<u16>,
+    /// What its web servers on ports 80 and 8080 say, by port.
+    pub http: Vec<HttpInfo>,
     /// Probed ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
     /// From the neighbour table; only for a directly attached subnet.
@@ -269,6 +285,10 @@ impl Device {
             sys_descr: None,
             ping: false,
             rtt: None,
+            ttl: None,
+            ssh_banner: None,
+            ssh_port: None,
+            http: Vec::new(),
             open_ports: Vec::new(),
             mac: None,
             vendor: None,
@@ -342,7 +362,7 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         None
     };
     // Ping runs alongside the port probes.
-    let pinged: Arc<Mutex<HashMap<Ipv4Addr, Duration>>> = Arc::default();
+    let pinged: Arc<Mutex<HashMap<Ipv4Addr, icmp::Reply>>> = Arc::default();
     let ping = tokio::spawn(icmp::sweep(
         targets.clone(),
         opts.ping_interval,
@@ -357,6 +377,7 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         probes.spawn(probe_host(addr, ports, timeout, sem));
     }
     let mut answered: BTreeMap<Ipv4Addr, Vec<u16>> = BTreeMap::new();
+    let mut banners: HashMap<Ipv4Addr, (u16, String)> = HashMap::new();
     // What has been reported as it came in, to report only changes.
     let mut live: HashMap<Ipv4Addr, Device> = HashMap::new();
     let mut done: usize = 0;
@@ -372,22 +393,28 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
             if !p.open.is_empty() || live.contains_key(&p.addr) {
                 let d = live.entry(p.addr).or_insert_with(|| Device::new(p.addr));
                 d.open_ports = p.open.clone();
+                d.ssh_banner = p.ssh.as_ref().map(|(_, b)| b.clone());
+                d.ssh_port = p.ssh.as_ref().map(|(port, _)| *port);
                 changed.push(p.addr);
+            }
+            if let Some(b) = p.ssh {
+                banners.insert(p.addr, b);
             }
             answered.insert(p.addr, p.open);
         }
         // Ping replies that came in meanwhile.
-        let replies: Vec<(Ipv4Addr, Duration)> = pinged
+        let replies: Vec<(Ipv4Addr, icmp::Reply)> = pinged
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(a, t)| (*a, *t))
+            .map(|(a, r)| (*a, *r))
             .collect();
-        for (addr, rtt) in replies {
+        for (addr, reply) in replies {
             let d = live.entry(addr).or_insert_with(|| Device::new(addr));
             if !d.ping {
                 d.ping = true;
-                d.rtt = Some(rtt);
+                d.rtt = Some(reply.rtt);
+                d.ttl = reply.ttl;
                 changed.push(addr);
             }
         }
@@ -420,7 +447,10 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         .into_iter()
         .map(|(addr, open_ports)| Device {
             ping: pinged.contains_key(&addr),
-            rtt: pinged.get(&addr).copied(),
+            rtt: pinged.get(&addr).map(|r| r.rtt),
+            ttl: pinged.get(&addr).and_then(|r| r.ttl),
+            ssh_port: banners.get(&addr).map(|(p, _)| *p),
+            ssh_banner: banners.remove(&addr).map(|(_, b)| b),
             open_ports,
             ..Device::new(addr)
         })
@@ -460,6 +490,15 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
                 .map(|i| i.addr),
             dns: true,
             snmp: opts.snmp.as_ref().map(|c| c.0.clone()),
+            http: devices
+                .iter()
+                .flat_map(|d| {
+                    d.open_ports
+                        .iter()
+                        .filter(|p| banner::HTTP_PORTS.contains(p))
+                        .map(|p| (d.addr, *p))
+                })
+                .collect(),
         };
         look_up_names(&mut devices, plan, &events).await;
     }
@@ -485,6 +524,8 @@ struct HostProbe {
     /// Something answered: a port accepted or refused a connection.
     answered: bool,
     open: Vec<u16>,
+    /// The SSH version line an open port sent (port 22's first).
+    ssh: Option<(u16, String)>,
 }
 
 async fn probe_host(
@@ -498,19 +539,28 @@ async fn probe_host(
         let sem = sem.clone();
         set.spawn(async move {
             let _permit = sem.acquire_owned().await.ok();
-            (
-                port,
-                probe_port(SocketAddr::from((addr, port)), timeout).await,
+            let (state, banner) = probe(
+                SocketAddr::from((addr, port)),
+                timeout,
+                banner::wants_banner(port),
             )
+            .await;
+            (port, state, banner)
         });
     }
     let mut open = Vec::new();
     let mut answered = false;
-    while let Some(Ok((port, state))) = set.join_next().await {
+    let mut ssh: Option<(u16, String)> = None;
+    while let Some(Ok((port, state, banner))) = set.join_next().await {
         match state {
             PortState::Open => {
                 open.push(port);
                 answered = true;
+                if let Some(b) = banner
+                    && ssh.as_ref().is_none_or(|(p, _)| *p != 22 && port == 22)
+                {
+                    ssh = Some((port, b));
+                }
             }
             PortState::Refused => answered = true,
             PortState::Silent => {}
@@ -521,6 +571,7 @@ async fn probe_host(
         addr,
         answered,
         open,
+        ssh,
     }
 }
 
@@ -535,10 +586,28 @@ pub enum PortState {
 
 /// Tries one TCP connection and closes it straight away.
 pub async fn probe_port(addr: SocketAddr, timeout: Duration) -> PortState {
+    probe(addr, timeout, false).await.0
+}
+
+/// Tries one TCP connection. With `read_banner`, an open port is given
+/// [`banner::BANNER_WAIT`] to send an SSH version line (nothing is sent to
+/// it); then the connection is closed.
+pub async fn probe(
+    addr: SocketAddr,
+    timeout: Duration,
+    read_banner: bool,
+) -> (PortState, Option<String>) {
     match tokio::time::timeout(timeout, TcpStream::connect(addr)).await {
-        Ok(Ok(_stream)) => PortState::Open,
-        Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => PortState::Refused,
-        _ => PortState::Silent,
+        Ok(Ok(mut stream)) => {
+            let banner = if read_banner {
+                banner::read_ssh_banner(&mut stream, banner::BANNER_WAIT).await
+            } else {
+                None
+            };
+            (PortState::Open, banner)
+        }
+        Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => (PortState::Refused, None),
+        _ => (PortState::Silent, None),
     }
 }
 

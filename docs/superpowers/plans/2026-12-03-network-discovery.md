@@ -46,6 +46,10 @@ It builds on what exists:
 ### Changes to the plan
 
 - 2026-12-03 (owner): added part 7, discovery on the server. The owner wants the server, as the main controller, to discover and watch its own network as well. Parts 1–6 are unchanged and stay local to the computer.
+- 2026-12-03 (part 4): three of the planned type signals are left out or limited, to keep the scanner safe and its dependencies small.
+  - **SMB OS string: not read.** Modern Windows turns SMB1 off, and SMB2 gives the OS version only after a hand-built NTLMSSP exchange. The rule table keeps its `smb` matcher, but nothing feeds it yet.
+  - **Ping TTL: macOS only.** macOS hands the IP header to unprivileged ICMP sockets; Linux does not, and reading the TTL there needs `IP_RECVTTL` and control-message parsing in unsafe code.
+  - **HTTPS page titles: not fetched.** That would need TLS that accepts any certificate. Only plain HTTP (ports 80 and 8080) is asked for its `Server` header, title and login realm; a redirect to HTTPS still gives its `Server` header.
 
 ## Shared rules (from #31)
 

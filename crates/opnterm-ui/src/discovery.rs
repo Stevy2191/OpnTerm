@@ -10,9 +10,14 @@
 //!   settings), any column sorts (the IP numerically), and a filter box
 //!   narrows the list. It is a `uniform_list` with fixed column widths, and
 //!   is rebuilt at most every [`REBUILD_EVERY`], like the Dashboard.
-//! - **Details** of the selected device: every name with its source, open
-//!   ports, Bonjour services, UPnP, NetBIOS, SNMP, MAC and manufacturer, and
-//!   a live ping readout.
+//! - **Details** of the selected device: its type and OS with what decided
+//!   them, every name with its source, open ports, Bonjour services, UPnP,
+//!   NetBIOS, SNMP, banners (SSH, web), MAC and manufacturer, and a live
+//!   ping readout.
+//! - **Type** column and details: an icon, the type and the confidence,
+//!   guessed by the rules in `opnterm-state` ([`opnterm_state::device_kind`]).
+//!   The user can rename a device and change its type (details or row
+//!   menu); that wins everywhere, for this session, by MAC (or IP).
 //! - **Actions** (row menu and details buttons): Connect, Add as host,
 //!   Open in browser, Copy IP / MAC, Wake-on-LAN, Rescan, Ping.
 //! - **Export** of the filtered table to CSV or JSON.
@@ -44,14 +49,16 @@ use opnterm_scan::{
     COMMON_PORTS, Community, DEFAULT_PORTS, Device, Interface, MacAddr, ScanEvent, ScanOptions,
     interfaces, reach,
 };
+use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
-    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset,
-    browser_urls, can_wake, connect_host, export_csv, export_file_name, export_json,
-    host_from_device, parse_ports, parse_targets, ports_text, rtt_text, service_name,
-    suggested_protocol, time_text, view_rows,
+    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset, WebPage,
+    apply_overrides, browser_urls, can_wake, connect_host, device_id, export_csv, export_file_name,
+    export_json, host_from_device, kind_text, mac_counts, parse_ports, parse_targets, ports_text,
+    rtt_text, service_name, suggested_protocol, time_text, view_rows,
 };
 use opnterm_state::{AppData, TabId, Workbench, folder_choices, now_ms};
 
+use crate::device_icons::device_icon;
 use crate::dialogs::Dismissed;
 use crate::modal::ModalLayer;
 use crate::offload::{offload, spawn_async};
@@ -85,7 +92,7 @@ const PING_KEPT: usize = 60;
 fn col_width(c: Column) -> Option<f32> {
     Some(match c {
         Column::Status => 18.0,
-        Column::Type => 26.0,
+        Column::Type => 150.0,
         Column::Name => return None,
         Column::Ip => 118.0,
         Column::Mac => 136.0,
@@ -110,6 +117,10 @@ enum Action {
     Wake,
     Rescan,
     Ping,
+    /// Give it a name of the user's own.
+    Rename,
+    /// Choose its type.
+    ChangeType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +128,8 @@ enum Menu {
     Columns,
     Saved,
     Connect,
+    /// The details pane's type choice.
+    Kind,
 }
 
 /// The live ping readout of the selected device.
@@ -171,6 +184,14 @@ pub struct DiscoveryView {
     /// Devices this scan added (removed again if the scan's final list
     /// leaves them out).
     added_now: HashSet<Ipv4Addr>,
+    /// The user's names and types for devices, for this session.
+    overrides: DeviceOverrides,
+    /// The ports the running scan or rescan tries.
+    probing: Vec<u16>,
+    /// Renaming a device: its address, the name field, and whether the
+    /// field still needs the focus.
+    rename: Option<(Ipv4Addr, Entity<TextField>, bool)>,
+    rename_sub: Option<Subscription>,
     notes: Vec<String>,
     // Devices and the table.
     devices: Vec<DiscoveredDevice>,
@@ -269,7 +290,7 @@ impl DiscoveryView {
         let parallel = cx.new(|cx| TextField::new(&prefs.parallel.to_string(), cx).mono());
         let community = cx.new(|cx| TextField::new("", cx).mono().masked().placeholder("public"));
         let filter = cx.new(|cx| {
-            TextField::new("", cx).placeholder("Filter by name, address, MAC, maker or port")
+            TextField::new("", cx).placeholder("Filter by name, address, MAC, maker, type or port")
         });
         let subs = vec![
             cx.subscribe(&targets, |this: &mut Self, _, ev, cx| match ev {
@@ -351,6 +372,10 @@ impl DiscoveryView {
             state: ScanState::default(),
             scanning: HashSet::new(),
             added_now: HashSet::new(),
+            overrides: DeviceOverrides::default(),
+            probing: Vec::new(),
+            rename: None,
+            rename_sub: None,
             notes: Vec::new(),
             devices: Vec::new(),
             index: HashMap::new(),
@@ -549,6 +574,7 @@ impl DiscoveryView {
                 return;
             }
         };
+        self.probing = opts.ports.clone();
         let Some(scanner) = self.scanner(cx) else {
             return;
         };
@@ -598,7 +624,7 @@ impl DiscoveryView {
             }
             ScanEvent::Answered(d) => {
                 let addr = d.addr;
-                if self.upsert(*d, now) {
+                if self.upsert(*d, now, false) {
                     self.added_now.insert(addr);
                 }
             }
@@ -608,7 +634,7 @@ impl DiscoveryView {
                 self.settle(devices, now);
             }
             ScanEvent::Updated(d) => {
-                self.upsert(*d, now);
+                self.upsert(*d, now, true);
             }
             ScanEvent::Finished {
                 devices,
@@ -647,7 +673,7 @@ impl DiscoveryView {
     fn settle(&mut self, devices: Vec<Device>, now: i64) {
         let found: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
         for d in devices {
-            self.upsert(d, now);
+            self.upsert(d, now, true);
         }
         let gone: Vec<Ipv4Addr> = self
             .devices
@@ -678,20 +704,79 @@ impl DiscoveryView {
             .collect();
     }
 
-    /// Adds or updates a device; true when it is new.
-    fn upsert(&mut self, d: Device, now: i64) -> bool {
-        let d = discovered(d, now);
+    /// Adds or updates a device; true when it is new. Its type is guessed
+    /// again (when its signals changed); the user's names and types are
+    /// applied at the next rebuild. `complete`: the report has the result
+    /// of every port tried (not one from the middle of the sweep).
+    fn upsert(&mut self, d: Device, now: i64, complete: bool) -> bool {
+        let probed: &[u16] = if complete { &self.probing } else { &[] };
+        let mut d = discovered(d, now, probed);
         match self.index.get(&d.ip()) {
             Some(&i) => {
                 self.devices[i].merge(d, now);
                 false
             }
             None => {
+                d.refresh_guess();
                 self.index.insert(d.ip(), self.devices.len());
                 self.devices.push(d);
                 true
             }
         }
+    }
+
+    /// Sets (or clears) the user's name or type for a device.
+    fn set_override(
+        &mut self,
+        addr: Ipv4Addr,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut DeviceOverrides, DeviceId),
+    ) {
+        let Some(&i) = self.index.get(&addr) else {
+            return;
+        };
+        let counts = mac_counts(&self.devices);
+        f(&mut self.overrides, device_id(&self.devices[i], &counts));
+        // Applied to every device in `rebuild`.
+        self.rebuild(cx);
+    }
+
+    fn set_kind(&mut self, addr: Ipv4Addr, kind: Option<DeviceKind>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.set_override(addr, cx, |o, id| o.set_kind(id, kind));
+    }
+
+    /// Shows the name field for `addr`, filled with its current name.
+    fn start_rename(&mut self, addr: Ipv4Addr, cx: &mut Context<Self>) {
+        let Some(d) = self.device(addr) else {
+            return;
+        };
+        let current = d.display_name().unwrap_or_default().to_string();
+        let found = d.name.clone().unwrap_or_else(|| addr.to_string());
+        let field = cx.new(|cx| TextField::new(&current, cx).placeholder(found));
+        self.rename_sub = Some(
+            cx.subscribe(&field, move |this: &mut Self, f, ev, cx| match ev {
+                TextFieldEvent::Submit => {
+                    let name = f.read(cx).text().to_string();
+                    this.finish_rename(addr, Some(name), cx);
+                }
+                TextFieldEvent::Cancel => this.finish_rename(addr, None, cx),
+                TextFieldEvent::Changed => {}
+            }),
+        );
+        self.rename = Some((addr, field, true));
+        cx.notify();
+    }
+
+    /// Saves the typed name (blank: back to the name found), or with `None`
+    /// just closes the field.
+    fn finish_rename(&mut self, addr: Ipv4Addr, name: Option<String>, cx: &mut Context<Self>) {
+        self.rename = None;
+        self.rename_sub = None;
+        if let Some(name) = name {
+            self.set_override(addr, cx, |o, id| o.set_name(id, Some(&name)));
+        }
+        cx.notify();
     }
 
     // --- Table --------------------------------------------------------
@@ -713,6 +798,7 @@ impl DiscoveryView {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.last_build = Instant::now();
+        apply_overrides(&mut self.devices, &mut self.overrides);
         let filter = self.filter.read(cx).text().to_string();
         self.rows = Rc::new(view_rows(
             &self.devices,
@@ -743,6 +829,11 @@ impl DiscoveryView {
     fn select(&mut self, addr: Option<Ipv4Addr>, cx: &mut Context<Self>) {
         if self.selected != addr {
             self.selected = addr;
+            self.rename = None;
+            self.rename_sub = None;
+            if self.menu == Some(Menu::Kind) {
+                self.menu = None;
+            }
             // Continuous ping follows the selection: it stops here.
             if self.ping.as_ref().is_some_and(|p| Some(p.addr) != addr) {
                 self.ping = None;
@@ -782,6 +873,14 @@ impl DiscoveryView {
                     self.selected = Some(addr);
                     self.start_ping(addr, cx);
                 }
+            }
+            Action::Rename => {
+                self.select(Some(addr), cx);
+                self.start_rename(addr, cx);
+            }
+            Action::ChangeType => {
+                self.select(Some(addr), cx);
+                self.menu = Some(Menu::Kind);
             }
         }
         cx.notify();
@@ -911,6 +1010,7 @@ impl DiscoveryView {
                 return;
             }
         };
+        self.probing = opts.ports.clone();
         let Some(scanner) = self.scanner(cx) else {
             return;
         };
@@ -933,19 +1033,22 @@ impl DiscoveryView {
         let now = now_ms();
         match ev {
             ScanEvent::Progress { .. } => return,
-            ScanEvent::Answered(d) | ScanEvent::Updated(d) => {
-                self.upsert(*d, now);
+            ScanEvent::Answered(d) => {
+                self.upsert(*d, now, false);
+            }
+            ScanEvent::Updated(d) => {
+                self.upsert(*d, now, true);
             }
             ScanEvent::Found { devices } => {
                 for d in devices {
-                    self.upsert(d, now);
+                    self.upsert(d, now, true);
                 }
             }
             ScanEvent::Finished { devices, .. } => {
                 self.rescan = None;
                 let answered = devices.iter().any(|d| d.addr == addr);
                 for d in devices {
-                    self.upsert(d, now);
+                    self.upsert(d, now, true);
                 }
                 if !answered && let Some(&i) = self.index.get(&addr) {
                     self.devices[i].answering = false;
@@ -1192,7 +1295,7 @@ fn open_host(kind: ConnectKind, w: WorkspaceId, h: HostId, cx: &mut Context<Disc
 }
 
 /// The table's view of a device the scanner found, seen at `now`.
-fn discovered(d: Device, now: i64) -> DiscoveredDevice {
+fn discovered(d: Device, now: i64, probed: &[u16]) -> DiscoveredDevice {
     let upnp = d.upnp.clone().unwrap_or_default();
     DiscoveredDevice {
         addr: Some(d.addr),
@@ -1220,6 +1323,36 @@ fn discovered(d: Device, now: i64) -> DiscoveredDevice {
         first_seen: now,
         last_seen: now,
         answering: true,
+        ssh_banner: d.ssh_banner,
+        ssh_port: d.ssh_port,
+        probed: probed.to_vec(),
+        web: d
+            .http
+            .into_iter()
+            .map(|h| WebPage {
+                port: h.port,
+                server: h.server,
+                title: h.title,
+                realm: h.realm,
+            })
+            .collect(),
+        ttl: d.ttl,
+        // Guessed and overridden by the view (`upsert`).
+        guess: Default::default(),
+        user_name: None,
+        user_kind: None,
+        guessed_from: 0,
+    }
+}
+
+/// The colour of a device's type icon.
+fn kind_color(d: &DiscoveredDevice, theme: &Theme) -> Hsla {
+    if d.kind_is_users() {
+        theme.accent
+    } else if d.kind() == DeviceKind::Unknown {
+        theme.text_muted
+    } else {
+        theme.text
     }
 }
 
@@ -1769,11 +1902,40 @@ impl DiscoveryView {
                         8.0,
                         theme,
                     )),
-                // Filled in by the device-type part.
-                Column::Type => cell(w),
+                Column::Type => {
+                    let kind = d.kind();
+                    let label = if kind == DeviceKind::Unknown {
+                        "Unknown device".to_string()
+                    } else {
+                        kind.label().to_string()
+                    };
+                    cell(w)
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(device_icon(kind, kind_color(d, theme), 15.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .when(kind == DeviceKind::Unknown, |e| {
+                                    e.text_color(theme.text_muted)
+                                })
+                                .child(label),
+                        )
+                        .children(d.confidence().map(|c| {
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(format!("{c}%"))
+                        }))
+                }
                 Column::Name => cell(w)
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(muted(d.name.clone())),
+                    .child(muted(d.display_name().map(str::to_string))),
                 Column::Ip => cell(w)
                     .font_family(theme.mono_font.clone())
                     .child(addr.to_string()),
@@ -1835,6 +1997,8 @@ impl DiscoveryView {
             .map(|k| (Action::Connect(k), format!("Connect: {}", k.label())))
             .collect();
         out.push((Action::AddHost, "Add as host\u{2026}".into()));
+        out.push((Action::Rename, "Rename\u{2026}".into()));
+        out.push((Action::ChangeType, "Change type\u{2026}".into()));
         for url in browser_urls(d) {
             out.push((Action::Browse(url.clone()), format!("Open {url}")));
         }
@@ -2001,6 +2165,7 @@ impl DiscoveryView {
                     )
                     .child(format!("\u{b7} {}", status_text(d))),
             );
+        body = body.child(self.render_kind(d, theme, cx));
 
         // Saved as: any host with this address.
         let saved: Vec<String> = {
@@ -2204,6 +2369,24 @@ impl DiscoveryView {
                 .child(section("SNMP"))
                 .child(div().text_size(px(12.0)).child(s.clone()));
         }
+        if d.ssh_banner.is_some() || !d.web.is_empty() {
+            body = body.child(section("Banners"));
+            if let Some(b) = &d.ssh_banner {
+                body = body.child(line("SSH", b.clone()));
+            }
+            for w in &d.web {
+                let label = format!("Web {}", w.port);
+                if let Some(t) = &w.title {
+                    body = body.child(line(&label, format!("\u{201c}{t}\u{201d}")));
+                }
+                if let Some(r) = &w.realm {
+                    body = body.child(line(&label, format!("Login: {r}")));
+                }
+                if let Some(sv) = &w.server {
+                    body = body.child(line(&label, format!("Server: {sv}")));
+                }
+            }
+        }
         body = body
             .child(section("Hardware"))
             .child(line(
@@ -2221,6 +2404,7 @@ impl DiscoveryView {
                 "Response",
                 d.rtt_us.map(rtt_text).unwrap_or_else(|| "\u{2014}".into()),
             ))
+            .children(d.ttl.map(|t| line("Ping TTL", t.to_string())))
             .child(line("First seen", time_text(d.first_seen)))
             .child(line("Last seen", time_text(d.last_seen)))
             .child(section("Notes"))
@@ -2229,6 +2413,168 @@ impl DiscoveryView {
                 theme,
             ));
         body
+    }
+}
+
+impl DiscoveryView {
+    /// The details' type block: icon, type and confidence, OS, what decided
+    /// them, and the controls to change the type and the name.
+    fn render_kind(
+        &self,
+        d: &DiscoveredDevice,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let addr = d.ip();
+        let kind = d.kind();
+        let mut info = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(kind_text(d)),
+            );
+        if let Some(os) = d.guess.os_text() {
+            info = info.child(div().text_size(px(12.0)).child(format!("OS: {os}")));
+        }
+        let why = if d.kind_is_users() {
+            (!d.guess.why.is_empty()).then(|| {
+                format!(
+                    "The scan guessed \u{201c}{}\u{201d} from {}.",
+                    d.guess.kind.label(),
+                    d.guess.why_text()
+                )
+            })
+        } else if kind == DeviceKind::Unknown {
+            Some("Not enough is known to tell what it is.".to_string())
+        } else {
+            Some(format!("Why: {}", d.guess.why_text()))
+        };
+        if let Some(w) = why {
+            info = info.child(caption(w, theme));
+        }
+        // What decided the OS, unless the type's "why" already says it.
+        if d.guess.os_why.iter().any(|w| !d.guess.why.contains(w)) {
+            info = info.child(caption(
+                format!("OS from: {}", d.guess.os_why.join(" + ")),
+                theme,
+            ));
+        }
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .mt(px(8.0))
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .bg(theme.bg_input)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(10.0))
+                    .child(device_icon(kind, kind_color(d, theme), 22.0))
+                    .child(info),
+            );
+
+        // Change the type.
+        let this = cx.entity().downgrade();
+        let guess = d.guess.kind;
+        let mut items = vec![{
+            let t = this.clone();
+            DropdownItem::new(
+                format!("Use the guess ({})", guess.label()),
+                !d.kind_is_users(),
+                move |_, _, cx| {
+                    let _ = t.update(cx, |v, cx| v.set_kind(addr, None, cx));
+                },
+            )
+        }];
+        for k in DeviceKind::ALL {
+            let t = this.clone();
+            items.push(DropdownItem::new(
+                k.label(),
+                d.user_kind == Some(k),
+                move |_, _, cx| {
+                    let _ = t.update(cx, |v, cx| v.set_kind(addr, Some(k), cx));
+                },
+            ));
+        }
+        let (t, dm) = (this.clone(), this.clone());
+        let kind_menu = div().w(px(170.0)).child(dropdown(
+            "disc-kind",
+            format!("Type: {}", kind.label()),
+            self.menu == Some(Menu::Kind),
+            true,
+            items,
+            move |_, _, cx| {
+                let _ = t.update(cx, |v, cx| {
+                    v.menu = (v.menu != Some(Menu::Kind)).then_some(Menu::Kind);
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = dm.update(cx, |v, cx| {
+                    if v.menu == Some(Menu::Kind) {
+                        v.menu = None;
+                        cx.notify();
+                    }
+                });
+            },
+            theme,
+        ));
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(kind_menu);
+        match &self.rename {
+            Some((a, field, _)) if *a == addr => {
+                let f = field.clone();
+                block = block.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(div().flex_1().min_w_0().child(field.clone()))
+                        .child(small("disc-rename-ok", "Save", theme).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let name = f.read(cx).text().to_string();
+                                this.finish_rename(addr, Some(name), cx);
+                            },
+                        )))
+                        .child(small("disc-rename-cancel", "Cancel", theme).on_click(
+                            cx.listener(move |this, _, _, cx| this.finish_rename(addr, None, cx)),
+                        )),
+                );
+            }
+            _ => {
+                controls = controls.child(
+                    small("disc-rename", "Rename\u{2026}", theme)
+                        .tooltip(tooltip(
+                            "Give it a name of your own (empty: the name found)",
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_rename(addr, cx))),
+                );
+                if d.user_name.is_some() {
+                    controls = controls.child(
+                        small("disc-rename-clear", "Use name found", theme).on_click(cx.listener(
+                            move |this, _, _, cx| this.finish_rename(addr, Some(String::new()), cx),
+                        )),
+                    );
+                }
+            }
+        }
+        block.child(controls)
     }
 }
 
@@ -2259,8 +2605,15 @@ fn protocol_label(p: Protocol) -> &'static str {
 }
 
 impl Render for DiscoveryView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        if let Some((_, field, pending)) = &mut self.rename
+            && *pending
+        {
+            *pending = false;
+            let handle = field.focus_handle(cx);
+            handle.focus(window, cx);
+        }
         let cols = fit_columns(&self.prefs.visible(), self.list_width.get());
         // Measures the table as laid out; a new width draws again.
         let measure = {
@@ -2413,7 +2766,11 @@ impl Render for DiscoveryView {
                         || this
                             .save_name
                             .as_ref()
-                            .is_some_and(|f| f.focus_handle(cx).is_focused(window));
+                            .is_some_and(|f| f.focus_handle(cx).is_focused(window))
+                        || this
+                            .rename
+                            .as_ref()
+                            .is_some_and(|(_, f, _)| f.focus_handle(cx).is_focused(window));
                     if !fields_focused {
                         this.focus.focus(window, cx);
                     }
