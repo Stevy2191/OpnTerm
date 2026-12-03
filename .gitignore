@@ -59,3 +59,7 @@ Desktop.ini
 
 # Local tool settings
 .claude/settings.local.json
+
+# Python bytecode (tests/web)
+__pycache__/
+*.pyc

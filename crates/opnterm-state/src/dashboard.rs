@@ -589,9 +589,6 @@ impl Liveness {
     }
 }
 
-/// How far apart the failures of one round may begin: an up/down interval,
-/// or longer when the checks of all `hosts` take longer to time out with
-/// the parallel limit.
 /// How long the app's own sample of a host wins over the server's: the app
 /// sees the host from where the user is, so while it checks the host
 /// itself, the server's samples (level 2 monitoring) don't replace it.
@@ -615,6 +612,9 @@ pub fn use_server_sample(
     }
 }
 
+/// How far apart the failures of one round may begin: an up/down interval,
+/// or longer when the checks of all `hosts` take longer to time out with
+/// the parallel limit.
 pub fn offline_window_ms(hosts: usize, limits: Limits) -> i64 {
     let l = limits.clamped();
     let interval = i64::from(l.status_interval_s) * 1000;
