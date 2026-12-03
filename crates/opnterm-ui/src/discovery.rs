@@ -16,16 +16,24 @@
 //!   ping readout.
 //! - **Type** column and details: an icon, the type and the confidence,
 //!   guessed by the rules in `opnterm-state` ([`opnterm_state::device_kind`]).
-//!   The user can rename a device and change its type (details or row
-//!   menu); that wins everywhere, for this session, by MAC (or IP).
+//!   The user can rename a device, change its type and keep notes about
+//!   it (details or row menu); that wins everywhere, by MAC (or IP).
+//! - **Remembered networks** ([`opnterm_state::inventory`]): a finished
+//!   scan of one network this computer is on is saved to that network's
+//!   device inventory, recognised by its subnet and gateway MAC. Rows get
+//!   New, Changed and Gone badges, a bar above the table shows the network
+//!   and a summary ("3 new, 1 gone"), and the details pane its history.
+//!   The network can be renamed, and its history (or all of it) cleared.
 //! - **Actions** (row menu and details buttons): Connect, Add as host,
 //!   Open in browser, Copy IP / MAC, Wake-on-LAN, Rescan, Ping.
 //! - **Export** of the filtered table to CSV or JSON.
 //!
 //! Scans run on the app's runtime through the installed [`ScannerHandle`];
 //! the logic lives in `opnterm-state` ([`opnterm_state::discovery`]).
-//! Devices stay in this view: nothing about them is stored, synced or
-//! logged; only the column choices and saved address lists are kept.
+//! Remembered networks are kept in the device-local Discovery tables
+//! (`opnterm_core::discovery_store`), read and written off the UI thread;
+//! they are never synced, backed up or logged. The column choices and
+//! saved address lists are kept in the settings.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -42,12 +50,13 @@ use gpui::{
     UniformListScrollHandle, Window, anchored, canvas, deferred, div, prelude::FluentBuilder, px,
     relative, uniform_list,
 };
+use opnterm_core::discovery_store::{DiscoveryDb, NetworkRow};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_scan::{
-    COMMON_PORTS, Community, DEFAULT_PORTS, Device, Interface, MacAddr, ScanEvent, ScanOptions,
-    interfaces, reach,
+    COMMON_PORTS, Community, DEFAULT_PORTS, Device, Interface, MacAddr, Network, ScanEvent,
+    ScanOptions, interfaces, netinfo, reach,
 };
 use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
@@ -56,10 +65,14 @@ use opnterm_state::discovery::{
     export_json, host_from_device, kind_text, mac_counts, parse_ports, parse_targets, ports_text,
     rtt_text, service_name, suggested_protocol, time_text, view_rows,
 };
+use opnterm_state::inventory::{
+    Change, DeviceStatus, Inventory, Remembered, ScanSummary, SeenNetwork, change_text,
+    clean_user_name, gone_row, network_label, remember_scan, rows_of, save_devices, seen_text,
+};
 use opnterm_state::{AppData, TabId, Workbench, folder_choices, now_ms};
 
 use crate::device_icons::device_icon;
-use crate::dialogs::Dismissed;
+use crate::dialogs::{ConfirmDialog, Dismissed, NameDialog};
 use crate::modal::ModalLayer;
 use crate::offload::{offload, spawn_async};
 use crate::scan::{ScanHandle, ScannerHandle};
@@ -144,6 +157,50 @@ struct PingWatch {
     _task: Task<()>,
 }
 
+/// How a device of the last remembered scan compares with before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Badge {
+    /// Never seen on this network.
+    New,
+    /// Seen before; these changed.
+    Changed(Vec<Change>),
+    /// Remembered here, not found though the scan covered its address.
+    Gone,
+}
+
+impl Badge {
+    fn label(&self) -> &'static str {
+        match self {
+            Badge::New => "New",
+            Badge::Changed(_) => "Changed",
+            Badge::Gone => "Gone",
+        }
+    }
+}
+
+/// The network a scan of `scanned` ran on: the attached subnet holding
+/// all its addresses (loopback left out). An error says why it cannot be
+/// remembered.
+fn scan_network(scanned: &HashSet<Ipv4Addr>, interfaces: &[Interface]) -> Result<Network, String> {
+    let mut net: Option<Network> = None;
+    for a in scanned.iter().filter(|a| !a.is_loopback()) {
+        let Some(i) = interfaces
+            .iter()
+            .filter(|i| i.network.contains(*a))
+            .max_by_key(|i| i.network.prefix())
+        else {
+            return Err("Only scans of a network this computer is on are remembered.".into());
+        };
+        match net {
+            Some(n) if n != i.network => {
+                return Err("Scans of more than one network are not remembered.".into());
+            }
+            _ => net = Some(i.network),
+        }
+    }
+    net.ok_or_else(|| "Only scans of a network this computer is on are remembered.".into())
+}
+
 /// How the current or last scan went.
 #[derive(Clone, Debug, Default)]
 struct ScanState {
@@ -184,8 +241,30 @@ pub struct DiscoveryView {
     /// Devices this scan added (removed again if the scan's final list
     /// leaves them out).
     added_now: HashSet<Ipv4Addr>,
-    /// The user's names and types for devices, for this session.
+    /// The user's names, types and notes for devices: from the remembered
+    /// network's inventory, and for this session where none is.
     overrides: DeviceOverrides,
+    // Remembered networks.
+    /// Where the Discovery store is (`None`: a store in memory; nothing is
+    /// remembered).
+    db_path: Option<PathBuf>,
+    /// The network the last finished scan was saved to, its subnet, and
+    /// its device inventory.
+    network: Option<(NetworkRow, Network, Inventory)>,
+    /// The last saved scan's badges, and each device's key in the
+    /// inventory, by address.
+    badges: HashMap<Ipv4Addr, Badge>,
+    keys: HashMap<Ipv4Addr, String>,
+    scan_summary: Option<ScanSummary>,
+    /// Why the last finished scan was not remembered.
+    not_remembered: Option<String>,
+    /// How many networks are remembered (`None`: not read yet).
+    remembered: Option<usize>,
+    /// A finished scan is being compared and saved.
+    remembering: Option<Task<()>>,
+    /// Editing the notes of a device: its address, the field, and whether
+    /// the field still needs the focus.
+    notes_edit: Option<(Ipv4Addr, Entity<TextField>, bool)>,
     /// The ports the running scan or rescan tries.
     probing: Vec<u16>,
     /// Renaming a device: its address, the name field, and whether the
@@ -352,6 +431,7 @@ impl DiscoveryView {
             }),
         ];
         let visible = workbench.read(cx).is_shown(tab);
+        let db_path = data.read(cx).store().discovery_path();
         let mut view = DiscoveryView {
             data,
             modals,
@@ -373,6 +453,15 @@ impl DiscoveryView {
             scanning: HashSet::new(),
             added_now: HashSet::new(),
             overrides: DeviceOverrides::default(),
+            db_path,
+            network: None,
+            badges: HashMap::new(),
+            keys: HashMap::new(),
+            scan_summary: None,
+            not_remembered: None,
+            remembered: None,
+            remembering: None,
+            notes_edit: None,
             probing: Vec::new(),
             rename: None,
             rename_sub: None,
@@ -401,6 +490,7 @@ impl DiscoveryView {
             _subs: subs,
         };
         view.refresh_summary(cx);
+        view.count_networks(cx);
         view
     }
 
@@ -580,6 +670,10 @@ impl DiscoveryView {
         };
         self.setup_error = None;
         self.notes.clear();
+        self.badges.clear();
+        self.scan_summary = None;
+        self.not_remembered = None;
+        self.remembering = None;
         self.state = ScanState {
             total: addrs.len(),
             ..ScanState::default()
@@ -646,7 +740,8 @@ impl DiscoveryView {
                 self.state.naming = false;
                 self.state.done = self.state.total;
                 self.state.took = self.started.map(|s| s.elapsed());
-                self.scanning.clear();
+                let scanned = std::mem::take(&mut self.scanning);
+                self.remember(scanned, cx);
                 if !ping_available {
                     self.notes.push(
                         "Ping is not available here, so only ports were checked. Devices \
@@ -739,6 +834,7 @@ impl DiscoveryView {
         f(&mut self.overrides, device_id(&self.devices[i], &counts));
         // Applied to every device in `rebuild`.
         self.rebuild(cx);
+        self.save_overrides(cx);
     }
 
     fn set_kind(&mut self, addr: Ipv4Addr, kind: Option<DeviceKind>, cx: &mut Context<Self>) {
@@ -775,6 +871,364 @@ impl DiscoveryView {
         self.rename_sub = None;
         if let Some(name) = name {
             self.set_override(addr, cx, |o, id| o.set_name(id, Some(&name)));
+        }
+        cx.notify();
+    }
+
+    // --- Remembered networks -----------------------------------------
+
+    /// Runs `job` on the Discovery store off the UI thread, then `done`
+    /// with its result here. Nothing runs without a store on disk.
+    fn with_db<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&DiscoveryDb) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) -> Option<Task<()>> {
+        let path = self.db_path.clone()?;
+        let rx = offload(cx, move || {
+            let db = DiscoveryDb::open(&path).map_err(|e| e.to_string())?;
+            job(&db)
+        });
+        Some(cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("the Discovery store stopped unexpectedly".into()));
+            let _ = this.update(cx, |v, cx| {
+                done(v, result, cx);
+                cx.notify();
+            });
+        }))
+    }
+
+    /// [`Self::with_db`], left to finish (a small read or write).
+    fn run_db<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&DiscoveryDb) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Context<Self>) + 'static,
+    ) {
+        if let Some(t) = self.with_db(cx, job, done) {
+            t.detach();
+        }
+    }
+
+    /// Reads how many networks are remembered, for the network bar.
+    fn count_networks(&mut self, cx: &mut Context<Self>) {
+        self.run_db(
+            cx,
+            |db| db.networks().map(|n| n.len()).map_err(|e| e.to_string()),
+            |v, r, _| v.remembered = r.ok(),
+        );
+    }
+
+    /// Saves a finished scan of `scanned` to its network's inventory, when
+    /// it was one network this computer is on, and shows how it compares.
+    fn remember(&mut self, scanned: HashSet<Ipv4Addr>, cx: &mut Context<Self>) {
+        if self.db_path.is_none() {
+            return;
+        }
+        let subnet = match scan_network(&scanned, &self.interfaces) {
+            Ok(n) => n,
+            Err(why) => {
+                self.not_remembered = Some(why);
+                return;
+            }
+        };
+        // What this scan found (not rows from earlier scans or gone ones).
+        let found: Vec<DiscoveredDevice> = self
+            .devices
+            .iter()
+            .filter(|d| d.answering && scanned.contains(&d.ip()))
+            .cloned()
+            .collect();
+        let ips: Vec<Ipv4Addr> = found.iter().map(DiscoveredDevice::ip).collect();
+        let probed = self.probing.clone();
+        let now = now_ms();
+        self.remembering = self.with_db(
+            cx,
+            move |db| {
+                // Runs system tools: the gateway, its MAC, the Wi-Fi name.
+                let id = netinfo::current(subnet)
+                    .ok_or_else(|| "this computer is no longer on that network".to_string())?;
+                let subnet_text = id.subnet.to_string();
+                let mac = id.gateway_mac.map(|m| m.to_string());
+                let seen = SeenNetwork {
+                    subnet: &subnet_text,
+                    gateway_mac: mac.as_deref(),
+                    wifi: id.wifi.as_deref(),
+                };
+                remember_scan(db, &seen, &found, |ip| scanned.contains(&ip), &probed, now)
+                    .map_err(|e| e.to_string())
+            },
+            move |v, r, cx| {
+                v.remembering = None;
+                match r {
+                    Ok(Some(r)) => v.remembered_scan(r, subnet, &ips, cx),
+                    Ok(None) => {
+                        v.not_remembered = Some(
+                            "Another remembered network has the same addresses, and its \
+                             router could not be identified this time, so this scan was not \
+                             remembered."
+                                .into(),
+                        )
+                    }
+                    Err(e) => {
+                        v.not_remembered = Some(format!("This scan was not remembered: {e}."))
+                    }
+                }
+            },
+        );
+    }
+
+    /// Shows a saved scan: badges, gone devices, and the user's names,
+    /// types and notes from the inventory.
+    fn remembered_scan(
+        &mut self,
+        r: Remembered,
+        subnet: Network,
+        ips: &[Ipv4Addr],
+        cx: &mut Context<Self>,
+    ) {
+        let Remembered {
+            network,
+            inventory,
+            report,
+        } = r;
+        self.badges.clear();
+        self.keys.clear();
+        for ((ip, status), key) in ips.iter().zip(&report.statuses).zip(&report.write) {
+            self.keys.insert(*ip, key.clone());
+            match status {
+                DeviceStatus::New => {
+                    self.badges.insert(*ip, Badge::New);
+                }
+                DeviceStatus::Changed(c) => {
+                    self.badges.insert(*ip, Badge::Changed(c.clone()));
+                }
+                DeviceStatus::Known => {}
+            }
+        }
+        let mut added = false;
+        for g in &report.gone {
+            let (Some(ip), Some(rec)) = (g.ip, inventory.get(&g.key)) else {
+                continue;
+            };
+            match self.index.get(&ip) {
+                // Its address answers as another device now: listed in
+                // the summary only.
+                Some(&i) if self.devices[i].answering => continue,
+                Some(_) => {}
+                None => {
+                    self.index.insert(ip, self.devices.len());
+                    self.devices.push(gone_row(rec, ip));
+                    added = true;
+                }
+            }
+            self.keys.insert(ip, g.key.clone());
+            self.badges.insert(ip, Badge::Gone);
+        }
+        if added {
+            self.reindex();
+        }
+        // The inventory's names, types and notes, with this session's own
+        // edits (newer) on top.
+        let mut o = inventory.overrides();
+        for (k, v) in self.overrides.iter() {
+            o.insert(k.clone(), v.clone());
+        }
+        self.overrides = o;
+        let new_network = self
+            .network
+            .as_ref()
+            .is_none_or(|(n, _, _)| n.id != network.id);
+        self.scan_summary = Some(report.summary);
+        self.network = Some((network, subnet, inventory));
+        self.rebuild(cx);
+        self.save_overrides(cx);
+        if new_network {
+            self.count_networks(cx);
+        }
+    }
+
+    /// Saves the user's names, types and notes of the remembered network's
+    /// devices to its inventory.
+    fn save_overrides(&mut self, cx: &mut Context<Self>) {
+        let Some((net, subnet, inv)) = self.network.as_mut() else {
+            return;
+        };
+        // Only this network's devices: one from another network may show
+        // the same MAC.
+        let on_net: Vec<DiscoveredDevice> = self
+            .devices
+            .iter()
+            .filter(|d| subnet.contains(d.ip()))
+            .cloned()
+            .collect();
+        let keys = inv.take_overrides(&on_net, &self.overrides);
+        if keys.is_empty() {
+            return;
+        }
+        let rows = rows_of(inv, &keys);
+        let id = net.id;
+        self.run_db(
+            cx,
+            move |db| save_devices(db, id, &rows).map_err(|e| e.to_string()),
+            |v, r, _| {
+                if let Err(e) = r {
+                    v.note = Some((format!("Could not save: {e}"), true));
+                }
+            },
+        );
+    }
+
+    /// Asks for a new name for the remembered network.
+    fn rename_network(&mut self, cx: &mut Context<Self>) {
+        let Some((net, _, _)) = &self.network else {
+            return;
+        };
+        let (id, current) = (net.id, net.name.clone().unwrap_or_default());
+        let view = cx.weak_entity();
+        let dialog = cx.new(|cx| {
+            NameDialog::new(
+                "Name this network",
+                "Save",
+                &current,
+                move |name, cx| {
+                    let name = clean_user_name(&name);
+                    let _ = view.update(cx, |v, cx| {
+                        let n = name.clone();
+                        v.run_db(
+                            cx,
+                            move |db| {
+                                db.rename_network(id, n.as_deref())
+                                    .map_err(|e| e.to_string())
+                            },
+                            move |v, r, _| match r {
+                                Ok(()) => {
+                                    if let Some((net, _, _)) =
+                                        v.network.as_mut().filter(|(n, _, _)| n.id == id)
+                                    {
+                                        net.name = name;
+                                    }
+                                }
+                                Err(e) => v.note = Some((format!("Could not rename: {e}"), true)),
+                            },
+                        );
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(dialog, cx));
+    }
+
+    /// Asks, then forgets the remembered network (`all`: every network).
+    fn confirm_forget(&mut self, all: bool, cx: &mut Context<Self>) {
+        let current = self
+            .network
+            .as_ref()
+            .map(|(n, _, _)| (n.id, network_label(n)));
+        let (title, body, id) = match (all, current) {
+            (false, Some((id, label))) => (
+                "Forget this network?".to_string(),
+                format!(
+                    "OpnTerm forgets \u{201c}{label}\u{201d} and everything seen on it: its \
+                     devices, their history, and your names, types and notes for them. This \
+                     cannot be undone."
+                ),
+                Some(id),
+            ),
+            (false, None) => return,
+            (true, _) => (
+                "Forget every network?".to_string(),
+                "OpnTerm forgets every remembered network and everything seen on them: \
+                 devices, their history, and your names, types and notes for them. This \
+                 cannot be undone."
+                    .to_string(),
+                None,
+            ),
+        };
+        let view = cx.weak_entity();
+        let dialog = cx.new(|cx| {
+            ConfirmDialog::new(
+                title,
+                body,
+                if all { "Forget all" } else { "Forget" },
+                move |cx| {
+                    let _ = view.update(cx, |v, cx| v.forget(id, cx));
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(dialog, cx));
+    }
+
+    /// Forgets network `id` (`None`: all of them).
+    fn forget(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        self.run_db(
+            cx,
+            move |db| {
+                match id {
+                    Some(id) => db.clear_network(id),
+                    None => db.clear_all(),
+                }
+                .map_err(|e| e.to_string())
+            },
+            move |v, r, cx| match r {
+                Ok(()) => {
+                    let current = v.network.as_ref().map(|(n, _, _)| n.id);
+                    if id.is_none() || id == current {
+                        v.network = None;
+                        v.badges.clear();
+                        v.keys.clear();
+                        v.scan_summary = None;
+                        // Its names, types and notes are forgotten too.
+                        v.overrides = DeviceOverrides::default();
+                        v.rebuild(cx);
+                    }
+                    v.note = Some((
+                        if id.is_some() {
+                            "Forgot the network".to_string()
+                        } else {
+                            "Forgot every network".to_string()
+                        },
+                        false,
+                    ));
+                    v.count_networks(cx);
+                }
+                Err(e) => v.note = Some((format!("Could not forget: {e}"), true)),
+            },
+        );
+    }
+
+    /// Shows the notes field for `addr`, filled with its notes.
+    fn start_notes(&mut self, addr: Ipv4Addr, cx: &mut Context<Self>) {
+        let Some(d) = self.device(addr) else {
+            return;
+        };
+        let current = d.user_notes.clone().unwrap_or_default();
+        let field = cx.new(|cx| {
+            TextField::new(&current, cx)
+                .multiline()
+                .placeholder("Where it is, who owns it, how to log in\u{2026}")
+        });
+        self.notes_edit = Some((addr, field, true));
+        cx.notify();
+    }
+
+    /// Saves the typed notes (blank: none), or with `false` just closes the
+    /// field.
+    fn finish_notes(&mut self, save: bool, cx: &mut Context<Self>) {
+        let Some((addr, field, _)) = self.notes_edit.take() else {
+            return;
+        };
+        if save {
+            let text = field.read(cx).text().to_string();
+            self.set_override(addr, cx, |o, id| o.set_notes(id, Some(&text)));
         }
         cx.notify();
     }
@@ -1341,6 +1795,7 @@ fn discovered(d: Device, now: i64, probed: &[u16]) -> DiscoveredDevice {
         guess: Default::default(),
         user_name: None,
         user_kind: None,
+        user_notes: None,
         guessed_from: 0,
     }
 }
@@ -1378,6 +1833,24 @@ fn status_text(d: &DiscoveredDevice) -> &'static str {
     } else {
         "Answered on a port"
     }
+}
+
+/// A New / Changed / Gone label.
+fn badge_pill(b: &Badge, theme: &Theme) -> gpui::Div {
+    let color = match b {
+        Badge::New => theme.accent,
+        Badge::Changed(_) => theme.warning,
+        Badge::Gone => theme.text_muted,
+    };
+    div()
+        .flex_shrink_0()
+        .px(px(6.0))
+        .rounded(px(4.0))
+        .text_size(px(10.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(color)
+        .bg(color.opacity(0.15))
+        .child(b.label())
 }
 
 fn small(
@@ -1686,6 +2159,96 @@ impl DiscoveryView {
         )
     }
 
+    /// The remembered network above the table: its name, how the last
+    /// scan compares, Rename and Forget; or why the scan was not
+    /// remembered; or how many networks are.
+    fn render_network_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let count = self.remembered.unwrap_or(0);
+        let bar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .rounded(theme.radius)
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(12.0));
+        let forget_all = || {
+            small("disc-forget-all", "Forget all\u{2026}", theme)
+                .tooltip(tooltip("Forget every remembered network and its devices"))
+                .on_click(cx.listener(|this, _, _, cx| this.confirm_forget(true, cx)))
+        };
+        if let Some((net, _, _)) = &self.network {
+            let mut about = vec![net.subnet.clone()];
+            // The label is the Wi-Fi name when the user gave it no name.
+            if let Some(w) = net.wifi.as_ref().filter(|_| net.name.is_some()) {
+                about.push(format!("Wi-Fi {w}"));
+            }
+            let summary = if self.remembering.is_some() {
+                "Comparing with the last scan\u{2026}".to_string()
+            } else {
+                self.scan_summary.map(|s| s.text()).unwrap_or_default()
+            };
+            return Some(
+                bar.child(crate::chrome::section_header("Network", theme))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(network_label(net)),
+                    )
+                    .child(caption(about.join(" \u{b7} "), theme))
+                    .child(div().text_color(theme.accent).child(summary))
+                    .child(div().flex_1())
+                    .child(
+                        small("disc-net-rename", "Rename\u{2026}", theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.rename_network(cx))),
+                    )
+                    .child(
+                        small("disc-net-forget", "Forget network\u{2026}", theme)
+                            .tooltip(tooltip("Forget this network and its devices"))
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_forget(false, cx))),
+                    )
+                    .when(count > 1, |b| b.child(forget_all())),
+            );
+        }
+        let text = if self.remembering.is_some() {
+            Some(("Comparing with the last scan\u{2026}".to_string(), false))
+        } else if let Some(why) = &self.not_remembered {
+            Some((why.clone(), true))
+        } else if count > 0 {
+            Some((
+                match count {
+                    1 => "1 network remembered. Scan it again to see what is new, changed or gone."
+                        .to_string(),
+                    n => format!(
+                        "{n} networks remembered. Scan one again to see what is new, changed or gone."
+                    ),
+                },
+                false,
+            ))
+        } else {
+            None
+        }?;
+        Some(
+            bar.child(
+                div()
+                    .text_color(if text.1 {
+                        theme.warning
+                    } else {
+                        theme.text_muted
+                    })
+                    .child(text.0),
+            )
+            .child(div().flex_1())
+            .when(count > 0, |b| b.child(forget_all())),
+        )
+    }
+
     fn render_toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let columns = self.render_columns_button(theme, cx);
         let shown = self.rows.len();
@@ -1934,8 +2497,19 @@ impl DiscoveryView {
                         }))
                 }
                 Column::Name => cell(w)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(muted(d.display_name().map(str::to_string))),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(muted(d.display_name().map(str::to_string))),
+                    )
+                    .children(self.badges.get(&addr).map(|b| badge_pill(b, theme))),
                 Column::Ip => cell(w)
                     .font_family(theme.mono_font.clone())
                     .child(addr.to_string()),
@@ -2165,6 +2739,41 @@ impl DiscoveryView {
                     )
                     .child(format!("\u{b7} {}", status_text(d))),
             );
+        // How it compares with the last scan of this network.
+        if let Some(b) = self.badges.get(&addr) {
+            let mut what = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .mt(px(4.0))
+                .text_size(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(badge_pill(b, theme))
+                        .child(match b {
+                            Badge::New => "Not seen on this network before".to_string(),
+                            Badge::Changed(_) => "Since the last scan:".to_string(),
+                            Badge::Gone => {
+                                "Not found, though this scan covered its address".to_string()
+                            }
+                        }),
+                );
+            if let Badge::Changed(changes) = b {
+                for c in changes {
+                    what = what.child(
+                        div()
+                            .pl(px(8.0))
+                            .text_color(theme.text_muted)
+                            .child(format!("\u{2022} {}", change_text(c))),
+                    );
+                }
+            }
+            body = body.child(what);
+        }
         body = body.child(self.render_kind(d, theme, cx));
 
         // Saved as: any host with this address.
@@ -2312,6 +2921,93 @@ impl DiscoveryView {
                     .font_family(theme.mono_font.clone())
                     .child(text),
             );
+        }
+
+        // Notes, kept with the remembered network (or for this session).
+        body = body.child(section("Notes"));
+        match self.notes_edit.as_ref().filter(|(a, _, _)| *a == addr) {
+            Some((_, field, _)) => {
+                body =
+                    body.child(field.clone()).child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .mt(px(4.0))
+                            .child(small("disc-notes-save", "Save notes", theme).on_click(
+                                cx.listener(|this, _, _, cx| this.finish_notes(true, cx)),
+                            ))
+                            .child(small("disc-notes-cancel", "Cancel", theme).on_click(
+                                cx.listener(|this, _, _, cx| this.finish_notes(false, cx)),
+                            )),
+                    );
+            }
+            None => {
+                body = body.child(match &d.user_notes {
+                    Some(n) => div()
+                        .text_size(px(12.0))
+                        .whitespace_normal()
+                        .child(n.clone()),
+                    None => caption("No notes", theme),
+                });
+                body = body.child(
+                    div().mt(px(4.0)).child(
+                        small(
+                            "disc-notes-edit",
+                            if d.user_notes.is_some() {
+                                "Edit notes"
+                            } else {
+                                "Add notes"
+                            },
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_notes(addr, cx))),
+                    ),
+                );
+                if self.network.is_none() {
+                    body = body.child(caption(
+                        "Kept for this session; scan the network this computer is on to keep \
+                         them.",
+                        theme,
+                    ));
+                }
+            }
+        }
+
+        // Its history on the remembered network.
+        let rec = self
+            .network
+            .as_ref()
+            .and_then(|(_, _, inv)| self.keys.get(&addr).and_then(|k| inv.get(k)));
+        if let Some(rec) = rec {
+            body = body.child(section("On this network"));
+            body = body
+                .child(line("First seen", seen_text(rec.first_seen)))
+                .child(line("Last seen", seen_text(rec.last_seen)));
+            if rec.ips.len() > 1 {
+                let ips: Vec<String> = rec.ips.iter().rev().map(|s| s.ip.to_string()).collect();
+                body = body.child(line("Addresses", ips.join(", ")));
+            }
+            let others: Vec<&str> = rec
+                .names
+                .iter()
+                .rev()
+                .map(String::as_str)
+                .filter(|n| Some(*n) != rec.name.as_deref())
+                .collect();
+            if !others.is_empty() {
+                body = body.child(line("Other names", others.join(", ")));
+            }
+            let kinds: Vec<&str> = rec
+                .kinds
+                .iter()
+                .rev()
+                .filter_map(|k| DeviceKind::from_key(k))
+                .map(DeviceKind::label)
+                .collect();
+            if kinds.len() > 1 {
+                body = body.child(line("Types seen", kinds.join(", ")));
+            }
         }
 
         // What is known.
@@ -2614,6 +3310,21 @@ impl Render for DiscoveryView {
             let handle = field.focus_handle(cx);
             handle.focus(window, cx);
         }
+        if let Some((_, field, pending)) = &mut self.notes_edit
+            && *pending
+        {
+            *pending = false;
+            let handle = field.focus_handle(cx);
+            handle.focus(window, cx);
+        }
+        // The notes being edited belong to a device no longer listed.
+        if self
+            .notes_edit
+            .as_ref()
+            .is_some_and(|(a, _, _)| !self.index.contains_key(a) || self.selected != Some(*a))
+        {
+            self.notes_edit = None;
+        }
         let cols = fit_columns(&self.prefs.visible(), self.list_width.get());
         // Measures the table as laid out; a new width draws again.
         let measure = {
@@ -2770,6 +3481,10 @@ impl Render for DiscoveryView {
                         || this
                             .rename
                             .as_ref()
+                            .is_some_and(|(_, f, _)| f.focus_handle(cx).is_focused(window))
+                        || this
+                            .notes_edit
+                            .as_ref()
                             .is_some_and(|(_, f, _)| f.focus_handle(cx).is_focused(window));
                     if !fields_focused {
                         this.focus.focus(window, cx);
@@ -2792,6 +3507,7 @@ impl Render for DiscoveryView {
             .child(header)
             .child(self.render_setup(&theme, cx))
             .children(self.render_progress(&theme))
+            .children(self.render_network_bar(&theme, cx))
             .child(main)
             .children(menu)
     }
@@ -3103,5 +3819,47 @@ mod tests {
             fit_columns(&all, 100.0),
             vec![Column::Status, Column::Name, Column::Ip]
         );
+    }
+
+    fn iface(name: &str, addr: [u8; 4], prefix: u8) -> Interface {
+        let addr = Ipv4Addr::from(addr);
+        Interface {
+            name: name.into(),
+            addr,
+            network: Network::new(addr, prefix).unwrap(),
+        }
+    }
+
+    fn addrs(list: &[[u8; 4]]) -> HashSet<Ipv4Addr> {
+        list.iter().map(|a| Ipv4Addr::from(*a)).collect()
+    }
+
+    #[test]
+    fn only_scans_of_one_attached_network_are_remembered() {
+        let ifs = [
+            iface("en0", [192, 168, 1, 23], 24),
+            iface("en5", [10, 0, 0, 5], 8),
+            iface("en6", [10, 1, 2, 5], 24),
+        ];
+        let home = Network::new(Ipv4Addr::new(192, 168, 1, 0), 24).unwrap();
+        // The whole subnet, part of it, one address; loopback is ignored.
+        assert_eq!(
+            scan_network(&addrs(&[[192, 168, 1, 1], [192, 168, 1, 254]]), &ifs),
+            Ok(home)
+        );
+        assert_eq!(
+            scan_network(&addrs(&[[192, 168, 1, 7], [127, 0, 0, 1]]), &ifs),
+            Ok(home)
+        );
+        // The narrowest interface holding the address.
+        assert_eq!(
+            scan_network(&addrs(&[[10, 1, 2, 9]]), &ifs),
+            Ok(Network::new(Ipv4Addr::new(10, 1, 2, 0), 24).unwrap())
+        );
+        // Two networks, a network this computer is not on, nothing.
+        assert!(scan_network(&addrs(&[[192, 168, 1, 1], [10, 1, 2, 9]]), &ifs).is_err());
+        assert!(scan_network(&addrs(&[[172, 16, 0, 1]]), &ifs).is_err());
+        assert!(scan_network(&addrs(&[[127, 0, 0, 1]]), &ifs).is_err());
+        assert!(scan_network(&HashSet::new(), &ifs).is_err());
     }
 }

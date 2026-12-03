@@ -17,6 +17,7 @@ pub mod fonts;
 pub use opnterm_core::forms;
 pub mod forwards;
 pub mod host_draft;
+pub mod inventory;
 pub mod library;
 pub mod line_edit;
 pub mod metrics_page;

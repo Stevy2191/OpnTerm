@@ -474,3 +474,16 @@ fn texts() {
     d.open_ports = vec![22, 443, 8081];
     assert_eq!(ports_text(&d), "SSH, HTTPS, 8081");
 }
+
+#[test]
+fn notes_are_filtered_and_exported() {
+    let mut d = dev("10.0.0.5");
+    d.user_notes = Some("Spare toner in the hall cupboard".into());
+    assert!(matches(&d, "toner"));
+    assert!(!matches(&dev("10.0.0.6"), "toner"));
+    let json: Value = serde_json::from_str(&export_json(&[d], &[0])).unwrap();
+    assert_eq!(
+        json[0]["user_notes"].as_str(),
+        Some("Spare toner in the hall cupboard")
+    );
+}
