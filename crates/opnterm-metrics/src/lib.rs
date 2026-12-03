@@ -16,7 +16,7 @@ pub use detail::{
     BlockDevice, CpuDetail, CpuSplit, DETAIL_COMMAND, Filesystem, HostDetail, Login, Logins,
     MemDetail, NetInterface, SystemInfo, parse_detail,
 };
-pub use opnterm_core::metrics_history::HistoryPoint;
+pub use opnterm_core::history_point::HistoryPoint;
 pub use probe::{
     Container, ContainerState, CpuCounters, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult,
     parse_probe,

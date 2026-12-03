@@ -132,9 +132,11 @@ pub fn KeptOnServer() -> impl IntoView {
     let tunnel_input = RwSignal::new(String::new());
     let load = move || {
         let Some(net) = net(ctx) else { return };
+        // The answer can come after the panel is gone (signed out,
+        // locked, or the view rebuilt): try_set then drops it.
         leptos::task::spawn_local(async move {
             // Level 2 off, or not allowed: the panel just doesn't show.
-            kept.set(server::kept(&net).await.ok());
+            let _ = kept.try_set(server::kept(&net).await.ok());
         });
     };
     load();
@@ -145,10 +147,7 @@ pub fn KeptOnServer() -> impl IntoView {
     let act = move |f: Call| {
         let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
-            match f(net).await {
-                Ok(()) => error.set(None),
-                Err(e) => error.set(Some(e)),
-            }
+            let _ = error.try_set(f(net).await.err());
             load();
         });
     };
@@ -193,7 +192,7 @@ pub fn KeptOnServer() -> impl IntoView {
         let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
             let r = server::schedule_runs(&net, id).await.map(|l| l.runs);
-            runs.set(Some((id, r)));
+            let _ = runs.try_set(Some((id, r)));
         });
     };
     let save_draft = move || {

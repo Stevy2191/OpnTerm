@@ -11,6 +11,7 @@ pub mod export;
 pub mod files;
 pub mod forms;
 pub mod forward;
+pub mod history_point;
 pub mod ids;
 pub mod inherit;
 pub mod json;

@@ -723,7 +723,8 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
 }
 
 fn set_server(terms: Terms, id: u32, server: Option<uuid::Uuid>) {
-    terms.tabs.update(|ts| {
+    // Called after awaiting the server: the tabs may be gone by then.
+    let _ = terms.tabs.try_update(|ts| {
         if let Some(t) = ts.iter_mut().find(|t| t.id == id) {
             t.server = server;
         }

@@ -57,15 +57,19 @@ pub fn RunningOnServer() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let load = move || {
         let Some(net) = net(ctx) else { return };
+        // The answer can come after the panel is gone (signed out,
+        // locked, or the view rebuilt): try_set then drops it.
         leptos::task::spawn_local(async move {
             match server::running(&net).await {
                 Ok(l) => {
-                    list.set(Some(l));
-                    error.set(None);
+                    let _ = list.try_set(Some(l));
+                    let _ = error.try_set(None);
                 }
                 // Server sessions off, or the server out of reach: the
                 // panel just doesn't show.
-                Err(_) => list.set(None),
+                Err(_) => {
+                    let _ = list.try_set(None);
+                }
             }
         });
     };
@@ -86,7 +90,7 @@ pub fn RunningOnServer() -> impl IntoView {
         let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
             if let Err(e) = server::end(&net, id).await {
-                error.set(Some(e));
+                let _ = error.try_set(Some(e));
             }
             load();
         });
