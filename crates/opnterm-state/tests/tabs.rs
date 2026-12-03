@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::ids::HostId;
 use opnterm_state::*;
 
 fn pane_of(l: &Layout, id: PaneId) -> Option<(Vec<TabId>, Option<TabId>)> {
@@ -216,4 +217,30 @@ fn one_dashboard_per_window() {
     // Closed like any tab, then opened anew.
     w.close(d);
     assert_ne!(w.open_dashboard(), d);
+}
+
+#[test]
+fn one_metrics_tab_per_host_per_window() {
+    let mut w = Workbench::new();
+    let (h1, h2) = (HostId::new(), HostId::new());
+    let (m1, new) = w.open_metrics(h1, "web".into());
+    assert!(new);
+    assert_eq!(w.tab(m1).unwrap().title, "web");
+    assert!(w.is_shown(m1));
+    let l = w.open(TabKind::Local, "l".into());
+    assert!(!w.is_shown(m1));
+    // Opening it again shows the same tab; another host gets its own.
+    assert_eq!(w.open_metrics(h1, "web".into()), (m1, false));
+    assert_eq!(w.active_tab(), Some(m1));
+    let (m2, new) = w.open_metrics(h2, "db".into());
+    assert!(new);
+    assert_ne!(m1, m2);
+    assert_eq!(
+        w.tabs().filter(|t| t.kind == TabKind::Metrics(h1)).count(),
+        1
+    );
+    w.close(m1);
+    assert!(!w.is_shown(m1));
+    assert!(w.open_metrics(h1, "web".into()).1);
+    assert!(w.tab(l).is_some());
 }

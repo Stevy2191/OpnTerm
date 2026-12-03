@@ -33,6 +33,10 @@ pub struct ProbeResult {
     pub load: Option<[f32; 3]>,
     /// Busy CPU share over the probe's one-second window, 0–100.
     pub cpu_percent: Option<f32>,
+    /// The host's cumulative CPU counters at the end of the window, for a
+    /// share over the whole time between two runs..
+    #[serde(default)]
+    pub cpu_counters: Option<CpuCounters>,
     pub mem: Option<Mem>,
     pub disks: Vec<Disk>,
     pub docker: DockerState,
@@ -115,7 +119,14 @@ pub fn parse_probe(output: &str) -> ProbeResult {
             "os" => result.os = parse_os(&lines),
             "uptime" => result.uptime_secs = parse_uptime(&lines),
             "load" => result.load = parse_load(&lines),
-            "cpu" => result.cpu_percent = parse_cpu(&lines),
+            "cpu" => {
+                result.cpu_percent = parse_cpu(&lines);
+                result.cpu_counters = lines
+                    .iter()
+                    .filter_map(|l| cpu_times(l))
+                    .nth(1)
+                    .map(|(total, idle)| CpuCounters { total, idle });
+            }
             "mem" => result.mem = parse_mem(&lines),
             "df" => result.disks = parse_df(&lines),
             "docker" => result.docker = parse_docker(&lines),
@@ -173,6 +184,27 @@ pub(crate) fn parse_load(lines: &[&str]) -> Option<[f32; 3]> {
         *slot = v;
     }
     Some(load)
+}
+
+/// A host's cumulative CPU time in jiffies (`/proc/stat`'s `cpu` line):
+/// all of it, and idle plus iowait.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CpuCounters {
+    pub total: u64,
+    pub idle: u64,
+}
+
+impl CpuCounters {
+    /// The busy share, 0–100, between `earlier` and these counters; `None`
+    /// when they went backwards (a reboot), did not move, or are garbage.
+    pub fn busy_since(self, earlier: CpuCounters) -> Option<f32> {
+        let total = self.total.checked_sub(earlier.total)?;
+        let idle = self.idle.checked_sub(earlier.idle)?;
+        if total == 0 || idle > total {
+            return None;
+        }
+        Some((100.0 * (total - idle) as f64 / total as f64) as f32)
+    }
 }
 
 /// One aggregate `cpu` line of `/proc/stat` as (total, idle incl. iowait) jiffies.

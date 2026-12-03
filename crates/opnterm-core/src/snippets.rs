@@ -154,7 +154,7 @@ pub fn plan_send(
         wb.tab(*id).is_some_and(|t| {
             !matches!(
                 t.kind,
-                TabKind::Files(_) | TabKind::Tmux(_) | TabKind::Dashboard
+                TabKind::Files(_) | TabKind::Tmux(_) | TabKind::Dashboard | TabKind::Metrics(_)
             )
         }) && terminal_tabs(*id)
     });

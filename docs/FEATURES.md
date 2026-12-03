@@ -67,6 +67,36 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - Settings > General > On start, open: Dashboard (the default), Local shell or
   Nothing.
 
+**Host metrics**
+- Each SSH host that collects metrics has a metrics button (three bars) next to its
+  terminal and files buttons in the sidebar (they show when you point at a host or
+  select it, so names get the full width otherwise); "Open metrics" is also in the host's
+  right-click menu and the Dashboard's row menu. It opens a Metrics tab for that host
+  (one per host per window).
+- The page shows: CPU (busy %, cores, load, the user/system/iowait/steal split and a
+  bar per core), memory (used of total, available, cache, swap and the full
+  breakdown), disk (pick a filesystem, `/` by default, with its use, total throughput
+  and each physical disk's model, SSD/HDD, size, busy %, read/write and latency),
+  network interfaces (address, up/down, receive and send rates), uptime, system
+  information (hostname, OS, kernel, architecture, CPU model, virtualization) and the
+  recent SSH logins, newest first, with who is still logged in. Missing values show "—";
+  a source the host does not let a normal user read says so.
+- While the tab is in front, the figures refresh every 5 seconds over the same SSH
+  connection the Dashboard keeps (no extra sign-in, nothing installed, no sudo).
+  Hidden, closed, or with the window minimized, it stops; locking stops it too. The
+  Refresh button reads at once. A failed read (a timeout, the host unreachable) is
+  retried with a growing pause; a host that needs a sign-in is not tried again until
+  its sign-in settings change or you unlock again.
+- Each graph has LIVE (the last 10 minutes) and 1H / 6H / 24H / 7D. History is
+  recorded on this computer while OpnTerm runs (from the Dashboard's checks and open
+  Metrics tabs) and kept 7 days, thinned out with age. CPU in the history is the
+  average over the whole time between two readings. Time the app was closed shows
+  as a gap.
+- Offline or unreachable, the page shows the last stored figures with their age and
+  the stored history. A host that gives no metrics (a switch, a refused command) or
+  needs a sign-in shows why instead, and is not signed in to again.
+- Metrics, history and logins stay on this computer: never synced, sent or logged.
+
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
   often. Send to this tab, to tabs you picked with ⌘-click, or to all tabs; sending to

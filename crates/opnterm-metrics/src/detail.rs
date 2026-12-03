@@ -13,8 +13,8 @@ use opnterm_core::metrics_history::HistoryPoint;
 use serde::{Deserialize, Serialize};
 
 use crate::probe::{
-    DockerState, ProbeResult, first_line, parse_docker, parse_load, parse_mem, parse_uptime,
-    real_filesystems,
+    CpuCounters, DockerState, ProbeResult, first_line, parse_docker, parse_load, parse_mem,
+    parse_uptime, real_filesystems,
 };
 
 /// The read-only POSIX sh command for the Metrics page (one `exec`, no
@@ -85,6 +85,10 @@ pub struct CpuDetail {
     pub total: Option<CpuSplit>,
     /// Busy share of each core, 0–100, in core order (empty if unknown).
     pub per_core: Vec<f32>,
+    /// The whole machine's cumulative counters at the second reading, for
+    /// a share over the whole time between two runs.
+    #[serde(default)]
+    pub counters: Option<CpuCounters>,
 }
 
 /// Shares of CPU time, each 0–100.
@@ -531,11 +535,18 @@ fn parse_cpu(
     if total.is_none() && per_core.is_empty() && count.is_none() && model.is_none() {
         return None;
     }
+    let counters = find(&b, None).and_then(|v| {
+        Some(CpuCounters {
+            total: v.iter().try_fold(0u64, |acc, &x| acc.checked_add(x))?,
+            idle: v[3].checked_add(v[4])?,
+        })
+    });
     Some(CpuDetail {
         model,
         cores: count,
         total,
         per_core,
+        counters,
     })
 }
 

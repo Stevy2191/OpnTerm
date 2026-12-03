@@ -98,6 +98,7 @@ fn tab_element(
                 .text_color(theme.accent)
                 .child("\u{25a6}"),
         ),
+        TabKind::Metrics(_) => el.child(crate::sidebar::metrics_glyph(theme.accent)),
         TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => el.child(
             crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme),
         ),

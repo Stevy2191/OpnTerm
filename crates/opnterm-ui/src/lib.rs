@@ -19,6 +19,7 @@ pub mod gauges;
 pub mod highlight_editor;
 pub mod host_editor;
 pub mod level2_dialogs;
+pub mod metrics_page;
 pub mod modal;
 pub mod offload;
 pub mod panes;
@@ -58,6 +59,7 @@ pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob
 pub use folder_panel::FolderPanel;
 pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
+pub use metrics_page::MetricsView;
 pub use modal::{ModalLayer, ModalsClosed};
 pub use offload::{AsyncRuntime, Offload, Spawner, offload, spawn_async};
 pub use panes::{PaneContent, PaneView};

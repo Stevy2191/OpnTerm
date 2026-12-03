@@ -807,6 +807,37 @@ Network for Hosts (into the selected folder).
   headers, filterable (⌘F) and sortable, with fixed columns so CPU, memory and
   disk line up whatever a host's status.
 
+### 6.13c Host metrics page (owner request 2026-12-02; plan `plans/2026-12-02-host-metrics-page.md`)
+- **What it is:** a Metrics tab per SSH host (one per host per window; status
+  bar "Metrics · host"), opened from the sidebar row's metrics button (SSH
+  hosts with "Collect metrics" on), the host's right-click menu or the
+  Dashboard's row menu. Panels: CPU, memory, disk (filesystems and physical
+  disks), network interfaces, uptime, system information and recent SSH
+  logins. Each graph panel has LIVE / 1H / 6H / 24H / 7D.
+- **Polling:** while the tab is shown it holds a watch in the collector
+  runner, which runs the read-only `DETAIL_COMMAND` every 5 s on the
+  Dashboard's kept SSH connection (one sign-in per host at a time, shared
+  with the probe; `NeverPrompt`), never while the previous run is
+  outstanding, backing off after failures (a failure never blocks by
+  itself: sign-in problems park the host until its token changes). Hidden,
+  closed, window not visible or locked: it stops. A timed-out or refused
+  command keeps the shared connection. Parked hosts, hosts with metrics off and hosts that give no metrics
+  (a switch) are not polled; the page says why.
+- **Data:** each result feeds an in-memory 10-minute ring (LIVE, per-core,
+  per-disk and per-interface figures), a raw history point in the runner's
+  batched write, and the latest full detail (stored at most every 30 s) for
+  offline use. Recorded CPU is the share between consecutive runs (probe or
+  detail, from the cumulative `/proc/stat` counters), falling back to the
+  run's 1 s window. 1H–7D read `metrics_history` off the UI thread through a
+  read-only connection (`HistoryReader`; a few thousand rows at most), cached
+  per range and read again at most every 30 s (1H) to 15 min
+  (7D), never while drawing. Gaps longer than the range's bridge are drawn
+  as gaps. View-model logic (bucketing, gaps, filesystem default, per-core
+  layout, login order, ages) and the scheduler are pure, in
+  `opnterm-state::metrics_page`.
+- **Look:** skin tokens only, the status bar's canvas line style, fixed
+  panel heights with internal scrolling, three, two or one columns by width.
+
 ### 6.14 Bitwarden passkey
 No Bitwarden-specific code is involved. Server sign-in uses standard WebAuthn
 (6.5), so a passkey stored in Bitwarden works wherever macOS or the browser offers

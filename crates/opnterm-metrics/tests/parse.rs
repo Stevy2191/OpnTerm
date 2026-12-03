@@ -409,3 +409,39 @@ fn probe_errors_say_why_there_are_no_metrics() {
     assert!(!ProbeError::Failed.lasting());
     assert!(ProbeError::CommandRefused.lasting() && ProbeError::NoUnixShell.lasting());
 }
+
+#[test]
+fn cpu_over_the_whole_interval() {
+    use opnterm_metrics::CpuCounters;
+    let p =
+        parse_probe("@@cpu\ncpu  100 0 100 700 100 0 0 0\ncpu  150 0 150 750 150 0 0 0\n@@end\n");
+    // The second reading is kept for the next run.
+    assert_eq!(
+        p.cpu_counters,
+        Some(CpuCounters {
+            total: 1200,
+            idle: 900
+        })
+    );
+    // 60 s later: 600 more jiffies, 150 of them busy.
+    let later = CpuCounters {
+        total: 1800,
+        idle: 1350,
+    };
+    assert_eq!(later.busy_since(p.cpu_counters.unwrap()), Some(25.0));
+    // Backwards (a reboot), nothing moved, or idle beyond total: none.
+    let earlier = p.cpu_counters.unwrap();
+    assert_eq!(earlier.busy_since(later), None);
+    assert_eq!(earlier.busy_since(earlier), None);
+    let bad = CpuCounters {
+        total: 1300,
+        idle: 1100,
+    };
+    assert_eq!(bad.busy_since(earlier), None);
+    // Samples stored before this field read as having none.
+    let old: opnterm_metrics::ProbeResult = serde_json::from_str(
+        r#"{"os":null,"uptime_secs":null,"load":null,"cpu_percent":1.0,"mem":null,"disks":[],"docker":"Absent"}"#,
+    )
+    .unwrap();
+    assert_eq!(old.cpu_counters, None);
+}

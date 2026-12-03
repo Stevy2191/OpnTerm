@@ -18,7 +18,8 @@ pub use detail::{
 };
 pub use opnterm_core::metrics_history::HistoryPoint;
 pub use probe::{
-    Container, ContainerState, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult, parse_probe,
+    Container, ContainerState, CpuCounters, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult,
+    parse_probe,
 };
 pub use sample::{HostSample, HostStatus, MetricsIssue, ProbeError, SampleSource, newer};
 pub use status::{CHECK_TIMEOUT, CheckError, NEXT_ADDRESS_DELAY, tcp_check, tcp_check_addrs};

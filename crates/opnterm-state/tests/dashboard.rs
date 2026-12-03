@@ -64,6 +64,7 @@ fn probe(cpu: f32, mem_pct: u64, disk_pct: u64) -> ProbeResult {
             },
         ],
         docker: DockerState::Absent,
+        cpu_counters: None,
     }
 }
 

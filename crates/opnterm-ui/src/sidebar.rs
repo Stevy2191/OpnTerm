@@ -45,6 +45,8 @@ pub enum SidebarEvent {
     OpenFiles(WorkspaceId, HostId),
     /// Open the host's tmux session browser.
     OpenTmux(WorkspaceId, HostId),
+    /// Open the host's Metrics page.
+    OpenMetrics(WorkspaceId, HostId),
     /// Open a local terminal tab.
     OpenLocal,
     /// The user clicked a locked workspace.
@@ -134,6 +136,11 @@ pub struct SidebarView {
     notice: Option<String>,
     /// Hosts with a tunnel, set by the window.
     tunnels: HashMap<HostId, TunnelMark>,
+    /// SSH hosts whose metrics are collected (they get the metrics
+    /// button), with the data revision they were worked out at.
+    metrics_hosts: (Option<u64>, HashSet<HostId>),
+    /// The host row under the mouse (its buttons show).
+    hovered_host: Option<(WorkspaceId, HostId)>,
     _subs: Vec<Subscription>,
 }
 
@@ -215,6 +222,8 @@ impl SidebarView {
             drop_hover: None,
             notice: None,
             tunnels: HashMap::new(),
+            metrics_hosts: (None, HashSet::new()),
+            hovered_host: None,
             _subs: subs,
         };
         this.learn_folders(cx);
@@ -903,6 +912,9 @@ impl SidebarView {
             (MenuItem::OpenTmux, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenTmux(w, h))
             }
+            (MenuItem::OpenMetrics, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::OpenMetrics(w, h))
+            }
             (MenuItem::StartTunnels, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::StartTunnels(w, h))
             }
@@ -957,6 +969,28 @@ impl SidebarView {
     }
 
     // ----- rendering -----
+
+    /// Works out which SSH hosts collect metrics (once per data change).
+    fn update_metrics_hosts(&mut self, cx: &App) {
+        let d = self.data.read(cx);
+        if self.metrics_hosts.0 == Some(d.revision()) {
+            return;
+        }
+        let mut set = HashSet::new();
+        for w in d.workspaces() {
+            let Some(snap) = d.snapshot(w.id) else {
+                continue;
+            };
+            for h in snap.hosts.iter().filter(|h| h.protocol == Protocol::Ssh) {
+                if opnterm_state::dashboard::coverage_of(h, snap, w)
+                    == opnterm_state::dashboard::Coverage::Metrics
+                {
+                    set.insert(h.id);
+                }
+            }
+        }
+        self.metrics_hosts = (Some(d.revision()), set);
+    }
 
     fn host_status(&self, id: HostId, cx: &App) -> Option<Hsla> {
         let theme = Theme::get(cx);
@@ -1194,115 +1228,104 @@ impl SidebarView {
                     _ => None,
                 };
                 let status = self.host_status(hid, cx);
-                let row = div()
-                    .id(("host", index))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .h(px(HOST_ROW_H))
-                    .pl(indent(*depth))
-                    .pr(px(8.0))
-                    .rounded(px(6.0))
-                    .text_color(theme.text)
-                    .cursor(CursorStyle::PointingHand)
-                    .when(selected, |d| d.bg(theme.accent_soft))
-                    .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
-                    // The full name and address when they do not fit.
-                    .tooltip(tooltip(format!("{name}\n{address}")))
-                    // The name, protocol and buttons on top; where the host
-                    // points below, across the row's whole width.
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                            .when_some(*badge, |d, badge| {
-                                d.child(
+                let metrics = self.metrics_hosts.1.contains(&hid);
+                let hovered = self.hovered_host == Some((w, hid)) && !cx.has_active_drag();
+                let row =
+                    div()
+                        .id(("host", index))
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .h(px(HOST_ROW_H))
+                        .pl(indent(*depth))
+                        .pr(px(8.0))
+                        .rounded(px(6.0))
+                        .text_color(theme.text)
+                        .cursor(CursorStyle::PointingHand)
+                        .when(selected, |d| d.bg(theme.accent_soft))
+                        .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
+                        // The full name and address when they do not fit.
+                        .tooltip(tooltip(format!("{name}\n{address}")))
+                        // The name, protocol and buttons on top; where the host
+                        // points below, across the row's whole width.
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                .when_some(*badge, |d, badge| {
+                                    d.child(
                                     div()
                                         .id(("host-server", index))
                                         .child(crate::widgets::pill(badge, theme.accent, theme))
                                         .tooltip(tooltip(
                                             "Server sessions: the server runs this host\u{2019}s \
-                                             sessions when it can be reached",
+                                                 sessions when it can be reached",
                                         )),
                                 )
-                            })
-                            .children(
-                                self.tunnels
-                                    .get(&hid)
-                                    .and_then(|t| tunnel_glyph(t.mark, theme)),
-                            )
-                            // A fixed column, so the buttons line up whatever the
-                            // protocol's name.
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .w(px(40.0))
-                                    .flex_shrink_0()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(protocol_label(*protocol)),
-                            )
-                            .children(status.map(|c| crate::chrome::status_dot(c, 7.0, theme)))
-                            // Open a terminal, or (SSH) the Files tab, in one click.
-                            .child(
-                                row_button(("host-term", index), theme)
-                                    .child(
-                                        div()
-                                            .font_family(theme.mono_font.clone())
-                                            .text_size(px(10.5))
-                                            .child(">_"),
-                                    )
-                                    .tooltip(tooltip("Open a terminal"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.selected = Some((w, node));
-                                        cx.emit(SidebarEvent::OpenHost(w, hid));
-                                        cx.notify();
-                                    })),
-                            )
-                            // Telnet hosts have no Files tab; keep the >_ buttons
-                            // lined up.
-                            .when(*protocol != Protocol::Ssh, |d| {
-                                d.child(div().w(px(22.0)).flex_shrink_0())
-                            })
-                            .when(*protocol == Protocol::Ssh, |d| {
-                                d.child(
-                                    row_button(("host-files", index), theme)
-                                        .child(folder_glyph(theme.text_muted))
-                                        .tooltip(tooltip("Open files (SFTP)"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.selected = Some((w, node));
-                                            cx.emit(SidebarEvent::OpenFiles(w, hid));
-                                            cx.notify();
-                                        })),
+                                })
+                                .children(
+                                    self.tunnels
+                                        .get(&hid)
+                                        .and_then(|t| tunnel_glyph(t.mark, theme)),
                                 )
+                                // A fixed column, so the buttons line up whatever the
+                                // protocol's name.
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .w(px(40.0))
+                                        .flex_shrink_0()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child(protocol_label(*protocol)),
+                                )
+                                .children(status.map(|c| crate::chrome::status_dot(c, 7.0, theme))),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(address.clone()),
+                        )
+                        // The buttons show on hover or when selected, over the
+                        // row's right end, so names get the whole width
+                        // otherwise.
+                        .when(selected || hovered, |d| {
+                            d.child(self.host_buttons(
+                                index, w, hid, *protocol, metrics, selected, theme, cx,
+                            ))
+                        })
+                        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                            let now = over.then_some((w, hid));
+                            // Leaving another row never clears this one.
+                            if (*over || this.hovered_host == Some((w, hid)))
+                                && this.hovered_host != now
+                            {
+                                this.hovered_host = now;
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            this.selected = Some((w, node));
+                            this.menu = None;
+                            if e.click_count() >= 2 {
+                                cx.emit(SidebarEvent::OpenHost(w, hid));
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e, _, cx| {
+                                this.open_menu(MenuTarget::Node(w, node), e, cx)
                             }),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(address.clone()),
-                    )
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                        this.selected = Some((w, node));
-                        this.menu = None;
-                        if e.click_count() >= 2 {
-                            cx.emit(SidebarEvent::OpenHost(w, hid));
-                        }
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, e, _, cx| {
-                            this.open_menu(MenuTarget::Node(w, node), e, cx)
-                        }),
-                    );
+                        );
                 self.with_drop_line(
                     self.draggable(row, w, node, name, drag_enabled, cx),
                     place,
@@ -1311,6 +1334,87 @@ impl SidebarView {
                 )
             }
         }
+    }
+
+    /// A host row's buttons: terminal, files (SSH) and metrics (SSH hosts
+    /// that collect metrics), right-aligned over the row with its
+    /// background behind them.
+    #[allow(clippy::too_many_arguments)]
+    fn host_buttons(
+        &self,
+        index: usize,
+        w: WorkspaceId,
+        hid: HostId,
+        protocol: Protocol,
+        metrics: bool,
+        selected: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let node = NodeRef::Host(hid);
+        let mut buttons = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .pl(px(6.0))
+            .pr(px(4.0))
+            .h_full()
+            .rounded(px(6.0))
+            .bg(if selected {
+                theme.accent_soft
+            } else {
+                theme.bg_input
+            })
+            .child(
+                row_button(("host-term", index), theme)
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .child(">_"),
+                    )
+                    .tooltip(tooltip("Open a terminal"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some((w, node));
+                        cx.emit(SidebarEvent::OpenHost(w, hid));
+                        cx.notify();
+                    })),
+            );
+        if protocol == Protocol::Ssh {
+            buttons = buttons.child(
+                row_button(("host-files", index), theme)
+                    .child(folder_glyph(theme.text_muted))
+                    .tooltip(tooltip("Open files (SFTP)"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some((w, node));
+                        cx.emit(SidebarEvent::OpenFiles(w, hid));
+                        cx.notify();
+                    })),
+            );
+        }
+        if metrics {
+            buttons = buttons.child(
+                row_button(("host-metrics", index), theme)
+                    .child(metrics_glyph(theme.text_muted))
+                    .tooltip(tooltip("Open metrics"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some((w, node));
+                        cx.emit(SidebarEvent::OpenMetrics(w, hid));
+                        cx.notify();
+                    })),
+            );
+        }
+        // Opaque under a translucent selection colour, so the row's text
+        // does not show through.
+        div()
+            .absolute()
+            .top(px(4.0))
+            .bottom(px(4.0))
+            .right(px(4.0))
+            .rounded(px(6.0))
+            .bg(theme.bg_sidebar)
+            .child(buttons)
     }
 
     fn draggable(
@@ -1606,6 +1710,9 @@ impl SidebarView {
                     items.push((MenuItem::OpenFiles, "Open files".to_string()));
                     items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
                 }
+                if self.metrics_hosts.1.contains(&h) {
+                    items.push((MenuItem::OpenMetrics, "Open metrics".to_string()));
+                }
                 let active = self.tunnels.get(&h).is_some_and(|t| t.active);
                 if active {
                     items.push((MenuItem::StopTunnels, "Stop tunnels".to_string()));
@@ -1673,6 +1780,7 @@ enum MenuItem {
     Connect,
     OpenFiles,
     OpenTmux,
+    OpenMetrics,
     StartTunnels,
     StopTunnels,
     Edit,
@@ -1693,6 +1801,7 @@ enum MenuItem {
 impl Render for SidebarView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        self.update_metrics_hosts(cx);
         let rows = self.rows(cx);
         let drag_enabled = self.filter(cx).trim().is_empty();
         let mut list = div()
@@ -1961,6 +2070,23 @@ pub(crate) fn folder_glyph(color: Hsla) -> gpui::Div {
                 .border_color(color)
                 .rounded(px(1.5)),
         )
+}
+
+/// Three rising bars (11 x 10), for the "Open metrics" button and the
+/// Metrics tab.
+pub(crate) fn metrics_glyph(color: Hsla) -> gpui::Div {
+    let bar = |h: f32| div().w(px(2.5)).h(px(h)).rounded(px(0.5)).bg(color);
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_end()
+        .gap(px(1.5))
+        .w(px(11.0))
+        .h(px(10.0))
+        .child(bar(4.0))
+        .child(bar(7.0))
+        .child(bar(10.0))
 }
 
 /// The sidebar mark for a host's tunnel: ⇄ while it runs, ⚠ when it is
