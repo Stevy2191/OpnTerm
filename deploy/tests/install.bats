@@ -223,7 +223,7 @@ esac'
     echo "$output"
     [ "$status" -eq 0 ]
     [[ $output == *"setup link: https://term.example.net/setup/TOKEN123"* ]]
-    [[ $output == *"Cloudflare Tunnel: point a public hostname at http://"*":8740"* ]]
+    [[ $output == *"Cloudflare Tunnel or your reverse proxy: point it at http://"*":8740"* ]]
     [ "$(stat -c %a "$dir/.env")" = 600 ]
     grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
     grep -qx 'OPNTERM_PORT=8740' "$dir/.env"
@@ -327,7 +327,7 @@ esac'
     [ -d "$dir/backups" ]
     [ "$(stat -c %a "$dir/backups")" = 700 ]
     grep -q "as_root chown 10001:10001 $dir/backups" "$STUB_LOG"
-    [[ $output == *"Backups: $dir/backups."* ]]
+    [[ $output == *"backups (to $dir/backups or a share)"* ]]
     run grep -q OPNTERM_BACKUP_DIR "$dir/.env"
     [ "$status" -eq 1 ]
     local nas=$BATS_TEST_TMPDIR/nas
