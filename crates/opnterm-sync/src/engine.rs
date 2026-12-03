@@ -24,7 +24,7 @@ use opnterm_core::repo::WorkspaceRepo;
 #[cfg(feature = "store")]
 use opnterm_core::store::Store;
 use opnterm_core::store::{RecordKind, StoreError};
-use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKinds};
 use opnterm_proto::sync_limits::{MAX_ITEM_BYTES, PAGE_MAX_BYTES, PAGE_MAX_ITEMS};
 use opnterm_proto::{
     B64, ErrorCode, PullResponse, PushItem, PushRequest, PushResponse, PushResult, SyncItem,
@@ -62,6 +62,10 @@ pub trait SyncStore {
     fn apply(&mut self, batch: &[Applied], server_revision: Option<u64>) -> Result<(), StoreError>;
     fn save_conflict(&mut self, ws: WorkspaceId, notice: &ConflictNotice)
     -> Result<(), StoreError>;
+    /// What pulls left out because this version does not know their kind.
+    fn skipped(&self) -> Result<Option<SkippedKinds>, StoreError>;
+    /// Replaces that note (`None`: nothing left out).
+    fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError>;
 }
 
 /// [`SyncStore`] over the app's store for one unlocked account.
@@ -124,6 +128,14 @@ impl SyncStore for AccountStore<'_> {
         .save_conflict(notice)
         .map(|_| ())
     }
+
+    fn skipped(&self) -> Result<Option<SkippedKinds>, StoreError> {
+        self.store.sync_skipped(self.account.0)
+    }
+
+    fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError> {
+        self.store.set_sync_skipped(self.account.0, skipped)
+    }
 }
 
 /// A request the round wants sent.
@@ -158,6 +170,13 @@ pub struct RoundReport {
     pub workspace_infos: Vec<(WorkspaceId, Option<String>)>,
     /// Workspaces whose local data changed (to reload).
     pub changed: Vec<WorkspaceId>,
+    /// Kinds of items this round left out because this version does not
+    /// know them (a newer app on another device wrote them). They stay on
+    /// the server, and an updated app pulls them.
+    pub skipped_kinds: Vec<String>,
+    /// This round pulled again from the first item an older version of
+    /// the app left out, because this version knows its kind now.
+    pub repulled: bool,
 }
 
 impl RoundReport {
@@ -202,6 +221,8 @@ pub struct Round {
     /// A conflict was merged in this pass.
     conflicted: bool,
     in_flight: Vec<Planned>,
+    /// What this round's pull left out.
+    skipped_now: SkippedKinds,
 }
 
 impl Default for Round {
@@ -237,6 +258,7 @@ impl Round {
             skip: HashSet::new(),
             conflicted: false,
             in_flight: Vec::new(),
+            skipped_now: SkippedKinds::default(),
         }
     }
 
@@ -268,7 +290,16 @@ impl Round {
         loop {
             match self.phase {
                 Phase::Start => {
-                    let since = store.server_revision().map_err(store_err)?;
+                    let mut since = store.server_revision().map_err(store_err)?;
+                    // Updated since a pull left items out: pull again from
+                    // the first of them, so this version gets the kinds it
+                    // knows now. Items it already has are passed over.
+                    if let Some(s) = store.skipped().map_err(store_err)?
+                        && s.now_known()
+                    {
+                        since = since.min(s.from_revision.saturating_sub(1));
+                        self.report.repulled = true;
+                    }
                     self.report.server_revision = since;
                     self.phase = Phase::Pull { since };
                 }
@@ -326,6 +357,12 @@ impl Round {
             (Phase::AwaitPull, NetResponse::Pull(page)) => {
                 let more = page.has_more;
                 let since = self.apply_page(store, vault, page)?;
+                // A pull again from the first skipped item has seen every
+                // item since: what it skipped is all that is left out.
+                if !more && self.report.repulled {
+                    let s = Some(&self.skipped_now).filter(|s| !s.kinds.is_empty());
+                    store.set_skipped(s).map_err(store_err)?;
+                }
                 self.phase = if more {
                     Phase::Pull { since }
                 } else {
@@ -468,6 +505,7 @@ impl Round {
         let mut seen = HashSet::new();
         let mut batch = Vec::new();
         let mut notices = Vec::new();
+        let mut skipped = SkippedKinds::default();
         let mut last = self.report.server_revision;
         for item in &page.items {
             if !seen.insert(item.id) || item.revision <= last {
@@ -475,6 +513,11 @@ impl Round {
             }
             last = item.revision;
             let remote = Self::open_item(store, vault, item)?;
+            if !remote.known_kind() {
+                // A newer app's kind: left on the server, not applied.
+                skipped.add(item.revision, &remote.kind);
+                continue;
+            }
             let ws = WorkspaceId(remote.workspace);
             let local = store.record(item.id).map_err(store_err)?;
             if let Some(l) = &local
@@ -522,6 +565,19 @@ impl Round {
         } else {
             last.max(page.server_revision)
         };
+        if !skipped.kinds.is_empty() {
+            // Noted before the page moves the pull past these items, so an
+            // updated app still finds them.
+            let mut note = store.skipped().map_err(store_err)?.unwrap_or_default();
+            note.merge(&skipped);
+            store.set_skipped(Some(&note)).map_err(store_err)?;
+            self.skipped_now.merge(&skipped);
+            for k in &skipped.kinds {
+                if !self.report.skipped_kinds.contains(k) {
+                    self.report.skipped_kinds.push(k.clone());
+                }
+            }
+        }
         store.apply(&batch, Some(revision)).map_err(store_err)?;
         self.report.server_revision = revision;
         self.report.pulled += batch.len();

@@ -71,6 +71,12 @@ impl Envelope {
         })
     }
 
+    /// Its kind is one this version knows (a newer app may write kinds an
+    /// older one does not: those are skipped, see [`open`]).
+    pub fn known_kind(&self) -> bool {
+        RecordKind::parse(&self.kind).is_some()
+    }
+
     /// The local record this envelope becomes at `version`.
     pub fn to_local(&self, id: Uuid, version: u64) -> Result<LocalRecord, SyncError> {
         let kind = RecordKind::parse(&self.kind)
@@ -103,7 +109,9 @@ pub fn seal(vault: &UnlockedVault, id: Uuid, version: u64, env: &Envelope) -> Ve
 
 /// Opens an item. Refuses one that fails to decrypt for this id and
 /// version (tampered, or moved to another id or version), was written in
-/// a newer format, has a kind that never syncs, or is inconsistent.
+/// a newer format, has a kind this version knows never syncs, or is
+/// inconsistent. An item of a kind this version does not know (a newer
+/// app wrote it) opens: the caller skips it ([`Envelope::known_kind`]).
 pub fn open(
     vault: &UnlockedVault,
     id: Uuid,
@@ -120,7 +128,7 @@ pub fn open(
     if env.format > RECORD_FORMAT {
         return Err(SyncError::NewerFormat { found: env.format });
     }
-    if !RecordKind::parse(&env.kind).is_some_and(RecordKind::is_synced) {
+    if RecordKind::parse(&env.kind).is_some_and(|k| !k.is_synced()) {
         return Err(SyncError::Protocol(
             "item of a kind that does not sync".into(),
         ));
@@ -224,7 +232,8 @@ mod tests {
     fn open_rejects_unsynced_kind() {
         let v = vault();
         let id = Uuid::new_v4();
-        for kind in ["server_session", "sync_conflict", "nonsense"] {
+        // Kinds this version knows are device-local.
+        for kind in ["server_session", "sync_conflict"] {
             let e = Envelope {
                 kind: kind.into(),
                 ..env(Uuid::new_v4())
@@ -234,6 +243,24 @@ mod tests {
                 Err(SyncError::Protocol(_))
             ));
         }
+    }
+
+    #[test]
+    fn unknown_kind_opens_but_is_not_applied() {
+        let v = vault();
+        let id = Uuid::new_v4();
+        let e = Envelope {
+            kind: "future_kind".into(),
+            ..env(Uuid::new_v4())
+        };
+        let opened = open(&v, id, 1, &seal(&v, id, 1, &e)).unwrap();
+        assert!(!opened.known_kind());
+        assert!(env(Uuid::new_v4()).known_kind());
+        // It never becomes a local record.
+        assert!(matches!(
+            opened.to_local(id, 1),
+            Err(SyncError::Protocol(_))
+        ));
     }
 
     #[test]
