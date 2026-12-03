@@ -821,3 +821,125 @@ fn a_full_page_fits_the_response_cap() {
     };
     assert!(serde_json::to_vec(&push).unwrap().len() < opnterm_proto::sync_limits::PUSH_BODY_LIMIT);
 }
+
+/// Seals an item of `kind` (a newer app's kind) as a new server revision;
+/// returns that revision.
+fn put_kind(server: &SyncServer, vault: &UnlockedVault, ws: WorkspaceId, kind: &str) -> u64 {
+    use opnterm_sync::envelope::{Envelope, seal};
+    let id = Uuid::new_v4();
+    let env = Envelope {
+        workspace: ws.0,
+        kind: kind.into(),
+        format: opnterm_core::store::RECORD_FORMAT,
+        deleted: false,
+        updated_at_ms: 1_700_000_000_000,
+        payload: Some(json!({ "name": "home", "endpoint": "home.example.net:51820" })),
+    };
+    server.put_raw(id, 1, seal(vault, id, 1, &env));
+    server.state().revision
+}
+
+#[tokio::test]
+async fn unknown_kind_skipped() {
+    let (server, a, b, ws, _) = setup();
+    a.repo(ws).save_host(&host(ws, "one", "10.0.0.1")).unwrap();
+    a.round(&server).await.unwrap();
+    // A newer app on another device writes a kind this version lacks.
+    let rev = put_kind(&server, &a.vault, ws, "future_kind");
+    a.repo(ws).save_host(&host(ws, "two", "10.0.0.2")).unwrap();
+    a.round(&server).await.unwrap();
+
+    // This version keeps syncing: the other items apply, the pull moves on.
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.skipped_kinds, ["future_kind"]);
+    assert!(!r.repulled);
+    assert_eq!(b.snap(ws).hosts.len(), 2);
+    let top = server.state().revision;
+    assert_eq!(b.store.server_revision(b.account.0).unwrap(), top);
+    // What was left out is noted, for an updated app.
+    let note = b.store.sync_skipped(b.account.0).unwrap().unwrap();
+    assert_eq!(
+        (note.from_revision, note.kinds.clone()),
+        (rev, vec!["future_kind".to_string()])
+    );
+
+    // Later rounds go on as usual and keep the note.
+    b.repo(ws)
+        .save_host(&host(ws, "three", "10.0.0.3"))
+        .unwrap();
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.pushed, 1);
+    assert!(r.skipped_kinds.is_empty());
+    assert_eq!(b.store.sync_skipped(b.account.0).unwrap(), Some(note));
+    // The item stays on the server, untouched.
+    assert_eq!(server.state().items.len(), 4);
+}
+
+#[tokio::test]
+async fn a_device_local_kind_is_still_refused() {
+    let (server, a, b, ws, _) = setup();
+    put_kind(&server, &a.vault, ws, "server_session");
+    assert!(matches!(
+        b.round(&server).await,
+        Err(SyncError::Protocol(_))
+    ));
+    assert_eq!(b.store.sync_skipped(b.account.0).unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_updated_app_pulls_what_an_older_one_skipped() {
+    use opnterm_core::sync_store::SkippedKinds;
+    let (server, a, b, ws, _) = setup();
+    for name in ["one", "two", "three"] {
+        a.repo(ws).save_host(&host(ws, name, "10.0.0.1")).unwrap();
+        a.round(&server).await.unwrap();
+    }
+    let still_unknown = put_kind(&server, &a.vault, ws, "future_kind");
+    let top = server.state().revision;
+    // An older version of this app pulled everything but left the hosts
+    // out (it did not know them then): its pull is at the top, its note
+    // says what it skipped.
+    b.store
+        .apply_synced(&b.vault, &[], Some((b.account.0, top)))
+        .unwrap();
+    let mut note = SkippedKinds::default();
+    note.add(1, "host");
+    note.add(still_unknown, "future_kind");
+    b.store.set_sync_skipped(b.account.0, Some(&note)).unwrap();
+    assert!(b.snap(ws).hosts.is_empty());
+
+    // Updated, it knows hosts: it pulls again from the first skipped item.
+    let r = b.round(&server).await.unwrap();
+    assert!(r.repulled);
+    assert_eq!(b.snap(ws).hosts.len(), 3);
+    assert_eq!(b.store.server_revision(b.account.0).unwrap(), top);
+    // What it still does not know stays noted, nothing else.
+    let left = b.store.sync_skipped(b.account.0).unwrap().unwrap();
+    assert_eq!(left.kinds, ["future_kind"]);
+    assert_eq!(left.from_revision, still_unknown);
+
+    // The next round does not pull again.
+    let r = b.round(&server).await.unwrap();
+    assert!(!r.repulled);
+    assert_eq!(r.pulled, 0);
+}
+
+#[tokio::test]
+async fn pulling_again_passes_over_what_is_already_here() {
+    use opnterm_core::sync_store::SkippedKinds;
+    let (server, a, b, ws, _) = setup();
+    fill(&a, ws);
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    let before = b.snap(ws);
+    // A note from an older version, now known: everything is pulled again.
+    let mut note = SkippedKinds::default();
+    note.add(1, "host");
+    b.store.set_sync_skipped(b.account.0, Some(&note)).unwrap();
+    let r = b.round(&server).await.unwrap();
+    assert!(r.repulled);
+    assert_eq!(r.pulled, 0, "items already here are not applied again");
+    assert_eq!(r.conflicts, 0);
+    assert_eq!(b.snap(ws), before);
+    assert_eq!(b.store.sync_skipped(b.account.0).unwrap(), None);
+}

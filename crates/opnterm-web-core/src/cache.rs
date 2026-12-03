@@ -9,6 +9,7 @@
 //! conflict notices (which stay on this device, as in the apps) are sealed
 //! too.
 
+use opnterm_core::sync_store::SkippedKinds;
 use opnterm_proto::{B64, PullResponse};
 use opnterm_sync::SyncError;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,10 @@ pub struct ItemCache {
     /// Conflict notices, each sealed under its own id.
     #[serde(default)]
     pub notices: BTreeMap<Uuid, B64>,
+    /// What pulls left out because this version does not know their kind
+    /// (see `SkippedKinds`). Older caches have none.
+    #[serde(default)]
+    pub skipped: Option<SkippedKinds>,
 }
 
 impl ItemCache {
@@ -51,6 +56,7 @@ impl ItemCache {
             items: BTreeMap::new(),
             pending: BTreeMap::new(),
             notices: BTreeMap::new(),
+            skipped: None,
         }
     }
 

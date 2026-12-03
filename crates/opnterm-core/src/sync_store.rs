@@ -72,6 +72,51 @@ impl Applied {
     }
 }
 
+/// The most kinds remembered as skipped, and the longest kind name kept.
+const MAX_SKIPPED_KINDS: usize = 32;
+const MAX_KIND_LEN: usize = 64;
+
+/// Items a pull left out because this version does not know their kind (a
+/// newer app wrote them): they stay on the server, unapplied. A later
+/// version that knows one of the kinds pulls again from `from_revision`,
+/// so the items reach it although the pull went past them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedKinds {
+    /// The lowest server revision of a skipped item.
+    pub from_revision: u64,
+    /// The kinds skipped (`RecordKind::as_str` of a newer app), sorted.
+    pub kinds: Vec<String>,
+}
+
+impl SkippedKinds {
+    /// Notes an item of `kind` at `revision` was skipped.
+    pub fn add(&mut self, revision: u64, kind: &str) {
+        self.from_revision = if self.kinds.is_empty() {
+            revision
+        } else {
+            self.from_revision.min(revision)
+        };
+        let kind: String = kind.chars().take(MAX_KIND_LEN).collect();
+        if !self.kinds.contains(&kind) && self.kinds.len() < MAX_SKIPPED_KINDS {
+            self.kinds.push(kind);
+            self.kinds.sort();
+        }
+    }
+
+    /// Takes in what `other` skipped too.
+    pub fn merge(&mut self, other: &SkippedKinds) {
+        for k in &other.kinds {
+            self.add(other.from_revision, k);
+        }
+    }
+
+    /// This version knows one of the kinds now (it was updated): the
+    /// skipped items should be pulled again.
+    pub fn now_known(&self) -> bool {
+        self.kinds.iter().any(|k| RecordKind::parse(k).is_some())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictReason {
     /// Both devices changed the same field; this copy lost.
@@ -341,6 +386,42 @@ impl Store {
             )
             .optional()?
             .map_or(0, |v| v as u64))
+    }
+
+    /// What pulls of the account left out (see [`SkippedKinds`]); `None`
+    /// when nothing was, or the note cannot be read.
+    pub fn sync_skipped(&self, account: Uuid) -> Result<Option<SkippedKinds>, StoreError> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT skipped FROM sync_meta WHERE account = ?1",
+                params![account.as_bytes().as_slice()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(text
+            .and_then(|t| serde_json::from_str::<SkippedKinds>(&t).ok())
+            .filter(|s| !s.kinds.is_empty()))
+    }
+
+    /// Replaces the note of what pulls of the account left out.
+    pub fn set_sync_skipped(
+        &self,
+        account: Uuid,
+        skipped: Option<&SkippedKinds>,
+    ) -> Result<(), StoreError> {
+        let text = skipped
+            .filter(|s| !s.kinds.is_empty())
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        self.conn.execute(
+            "INSERT INTO sync_meta(account, server_revision, skipped) VALUES (?1, 0, ?2)
+             ON CONFLICT(account) DO UPDATE SET skipped = excluded.skipped",
+            params![account.as_bytes().as_slice(), text],
+        )?;
+        Ok(())
     }
 
     /// When the account last finished a sync step (ms since the epoch).
