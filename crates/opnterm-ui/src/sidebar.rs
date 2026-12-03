@@ -1182,12 +1182,18 @@ impl SidebarView {
                                 cx.notify();
                             })),
                     )
+                    // A folder reads as a folder, not a host: a folder icon
+                    // and its name in the accent colour (as the Dashboard's
+                    // and Metrics' group headings).
+                    .child(folder_glyph(theme.accent).flex_shrink_0())
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.accent)
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(name.clone()),
                     )
                     .child(sort_btn)
