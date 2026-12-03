@@ -234,15 +234,15 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
 
 ## Task 4: `opnterm-wg` data path
 
-- [ ] `device.rs`: one tokio UDP socket per running network. The WireGuard state
+- [x] `device.rs`: one tokio UDP socket per running network. The WireGuard state
   machine drives handshakes, keepalives and rekeys from a timer task (every 250 ms, as
   the crate expects). Endpoint names are resolved with the system resolver; IPv4 and
   IPv6 endpoints both work.
-- [ ] `stack.rs`: a smoltcp `Interface` with the network's addresses. Packets from
+- [x] `stack.rs`: a smoltcp `Interface` with the network's addresses. Packets from
   WireGuard go into smoltcp; smoltcp's outgoing packets go into WireGuard. TCP buffers
   are bounded (256 KiB each way per connection). Only TCP and the UDP needed for DNS are
   used.
-- [ ] `stream.rs`: `WgStream` implements `AsyncRead + AsyncWrite` with wakers, so SSH and
+- [x] `stream.rs`: `WgStream` implements `AsyncRead + AsyncWrite` with wakers, so SSH and
   SFTP get backpressure. Dropping it closes the TCP connection cleanly.
 - [ ] `dns.rs`: an A/AAAA lookup through the tunnel to the network's DNS servers via
   `hickory-proto` messages over a smoltcp UDP socket. With no DNS set, names fall back to
@@ -259,6 +259,19 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
   `roams_after_network_change` (the client's UDP socket is replaced mid-stream),
   `idle_stop_and_restart`, `throughput_bounded_memory`.
 - [ ] Fuzz target for the `.conf` parser (`cargo fuzz`, not in CI).
+
+**Step 1 done 2026-12-03** (`device.rs`, `stack.rs`, `stream.rs`; tests `echo_round_trip`,
+`no_handshake_times_out`, `wrong_key_reports`, `roams_after_network_change`, plus
+`closing_ends_the_other_side`, `nothing_listening_is_refused`,
+`a_stopped_network_fails_its_streams`). One task per network owns the UDP socket and
+`gotatun`'s `Tunn`; smoltcp's interface and sockets sit behind a lock held only briefly, so
+streams read and write their TCP buffers directly. Incoming packets are only accepted from
+the peer's allowed IPs. Two things found while testing: the UDP socket asks for 4 MiB
+buffers and takes a whole burst per wakeup (a full 256 KiB window overflowed the default
+buffer and TCP then waited seconds to resend), and smoltcp's delayed ACK is off (it held
+back window updates). A rare 1 s pause remains when both directions are saturated and a
+receive buffer is completely full; `throughput_bounded_memory` (step 3) will show whether
+it matters. Steps 2 (DNS, allowed-IPs check on connect) and 3 (manager) follow.
 
 ## Task 5: Connecting through a network
 

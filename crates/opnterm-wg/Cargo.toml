@@ -16,3 +16,21 @@ opnterm-core = { path = "../opnterm-core", default-features = false }
 base64 = "0.22"
 getrandom = "0.3"
 zeroize.workspace = true
+bytes.workspace = true
+# Larger UDP buffers than tokio can ask for (already used by opnterm-scan).
+socket2 = "0.6"
+tokio = { workspace = true, features = ["net", "io-util"] }
+# The user-space TCP/IP stack: TCP, and UDP for DNS (step 2). No link
+# layer (packets are plain IP inside WireGuard), no raw sockets, no TUN.
+smoltcp = { version = "0.14", default-features = false, features = [
+    "std",
+    "medium-ip",
+    "proto-ipv4",
+    "proto-ipv6",
+    "socket-tcp",
+    "socket-udp",
+    "async",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }

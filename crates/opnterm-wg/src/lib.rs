@@ -3,6 +3,12 @@
 //! WireGuard protocol from `gotatun`, and a user-space TCP/IP stack. No TUN
 //! device, no system VPN and no admin rights.
 //!
+//! - [`config`]: `wg-quick` files in and out.
+//! - [`keys`]: each device's own key.
+//! - [`Tunnel`]: one running network (its task, UDP socket and WireGuard
+//!   state), handing out [`WgStream`]s: TCP connections inside the network
+//!   that SSH and Telnet use like sockets.
+//!
 //! # Why `gotatun`
 //!
 //! Chosen on 2026-12-03 over Cloudflare's `boringtun`, of which it is
@@ -29,7 +35,14 @@
 //! `gotatun` moves to `x25519-dalek` 3.
 
 pub mod config;
+mod device;
 pub mod keys;
+mod stack;
+mod stream;
+
+pub use device::{CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, Status, Tunnel, TunnelConfig, WgError};
+pub use stack::TCP_BUFFER;
+pub use stream::WgStream;
 
 /// Curve25519 keys, for making each device's own WireGuard key.
 pub use gotatun::x25519;
