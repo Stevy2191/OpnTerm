@@ -29,6 +29,38 @@ of any other product.
 
 Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 
+## Progress (keep this up to date)
+
+**Rule for everyone working on this plan, people and agents:**
+
+- Whenever a part is finished, tick it here in the same push that lands it.
+- Add the date, the commit and who did it.
+- If you start a part, mark it "in progress (name, date)" before you begin, so
+  two people don't build the same thing.
+- If you change a decision or the scope, write it under "Changes to the plan"
+  with the date and why.
+- Read this section first before starting.
+
+| Part | Status | Done (date · commit · who) |
+|---|---|---|
+| Plan written and approved by the owner | Done | 2026-12-03 · fa530bf · Stevy2191 (Claude) |
+| Phase 1a: first set-up on the server's web page | Not started | |
+| Phase 1b: sign-in page with animation and per-user choice | Not started | |
+| Phase 1c: admin area on the web page | Not started | |
+| Phase 1d: web client always behind sign-in | Not started | |
+| Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
+| Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
+| Phase 3a: shared animation list (names, timings) | Not started | |
+| Phase 3b: app Unlock animation setting and the five animations | Not started | |
+| Phase 3c: the same animations on the server's web page | Not started | |
+| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Not started | |
+| Phase 4b: Copper renamed Copper Circuit, using the new variants | Not started | |
+| Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
+
+### Changes to the plan
+
+None yet.
+
 ## Owner decisions (2026-12-03)
 
 1. **Server and app roles.**
