@@ -171,3 +171,78 @@ pub async fn tcp_check_via(
         Ok(Err(e)) => Err(CheckError::Other(e.to_string())),
     }
 }
+
+/// One step of Settings > Networks' Test and how it went (`Ok`: a short
+/// note such as "in 0.3 s").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestStep {
+    pub what: String,
+    pub result: Result<String, String>,
+}
+
+/// How long the Test's connection to a host may take.
+const TEST_CONNECT: Duration = Duration::from_secs(15);
+
+fn took(start: Instant) -> String {
+    let d = start.elapsed();
+    if d < Duration::from_secs(1) {
+        format!("in {} ms", d.as_millis())
+    } else {
+        format!("in {:.1} s", d.as_secs_f32())
+    }
+}
+
+/// Settings > Networks' Test: this device's key, the handshake with the
+/// endpoint, then (if `host` is given) a TCP connection to it through the
+/// network, closed at once. Each step is reported as it ends; the test
+/// stops at the first that fails. The direct way is never tried here,
+/// whatever "Use this network" says.
+pub async fn test_network(
+    manager: &NetworkManager,
+    network: &Network,
+    key: Option<&NetworkKey>,
+    host: Option<(&str, u16)>,
+    mut report: impl FnMut(TestStep),
+) {
+    let Some(key) = key else {
+        report(TestStep {
+            what: "This device\u{2019}s key".into(),
+            result: Err(
+                "this device has no key for the network yet: add this device to \
+                         your router first"
+                    .into(),
+            ),
+        });
+        return;
+    };
+    report(TestStep {
+        what: "This device\u{2019}s key".into(),
+        result: Ok("found".into()),
+    });
+    let start = Instant::now();
+    let up = manager.up(network, key).await;
+    let failed = up.is_err();
+    report(TestStep {
+        what: format!("Handshake with {}", network.peer.endpoint),
+        result: up
+            .map(|()| took(start))
+            .map_err(|e| NetworkError::Wg(e).to_string()),
+    });
+    let Some((host, port)) = host.filter(|_| !failed) else {
+        return;
+    };
+    let start = Instant::now();
+    let dialed = tokio::time::timeout(TEST_CONNECT, manager.dial(network, key, host, port)).await;
+    let result = match dialed {
+        Ok(Ok(stream)) => {
+            drop(stream);
+            Ok(took(start))
+        }
+        Ok(Err(e)) => Err(NetworkError::Wg(e).to_string()),
+        Err(_) => Err(format!("no answer in {} s", TEST_CONNECT.as_secs())),
+    };
+    report(TestStep {
+        what: format!("Connection to {host} port {port}"),
+        result,
+    });
+}

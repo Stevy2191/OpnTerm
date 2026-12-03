@@ -216,3 +216,33 @@ async fn a_change_of_network_carries_on() {
     manager.network_changed();
     echo(&mut s, b"after").await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn up_without_a_connection() {
+    // Settings > Networks' Test: start and handshake, nothing connected.
+    let (_server, net, key) = setup().await;
+    let manager = NetworkManager::with_timeouts(Duration::from_secs(5), Duration::from_secs(1));
+    let mut status = manager.status(net.id);
+    manager.up(&net, &key).await.unwrap();
+    assert!(matches!(*status.borrow(), NetworkStatus::Up(_)));
+    // Nothing uses it: it stops once idle.
+    wait_for(&mut status, Duration::from_secs(5), |s| {
+        *s == NetworkStatus::Stopped
+    })
+    .await;
+
+    // No endpoint answers: the reason, and a failed status.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (net, key) = network(
+        &keys::generate(),
+        &public(&keys::generate()),
+        &silent.local_addr().unwrap().to_string(),
+    );
+    let manager = NetworkManager::with_timeouts(Duration::from_secs(1), Duration::from_secs(60));
+    let err = manager.up(&net, &key).await.unwrap_err();
+    assert!(matches!(err, WgError::NoHandshake { .. }), "{err}");
+    assert_eq!(
+        *manager.status(net.id).borrow(),
+        NetworkStatus::Failed(err.to_string())
+    );
+}

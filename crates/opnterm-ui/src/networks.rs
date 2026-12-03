@@ -2,19 +2,21 @@
 //! WireGuard networks in the app: how a connection to a host gets its
 //! [`Dialer`], and Settings > Networks.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
-use opnterm_connect::{Dialer, NetworkStatus, shared_manager};
+use opnterm_connect::{Dialer, NetworkStatus, TestStep, shared_manager, test_network};
 use opnterm_core::files::bytes_text;
 use opnterm_core::ids::{NetworkId, WorkspaceId};
+use opnterm_core::model::Inheritable;
 use opnterm_core::network::{Network, UseNetwork};
 use opnterm_state::account::ago_text;
-use opnterm_state::networks::{USE_CHOICES, delete_text, network_users};
+use opnterm_state::host_draft::effective;
+use opnterm_state::networks::{USE_CHOICES, delete_text, network_choices, network_users};
 use opnterm_state::{AppData, ConnectPlan};
 
 use crate::dialogs::ConfirmDialog;
@@ -22,7 +24,9 @@ use crate::modal::ModalLayer;
 use crate::network_dialogs::{AddDeviceDialog, AddNetworkDialog};
 use crate::offload::spawn_async;
 use crate::theme::Theme;
-use crate::widgets::{ButtonKind, button, caption, disabled, error_text, segment, segments};
+use crate::widgets::{
+    ButtonKind, DropdownItem, button, caption, disabled, dropdown, error_text, segment, segments,
+};
 
 /// How `plan`'s first connection is made: directly, or through its
 /// network with this device's key (read from the vault now, never kept
@@ -103,6 +107,47 @@ pub struct NetworksPane {
     /// Networks whose "Add this device" sheet opened by itself already
     /// (once each while Settings is open, so "Later" sticks).
     offered: HashSet<NetworkId>,
+    /// Test runs, by network.
+    tests: HashMap<NetworkId, TestRun>,
+    /// The host each network's Test also connects to.
+    test_hosts: HashMap<NetworkId, TestHost>,
+    /// The network whose "Also connect to" menu is open.
+    menu: Option<NetworkId>,
+}
+
+/// A host for the Test to connect to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TestHost {
+    name: String,
+    address: String,
+    port: u16,
+}
+
+/// A Test run and its steps so far.
+#[derive(Default)]
+struct TestRun {
+    steps: Vec<TestStep>,
+    running: bool,
+}
+
+/// The workspace's hosts that reach `network`'s hosts through it (by
+/// their effective setting), by name.
+fn hosts_using(d: &AppData, ws: WorkspaceId, network: NetworkId) -> Vec<TestHost> {
+    let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspaces().iter().find(|w| w.id == ws)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<TestHost> = snap
+        .hosts
+        .iter()
+        .filter(|h| effective(h, snap, w).network.value == Some(network))
+        .map(|h| TestHost {
+            name: h.name.clone(),
+            address: h.address.clone(),
+            port: h.port.or(h.protocol.default_port()).unwrap_or(22),
+        })
+        .collect();
+    out.sort_by_key(|h| h.name.to_lowercase());
+    out
 }
 
 /// The networks of unlocked workspaces that this device has a key for.
@@ -142,6 +187,9 @@ impl NetworksPane {
             _refresh: refresh,
             _data: observed,
             offered: HashSet::new(),
+            tests: HashMap::new(),
+            test_hosts: HashMap::new(),
+            menu: None,
         }
     }
 
@@ -170,6 +218,232 @@ impl NetworksPane {
         let data = self.data.clone();
         let view = cx.new(|cx| AddDeviceDialog::new(data, ws, id, cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Sets the network every host of `ws` uses unless a folder or the
+    /// host sets its own.
+    fn set_default(&mut self, ws: WorkspaceId, id: Option<NetworkId>, cx: &mut Context<Self>) {
+        let saved = self.data.update(cx, |d, cx| {
+            let Some(mut defaults) = d
+                .workspaces()
+                .iter()
+                .find(|w| w.id == ws)
+                .map(|w| w.defaults.clone())
+            else {
+                return Ok(());
+            };
+            defaults.network = match id {
+                Some(id) => Inheritable::Value(Some(id)),
+                None => Inheritable::Inherit,
+            };
+            let r = d.save_workspace_defaults(ws, &defaults);
+            cx.notify();
+            r
+        });
+        self.error = saved.err().map(|e| format!("Could not save: {e}"));
+        cx.notify();
+    }
+
+    /// `k`: a number unique to this workspace in the section, for ids.
+    fn workspace_default(
+        &self,
+        k: usize,
+        ws: WorkspaceId,
+        current: Option<NetworkId>,
+        networks: &[Network],
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let mut choice = segments(theme);
+        for (j, (label, id)) in network_choices(networks).into_iter().enumerate() {
+            choice = choice.child(
+                segment(
+                    ("network-default", k * 1000 + j),
+                    label,
+                    current == id,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_default(ws, id, cx))),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .py(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(div().flex_shrink_0().child("Hosts in this workspace use"))
+                    .child(choice),
+            )
+            .child(caption(
+                "Unless a folder or the host sets its own Network (in the host editor\u{2019}s \
+                 advanced settings).",
+                theme,
+            ))
+    }
+
+    /// Runs the Test for `network`, showing each step as it ends.
+    fn test(&mut self, ws: WorkspaceId, network: Network, cx: &mut Context<Self>) {
+        let id = network.id;
+        if self.tests.get(&id).is_some_and(|t| t.running) {
+            return;
+        }
+        let key = self.data.read(cx).network_key(ws, id).ok().flatten();
+        let host = self.test_hosts.get(&id).cloned();
+        self.tests.insert(
+            id,
+            TestRun {
+                steps: Vec::new(),
+                running: true,
+            },
+        );
+        let (tx, rx) = async_channel::unbounded();
+        let done = spawn_async(cx, async move {
+            let target = host.as_ref().map(|h| (h.address.as_str(), h.port));
+            test_network(&shared_manager(), &network, key.as_ref(), target, |step| {
+                let _ = tx.try_send(step);
+            })
+            .await;
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(step) = rx.recv().await {
+                let pushed = this.update(cx, |v, cx| {
+                    if let Some(t) = v.tests.get_mut(&id) {
+                        t.steps.push(step);
+                    }
+                    cx.notify();
+                });
+                if pushed.is_err() {
+                    return;
+                }
+            }
+            let _ = done.recv().await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(t) = v.tests.get_mut(&id) {
+                    t.running = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// "Test" with the host it also connects to, and the steps so far.
+    fn test_row(
+        &self,
+        i: usize,
+        ws: WorkspaceId,
+        n: &Network,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let id = n.id;
+        let run = self.tests.get(&id);
+        let running = run.is_some_and(|t| t.running);
+        let chosen = self.test_hosts.get(&id);
+        let open = self.menu == Some(id);
+        // The hosts are worked out only while the menu is open.
+        let mut items = vec![DropdownItem::new(
+            "No host (handshake only)",
+            chosen.is_none(),
+            cx.listener(move |this, _, _, cx| {
+                this.test_hosts.remove(&id);
+                this.menu = None;
+                cx.notify();
+            }),
+        )];
+        if open {
+            for h in hosts_using(self.data.read(cx), ws, id) {
+                let selected = chosen == Some(&h);
+                let label = format!("{} ({}:{})", h.name, h.address, h.port);
+                items.push(DropdownItem::new(
+                    label,
+                    selected,
+                    cx.listener(move |this, _, _, cx| {
+                        this.test_hosts.insert(id, h.clone());
+                        this.menu = None;
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+        let value = chosen.map_or("No host (handshake only)".to_string(), |h| {
+            format!("Also connect to {}", h.name)
+        });
+        let weak = cx.weak_entity();
+        let menu = dropdown(
+            format!("network-test-host-{i}"),
+            value,
+            open,
+            !running,
+            items,
+            cx.listener(move |this, _, _, cx| {
+                this.menu = if this.menu == Some(id) {
+                    None
+                } else {
+                    Some(id)
+                };
+                cx.notify();
+            }),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.menu == Some(id) {
+                        this.menu = None;
+                        cx.notify();
+                    }
+                });
+            },
+            theme,
+        );
+        let button = button(
+            ("network-test", i),
+            if running { "Testing\u{2026}" } else { "Test" },
+            ButtonKind::Secondary,
+            theme,
+        )
+        .h(px(30.0));
+        let network = n.clone();
+        let button = if running {
+            disabled(button)
+        } else {
+            button.on_click(cx.listener(move |this, _, _, cx| this.test(ws, network.clone(), cx)))
+        };
+        let mut steps = div().flex().flex_col().gap(px(2.0));
+        for step in run.map(|r| r.steps.as_slice()).unwrap_or_default() {
+            let (mark, text, color) = match &step.result {
+                Ok(t) => ("\u{2713}", format!("{}: {t}", step.what), theme.success),
+                Err(e) => ("\u{2717}", format!("{}: {e}", step.what), theme.danger),
+            };
+            steps = steps.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.0))
+                    .child(div().text_color(color).child(mark))
+                    .child(caption(text, theme)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(button)
+                    .child(div().w(px(320.0)).child(menu)),
+            )
+            .child(steps)
     }
 
     fn stop(&mut self, id: NetworkId, cx: &mut Context<Self>) {
@@ -338,6 +612,7 @@ impl NetworksPane {
                     .child(choices),
             )
             .child(caption(explain.to_string(), theme))
+            .child(self.test_row(i, ws, n, cx, theme))
     }
 }
 
@@ -350,6 +625,8 @@ impl Render for NetworksPane {
             name: String,
             locked: bool,
             networks: Vec<Listed>,
+            /// The workspace's own default (`Inherit`: none).
+            default: Option<NetworkId>,
         }
         let shown: Vec<Shown> = {
             let d = self.data.read(cx);
@@ -377,6 +654,7 @@ impl Render for NetworksPane {
                         name: w.name.clone(),
                         locked: !d.is_unlocked(w.id),
                         networks,
+                        default: w.defaults.network.value().copied().flatten(),
                     }
                 })
                 .collect()
@@ -432,9 +710,14 @@ impl Render for NetworksPane {
             if w.networks.is_empty() {
                 out = out.child(caption("No networks yet.", &theme).py(px(6.0)));
             }
+            let has_networks = !w.networks.is_empty();
+            let choices: Vec<Network> = w.networks.iter().map(|l| l.network.clone()).collect();
             for listed in w.networks {
                 out = out.child(self.card(i, w.id, listed, cx, &theme));
                 i += 1;
+            }
+            if has_networks {
+                out = out.child(self.workspace_default(i, w.id, w.default, &choices, cx, &theme));
             }
         }
         out.children(

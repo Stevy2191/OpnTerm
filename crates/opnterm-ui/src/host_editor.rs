@@ -18,6 +18,7 @@ use opnterm_core::model::{
 };
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
+use opnterm_state::networks::{network_choices, network_label, network_outcome};
 use opnterm_state::{
     AppData, CredentialDraft, CredentialMode, DraftKind, FieldError, ForwardDraft, HostForm,
     ProxyMode, SignInKind, connect_plan, device_choices_in, device_label_in, effective,
@@ -1253,6 +1254,7 @@ impl HostEditor {
         let metrics = self.metrics_section(&ws, &snap, theme, cx);
         let server = self.server_sessions_section(&ws, &snap, theme, cx);
         let through = self.connect_through(&ws, &snap, theme, cx);
+        let network = self.network_section(&ws, &snap, theme, cx);
         let proxy = self.proxy_command_section(&ws, &snap, theme, cx);
         let rest = if self.form.protocol == Protocol::Ssh {
             self.algorithms(&ws, &snap, theme, cx)
@@ -1269,6 +1271,7 @@ impl HostEditor {
             .child(metrics)
             .children(server)
             .child(through)
+            .child(network)
             .child(proxy)
             .child(rest)
             .into_any_element()
@@ -1640,6 +1643,81 @@ impl HostEditor {
             ))
             .child(dd)
             .child(outcome)
+            .into_any_element()
+    }
+
+    /// "Network": a WireGuard network the first connection goes through,
+    /// inherited from the folder or the workspace unless set here.
+    fn network_section(
+        &mut self,
+        ws: &Workspace,
+        snap: &WorkspaceSnapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
+        let mut inherited = preview.clone();
+        inherited.settings.network = Inheritable::Inherit;
+        let ie = effective(&inherited, snap, ws);
+        let inherit_label = format!(
+            "Inherit: {} ({})",
+            network_label(ie.network.value, &snap.networks),
+            source_label(&ie.network.source, &snap.folders)
+        );
+        let value = match &self.form.settings.network {
+            Inheritable::Inherit => inherit_label.clone(),
+            Inheritable::Value(id) => network_label(*id, &snap.networks),
+        };
+        let mut items = vec![DropdownItem::new(
+            inherit_label,
+            self.form.settings.network == Inheritable::Inherit,
+            cx.listener(|this, _, _, cx| {
+                this.form.settings.network = Inheritable::Inherit;
+                this.test = TestState::Idle;
+                this.set_dropdown(None, cx);
+            }),
+        )];
+        for (label, id) in network_choices(&snap.networks) {
+            items.push(DropdownItem::new(
+                label,
+                self.form.settings.network == Inheritable::Value(id),
+                cx.listener(move |this, _, _, cx| {
+                    this.form.settings.network = Inheritable::Value(id);
+                    this.test = TestState::Idle;
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
+        let weak = cx.weak_entity();
+        let dd = dropdown(
+            "network",
+            value,
+            self.open_dropdown == Some("network"),
+            true,
+            items,
+            cx.listener(|this, _, _, cx| this.set_dropdown(Some("network"), cx)),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            theme,
+        );
+        let outcome = network_outcome(&effective(&preview, snap, ws), &snap.networks);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Network"),
+            )
+            .child(caption(
+                "Reach this host through one of your WireGuard networks (Settings, \
+                 Networks), such as your home network while away.",
+                theme,
+            ))
+            .child(dd)
+            .child(caption(outcome, theme))
             .into_any_element()
     }
 

@@ -154,6 +154,8 @@ gpui::actions!(
         ShowForwards,
         /// List the tunnels (forwards running without a tab).
         ShowTunnels,
+        /// Open Settings at Networks (the status bar's network item).
+        ShowNetworks,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

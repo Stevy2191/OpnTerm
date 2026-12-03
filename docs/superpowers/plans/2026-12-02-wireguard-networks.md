@@ -407,11 +407,11 @@ network" and delete; (2) adding networks and the "Add this device to your router
   automatically when a synced network has no key on this device yet.
 - [x] **Use this network:** Only when away (default) / Always, with one line explaining
   each.
-- [ ] **Test**: starts the network, waits for a handshake and, if the user picks a host,
+- [x] **Test**: starts the network, waits for a handshake and, if the user picks a host,
   opens a TCP connection to it. Shows each step's result.
-- [ ] Host editor, folder panel and workspace settings: the "Network" picker
+- [x] Host editor, folder panel and workspace settings: the "Network" picker
   (decision 4), with the proxy-command / "Through server" notes.
-- [ ] Status bar: while a network is up, a small "Home (WG)" item with bytes in and out.
+- [x] Status bar: while a network is up, a small "Home (WG)" item with bytes in and out.
   Clicking it opens the section.
 
 **Step 2 (2026-12-03):** a device's address in the tunnel is per device too, not only its
@@ -424,6 +424,20 @@ a device that gets the network by sync enters the address its router gives it in
 Settings > Networks lists a network with no key on this device; "This device..." opens
 it any time. The `[Peer]` block (and its QR code) holds the public key, the preshared
 key if the device has one, and the device's addresses as single hosts.
+
+**Done 2026-12-03 (step 3):**
+- Test: `opnterm_connect::test_network` reports the key, the handshake
+  (`NetworkManager::up`, new: start and wait, nothing connected) and, when a host is
+  picked, a TCP connection through the network (never directly, whatever "Use this
+  network" says). The host menu lists the workspace's hosts whose effective network is
+  this one.
+- There was no editor for a workspace's default settings, so the workspace's Network is
+  set in Settings > Networks ("Hosts in this workspace use"). The host editor (advanced
+  settings, under "Connect through") and the folder panel have the picker; the host
+  editor says what the setting does, the proxy command and server sessions included.
+- Status bar: `StatusLine.networks`, "Home (WG) ↓ 2.5 MB ↑ 900 bytes", refreshed on the
+  app's 1 s tick (status only, no vault read) and redrawn only when it changes. It shows
+  with no tab open too. Clicking it (`ShowNetworks`) opens Settings at Networks.
 
 ## Task 8: Android
 

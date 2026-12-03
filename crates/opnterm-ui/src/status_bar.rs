@@ -12,7 +12,7 @@ use opnterm_state::{ForwardsLine, StatusLine, gauge_fraction, rate_label};
 
 use crate::terminal_view::Throughput;
 
-use crate::{ShowForwards, ShowTunnels};
+use crate::{ShowForwards, ShowNetworks, ShowTunnels};
 
 use crate::theme::Theme;
 
@@ -52,6 +52,7 @@ fn slim_bar(line: Option<&StatusLine>, theme: &Theme, meter: impl FnOnce() -> Di
         })
         .children(forwards_chip(l, theme))
         .children(tunnels_chip(l, theme))
+        .children(networks_chip(l, theme))
         .child(div().flex_1())
         .child(div().child(l.size.clone()))
         .child(div().child(l.encoding).into_any_element())
@@ -70,6 +71,24 @@ pub fn forwards_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
 pub fn tunnels_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
     let f = line.tunnels.as_ref()?;
     Some(chip("status-tunnels", f, || Box::new(ShowTunnels), theme))
+}
+
+/// The WireGuard networks that are up: "Home (WG) ↓ 2.5 MB ↑ 900 bytes"
+/// (click for Settings, Networks). Shown whichever tab is active.
+pub fn networks_chip(line: &StatusLine, theme: &Theme) -> Option<AnyElement> {
+    let text = line.networks.clone()?;
+    Some(
+        div()
+            .id("status-networks")
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .text_color(theme.accent)
+            .hover(|s| s.text_color(theme.text))
+            .child(text)
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowNetworks), cx))
+            .into_any_element(),
+    )
 }
 
 fn chip(

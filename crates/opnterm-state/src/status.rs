@@ -53,18 +53,25 @@ pub struct StatusLine {
     /// The tunnels (forwards running without a tab), whichever tab is
     /// active. Set by the window.
     pub tunnels: Option<crate::forwards::ForwardsLine>,
+    /// The WireGuard networks that are up ("Home (WG) ↓ 2.5 MB ↑ 900
+    /// bytes"), whichever tab is active. Set by the window.
+    pub networks: Option<String>,
 }
 
 impl StatusLine {
-    /// The bar with no tab open: only the tunnels.
-    pub fn tunnels_only(tunnels: crate::forwards::ForwardsLine) -> Self {
+    /// The bar with no tab open: only the tunnels and networks.
+    pub fn tunnels_only(
+        tunnels: Option<crate::forwards::ForwardsLine>,
+        networks: Option<String>,
+    ) -> Self {
         StatusLine {
             connection: String::new(),
             size: String::new(),
             encoding: "",
             device: None,
             forwards: None,
-            tunnels: Some(tunnels),
+            tunnels,
+            networks,
         }
     }
 }
@@ -122,5 +129,6 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
         device: None,
         forwards: None,
         tunnels: None,
+        networks: None,
     }
 }

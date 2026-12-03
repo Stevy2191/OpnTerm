@@ -432,6 +432,13 @@ impl SettingsView {
         }
     }
 
+    /// Shows Settings > Networks (the status bar's network item).
+    pub fn show_networks(&mut self, cx: &mut Context<Self>) {
+        self.section = Section::Networks;
+        self.menu = None;
+        cx.notify();
+    }
+
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(m) { None } else { Some(m) };
         cx.notify();

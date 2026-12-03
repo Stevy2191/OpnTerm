@@ -34,7 +34,8 @@ pub mod proxy;
 pub mod tunnel;
 pub use away::{HEAD_START, Way, last_route, network_changed};
 pub use network::{
-    Dialer, NetworkError, NetworkManager, NetworkStatus, shared_manager, tcp_check_via,
+    Dialer, NetworkError, NetworkManager, NetworkStatus, TestStep, shared_manager, tcp_check_via,
+    test_network,
 };
 pub use never_prompt::{
     NeverPrompt, detail_output, exec_error, probe_error, probe_output, run_detail, run_probe,

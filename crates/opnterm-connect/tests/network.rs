@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use opnterm_connect::{
     ConnectError, CredentialPrompter, Dialer, NetworkError, NetworkManager, NetworkStatus, Target,
-    open, open_sftp, worth_retrying,
+    TestStep, open, open_sftp, test_network, worth_retrying,
 };
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::forward::{ForwardState, PortForward};
@@ -460,5 +460,72 @@ async fn jump_host_through_network() {
         matches!(s.status(), NetworkStatus::Up(_)),
         "{:?}",
         s.status()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_reports_each_step() {
+    let s = Setup::new().await;
+    let run = |key: Option<NetworkKey>, host: Option<(&'static str, u16)>| {
+        let (manager, network) = (s.manager.clone(), s.network.clone());
+        async move {
+            let mut steps = Vec::new();
+            test_network(&manager, &network, key.as_ref(), host, |st| steps.push(st)).await;
+            steps
+        }
+    };
+    let ok = |st: &TestStep| st.result.is_ok();
+
+    // The key, the handshake, and a host that answers (the echo port).
+    let steps = run(Some(s.key.clone()), Some((PEER, 7))).await;
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert!(steps.iter().all(ok), "{steps:?}");
+    assert_eq!(
+        steps[1].what,
+        format!("Handshake with {}", s.network.peer.endpoint)
+    );
+    assert_eq!(steps[2].what, format!("Connection to {PEER} port 7"));
+
+    // A port nothing listens on: the last step says so.
+    let steps = run(Some(s.key.clone()), Some((PEER, 9))).await;
+    assert!(steps[1].result.is_ok());
+    assert!(steps[2].result.is_err(), "{steps:?}");
+
+    // No key on this device: it stops at once, the network not started.
+    s.manager.stop(s.network.id).await;
+    let steps = run(None, Some((PEER, 7))).await;
+    assert_eq!(steps.len(), 1);
+    assert!(
+        steps[0]
+            .result
+            .as_ref()
+            .unwrap_err()
+            .contains("add this device")
+    );
+    assert_eq!(s.status(), NetworkStatus::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_stops_without_a_handshake() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (network, key) = network(
+        &keys::generate(),
+        &keys::public_key(&keys::generate()).unwrap(),
+        silent.local_addr().unwrap(),
+    );
+    let manager = NetworkManager::with_timeouts(Duration::from_secs(1), Duration::from_secs(60));
+    let mut steps = Vec::new();
+    test_network(&manager, &network, Some(&key), Some((PEER, 7)), |st| {
+        steps.push(st)
+    })
+    .await;
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert!(
+        steps[1]
+            .result
+            .as_ref()
+            .unwrap_err()
+            .starts_with("no handshake with 127.0.0.1:"),
+        "{steps:?}"
     );
 }

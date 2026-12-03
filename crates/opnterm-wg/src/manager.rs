@@ -123,23 +123,18 @@ impl NetworkManager {
         let slot = self.slot(network.id);
         let tunnel = self.start(&slot, network, key).await?;
         let result = connect(&tunnel, host, port).await;
-        match &result {
-            Ok(_) => publish(&slot, &tunnel),
-            Err(e @ WgError::NoHandshake { .. }) => {
-                // Stop it: the next attempt starts afresh (new socket, the
-                // endpoint's name looked up again).
-                let mut current = slot.current.lock().await;
-                if current
-                    .as_ref()
-                    .is_some_and(|r| Arc::ptr_eq(&r.tunnel, &tunnel))
-                {
-                    *current = None;
-                    slot.status
-                        .send_replace(NetworkStatus::Failed(e.to_string()));
-                }
-            }
-            Err(_) => {}
-        }
+        settle(&slot, &tunnel, result.as_ref().err()).await;
+        result
+    }
+
+    /// Starts `network` (if it is not running) and waits for its handshake,
+    /// with nothing connected: Settings > Networks' Test. Like any network
+    /// with no connection, it stops after the idle time.
+    pub async fn up(&self, network: &Network, key: &NetworkKey) -> Result<(), WgError> {
+        let slot = self.slot(network.id);
+        let tunnel = self.start(&slot, network, key).await?;
+        let result = tunnel.wait_up().await;
+        settle(&slot, &tunnel, result.as_ref().err()).await;
         result
     }
 
@@ -238,6 +233,27 @@ async fn connect(tunnel: &Tunnel, host: &str, port: u16) -> Result<WgStream, WgE
         }
     }
     Err(last.expect("at least one address was tried"))
+}
+
+/// After a dial or an `up`: publishes the status, or after no handshake
+/// stops the tunnel, so the next attempt starts afresh (new socket, the
+/// endpoint's name looked up again).
+async fn settle(slot: &Slot, tunnel: &Arc<Tunnel>, error: Option<&WgError>) {
+    match error {
+        None => publish(slot, tunnel),
+        Some(e @ WgError::NoHandshake { .. }) => {
+            let mut current = slot.current.lock().await;
+            if current
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(&r.tunnel, tunnel))
+            {
+                *current = None;
+                slot.status
+                    .send_replace(NetworkStatus::Failed(e.to_string()));
+            }
+        }
+        Some(_) => {}
+    }
 }
 
 /// Publishes the tunnel's status as the network's.

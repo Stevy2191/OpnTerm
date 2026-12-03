@@ -20,6 +20,7 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
+use opnterm_state::networks::{UpNetwork, networks_line};
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, LockDecision,
     SendTarget, SettingsFile, SplitDir, StartScreen, Startup, StatusLine, StatusSource, TabId,
@@ -39,10 +40,10 @@ use opnterm_ui::{
     HostKeyChangedDialog, ImportHosts, InstallUpdate, LockVault, ModalLayer, ModalsClosed,
     NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard, OpenFilesHere, OpenSettings,
     PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
-    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards, ShowTunnels, SidebarEvent,
-    SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView,
-    TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance,
-    skinned_status_bar,
+    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards, ShowNetworks, ShowTunnels,
+    SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent,
+    TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck,
+    apply_appearance, skinned_status_bar,
 };
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
@@ -520,6 +521,8 @@ struct Shell {
     forwards_dialog: Option<(TabId, WeakEntity<ForwardsDialog>)>,
     /// Hosts' forwards running without a terminal tab.
     tunnels: Tunnels,
+    /// The status bar's item for the WireGuard networks that are up.
+    networks_line: Option<String>,
     /// Host and Files tabs that are connected (closing one logs
     /// "disconnected" for the Dashboard).
     connected_tabs: HashSet<TabId>,
@@ -677,6 +680,7 @@ impl Shell {
                     opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
                     // Dashboard checks: start what is due, follow (un)locks.
                     opnterm_ui::collector_runner::collector_tick(&shell.data.clone(), cx);
+                    shell.refresh_networks_line(cx);
                     for r in opnterm_ui::sync_runner::SyncRunner::take_removed(cx) {
                         shell.workspace_removed(&r.name, &r.hosts, true, cx);
                     }
@@ -751,6 +755,7 @@ impl Shell {
             forwards_elsewhere: HashMap::new(),
             forwards_dialog: None,
             tunnels,
+            networks_line: None,
             connected_tabs: HashSet::new(),
             unlock_overlay: None,
             snippets,
@@ -1069,10 +1074,37 @@ impl Shell {
         self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
     }
 
-    fn open_settings(&mut self, cx: &mut Context<Self>) {
+    fn open_settings(&mut self, cx: &mut Context<Self>) -> Entity<SettingsView> {
         let (data, modals) = (self.data.clone(), self.modals.clone());
         let view = cx.new(|cx| SettingsView::new(data, modals, cx));
-        self.modals.update(cx, |m, cx| m.show(view, cx));
+        self.modals.update(cx, |m, cx| m.show(view.clone(), cx));
+        view
+    }
+
+    /// The status bar's network item: the networks of unlocked workspaces
+    /// that are up. Redraws only when it changed.
+    fn refresh_networks_line(&mut self, cx: &mut Context<Self>) {
+        let manager = opnterm_connect::shared_manager();
+        let up: Vec<UpNetwork> = {
+            let d = self.data.read(cx);
+            d.workspaces()
+                .iter()
+                .flat_map(|w| d.networks(w.id))
+                .filter_map(|n| match &*manager.status(n.id).borrow() {
+                    opnterm_connect::NetworkStatus::Up(stats) => Some(UpNetwork {
+                        name: n.name.clone(),
+                        bytes_in: stats.bytes_in,
+                        bytes_out: stats.bytes_out,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        let line = networks_line(&up);
+        if line != self.networks_line {
+            self.networks_line = line;
+            cx.notify();
+        }
     }
 
     /// At launch: at most once a day, asks GitHub for the latest release.
@@ -1288,7 +1320,9 @@ impl Shell {
     fn status(&self, cx: &App) -> Option<StatusLine> {
         // With no tab open, the bar still shows running tunnels.
         let Some(tab) = self.workbench.read(cx).active_tab() else {
-            return self.tunnels.line().map(StatusLine::tunnels_only);
+            let (tunnels, networks) = (self.tunnels.line(), self.networks_line.clone());
+            return (tunnels.is_some() || networks.is_some())
+                .then(|| StatusLine::tunnels_only(tunnels, networks));
         };
         let size = self
             .content
@@ -1361,6 +1395,7 @@ impl Shell {
             (None, None) => None,
         };
         line.tunnels = self.tunnels.line();
+        line.networks = self.networks_line.clone();
         Some(line)
     }
 
@@ -2736,7 +2771,9 @@ impl Render for Shell {
                 .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
                     this.show_add_workspace(false, cx)
                 }))
-                .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+                .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                    this.open_settings(cx);
+                }))
                 .on_action(
                     cx.listener(|this, _: &opnterm_ui::AttachServerSession, _, cx| {
                         this.attach_server_session(cx)
@@ -2822,6 +2859,10 @@ impl Render for Shell {
                 }))
                 .on_action(cx.listener(|this, _: &ShowTunnels, _, cx| {
                     this.show_tunnels(cx);
+                }))
+                .on_action(cx.listener(|this, _: &ShowNetworks, _, cx| {
+                    let view = this.open_settings(cx);
+                    view.update(cx, |v, cx| v.show_networks(cx));
                 }))
                 // Quitting asks first while forwards run.
                 .on_action(cx.listener(|this, _: &Quit, _, cx| {
