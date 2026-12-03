@@ -394,3 +394,44 @@ td.metric { white-space: nowrap; }
 .recovery-key { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; letter-spacing: 0.04em; user-select: all; }
 img.qr { display: block; width: 200px; height: 200px; margin: 0 0 12px; image-rendering: pixelated; border-radius: 6px; }
 ul.codes { list-style: none; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; columns: 2; user-select: all; }
+
+/* The sign-in animation over the page (welcome.rs). Placeholders for phase 3c,
+   which brings the real Molten pour and Torn open; same ids and lengths. A
+   click ends it; reduced motion never shows it. */
+.signin-anim { position: fixed; inset: 0; z-index: 100; overflow: hidden; cursor: pointer; }
+.signin-anim .layer { position: absolute; top: 0; bottom: 0; animation-fill-mode: forwards; }
+.anim-molten_pour .layer.one {
+  left: 0; right: 0;
+  background: linear-gradient(180deg, #ffd27a 0%, #f08a2c 35%, #c8401c 70%, #5c1408 100%);
+  animation: molten-drain 1.6s cubic-bezier(.55, 0, .35, 1) forwards;
+}
+.anim-molten_pour .layer.two {
+  left: 0; right: 0; height: 18%; top: auto;
+  background: radial-gradient(120% 100% at 50% 100%, #fff1b8cc, #ffb34700 70%);
+  animation: molten-glow 1.6s ease-in forwards;
+}
+@keyframes molten-drain {
+  0%, 20% { clip-path: inset(0 0 0 0); }
+  100% { clip-path: inset(100% 0 0 0); }
+}
+@keyframes molten-glow {
+  0%, 20% { opacity: 1; transform: translateY(-460%); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+.anim-torn_open .layer {
+  left: 0; right: 0;
+  background: linear-gradient(160deg, #4a3a2e, #241c16);
+  animation-duration: 1.4s; animation-timing-function: cubic-bezier(.7, 0, .3, 1);
+}
+/* Both halves share one seam, so the cover is whole until it tears. */
+.anim-torn_open .layer.one {
+  clip-path: polygon(0 0, 50% 0, 47% 9%, 53% 18%, 46% 30%, 52% 41%, 45% 53%, 53% 64%, 47% 76%, 54% 88%, 49% 100%, 0 100%);
+  animation-name: torn-left;
+}
+.anim-torn_open .layer.two {
+  clip-path: polygon(50% 0, 47% 9%, 53% 18%, 46% 30%, 52% 41%, 45% 53%, 53% 64%, 47% 76%, 54% 88%, 49% 100%, 100% 100%, 100% 0);
+  animation-name: torn-right;
+}
+@keyframes torn-left { 0%, 18% { transform: none; } 100% { transform: translateX(-60%) rotate(-4deg); } }
+@keyframes torn-right { 0%, 18% { transform: none; } 100% { transform: translateX(60%) rotate(4deg); } }
+@media (prefers-reduced-motion: reduce) { .signin-anim { display: none; } }

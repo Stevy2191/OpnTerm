@@ -404,6 +404,24 @@ pub async fn push_items<T: Transport>(
     shared.note(client.sync_push(access.expose(), req).await)
 }
 
+/// The person's own web page settings, with the server's defaults.
+pub async fn account_preferences<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.account_preferences(access.expose()).await)
+}
+
+pub async fn set_account_preferences<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    p: &opnterm_proto::AccountPreferences,
+) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.set_account_preferences(access.expose(), p).await)
+}
+
 /// Registration and two-factor settings (admins only).
 pub async fn admin_settings<T: Transport>(
     client: &ServerClient<T>,

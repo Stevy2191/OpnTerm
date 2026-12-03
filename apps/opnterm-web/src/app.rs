@@ -143,6 +143,12 @@ pub(crate) struct Ctx {
     /// Offer two-factor once the vault shows (after set-up).
     pub(crate) offer_two_factor: StoredValue<bool>,
     pub(crate) two_factor_open: RwSignal<bool>,
+    /// The sign-in animation playing now, and which `start` it belongs to.
+    pub(crate) anim: RwSignal<Option<opnterm_web_core::anim::Animation>>,
+    pub(crate) anim_ticket: StoredValue<u32>,
+    /// The person's own settings and the server's defaults (once fetched).
+    pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
+    pub(crate) account_open: RwSignal<bool>,
 }
 
 impl Ctx {
@@ -178,6 +184,10 @@ impl Ctx {
             new_account: StoredValue::new(false),
             offer_two_factor: StoredValue::new(false),
             two_factor_open: RwSignal::new(false),
+            anim: RwSignal::new(None),
+            anim_ticket: StoredValue::new(0),
+            prefs: RwSignal::new(None),
+            account_open: RwSignal::new(false),
         }
     }
 
@@ -266,9 +276,11 @@ impl Ctx {
         self.reset_view();
         self.autolock
             .update_value(|l| l.activity(browser::now_ms()));
+        let shared = a.shared();
         self.account.set_value(Some(a));
         self.screen.set(Screen::Vault);
         self.rev.update(|r| *r += 1);
+        crate::welcome::after_sign_in(self, shared);
         self.sync().await;
     }
 
@@ -278,6 +290,7 @@ impl Ctx {
             .update_value(|l| l.activity(browser::now_ms()));
         self.screen.set(Screen::Vault);
         self.rev.update(|r| *r += 1);
+        crate::welcome::after_unlock(self);
         leptos::task::spawn_local(self.sync());
     }
 
@@ -430,6 +443,7 @@ impl Ctx {
         self.clear_clipboard_now();
         self.reset_view();
         self.workspace.set(None);
+        crate::welcome::forget(self);
         self.screen.set(Screen::SignIn);
         self.rev.update(|r| *r += 1);
     }
@@ -541,6 +555,7 @@ pub fn App() -> impl IntoView {
     provide_context(crate::look::Look::new());
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
+    crate::welcome::watch_keys(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
     crate::join::watch_server(ctx);
@@ -584,6 +599,13 @@ pub fn App() -> impl IntoView {
                         >
                             "Passkey"
                         </button>
+                        <button
+                            class="secondary"
+                            title="Your sign-in animation and two-factor"
+                            on:click=move |_| ctx.account_open.set(true)
+                        >
+                            "Account"
+                        </button>
                         <button class="secondary" on:click=move |_| ctx.lock()>"Lock"</button>
                     </Show>
                     <button
@@ -621,6 +643,8 @@ pub fn App() -> impl IntoView {
             <Questions />
             <crate::passkey::PasskeyDialog />
             <crate::join::TwoFactorDialog />
+            <crate::welcome::AccountDialog />
+            <crate::welcome::SignInAnimation />
             <footer class="muted">
                 {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
                 " \u{b7} Your master password, credentials and sessions are encrypted in this \

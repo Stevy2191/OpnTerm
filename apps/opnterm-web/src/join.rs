@@ -641,20 +641,28 @@ pub(crate) fn watch_server(ctx: Ctx) {
             ctx.screen.set(Screen::Create);
         }
     });
-    // A dialog that offers two-factor once the vault shows, after set-up.
-    Effect::new(move |_| {
-        if ctx.screen.get() == Screen::Vault && ctx.offer_two_factor.get_value() {
-            ctx.offer_two_factor.set_value(false);
-            let required =
-                matches!(ctx.server.get_untracked(), ServerState::Ready(i) if i.require_2fa);
-            if !required {
-                set_timeout(
-                    move || ctx.two_factor_open.set(true),
-                    Duration::from_millis(300),
-                );
+}
+
+/// After set-up, once the sign-in animation is over: the dialog that
+/// offers two-factor (unless the account has it already, as when the
+/// server required it).
+pub(crate) fn offer_two_factor(ctx: Ctx) {
+    if !ctx.offer_two_factor.get_value() {
+        return;
+    }
+    ctx.offer_two_factor.set_value(false);
+    let wait = ctx.anim.get_untracked().map_or(0, |a| a.ms) + 300;
+    set_timeout(
+        move || {
+            let on = ctx
+                .account
+                .with_value(|a| a.as_ref().is_some_and(|a| a.user().totp_enabled));
+            if ctx.screen.get_untracked() == Screen::Vault && !on {
+                ctx.two_factor_open.set(true);
             }
-        }
-    });
+        },
+        Duration::from_millis(wait.into()),
+    );
 }
 
 /// Whether the sign-in screen offers to create an account.

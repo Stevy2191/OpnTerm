@@ -30,6 +30,8 @@ mod snippets;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
 mod text;
+#[cfg(target_arch = "wasm32")]
+mod welcome;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

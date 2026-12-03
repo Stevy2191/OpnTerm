@@ -246,6 +246,28 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    pub async fn account_preferences(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+        self.call(Method::Get, paths::ACCOUNT_PREFERENCES, None, Some(access))
+            .await
+    }
+
+    pub async fn set_account_preferences(
+        &self,
+        access: &str,
+        p: &opnterm_proto::AccountPreferences,
+    ) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+        self.call(
+            Method::Put,
+            paths::ACCOUNT_PREFERENCES,
+            Some(to_value(p)?),
+            Some(access),
+        )
+        .await
+    }
+
     pub async fn admin_settings(&self, access: &str) -> Result<AdminSettings, SyncError> {
         self.call(Method::Get, paths::ADMIN_SETTINGS, None, Some(access))
             .await

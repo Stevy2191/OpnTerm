@@ -45,7 +45,7 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 |---|---|---|
 | Plan written and approved by the owner | Done | 2026-12-03 · fa530bf · Stevy2191 (Claude) |
 | Phase 1a: first set-up on the server's web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
-| Phase 1b: sign-in page with animation and per-user choice | Not started | |
+| Phase 1b: sign-in page with animation and per-user choice | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1c: admin area on the web page | Not started | |
 | Phase 1d: web client always behind sign-in | Not started | |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
@@ -99,6 +99,26 @@ in the server and web client code.
     (named after the email, as the app names it), so hosts can be added at once. For
     Phase 2: an app signing in to an account that already has workspaces should not
     add an empty one of its own.
+
+**2026-12-03 (AbyssalOath, Phase 1b).** How 1b was built, for 3a and 3c:
+
+1. **Ids.** The web page uses `molten_pour` (the default, `DEFAULT_SIGNIN_ANIMATION`
+   in `opnterm-proto`), `torn_open` and `off`. The server accepts any id that
+   `valid_animation_id` allows and stores it, so 3a's shared list can add ids
+   without a server change; the page plays the default for an id it does not know.
+2. **Where the list lives for now:** `crates/opnterm-web-core/src/anim.rs` (names,
+   lengths, which one plays). 3a can replace it with the shared list.
+3. **Drawings:** short CSS placeholders in `apps/opnterm-web/static/style.css`
+   (`.anim-molten_pour`, `.anim-torn_open`). 3c replaces them, keeping the ids,
+   the `.signin-anim` overlay and its rules (a click or key ends it, nothing with
+   reduced motion, the vault already underneath).
+4. **Per-user choice:** a new "Account" dialog in the web page's header (sign-in
+   animation and two-factor). Kept on the account (`GET`/`PUT
+   /v1/account/preferences`, server migration 8), so it follows the person to every
+   browser. It plays after signing in and after unlocking.
+5. **Admin default:** `AdminSettings.signin_animation` on the server; the admin
+   area's control for it comes in 1c. `AdminSettings.update_check` was added at the
+   same time for 1c's update notice.
 
 ## Owner decisions (2026-12-03)
 

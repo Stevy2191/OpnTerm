@@ -13,6 +13,11 @@ use opnterm_proto::{
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
+/// The admin's default sign-in animation (text).
+pub(crate) const ANIMATION_SETTING: &str = "signin_animation";
+/// Look for newer server releases (off by default).
+pub(crate) const UPDATE_CHECK_SETTING: &str = "update_check";
+
 /// How long an invite link stays valid.
 const INVITE_TTL: i64 = 7 * 24 * 60 * 60;
 
@@ -41,6 +46,8 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
             None
         },
         server_sessions: Some(crate::sessions::read_policy(c)?),
+        signin_animation: Some(super::account::default_animation(c)?),
+        update_check: Some(db::get_setting(c, UPDATE_CHECK_SETTING)?),
     })
 }
 
@@ -52,6 +59,13 @@ pub async fn put_settings(
     ApiJson(req): ApiJson<AdminSettings>,
 ) -> Result<Json<AdminSettings>, AppError> {
     let web = state.web_dir.is_some();
+    if req
+        .signin_animation
+        .as_deref()
+        .is_some_and(|a| !opnterm_proto::valid_animation_id(a))
+    {
+        return Err(AppError::bad_request("unknown sign-in animation"));
+    }
     if req
         .server_sessions
         .is_some_and(|p| p.stored && !p.per_session)
@@ -84,12 +98,21 @@ pub async fn put_settings(
                 changes.push((crate::sessions::PER_SESSION_SETTING, p.per_session));
                 changes.push((crate::sessions::STORED_SETTING, p.stored));
             }
-            for (k, v) in changes {
+            if let Some(u) = req.update_check {
+                changes.push((UPDATE_CHECK_SETTING, u));
+            }
+            let put = |k: &str, v: &str| {
                 tx.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![k, bool_str(v)],
-                )?;
+                    params![k, v],
+                )
+            };
+            for (k, v) in changes {
+                put(k, bool_str(v))?;
+            }
+            if let Some(a) = &req.signin_animation {
+                put(ANIMATION_SETTING, a)?;
             }
             let s = read_settings(&tx, web)?;
             tx.commit()?;
@@ -119,12 +142,14 @@ pub async fn put_settings(
     }
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
-         server_sessions={}/{}",
+         server_sessions={}/{} signin_animation={} update_check={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
         policy.per_session,
-        policy.stored
+        policy.stored,
+        s.signin_animation.as_deref().unwrap_or(""),
+        s.update_check.unwrap_or(false)
     );
     Ok(Json(s))
 }

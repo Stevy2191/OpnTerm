@@ -248,6 +248,8 @@ async fn two_factor_on_then_off_with(s: &Server) {
             require_2fa: true,
             web_client: None,
             server_sessions: None,
+            signin_animation: None,
+            update_check: None,
         },
     )
     .await
@@ -287,6 +289,8 @@ async fn admin_with(s: &Server) {
             require_2fa: tfa,
             web_client: None,
             server_sessions: None,
+            signin_animation: None,
+            update_check: None,
         };
         // The server always says where server sessions stand (off here).
         let got = admin_set_settings(&c, &shared, &want).await.unwrap();
@@ -294,6 +298,10 @@ async fn admin_with(s: &Server) {
             got,
             AdminSettings {
                 server_sessions: Some(Default::default()),
+                // The server also says its animation default and
+                // whether it looks for updates.
+                signin_animation: Some(opnterm_proto::DEFAULT_SIGNIN_ANIMATION.into()),
+                update_check: Some(false),
                 ..want
             }
         );

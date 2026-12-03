@@ -188,3 +188,93 @@ fn two_factor_offered_after_set_up() {
         assert_nothing_secret(&a.client().transport().requests(), &secrets());
     });
 }
+
+/// The sign-in animation: the admin's default, each person's own choice
+/// (kept on the account), and ids checked but not limited to today's list.
+#[test]
+fn sign_in_animation_default_and_own_choice() {
+    const SETTINGS: &str = "/v1/admin/settings";
+    const PREFS: &str = "/v1/account/preferences";
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin(dir.path());
+    let a = access(&reg);
+
+    // Defaults: Molten pour, and no update check.
+    let (st, v) = s.get_auth(SETTINGS, &a);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!("molten_pour"));
+    assert_eq!(v["update_check"], json!(false));
+
+    // Someone else signs up (registration open) and has no choice yet.
+    let (st, _) = s.put_auth(
+        SETTINGS,
+        &a,
+        &json!({"registration_open": true, "require_2fa": false}),
+    );
+    assert_eq!(st, 200);
+    let user = Account::new("user@example.com");
+    let (st, r) = s.post("/v1/register", &user.register_body(None, None));
+    assert_eq!(st, 200, "{r}");
+    let u = access(&r);
+    let (st, v) = s.get_auth(PREFS, &u);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!(null));
+    assert_eq!(v["server_signin_animation"], json!("molten_pour"));
+
+    // Their own choice; the server's default in the answer is ignored.
+    let (st, v) = s.put_auth(
+        PREFS,
+        &u,
+        &json!({"signin_animation": "torn_open", "server_signin_animation": "off"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!("torn_open"));
+    assert_eq!(v["server_signin_animation"], json!("molten_pour"));
+    // An id a newer page may offer is kept; a malformed one is refused.
+    let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": "live_wire"}));
+    assert_eq!(st, 200);
+    let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": "Bad id!"}));
+    assert_eq!(st, 400);
+    let (_, v) = s.get_auth(PREFS, &u);
+    assert_eq!(v["signin_animation"], json!("live_wire"));
+
+    // The admin changes the default: it shows for everyone, and saving the
+    // settings without the field (an older app) leaves it.
+    let (st, v) = s.put_auth(
+        SETTINGS,
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "signin_animation": "torn_open"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!("torn_open"));
+    let (st, _) = s.put_auth(
+        SETTINGS,
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "signin_animation": "x y"}),
+    );
+    assert_eq!(st, 400);
+    s.put_auth(
+        SETTINGS,
+        &a,
+        &json!({"registration_open": false, "require_2fa": false}),
+    );
+    let (_, v) = s.get_auth(PREFS, &u);
+    assert_eq!(v["server_signin_animation"], json!("torn_open"));
+
+    // Back to the server's default.
+    let (st, v) = s.put_auth(PREFS, &u, &json!({"signin_animation": null}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!(null));
+
+    // Only for the signed-in person; the admin settings only for admins.
+    assert_ne!(s.get(PREFS).0, 200);
+    assert_eq!(
+        s.put_auth(
+            SETTINGS,
+            &u,
+            &json!({"registration_open": true, "require_2fa": false})
+        )
+        .0,
+        403
+    );
+}

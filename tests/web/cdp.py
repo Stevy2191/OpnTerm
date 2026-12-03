@@ -169,6 +169,8 @@ class Page:
                 % (json.dumps(EMAIL), json.dumps(password)))
         if wait:
             self.wait("document.querySelectorAll('.row.host').length >= 6", "the host list", 60)
+            # The sign-in animation (welcome.rs) plays over the page for a moment.
+            self.wait("!document.querySelector('.signin-anim')", "the sign-in animation to end")
 
     def type(self, text, enter=True, term=0):
         """Types into visible terminal `term` as the keyboard would."""

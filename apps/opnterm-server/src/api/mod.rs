@@ -2,7 +2,7 @@
 //! HTTP routing, the API version check, JSON and bearer-token extractors.
 
 mod account;
-mod admin;
+pub(crate) mod admin;
 mod auth;
 mod backup;
 mod info;
@@ -38,6 +38,10 @@ pub fn router(state: State) -> Router {
         .route(paths::LOGOUT, post(auth::logout))
         .route(paths::ACCOUNT_VAULT, get(account::vault))
         .route(paths::ACCOUNT_PASSWORD, post(account::change_password))
+        .route(
+            paths::ACCOUNT_PREFERENCES,
+            get(account::preferences).put(account::set_preferences),
+        )
         .route(paths::TOTP_SETUP, post(totp::setup))
         .route(paths::TOTP_CONFIRM, post(totp::confirm))
         .route(paths::TOTP_DISABLE, post(totp::disable))

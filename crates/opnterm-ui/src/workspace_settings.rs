@@ -1520,6 +1520,8 @@ impl WorkspacesPane {
                                     require_2fa: tfa,
                                     web_client: None,
                                     server_sessions: None,
+                                    signin_animation: None,
+                                    update_check: None,
                                 },
                                 cx,
                             )
@@ -1543,6 +1545,8 @@ impl WorkspacesPane {
                                     require_2fa: !tfa,
                                     web_client: None,
                                     server_sessions: None,
+                                    signin_animation: None,
+                                    update_check: None,
                                 },
                                 cx,
                             )
@@ -1570,6 +1574,8 @@ impl WorkspacesPane {
                                     require_2fa: tfa,
                                     web_client: Some(!web),
                                     server_sessions: None,
+                                    signin_animation: None,
+                                    update_check: None,
                                 },
                                 cx,
                             )
@@ -1585,6 +1591,8 @@ impl WorkspacesPane {
                     require_2fa: tfa,
                     web_client: None,
                     server_sessions: Some(policy),
+                    signin_animation: None,
+                    update_check: None,
                 };
                 g = g
                     .child(row(
