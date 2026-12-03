@@ -337,10 +337,13 @@ fn request_limits() {
     // The server answers 413 and closes before reading the whole body, so
     // the client may see the connection reset while it is still sending
     // (macOS, with its smaller socket buffers). Either way nothing is written.
+    // `Connection: close` keeps that connection out of the client's pool, so
+    // the next request does not go out on the socket the server closed.
     let sent = s
         .client
         .post(format!("{}{ITEMS}", s.base))
         .header("OpnTerm-Api", "1")
+        .header("Connection", "close")
         .bearer_auth(&at)
         .json(&json!({ "items": big }))
         .send();

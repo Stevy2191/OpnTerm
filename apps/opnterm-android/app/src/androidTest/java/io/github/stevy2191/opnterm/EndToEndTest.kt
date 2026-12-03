@@ -87,8 +87,18 @@ class EndToEndTest {
      * so the text is set directly (as autofill does).
      */
     private fun enter(label: String, text: String) {
-        waitFor { rule.onAllNodes(hasSetTextAction() and hasText(label)).fetchSemanticsNodes().isNotEmpty() }
-        field(label).performTextReplacement(text)
+        // Android may recreate the activity at any moment on a CI emulator
+        // (a configuration change); the editor then reopens, and the field
+        // is filled again once it is back.
+        repeat(3) { attempt ->
+            waitFor { rule.onAllNodes(hasSetTextAction() and hasText(label)).fetchSemanticsNodes().isNotEmpty() }
+            try {
+                field(label).performTextReplacement(text)
+                return
+            } catch (e: AssertionError) {
+                if (attempt == 2) throw e
+            }
+        }
     }
 
     private fun waitForText(text: String, timeoutMs: Long = 30_000) =
