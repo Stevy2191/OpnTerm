@@ -17,11 +17,12 @@ network. Everything above that (SSH, Telnet, SFTP, port forwards, the Dashboard
 collector) is unchanged, because `SshClient::connect` and `opnterm_telnet::start` already
 take any `AsyncRead + AsyncWrite` stream.
 
-**Tech Stack:** Rust workspace; `boringtun` (BSD-3-Clause) or Mullvad's maintained fork
-of it (decided in Task 1); `smoltcp` (0BSD); `hickory-proto` (MIT/Apache-2.0) for DNS
+**Tech Stack:** Rust workspace; `gotatun` (MPL-2.0), Mullvad's maintained and audited
+fork of `boringtun` (chosen in Task 1), built without default features and with `ring`;
+`smoltcp` (0BSD); `hickory-proto` (MIT/Apache-2.0) for DNS
 queries over the tunnel; `x25519-dalek` (BSD-3-Clause, comes with the WireGuard crate)
-for key generation. All are GPL-3.0-compatible. No new protocol, no C code, no TUN
-device.
+for key generation. All are GPL-3.0-compatible. No new protocol, no new C code (`ring` is
+already in the workspace), no TUN device.
 
 **Spec:** the owner's request of 2026-12-02: "a WireGuard setup section in the settings
 for users to connect back to whatever VPN connections they set up, configure and save in
@@ -164,24 +165,33 @@ All five approved by the owner on 2026-12-02.
 
 ## Task 1: Choose the WireGuard crate (spike, half a day)
 
-- [ ] Compare `boringtun` (crates.io, Cloudflare) with Mullvad's maintained fork of it:
+- [x] Compare `boringtun` (crates.io, Cloudflare) with Mullvad's maintained fork of it:
   last release, open advisories (`cargo deny check advisories`), license, whether it
   builds without its TUN/device features (library-only, "noise" API), and how it hands
   out timers and packets.
-- [ ] Pick one and record why at the top of `crates/opnterm-wg/src/lib.rs`. Prefer the
+- [x] Pick one and record why at the top of `crates/opnterm-wg/src/lib.rs`. Prefer the
   one that is maintained and audited. Only its packet-level API (`Tunn` or equivalent) is
   used; its device/TUN code is not.
-- [ ] Add `"0BSD"` to `deny.toml` for smoltcp and confirm `cargo deny check` passes.
+- [x] Add `"0BSD"` to `deny.toml` for smoltcp and confirm `cargo deny check` passes.
+
+**Done 2026-12-03:** `gotatun` 0.10.3 (Mullvad's fork, renamed). It is maintained, was
+audited in February 2026, lists Android as a tested library target, and its MPL-2.0 was
+already allowed. Its `Tunn` has the same shape as `boringtun`'s (`handle_outgoing_packet`,
+`handle_incoming_packet`, `update_timers`). It needs `ring` or `aws-lc-rs`; `ring` is
+used. Both crates pull `x25519-dalek` 2 and so `curve25519-dalek` 4.1.3, flagged by
+RUSTSEC-2026-0620 (AVX-512 backend only, x25519 not affected). `deny.toml` ignores it
+with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239).
 
 ## Task 2: Sync skips unknown kinds (ships alone, before any network record exists)
 
-- [ ] `envelope::open` / `to_local`: an item whose kind this version does not know is
+- [x] `envelope::open` / `to_local`: an item whose kind this version does not know is
   skipped (left on the server, not applied, logged once without content) instead of
   failing the whole pull. A kind that is known but device-local is still refused.
-- [ ] Test `unknown_kind_skipped`: a pull containing `{"kind":"future_kind"}` applies the
+- [x] Test `unknown_kind_skipped`: a pull containing `{"kind":"future_kind"}` applies the
   other items and keeps syncing.
 - [ ] Release this as its own version (CLAUDE.md "Releases") before Task 3 lands on
-  `main`.
+  `main`. Merged in PR #46 (on a branch from `main`, with a re-pull of skipped items once
+  the app knows their kind); goes out in 0.3.1.
 
 ## Task 3: Network records
 

@@ -1,0 +1,14 @@
+[package]
+name = "opnterm-wg"
+description = "OpnTerm: WireGuard networks inside the app, with no TUN device or system VPN"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Only its packet-level API (`noise::Tunn`) is used; see src/lib.rs. No
+# default features: they bring aws-lc-rs, and the device and TUN code are
+# not wanted. `ring` is already in the workspace through rustls.
+gotatun = { version = "0.10.3", default-features = false, features = ["ring"] }
