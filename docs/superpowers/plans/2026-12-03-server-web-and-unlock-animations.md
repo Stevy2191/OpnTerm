@@ -50,11 +50,11 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 1d: web client always behind sign-in | Not started | |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
 | Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
-| Phase 3a: shared animation list (names, timings) | Not started | |
-| Phase 3b: app Unlock animation setting and the five animations | Not started | |
+| Phase 3a: shared animation list (names, timings) | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 3b: app Unlock animation setting and the five animations | In progress (Stevy2191 / Claude, 2026-12-03) | |
 | Phase 3c: the same animations on the server's web page | Not started | |
-| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Not started | |
-| Phase 4b: Copper renamed Copper Circuit, using the new variants | Not started | |
+| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 4b: Copper renamed Copper Circuit, using the new variants | In progress (Stevy2191 / Claude, 2026-12-03) | |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 
 ### Changes to the plan
