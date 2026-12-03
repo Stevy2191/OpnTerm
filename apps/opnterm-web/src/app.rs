@@ -49,6 +49,7 @@ fn cache_key(user: uuid::Uuid) -> String {
 /// What the list on the left shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Section {
+    Dashboard,
     Hosts,
     Credentials,
     Snippets,
@@ -59,7 +60,11 @@ pub(crate) enum Section {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pane {
     Empty,
+    /// Every host the server checks, with its figures.
+    Dashboard,
     Host(HostId),
+    /// A host's figures and graphs from the server's checks.
+    Metrics(HostId),
     /// The host editor: a host, or a new one in `folder`.
     EditHost {
         id: Option<HostId>,
@@ -510,6 +515,7 @@ pub fn App() -> impl IntoView {
     let terms = ctx.terms;
     provide_context(terms);
     provide_context(crate::look::Look::new());
+    provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     let server = RwSignal::new(ServerState::Checking);
@@ -839,7 +845,11 @@ fn Vault() -> impl IntoView {
                 aria-pressed=move || (ctx.section.get() == section).to_string()
                 on:click=move |_| {
                     ctx.section.set(section);
-                    ctx.pane.set(if section == Section::Workspace { Pane::Workspace } else { Pane::Empty });
+                    ctx.pane.set(match section {
+                        Section::Workspace => Pane::Workspace,
+                        Section::Dashboard => Pane::Dashboard,
+                        _ => Pane::Empty,
+                    });
                 }
             >
                 {label}
@@ -881,12 +891,14 @@ fn Vault() -> impl IntoView {
                     </select>
                 </Show>
                 <nav class="segs" aria-label="Show">
+                    {tab(Section::Dashboard, "Dashboard")}
                     {tab(Section::Hosts, "Hosts")}
                     {tab(Section::Credentials, "Credentials")}
                     {tab(Section::Snippets, "Snippets")}
                     {tab(Section::Workspace, "Workspace")}
                 </nav>
                 {move || match ctx.section.get() {
+                    Section::Dashboard => view! { <crate::dashboard::DashboardSide /> }.into_any(),
                     Section::Hosts => view! { <HostList /> }.into_any(),
                     Section::Credentials => view! { <CredentialList /> }.into_any(),
                     Section::Snippets => view! { <SnippetList /> }.into_any(),
@@ -983,7 +995,7 @@ fn HostList() -> impl IntoView {
             <li>
                 <button
                     class=format!("row host {}", depth_class(depth))
-                    class:selected=move || matches!(ctx.pane.get(), Pane::Host(h) | Pane::EditHost { id: Some(h), .. } if h == id)
+                    class:selected=move || matches!(ctx.pane.get(), Pane::Host(h) | Pane::Metrics(h) | Pane::EditHost { id: Some(h), .. } if h == id)
                     on:click=move |_| {
                         ctx.note.set(None);
                         ctx.pane.set(Pane::Host(id));
@@ -1058,7 +1070,9 @@ fn Details() -> impl IntoView {
             };
             view! { <p class="muted">{hint}</p> }.into_any()
         }
+        Pane::Dashboard => view! { <crate::dashboard::DashboardTable /> }.into_any(),
         Pane::Host(id) => view! { <HostDetails id=id /> }.into_any(),
+        Pane::Metrics(id) => view! { <crate::dashboard::HostMetrics id=id /> }.into_any(),
         Pane::EditHost { id, folder } => view! { <HostEditor id=id folder=folder /> }.into_any(),
         Pane::EditFolder { id, parent } => {
             view! { <FolderEditor id=id parent=parent /> }.into_any()
@@ -1125,6 +1139,9 @@ fn HostDetails(id: HostId) -> impl IntoView {
                             }
                         }>"Files"</button>
                     })}
+                    <button class="secondary" on:click=move |_| ctx.pane.set(Pane::Metrics(id))>
+                        "Metrics"
+                    </button>
                     <button class="secondary" on:click=move |_| ctx.pane.set(Pane::EditHost { id: Some(id), folder: None })>
                         "Edit"
                     </button>

@@ -10,7 +10,12 @@ publish = false
 [dependencies]
 serde.workspace = true
 opnterm-core = { path = "../opnterm-core", default-features = false }
-tokio = { workspace = true, features = ["net", "time", "rt", "macros"] }
+# The up/down check (`status`); the web client builds without it.
+tokio = { workspace = true, features = ["net", "time", "rt", "macros"], optional = true }
+
+[features]
+default = ["check"]
+check = ["dep:tokio"]
 
 [dev-dependencies]
 serde_json.workspace = true

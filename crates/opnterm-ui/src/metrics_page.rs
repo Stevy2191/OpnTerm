@@ -16,6 +16,11 @@
 //!   [`Range::reread_after_ms`] (30 s for 1H, longer for longer ranges),
 //!   on an update or a timer, never while drawing. The reads are indexed
 //!   and at most a few thousand rows.
+//! - **The server's history** (level 2 monitoring) fills the holes of the
+//!   device's: for a server workspace, the server's samples of the host
+//!   are fetched once for the longest range shown, then only what is new
+//!   ([`ServerHistory`]), in memory only, and drawn only where the store
+//!   has nothing near ([`fill_gaps`]).
 //! - **Offline:** the host's latest stored detail is shown with its age,
 //!   and the history from the store.
 //! - **Fixed layout:** every panel has a fixed height and scrolls inside;
@@ -42,10 +47,10 @@ use opnterm_metrics::{HistoryPoint, HostDetail, ProbeError};
 use opnterm_state::dashboard::{Badge, uptime_text};
 use opnterm_state::metrics_page::rate_text;
 use opnterm_state::metrics_page::{
-    DetailBlock, GRAPH_BUCKETS, Graph, LoginsView, Range, STALE_AFTER_MS, Scale, core_columns,
-    core_layout, cpu_figure, disk_read_figure, disk_write_figure, fs_percent, kib_text,
-    logins_view, mem_figure, net_in_figure, net_out_figure, pick_filesystem, points_graph,
-    size_text, update_age_text,
+    DetailBlock, GRAPH_BUCKETS, Graph, LoginsView, Range, STALE_AFTER_MS, Scale, ServerHistory,
+    core_columns, core_layout, cpu_figure, disk_read_figure, disk_write_figure, fill_gaps,
+    fs_percent, kib_text, logins_view, mem_figure, net_in_figure, net_out_figure, pick_filesystem,
+    points_graph, server_points, size_text, update_age_text,
 };
 use opnterm_state::{AppData, TabId, Workbench, connect_plan, now_ms};
 
@@ -136,6 +141,8 @@ pub struct MetricsView {
     cache: HashMap<Range, Cached>,
     /// Ranges being read now (never two reads of one range at once).
     reading: HashSet<Range>,
+    /// The server's history of the host (this unlock's).
+    server: ServerHistory,
     /// Each panel's scroll position, to let the wheel reach the page when
     /// the panel cannot scroll further.
     scrolls: HashMap<&'static str, ScrollHandle>,
@@ -216,6 +223,7 @@ impl MetricsView {
             ranges: [Range::Live; 4],
             cache: HashMap::new(),
             reading: HashSet::new(),
+            server: ServerHistory::default(),
             scrolls: HashMap::new(),
             window_visible: true,
             model: Rc::new(Model::default()),
@@ -290,6 +298,7 @@ impl MetricsView {
             self.stored_for = unlock;
             self.cache.clear();
             self.reading.clear();
+            self.server = ServerHistory::default();
             self.stored = None;
             self.reader = unlock.and_then(|_| d.store().history_reader());
             if let Some(reader) = self.reader.clone() {
@@ -332,6 +341,7 @@ impl MetricsView {
     /// indexed reads), one read per range at a time. The result is taken
     /// only if the workspace is still unlocked by the same unlock.
     fn read_history(&mut self, now: i64, cx: &mut Context<Self>) {
+        self.fetch_server(now, cx);
         let (Some(reader), Some(unlock)) = (self.reader.clone(), self.info.unlock) else {
             return;
         };
@@ -375,14 +385,80 @@ impl MetricsView {
         }
     }
 
-    fn points(&self, r: Range, live: &[HistoryPoint]) -> Rc<Vec<HistoryPoint>> {
-        match r {
-            Range::Live => Rc::new(live.to_vec()),
-            r => self
-                .cache
-                .get(&r)
-                .map(|c| c.points.clone())
-                .unwrap_or_default(),
+    /// Fetches the server's history of the host when due (see
+    /// [`ServerHistory::due`]), for the history ranges shown. The result
+    /// is taken only if the workspace is still unlocked by the same
+    /// unlock.
+    fn fetch_server(&mut self, now: i64, cx: &mut Context<Self>) {
+        let Some(unlock) = self.info.unlock else {
+            return;
+        };
+        let shown: Vec<Range> = self
+            .ranges
+            .into_iter()
+            .filter(|r| *r != Range::Live)
+            .collect();
+        let (Some(from), Some(every)) = (
+            shown.iter().map(|r| r.window(now).0).min(),
+            shown.iter().map(|r| r.reread_after_ms()).min(),
+        ) else {
+            return;
+        };
+        let Some(since) = self.server.due(from, every, now) else {
+            return;
+        };
+        let host = self.host.0;
+        let call = crate::server_sessions::session_call(
+            &self.data,
+            self.workspace,
+            cx,
+            move |client, shared| async move {
+                let v = opnterm_sync::level2::server_metrics_history(&client, &shared, host, since)
+                    .await
+                    .ok()?;
+                let h: opnterm_metrics::api::MetricsHistory = serde_json::from_value(v).ok()?;
+                Some((server_points(&h.samples), h.samples.last().map(|s| s.at_ms)))
+            },
+        );
+        let Some(rx) = call else {
+            // Not a server workspace, or not signed in.
+            self.server.unavailable(now);
+            return;
+        };
+        self.server.start();
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await.ok().flatten();
+            let _ = this.update(cx, |v, cx| {
+                if v.stored_for != Some(unlock) {
+                    return;
+                }
+                let now = now_ms();
+                v.server.finish(since, result, now);
+                v.rebuild(now);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The points of range `r` at `now`: the live ring, or the stored
+    /// history with its holes filled from the server's.
+    fn points(&self, r: Range, live: &[HistoryPoint], now: i64) -> Rc<Vec<HistoryPoint>> {
+        if r == Range::Live {
+            return Rc::new(live.to_vec());
+        }
+        let local = self.cache.get(&r).map(|c| c.points.clone());
+        let server = self.server.points();
+        let (from, to) = r.window(now);
+        let server = &server
+            [server.partition_point(|p| p.at_ms < from)..server.partition_point(|p| p.at_ms < to)];
+        match local {
+            Some(local) if server.is_empty() => local,
+            local => Rc::new(fill_gaps(
+                local.as_deref().map_or(&[], |l| l.as_slice()),
+                server,
+                r.fill_near_ms(),
+            )),
         }
     }
 
@@ -390,7 +466,7 @@ impl MetricsView {
         let live = self.page.ring.history();
         let g = |p: Panel, figures: &[opnterm_state::metrics_page::Figure], scale| {
             let r = self.ranges[p as usize];
-            points_graph(&self.points(r, &live), figures, now, r, scale)
+            points_graph(&self.points(r, &live, now), figures, now, r, scale)
         };
         let mut model = Model {
             cpu: g(Panel::Cpu, &[cpu_figure], Scale::Percent),
@@ -438,6 +514,7 @@ impl MetricsView {
         CollectorRunner::refresh_detail(self.host, cx);
         // History too.
         self.cache.clear();
+        self.server.expire();
         self.refresh(cx);
     }
 }

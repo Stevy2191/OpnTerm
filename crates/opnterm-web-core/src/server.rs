@@ -475,3 +475,27 @@ pub async fn schedule_runs(net: &Net, id: Uuid) -> Result<opnterm_proto::level2:
         .await
         .map_err(|e| e.user_message())
 }
+
+// ----- Level 2: monitoring -----
+
+/// Each monitored host's latest sample and what needs attention.
+pub async fn metrics(net: &Net) -> Result<opnterm_metrics::api::ServerMetrics, String> {
+    let v = opnterm_sync::level2::server_metrics(&net.client, &net.shared)
+        .await
+        .map_err(|e| e.user_message())?;
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+/// `host`'s samples since `since_ms`, oldest first.
+pub async fn metrics_history(
+    net: &Net,
+    host: Uuid,
+    since_ms: i64,
+) -> Result<Vec<opnterm_metrics::HostSample>, String> {
+    let v = opnterm_sync::level2::server_metrics_history(&net.client, &net.shared, host, since_ms)
+        .await
+        .map_err(|e| e.user_message())?;
+    serde_json::from_value::<opnterm_metrics::api::MetricsHistory>(v)
+        .map(|h| h.samples)
+        .map_err(|e| e.to_string())
+}

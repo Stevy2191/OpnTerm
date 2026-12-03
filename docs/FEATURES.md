@@ -91,11 +91,15 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   recorded on this computer while OpnTerm runs (from the Dashboard's checks and open
   Metrics tabs) and kept 7 days, thinned out with age. CPU in the history is the
   average over the whole time between two readings. Time the app was closed shows
-  as a gap.
+  as a gap, unless the host is in a server workspace and the server monitors it
+  (see [Monitoring](SERVER.md)): then the server's samples fill the holes, with CPU,
+  memory and disk (no network or disk throughput). Where this computer has history,
+  its own is shown.
 - Offline or unreachable, the page shows the last stored figures with their age and
   the stored history. A host that gives no metrics (a switch, a refused command) or
   needs a sign-in shows why instead, and is not signed in to again.
 - Metrics, history and logins stay on this computer: never synced, sent or logged.
+  The server's samples are fetched for the page and kept in memory only.
 
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
