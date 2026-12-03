@@ -39,7 +39,7 @@ It builds on what exists:
 | 2. Device names: Bonjour, NetBIOS, UPnP, SNMP | #26 | Done | 2026-12-03 · 71beda3 · Stevy2191 (Claude) |
 | 3. Full discovery view: table, details, actions, export, Wake-on-LAN | #28 | Done | 2026-12-03 · 0f2f264 · Stevy2191 (Claude) |
 | 4. Device type and OS | #27 | Done | 2026-12-03 · 28b0201 · Stevy2191 (Claude) |
-| 5. Remember networks and devices: new, gone, changed | #29 | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| 5. Remember networks and devices: new, gone, changed | #29 | Paused, partial work on branch `wip/discovery-part5` (see HANDOFF-2026-12-03.md) | |
 | 6. Watch a network and alert | #30 | Not started | |
 | 7. Discovery on the server (opt-in, admin-only) | — | Not started | |
 
