@@ -28,8 +28,8 @@ forwarding, Cloudflare tunnel or VPN setup:
    connections get through home NAT and CGNAT, so nothing is opened on the router.
 2. **WireGuard networks in the apps**, to any WireGuard endpoint the user runs (the
    router at home or at work, a `wg-easy` container), in user space: no admin rights,
-   no system VPN, and only OpnTerm's own connections use the tunnel (done in the next
-   release; see [Networks](FEATURES.md#networks) and the
+   no system VPN, and only OpnTerm's own connections use the tunnel (done in 0.3.2;
+   see [Networks](FEATURES.md#networks) and the
    [setup guide](WIREGUARD.md)). The OpnTerm server does not run WireGuard: it stays a
    sync and web server reached through Cloudflare Tunnel or a reverse proxy, and only
    syncs each network's settings, end-to-end encrypted.
