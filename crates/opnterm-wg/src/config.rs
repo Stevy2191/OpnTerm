@@ -360,6 +360,7 @@ impl WgConf {
             network: network.id,
             private_key,
             preshared_key: self.peer.preshared_key,
+            addresses: Vec::new(),
         });
         (network, key)
     }
@@ -386,7 +387,8 @@ pub fn write(network: &Network, key: Option<&NetworkKey>) -> Zeroizing<String> {
     if let Some(k) = key {
         line(&format!("PrivateKey = {}", k.private_key.expose()));
     }
-    line(&format!("Address = {}", join(&network.addresses)));
+    let addresses = key.map_or(network.addresses.as_slice(), |k| k.addresses(network));
+    line(&format!("Address = {}", join(addresses)));
     if !network.dns.is_empty() {
         line(&format!("DNS = {}", join(&network.dns)));
     }
@@ -405,4 +407,122 @@ pub fn write(network: &Network, key: Option<&NetworkKey>) -> Zeroizing<String> {
         None => line("PersistentKeepalive = off"),
     }
     out
+}
+
+/// "Create new" in Settings > Networks: what the user typed, from the
+/// router's setup page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkForm {
+    /// `host:port`.
+    pub endpoint: String,
+    /// The router's public key.
+    pub public_key: String,
+    /// This device's addresses inside the tunnel.
+    pub addresses: String,
+    /// What the tunnel reaches.
+    pub allowed_ips: String,
+    /// Name servers inside the tunnel; may be empty.
+    pub dns: String,
+}
+
+/// A field of [`NetworkForm`], to show its problem next to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormField {
+    Endpoint,
+    PublicKey,
+    Addresses,
+    AllowedIps,
+    Dns,
+}
+
+impl NetworkForm {
+    /// The configuration the form describes, with no private key (the
+    /// device makes its own), or the first field that is wrong and why.
+    pub fn check(&self) -> Result<WgConf, (FormField, String)> {
+        let endpoint = self.endpoint.trim();
+        if endpoint.is_empty() {
+            return Err((
+                FormField::Endpoint,
+                "enter the router\u{2019}s address and port".into(),
+            ));
+        }
+        check_endpoint(endpoint).map_err(|e| (FormField::Endpoint, e))?;
+        let public_key = self.public_key.trim();
+        keys::decode(public_key).map_err(|e| (FormField::PublicKey, e.to_string()))?;
+        let addresses = parse_addresses(&self.addresses).map_err(|e| (FormField::Addresses, e))?;
+        let allowed_ips =
+            nets(&self.allowed_ips, "AllowedIPs").map_err(|e| (FormField::AllowedIps, e))?;
+        if allowed_ips.is_empty() {
+            return Err((
+                FormField::AllowedIps,
+                "enter what the network reaches, such as 192.168.1.0/24".into(),
+            ));
+        }
+        let dns = list(&self.dns)
+            .map(|item| {
+                item.parse::<IpAddr>()
+                    .map_err(|_| format!("{} is not an address", printable(item)))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| (FormField::Dns, e))?;
+        Ok(WgConf {
+            private_key: None,
+            addresses,
+            dns,
+            mtu: DEFAULT_MTU,
+            peer: ConfPeer {
+                public_key: public_key.to_string(),
+                preshared_key: None,
+                endpoint: endpoint.to_string(),
+                allowed_ips,
+                persistent_keepalive: Some(DEFAULT_KEEPALIVE),
+            },
+            ignored: Vec::new(),
+        })
+    }
+}
+
+/// A device's addresses inside a tunnel, as typed (`10.8.0.3/32, fd00::3`;
+/// a bare address is one host). At least one.
+pub fn parse_addresses(value: &str) -> Result<Vec<IpNet>, String> {
+    let addresses = nets(value, "Address")?;
+    if addresses.is_empty() {
+        return Err("enter the address the router gives this device, such as 10.8.0.3/32".into());
+    }
+    Ok(addresses)
+}
+
+/// The address after `address` (keeping its prefix): a guess at what the
+/// router gives the next device, for a placeholder.
+pub fn next_address(address: &IpNet) -> Option<IpNet> {
+    let next = match address.addr() {
+        IpAddr::V4(a) => IpAddr::V4(u32::from(a).checked_add(1)?.into()),
+        IpAddr::V6(a) => IpAddr::V6(u128::from(a).checked_add(1)?.into()),
+    };
+    IpNet::new(next, address.prefix_len()).ok()
+}
+
+/// The `[Peer]` block a router needs for this device: its public key, its
+/// preshared key if it has one, and its addresses as single hosts.
+/// `label` names the device in a comment. It may hold the preshared key,
+/// so it is a [`Zeroizing`] string.
+pub fn peer_block(
+    network: &Network,
+    key: &NetworkKey,
+    label: &str,
+) -> Result<Zeroizing<String>, keys::BadKey> {
+    let public = keys::public_key(&key.private_key)?;
+    let hosts: Vec<IpNet> = key
+        .addresses(network)
+        .iter()
+        .map(|a| IpNet::from(a.addr()))
+        .collect();
+    let mut out = Zeroizing::new(String::from("[Peer]\n"));
+    out.push_str(&format!("# {}\n", printable(label)));
+    out.push_str(&format!("PublicKey = {public}\n"));
+    if let Some(psk) = &key.preshared_key {
+        out.push_str(&format!("PresharedKey = {}\n", psk.expose()));
+    }
+    out.push_str(&format!("AllowedIPs = {}\n", join(&hosts)));
+    Ok(out)
 }

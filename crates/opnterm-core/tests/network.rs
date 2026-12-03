@@ -108,6 +108,7 @@ fn networks_are_saved_listed_and_deleted() {
         network: home.id,
         private_key: DEVICE_A_KEY.into(),
         preshared_key: None,
+        addresses: Vec::new(),
     })
     .unwrap();
     repo.delete_network(home.id).unwrap();
@@ -130,6 +131,7 @@ fn key_is_device_local() {
         network: net.id,
         private_key: DEVICE_A_KEY.into(),
         preshared_key: Some("bm90IGEgcmVhbCBwcmVzaGFyZWQga2V5IGF0IGFsbCE=".into()),
+        addresses: Vec::new(),
     };
     repo_a.save_network_key(&key_a).unwrap();
     assert_eq!(repo_a.network_key(net.id).unwrap(), Some(key_a.clone()));
@@ -165,9 +167,13 @@ fn key_is_device_local() {
         network: net.id,
         private_key: DEVICE_B_KEY.into(),
         preshared_key: None,
+        // The router gives each device its own address.
+        addresses: vec!["10.10.10.3/32".parse().unwrap()],
     };
     repo_b.save_network_key(&key_b).unwrap();
-    assert_eq!(repo_b.network_key(net.id).unwrap(), Some(key_b));
+    assert_eq!(repo_b.network_key(net.id).unwrap(), Some(key_b.clone()));
+    assert_eq!(key_b.addresses(&net), key_b.addresses.as_slice());
+    assert_eq!(key_a.addresses(&net), net.addresses.as_slice());
     // Its key does not travel back either, and A's is untouched.
     assert!(b.dirty_records(&vault, &[ws]).unwrap().is_empty());
     assert_eq!(repo_a.network_key(net.id).unwrap(), Some(key_a));
@@ -251,6 +257,7 @@ fn exports_carry_networks_without_keys() {
         network: net.id,
         private_key: DEVICE_A_KEY.into(),
         preshared_key: None,
+        addresses: Vec::new(),
     })
     .unwrap();
     let mut nas = host(ws, "nas", None);

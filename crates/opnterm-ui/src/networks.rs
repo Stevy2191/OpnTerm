@@ -19,9 +19,10 @@ use opnterm_state::{AppData, ConnectPlan};
 
 use crate::dialogs::ConfirmDialog;
 use crate::modal::ModalLayer;
+use crate::network_dialogs::{AddDeviceDialog, AddNetworkDialog};
 use crate::offload::spawn_async;
 use crate::theme::Theme;
-use crate::widgets::{ButtonKind, button, caption, error_text, segment, segments};
+use crate::widgets::{ButtonKind, button, caption, disabled, error_text, segment, segments};
 
 /// How `plan`'s first connection is made: directly, or through its
 /// network with this device's key (read from the vault now, never kept
@@ -99,6 +100,9 @@ pub struct NetworksPane {
     keys: HashSet<NetworkId>,
     _refresh: Task<()>,
     _data: Subscription,
+    /// Networks whose "Add this device" sheet opened by itself already
+    /// (once each while Settings is open, so "Later" sticks).
+    offered: HashSet<NetworkId>,
 }
 
 /// The networks of unlocked workspaces that this device has a key for.
@@ -137,6 +141,7 @@ impl NetworksPane {
             keys,
             _refresh: refresh,
             _data: observed,
+            offered: HashSet::new(),
         }
     }
 
@@ -152,6 +157,19 @@ impl NetworksPane {
             .err()
             .map(|e| format!("Could not save: {e}"));
         cx.notify();
+    }
+
+    fn add_network(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let (data, modals) = (self.data.clone(), self.modals.clone());
+        let view = cx.new(|cx| AddNetworkDialog::new(data, modals, ws, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn show_device(&mut self, ws: WorkspaceId, id: NetworkId, cx: &mut Context<Self>) {
+        self.offered.insert(id);
+        let data = self.data.clone();
+        let view = cx.new(|cx| AddDeviceDialog::new(data, ws, id, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn stop(&mut self, id: NetworkId, cx: &mut Context<Self>) {
@@ -240,6 +258,21 @@ impl NetworksPane {
             .map_or("", |(_, _, e)| e);
 
         let mut actions = div().flex().gap(px(8.0));
+        let id = n.id;
+        actions = actions.child(
+            button(
+                ("network-device", i),
+                if has_key {
+                    "This device\u{2026}"
+                } else {
+                    "Add this device\u{2026}"
+                },
+                ButtonKind::Secondary,
+                theme,
+            )
+            .h(px(28.0))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_device(ws, id, cx))),
+        );
         if running {
             let id = n.id;
             actions = actions.child(
@@ -348,12 +381,39 @@ impl Render for NetworksPane {
                 })
                 .collect()
         };
+        // A network synced from another device, with no key here yet: its
+        // "Add this device" sheet opens by itself, once.
+        let keyless = shown.iter().find_map(|w| {
+            w.networks
+                .iter()
+                .find(|l| !l.has_key && !self.offered.contains(&l.network.id))
+                .map(|l| (w.id, l.network.id))
+        });
+        if let Some((ws, id)) = keyless {
+            self.offered.insert(id);
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |v, cx| v.show_device(ws, id, cx));
+            })
+            .detach();
+        }
+        let first_unlocked = shown.iter().find(|w| !w.locked).map(|w| w.id);
         let many = shown.len() > 1;
         let mut out = div().flex().flex_col().child(caption(
             "Reach hosts on your home or work network while away, through your own WireGuard \
              router. Each device has its own key, which never leaves it.",
             &theme,
         ));
+        let add = button(
+            "network-add",
+            "Add network\u{2026}",
+            ButtonKind::Primary,
+            &theme,
+        )
+        .h(px(30.0));
+        out = out.child(div().flex().py(px(10.0)).child(match first_unlocked {
+            Some(ws) => add.on_click(cx.listener(move |this, _, _, cx| this.add_network(ws, cx))),
+            None => disabled(add),
+        }));
         let mut i = 0;
         for w in shown {
             if many {

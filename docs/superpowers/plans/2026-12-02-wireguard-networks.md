@@ -397,12 +397,12 @@ network" and delete; (2) adding networks and the "Add this device to your router
 - [x] New `Section::Networks` between Dashboard and Security. It lists the workspace's
   networks with a status dot (green up, grey stopped, red failed + reason) and last
   handshake.
-- [ ] **Add network:**
+- [x] **Add network:**
   - *Import .conf*, from a file picker or pasted text. The key in the file becomes this
     device's key; ignored lines are listed.
   - *Create new:* the user enters the endpoint, the router's public key, addresses,
     allowed IPs and DNS. The app makes this device's key.
-- [ ] **Add this device to your router** sheet: this device's public key, its address,
+- [x] **Add this device to your router** sheet: this device's public key, its address,
   and a ready `[Peer]` block plus a QR code for routers whose app scans one. It shows
   automatically when a synced network has no key on this device yet.
 - [x] **Use this network:** Only when away (default) / Always, with one line explaining
@@ -413,6 +413,17 @@ network" and delete; (2) adding networks and the "Add this device to your router
   (decision 4), with the proxy-command / "Through server" notes.
 - [ ] Status bar: while a network is up, a small "Home (WG)" item with bytes in and out.
   Clicking it opens the section.
+
+**Step 2 (2026-12-03):** a device's address in the tunnel is per device too, not only its
+key: the router tells its peers apart by address, so a second device cannot use the
+synced `Network.addresses`. `NetworkKey` (device-local) gained `addresses` (serde default,
+empty: the network's). The device that imports or creates a network uses the network's;
+a device that gets the network by sync enters the address its router gives it in the
+"Add this device" sheet, which only then saves its new key. The tunnel and the exported
+`.conf` use `NetworkKey::addresses(network)`. The sheet opens by itself the first time
+Settings > Networks lists a network with no key on this device; "This device..." opens
+it any time. The `[Peer]` block (and its QR code) holds the public key, the preshared
+key if the device has one, and the device's addresses as single hosts.
 
 ## Task 8: Android
 

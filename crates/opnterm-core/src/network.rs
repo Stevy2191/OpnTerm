@@ -85,6 +85,23 @@ pub struct NetworkKey {
     /// per device too: each device is its own peer on the router.
     #[serde(default)]
     pub preshared_key: Option<Secret>,
+    /// This device's addresses inside the tunnel. Per device as well: the
+    /// router tells its peers apart by address, so a second device needs
+    /// its own. Empty: the network's [`Network::addresses`] (the device
+    /// that imported or created the network).
+    #[serde(default)]
+    pub addresses: Vec<IpNet>,
+}
+
+impl NetworkKey {
+    /// This device's addresses in `network`: its own, else the network's.
+    pub fn addresses<'a>(&'a self, network: &'a Network) -> &'a [IpNet] {
+        if self.addresses.is_empty() {
+            &network.addresses
+        } else {
+            &self.addresses
+        }
+    }
 }
 
 /// The network a host is set to use, looked up in the workspace's networks.

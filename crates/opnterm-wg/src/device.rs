@@ -85,7 +85,7 @@ impl TunnelConfig {
                 .map_err(|e| bad("the preshared key", e))?,
             endpoint: Some(network.peer.endpoint.clone()),
             bind: None,
-            addresses: network.addresses.clone(),
+            addresses: key.addresses(network).to_vec(),
             allowed_ips: network.peer.allowed_ips.clone(),
             dns: network.dns.clone(),
             persistent_keepalive: network.peer.persistent_keepalive,

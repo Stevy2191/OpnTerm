@@ -7,7 +7,10 @@ use std::net::IpAddr;
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::network::{DEFAULT_KEEPALIVE, DEFAULT_MTU, IpNet, Network, NetworkKey};
 use opnterm_core::secret::Secret;
-use opnterm_wg::config::{ConfError, MAX_CONF_BYTES, WgConf, parse, write};
+use opnterm_wg::config::{
+    ConfError, FormField, MAX_CONF_BYTES, NetworkForm, WgConf, next_address, parse,
+    parse_addresses, peer_block, write,
+};
 use opnterm_wg::keys;
 
 const FIXTURES: [(&str, &str); 8] = [
@@ -323,4 +326,125 @@ fn generated_keys_are_new_and_clamped() {
     assert_ne!(keys::public_key(&a).unwrap(), keys::public_key(&b).unwrap());
     // The key never shows in debug output.
     assert_eq!(format!("{a:?}"), "Secret(***)");
+}
+
+fn form() -> NetworkForm {
+    NetworkForm {
+        endpoint: " home.example.com:51820 ".into(),
+        public_key: keys::public_key(&keys::generate()).unwrap(),
+        addresses: "10.8.0.2/32".into(),
+        allowed_ips: "192.168.1.0/24, 10.8.0.0/24".into(),
+        dns: "192.168.1.1".into(),
+    }
+}
+
+#[test]
+fn create_form_checks_each_field() {
+    let conf = form().check().unwrap();
+    assert_eq!(conf.private_key, None);
+    assert_eq!(conf.peer.endpoint, "home.example.com:51820");
+    assert_eq!(conf.addresses, [net("10.8.0.2/32")]);
+    assert_eq!(
+        conf.peer.allowed_ips,
+        [net("192.168.1.0/24"), net("10.8.0.0/24")]
+    );
+    assert_eq!(conf.dns, [ip("192.168.1.1")]);
+    assert_eq!(conf.mtu, DEFAULT_MTU);
+    assert_eq!(conf.peer.persistent_keepalive, Some(DEFAULT_KEEPALIVE));
+    // DNS may be empty.
+    let empty_dns = NetworkForm {
+        dns: String::new(),
+        ..form()
+    };
+    assert!(empty_dns.check().unwrap().dns.is_empty());
+
+    let field = |f: NetworkForm| f.check().unwrap_err().0;
+    assert_eq!(
+        field(NetworkForm {
+            endpoint: "home.example.com".into(),
+            ..form()
+        }),
+        FormField::Endpoint
+    );
+    assert_eq!(
+        field(NetworkForm {
+            endpoint: "  ".into(),
+            ..form()
+        }),
+        FormField::Endpoint
+    );
+    assert_eq!(
+        field(NetworkForm {
+            public_key: "not a key".into(),
+            ..form()
+        }),
+        FormField::PublicKey
+    );
+    assert_eq!(
+        field(NetworkForm {
+            addresses: "".into(),
+            ..form()
+        }),
+        FormField::Addresses
+    );
+    assert_eq!(
+        field(NetworkForm {
+            allowed_ips: "".into(),
+            ..form()
+        }),
+        FormField::AllowedIps
+    );
+    assert_eq!(
+        field(NetworkForm {
+            dns: "lan".into(),
+            ..form()
+        }),
+        FormField::Dns
+    );
+}
+
+#[test]
+fn peer_block_for_the_router() {
+    let (network, _) = network(form().check().unwrap());
+    let private = keys::generate();
+    let public = keys::public_key(&private).unwrap();
+    // A second device, with its own address from the router.
+    let key = NetworkKey {
+        network: network.id,
+        private_key: private,
+        preshared_key: None,
+        addresses: vec![net("10.8.0.3/24")],
+    };
+    let block = peer_block(&network, &key, "Laptop (OpnTerm)").unwrap();
+    assert_eq!(
+        block.as_str(),
+        format!("[Peer]\n# Laptop (OpnTerm)\nPublicKey = {public}\nAllowedIPs = 10.8.0.3/32\n")
+    );
+    // The device's own address is what its tunnel uses, and what its file
+    // says.
+    assert!(write(&network, Some(&key)).contains("Address = 10.8.0.3/24\n"));
+    // A preshared key goes with it; the private key never does.
+    let psk = keys::generate();
+    let key = NetworkKey {
+        preshared_key: Some(psk.clone()),
+        addresses: Vec::new(),
+        ..key
+    };
+    let block = peer_block(&network, &key, "Laptop").unwrap();
+    assert!(block.contains(&format!("PresharedKey = {}\n", psk.expose())));
+    assert!(block.contains("AllowedIPs = 10.8.0.2/32\n"));
+    assert!(!block.contains(key.private_key.expose()));
+}
+
+#[test]
+fn device_addresses() {
+    assert_eq!(
+        parse_addresses("10.8.0.3, fd00::3/128").unwrap(),
+        [net("10.8.0.3/32"), net("fd00::3/128")]
+    );
+    assert!(parse_addresses(" ").is_err());
+    assert!(parse_addresses("10.8.0.300").is_err());
+    assert_eq!(next_address(&net("10.8.0.2/24")), Some(net("10.8.0.3/24")));
+    assert_eq!(next_address(&net("fd00::2/128")), Some(net("fd00::3/128")));
+    assert_eq!(next_address(&net("255.255.255.255/32")), None);
 }

@@ -110,7 +110,7 @@ fn masked(placeholder: &str, cx: &mut App) -> Entity<TextField> {
     cx.new(|cx| TextField::new("", cx).masked().placeholder(p))
 }
 
-fn this_device() -> String {
+pub(crate) fn this_device() -> String {
     device_name(&gethostname::gethostname().to_string_lossy())
 }
 
