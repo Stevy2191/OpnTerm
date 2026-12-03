@@ -18,7 +18,7 @@ use opnterm_core::json::overlay;
 use opnterm_core::model::{Credential, CredentialChoice, Folder, Host, HostSettings, Snippet};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::store::{RECORD_FORMAT, RecordKind, StoreError};
-use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKinds};
 use opnterm_proto::B64;
 use opnterm_sync::engine::SyncStore;
 use opnterm_sync::{Envelope, SyncError, envelope};
@@ -95,6 +95,15 @@ pub struct Live<'a> {
 impl SyncStore for Live<'_> {
     fn server_revision(&self) -> Result<u64, StoreError> {
         Ok(self.cache.revision)
+    }
+
+    fn skipped(&self) -> Result<Option<SkippedKinds>, StoreError> {
+        Ok(self.cache.skipped.clone())
+    }
+
+    fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError> {
+        self.cache.skipped = skipped.filter(|s| !s.kinds.is_empty()).cloned();
+        Ok(())
     }
 
     fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {

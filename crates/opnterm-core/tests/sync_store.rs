@@ -321,7 +321,7 @@ fn migration_2_keeps_existing_records() {
         .conn_for_tests()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5, "upgraded to the newest version");
+    assert_eq!(v, 6, "upgraded to the newest version");
 }
 
 #[test]
@@ -512,4 +512,47 @@ fn push_answer_keeps_a_newer_local_edit() {
     assert_eq!(repo.hosts().unwrap()[0].name, "newer");
     assert_eq!(repo.sync_base(h.id.0).unwrap(), Some((1, b"v1".to_vec())));
     assert_eq!(repo.dirty_records().unwrap()[0].version, 2);
+}
+
+#[test]
+fn skipped_kinds_note() {
+    use opnterm_core::sync_store::SkippedKinds;
+    let mut s = SkippedKinds::default();
+    assert!(!s.now_known());
+    s.add(40, "future_kind");
+    s.add(12, "future_kind");
+    s.add(90, "another_kind");
+    assert_eq!(s.from_revision, 12, "the lowest revision");
+    assert_eq!(s.kinds, ["another_kind", "future_kind"]);
+    assert!(!s.now_known());
+    s.add(99, "host");
+    assert!(s.now_known(), "this version knows hosts");
+    // Capped: a server cannot grow the note without bound.
+    let mut many = SkippedKinds::default();
+    for i in 0..100 {
+        many.add(i + 1, &format!("kind_{i:03}_{}", "x".repeat(200)));
+    }
+    assert_eq!(many.kinds.len(), 32);
+    assert!(many.kinds.iter().all(|k| k.chars().count() <= 64));
+    assert_eq!(many.from_revision, 1);
+    let mut merged = SkippedKinds::default();
+    merged.add(50, "a_kind");
+    merged.merge(&s);
+    assert_eq!(merged.from_revision, 12);
+    assert_eq!(merged.kinds.len(), 4);
+
+    // Stored per account; none is None.
+    let store = Store::open_in_memory().unwrap();
+    let account = uuid::Uuid::new_v4();
+    assert_eq!(store.sync_skipped(account).unwrap(), None);
+    store.set_sync_skipped(account, Some(&s)).unwrap();
+    assert_eq!(store.sync_skipped(account).unwrap(), Some(s));
+    // It does not move the pull.
+    assert_eq!(store.server_revision(account).unwrap(), 0);
+    store.set_sync_skipped(account, None).unwrap();
+    assert_eq!(store.sync_skipped(account).unwrap(), None);
+    store
+        .set_sync_skipped(account, Some(&SkippedKinds::default()))
+        .unwrap();
+    assert_eq!(store.sync_skipped(account).unwrap(), None);
 }

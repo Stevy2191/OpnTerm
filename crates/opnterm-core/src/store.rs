@@ -128,6 +128,12 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY(network, key)
     ) WITHOUT ROWID;
 ",
+    // Items a pull left out because this version does not know their kind
+    // (`SkippedKinds` as JSON; `NULL`: none). A version that knows one of
+    // the kinds pulls again from where they start.
+    "
+    ALTER TABLE sync_meta ADD COLUMN skipped TEXT;
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -324,6 +324,7 @@ fn migrates_an_older_database() {
             .execute_batch(
                 "DROP TABLE metrics_history; DROP TABLE host_detail_latest;
                  DROP TABLE discovery_networks; DROP TABLE discovery_devices;
+                 ALTER TABLE sync_meta DROP COLUMN skipped;
                  PRAGMA user_version = 3;",
             )
             .unwrap();
@@ -333,7 +334,7 @@ fn migrates_an_older_database() {
         .conn_for_tests()
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 5);
+    assert_eq!(v, 6);
     let ws = workspace(&store);
     store
         .record_history(ws, &[(HostId::new(), point(NOW, 1))], NOW)
