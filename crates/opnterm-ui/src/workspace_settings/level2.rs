@@ -503,8 +503,8 @@ impl WorkspacesPane {
                 "Published tunnels use ports {a}\u{2013}{b}, which must be mapped to the \
                  server\u{2019}s host (compose ports)."
             ),
-            None => "Publishing is off: set OPNTERM_TUNNELS_PUBLISHED_PORTS and map those \
-                     ports to turn it on."
+            None => "Publishing is off. On the server\u{2019}s host, run \
+                     `opnterm-server publish PORT` to publish a port."
                 .into(),
         };
         g = g.child(row(

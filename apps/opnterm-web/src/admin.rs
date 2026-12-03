@@ -1213,8 +1213,8 @@ fn Tunnels() -> impl IntoView {
                          mapped to the server's host."
                     ),
                     None => "Tunnels only reach containers on the server's Docker network. \
-                             Publishing is off: set OPNTERM_TUNNELS_PUBLISHED_PORTS and map \
-                             those ports."
+                             Publishing is off. On the server's host, run \
+                             `opnterm-server publish PORT` to publish a port."
                         .into(),
                 }}
             </p>
