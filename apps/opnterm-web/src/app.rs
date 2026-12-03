@@ -28,7 +28,7 @@ use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, Wor
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
-use opnterm_web_core::sync::{PendingSignIn, ServerClient, SyncError, check_server};
+use opnterm_web_core::sync::{JoinToken, PendingSignIn, ServerClient, SyncError, check_server};
 use opnterm_web_core::view::{self, CopyWhat, Row, WorkspaceView};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -83,8 +83,13 @@ pub(crate) enum Pane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     SignIn,
+    /// Creating an account: first set-up, an invite, or open registration.
+    Create,
+    /// The new account's recovery key, shown once.
+    Recovery,
     Code,
-    NeedsSetup,
+    /// Two-factor the server requires before the first session.
+    TwoFactorSetup,
     Locked,
     Vault,
 }
@@ -126,6 +131,18 @@ pub(crate) struct Ctx {
     /// A passkey set up in this browser, and its dialog.
     pub(crate) passkey: RwSignal<Option<PasskeyRecord>>,
     pub(crate) passkey_open: RwSignal<bool>,
+    /// What the server said when the page opened.
+    pub(crate) server: RwSignal<ServerState>,
+    /// A setup or invite token from the link that opened the page.
+    pub(crate) join: RwSignal<Option<JoinToken>>,
+    /// A new account between its recovery key and the vault.
+    pub(crate) created: StoredValue<Option<crate::join::Created>, LocalStorage>,
+    pub(crate) recovery: StoredValue<Option<zeroize::Zeroizing<String>>, LocalStorage>,
+    /// The account was made on this page: it gets its first workspace.
+    pub(crate) new_account: StoredValue<bool>,
+    /// Offer two-factor once the vault shows (after set-up).
+    pub(crate) offer_two_factor: StoredValue<bool>,
+    pub(crate) two_factor_open: RwSignal<bool>,
 }
 
 impl Ctx {
@@ -154,6 +171,13 @@ impl Ctx {
             terms: Terms::new(),
             passkey: RwSignal::new(None),
             passkey_open: RwSignal::new(false),
+            server: RwSignal::new(ServerState::Checking),
+            join: RwSignal::new(None),
+            created: StoredValue::new_local(None),
+            recovery: StoredValue::new_local(None),
+            new_account: StoredValue::new(false),
+            offer_two_factor: StoredValue::new(false),
+            two_factor_open: RwSignal::new(false),
         }
     }
 
@@ -518,7 +542,9 @@ pub fn App() -> impl IntoView {
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
-    let server = RwSignal::new(ServerState::Checking);
+    ctx.join.set(crate::join::token_from_address());
+    crate::join::watch_server(ctx);
+    let server = ctx.server;
     leptos::task::spawn_local(async move {
         server.set(match check_server(&client()).await {
             Ok(info) => ServerState::Ready(info),
@@ -575,9 +601,11 @@ pub fn App() -> impl IntoView {
                 <TabBar />
             </Show>
             {move || match ctx.screen.get() {
-                Screen::SignIn => view! { <SignIn server=server /> }.into_any(),
+                Screen::SignIn => view! { <SignIn /> }.into_any(),
+                Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),
+                Screen::Recovery => view! { <crate::join::RecoveryKey /> }.into_any(),
                 Screen::Code => view! { <Code /> }.into_any(),
-                Screen::NeedsSetup => view! { <NeedsSetup /> }.into_any(),
+                Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
                 Screen::Locked => view! { <Locked /> }.into_any(),
                 Screen::Vault if terms.active.get().is_none() => view! { <Vault /> }.into_any(),
                 Screen::Vault => ().into_any(),
@@ -592,6 +620,7 @@ pub fn App() -> impl IntoView {
             </div>
             <Questions />
             <crate::passkey::PasskeyDialog />
+            <crate::join::TwoFactorDialog />
             <footer class="muted">
                 {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
                 " \u{b7} Your master password, credentials and sessions are encrypted in this \
@@ -603,8 +632,9 @@ pub fn App() -> impl IntoView {
 }
 
 #[component]
-fn SignIn(server: RwSignal<ServerState>) -> impl IntoView {
+fn SignIn() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let server = ctx.server;
     let pw: NodeRef<leptos::html::Input> = NodeRef::new();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -624,7 +654,10 @@ fn SignIn(server: RwSignal<ServerState>) -> impl IntoView {
                     ctx.pending.set_value(Some(p));
                     ctx.screen.set(Screen::Code);
                 }
-                Ok(SignInStep::NeedsTwoFactorSetup) => ctx.screen.set(Screen::NeedsSetup),
+                Ok(SignInStep::NeedsTwoFactorSetup(p)) => {
+                    ctx.pending.set_value(Some(p));
+                    ctx.screen.set(Screen::TwoFactorSetup);
+                }
                 Err(e) => ctx.fail(&e),
             }
         });
@@ -660,9 +693,26 @@ fn SignIn(server: RwSignal<ServerState>) -> impl IntoView {
                     {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
                 </button>
             </form>
+            <Show
+                when=move || crate::join::can_create(ctx)
+                fallback=|| view! {
+                    <p class="muted small">"New here? Ask this server's admin for an invite link."</p>
+                }
+            >
+                <button
+                    type="button"
+                    class="secondary"
+                    on:click=move |_| {
+                        ctx.error.set(None);
+                        ctx.screen.set(Screen::Create);
+                    }
+                >
+                    "Create an account"
+                </button>
+            </Show>
             <p class="muted small">
-                "New accounts are created in the OpnTerm app. The master password is checked \
-                 in this browser; only a key derived from it is sent."
+                "The master password is checked in this browser; only a key derived from it is \
+                 sent."
             </p>
         </section>
     }
@@ -726,21 +776,6 @@ fn Code() -> impl IntoView {
                     "Cancel"
                 </button>
             </form>
-        </section>
-    }
-}
-
-#[component]
-fn NeedsSetup() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    view! {
-        <section class="card narrow">
-            <h1>"Set up two-factor first"</h1>
-            <p>
-                "This server requires two-factor sign-in and your account does not have it \
-                 yet. Set it up in the OpnTerm app (Settings, Workspaces), then sign in here."
-            </p>
-            <button on:click=move |_| ctx.screen.set(Screen::SignIn)>"Back"</button>
         </section>
     }
 }

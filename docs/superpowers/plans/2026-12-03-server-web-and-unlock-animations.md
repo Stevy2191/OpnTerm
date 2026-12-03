@@ -44,7 +44,7 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Part | Status | Done (date · commit · who) |
 |---|---|---|
 | Plan written and approved by the owner | Done | 2026-12-03 · fa530bf · Stevy2191 (Claude) |
-| Phase 1a: first set-up on the server's web page | Not started | |
+| Phase 1a: first set-up on the server's web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1b: sign-in page with animation and per-user choice | Not started | |
 | Phase 1c: admin area on the web page | Not started | |
 | Phase 1d: web client always behind sign-in | Not started | |
@@ -59,7 +59,46 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 
 ### Changes to the plan
 
-None yet.
+**2026-12-03 (AbyssalOath, Phase 1).** Questions raised before building Phase 1,
+answered by the owner (through AbyssalOath). Why: details the plan left open, found
+in the server and web client code.
+
+1. **Setup link.** The server prints `https://<server>/#setup=<token>`: the part after
+   `#` never reaches the server or a reverse proxy's logs. The `/setup/<token>` link
+   still works for apps that predate Phase 2 (printed on a second line).
+2. **The web client ships with every server.** First set-up needs its WebAssembly to
+   derive keys in the tab. A server started without the files shows a short page
+   saying so.
+3. **Two-factor at set-up** is offered with a Skip, and required only when "Require
+   two-factor" is on. The admin area reminds an admin who has none.
+4. **Older apps** can still create the first account with the setup link until
+   Phase 2.
+5. **Passkey** on the sign-in page is the existing per-browser passkey, not server
+   passkey accounts.
+6. **Each user's sign-in animation** is saved on their account (a small endpoint),
+   so it follows them to other browsers.
+7. **1b and 3c:** 1b builds the sign-in transition, the admin default and the
+   per-user choice, with a short placeholder transition per animation id. 3c
+   replaces the placeholders with the real Molten pour and Torn open drawings. The
+   server accepts any short animation id, so 3a's shared list decides the names.
+8. **The admin area also covers** the relay connection log, the server-sessions log,
+   allowing server sessions per user, and publishing tunnels (all things the app can
+   do today).
+9. **Reset two-factor** (new endpoint) also signs the user out everywhere and is
+   logged. No "delete user" or "make admin" in this plan.
+10. **Update notice** is opt-in (admin setting, off by default). Only then does the
+    server ask GitHub for the latest release.
+11. **Monitoring** has no separate switch: it is part of server sessions (level 2).
+12. **`web_client` becomes the "Browser terminals" switch** (the relay only). The page
+    is always served; with terminals off it still shows and edits hosts. Older apps
+    that change `web_client` still do the right thing.
+13. **One bundle at `/app/`.** `/` redirects to `/app/` (existing links, bookmarks and
+    the installed web app keep working). The web client was 1315 KiB gzipped after
+    1a, under its 1728 KiB budget; the budget is raised only if the admin area needs it.
+14. **First workspace.** An account created on the web page gets its first workspace
+    (named after the email, as the app names it), so hosts can be added at once. For
+    Phase 2: an app signing in to an account that already has workspaces should not
+    add an empty one of its own.
 
 ## Owner decisions (2026-12-03)
 

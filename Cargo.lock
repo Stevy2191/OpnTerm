@@ -5346,6 +5346,7 @@ dependencies = [
  "opnterm-sync",
  "opnterm-telnet",
  "opnterm-vault",
+ "qrcode",
  "russh",
  "send_wrapper",
  "serde",

@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -78,8 +78,13 @@ for t in "${TESTS[@]}"; do
     cat "$data/server.log" >&2
     exit 2
   fi
-  token="$(sed -n 's/^setup link: .*\/setup\///p' "$data/server.log")"
-  "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
+  token="$(sed -n 's/^setup link: .*#setup=//p' "$data/server.log")"
+  # w8_setup creates the first account on the page itself.
+  if [ "$t" = w8_setup ]; then
+    export OPNTERM_SETUP_TOKEN="$token"
+  else
+    "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
+  fi
   if OPNTERM_URL="$url" python3 "$HERE/$t.py"; then
     echo "=== $t passed"
   else

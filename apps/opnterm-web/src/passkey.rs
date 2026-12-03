@@ -106,7 +106,10 @@ async fn sign_in(ctx: Ctx, rec: PasskeyRecord) {
             ctx.pending.set_value(Some(p));
             ctx.screen.set(Screen::Code);
         }
-        Ok(SignInStep::NeedsTwoFactorSetup) => ctx.screen.set(Screen::NeedsSetup),
+        Ok(SignInStep::NeedsTwoFactorSetup(p)) => {
+            ctx.pending.set_value(Some(p));
+            ctx.screen.set(Screen::TwoFactorSetup);
+        }
         Err(SyncError::PasswordChangedElsewhere) => {
             forget(ctx).await;
             ctx.error.set(Some(STALE.into()));

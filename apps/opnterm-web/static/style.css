@@ -389,3 +389,8 @@ td.metric { white-space: nowrap; }
 }
 .graph .grid { stroke: var(--border); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .graph p { margin: 4px 0 0; }
+
+/* First set-up and two-factor (join.rs). */
+.recovery-key { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 15px; letter-spacing: 0.04em; user-select: all; }
+img.qr { display: block; width: 200px; height: 200px; margin: 0 0 12px; image-rendering: pixelated; border-radius: 6px; }
+ul.codes { list-style: none; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; columns: 2; user-select: all; }

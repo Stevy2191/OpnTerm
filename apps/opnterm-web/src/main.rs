@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 // The native build checks the wording (src/text.rs); the app runs in a browser.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-//! OpnTerm in the browser. Served by the OpnTerm server at `/app/` when
-//! the admin turns the web client on. Everything secret stays in this tab:
+//! OpnTerm in the browser, served by the OpnTerm server at `/app/`: first
+//! set-up, sign-in and the vault. Everything secret stays in this tab:
 //! the vault, sync and SSH run here, from the same Rust crates as the apps;
 //! the server only passes on the encrypted connection.
 
@@ -15,6 +15,8 @@ mod dashboard;
 mod editors;
 #[cfg(target_arch = "wasm32")]
 mod files;
+#[cfg(target_arch = "wasm32")]
+mod join;
 #[cfg(target_arch = "wasm32")]
 mod kept;
 #[cfg(target_arch = "wasm32")]

@@ -203,6 +203,9 @@ pub enum Change {
     Restore(Uuid),
     /// Drops a conflict notice.
     Dismiss(Uuid),
+    /// A new, named workspace (an account made on the web page gets its
+    /// first one this way).
+    NewWorkspace(WorkspaceId, String),
 }
 
 /// What went wrong with a change, in the user's words.
@@ -271,6 +274,20 @@ pub fn apply(
         Change::KnownHost(ws, k) => {
             check_ws(view, ws, ws)?;
             put(cache, ws, RecordKind::KnownHost, Uuid::new_v4(), json(&k)?)
+        }
+        Change::NewWorkspace(ws, name) => {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("the workspace needs a name".into());
+            }
+            if view.workspace(ws).is_some() {
+                return Err("that workspace exists already".into());
+            }
+            let info = opnterm_core::repo::WorkspaceInfo {
+                name: name.to_string(),
+            };
+            let id = opnterm_core::repo::workspace_info_id(ws);
+            put(cache, ws, RecordKind::WorkspaceInfo, id, json(&info)?)
         }
         Change::Defaults(ws, d) => {
             check_ws(view, ws, ws)?;
@@ -600,6 +617,34 @@ mod tests {
             .insert(id, (1, s.revision, envelope::seal(vault, id, 1, &env)));
         d.round(vault, s);
         d
+    }
+
+    #[test]
+    fn new_workspace_shows_and_takes_hosts() {
+        let v = vault();
+        let mut d = Device::new();
+        assert!(d.view(&v).workspaces.is_empty());
+        // A host needs its workspace first.
+        assert!(
+            d.change(&v, Change::Host(Box::new(host(1, "a"))), 1)
+                .is_err()
+        );
+        assert!(
+            d.change(&v, Change::NewWorkspace(WS, "  ".into()), 1)
+                .is_err()
+        );
+        d.change(&v, Change::NewWorkspace(WS, "me@example.net".into()), 1)
+            .unwrap();
+        let view = d.view(&v);
+        assert_eq!(view.workspaces.len(), 1);
+        assert_eq!(view.workspaces[0].name(), "me@example.net");
+        assert!(
+            d.change(&v, Change::NewWorkspace(WS, "again".into()), 2)
+                .is_err()
+        );
+        d.change(&v, Change::Host(Box::new(host(1, "a"))), 3)
+            .unwrap();
+        assert_eq!(d.view(&v).workspaces[0].hosts.len(), 1);
     }
 
     #[test]

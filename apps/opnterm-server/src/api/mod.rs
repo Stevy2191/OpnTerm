@@ -126,6 +126,7 @@ pub fn router(state: State) -> Router {
         .route(paths::HEALTHZ, get(|| async { "ok" }))
         .route("/setup/{token}", get(pages::setup))
         .route("/invite/{token}", get(pages::invite))
+        .route("/", get(web::root))
         .route("/app", get(web::redirect))
         .route("/app/", get(web::index))
         .route("/app/{*path}", get(web::file))

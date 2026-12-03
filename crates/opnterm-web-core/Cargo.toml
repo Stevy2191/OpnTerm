@@ -25,6 +25,9 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+# The authenticator app's QR code when two-factor is set up here (as the apps
+# draw it, with opnterm-state).
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 
 [build-dependencies]
 opnterm-highlight = { path = "../opnterm-highlight" }

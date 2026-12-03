@@ -8,6 +8,8 @@
 //!   same rules as the apps' transport (API version header, no redirects,
 //!   15 s timeout (60 s to start a server session), size cap).
 //! - [`account`]: sign-in, sync, lock and unlock.
+//! - [`join`]: creating an account in this tab (first set-up, invites),
+//!   and two-factor set-up.
 //! - [`cache`]: the encrypted items, kept between visits.
 //! - [`view`]: the decrypted vault as the page shows it.
 //! - [`lock`]: when the page locks itself.
@@ -38,6 +40,7 @@ pub mod editing;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 pub mod filetree;
+pub mod join;
 pub mod keys;
 pub mod lock;
 pub mod look;
