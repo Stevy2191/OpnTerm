@@ -44,6 +44,9 @@ alacritty_terminal.workspace = true
 bytes.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
+# The opt-in update notice: asks GitHub for the newest release.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+semver = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [target.'cfg(unix)'.dependencies]

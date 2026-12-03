@@ -246,6 +246,28 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    pub async fn account_preferences(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+        self.call(Method::Get, paths::ACCOUNT_PREFERENCES, None, Some(access))
+            .await
+    }
+
+    pub async fn set_account_preferences(
+        &self,
+        access: &str,
+        p: &opnterm_proto::AccountPreferences,
+    ) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+        self.call(
+            Method::Put,
+            paths::ACCOUNT_PREFERENCES,
+            Some(to_value(p)?),
+            Some(access),
+        )
+        .await
+    }
+
     pub async fn admin_settings(&self, access: &str) -> Result<AdminSettings, SyncError> {
         self.call(Method::Get, paths::ADMIN_SETTINGS, None, Some(access))
             .await
@@ -435,6 +457,30 @@ impl<T: Transport> ServerClient<T> {
             )
             .await?;
         Ok(())
+    }
+
+    pub async fn admin_reset_two_factor(
+        &self,
+        access: &str,
+        user: uuid::Uuid,
+    ) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Post,
+                &paths::admin_user_reset_two_factor(user),
+                Some(serde_json::json!({})),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn admin_update_status(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::UpdateStatus, SyncError> {
+        self.call(Method::Get, paths::ADMIN_UPDATE, None, Some(access))
+            .await
     }
 
     pub async fn admin_backup_status(&self, access: &str) -> Result<BackupStatus, SyncError> {

@@ -26,12 +26,13 @@ pub mod testing;
 mod transport;
 
 pub use account::{
-    Busy, SharedSession, admin_backup_probe, admin_backup_run, admin_backup_status,
-    admin_create_invite, admin_new_backup_key, admin_relay_log, admin_server_sessions_log,
-    admin_set_backup, admin_set_disabled, admin_set_server_sessions, admin_set_settings,
-    admin_settings, admin_users, change_password, confirm_two_factor, disable_two_factor,
-    end_server_session, fresh_access, hand_off, pull_items, push_items, relay_ticket,
-    running_server_sessions, server_session_ticket, server_sessions, sign_out,
+    Busy, SharedSession, account_preferences, admin_backup_probe, admin_backup_run,
+    admin_backup_status, admin_create_invite, admin_new_backup_key, admin_relay_log,
+    admin_reset_two_factor, admin_server_sessions_log, admin_set_backup, admin_set_disabled,
+    admin_set_server_sessions, admin_set_settings, admin_settings, admin_update_status,
+    admin_users, change_password, confirm_two_factor, disable_two_factor, end_server_session,
+    fresh_access, hand_off, pull_items, push_items, relay_ticket, running_server_sessions,
+    server_session_ticket, server_sessions, set_account_preferences, sign_out,
     start_server_session, start_two_factor, withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};

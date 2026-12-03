@@ -281,3 +281,48 @@ fn classic_skin_choice_round_trips() {
     assert_eq!(SkinChoice::Classic.label(), "Classic");
     assert!(SkinChoice::ALL.contains(&SkinChoice::Classic));
 }
+
+#[test]
+fn unlock_animation_saved_and_read_leniently() {
+    use opnterm_skin::{UnlockAnimation, UnlockStyle};
+    // Default: Match skin, also for a file without the field.
+    assert_eq!(
+        Settings::default().unlock_animation,
+        UnlockAnimation::MatchSkin
+    );
+    assert_eq!(
+        SettingsFile::parse(r#"{"version":1}"#)
+            .settings
+            .unlock_animation,
+        UnlockAnimation::MatchSkin
+    );
+    // Every choice round-trips through the file.
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    for a in UnlockAnimation::ALL {
+        let s = Settings {
+            unlock_animation: a,
+            ..Settings::default()
+        };
+        SettingsFile::new(s.clone()).save(&path).unwrap();
+        assert_eq!(SettingsFile::load(&path).settings.unlock_animation, a);
+    }
+    let f = SettingsFile::parse(r#"{"version":1,"unlock_animation":"real_blood"}"#);
+    assert_eq!(
+        f.settings.unlock_animation,
+        UnlockAnimation::Specific(UnlockStyle::RealBlood)
+    );
+    assert!(f.to_json().contains(r#""unlock_animation": "real_blood""#));
+    // Invalid values fall back to Match skin without touching the rest.
+    for bad in [r#""confetti""#, "7", "null", r#"{"a":1}"#] {
+        let f = SettingsFile::parse(&format!(
+            r#"{{"version":1,"unlock_animation":{bad},"auto_lock_minutes":5}}"#
+        ));
+        assert_eq!(
+            f.settings.unlock_animation,
+            UnlockAnimation::MatchSkin,
+            "{bad}"
+        );
+        assert_eq!(f.settings.auto_lock_minutes, 5);
+    }
+}

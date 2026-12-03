@@ -81,3 +81,9 @@ pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {
     ];
     Some(Watcher { observers })
 }
+
+/// System Settings > Accessibility > Display > Reduce motion. `NSWorkspace`
+/// may be used from any thread.
+pub fn reduce_motion() -> Option<bool> {
+    Some(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+}

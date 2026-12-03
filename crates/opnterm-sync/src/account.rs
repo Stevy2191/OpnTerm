@@ -404,6 +404,24 @@ pub async fn push_items<T: Transport>(
     shared.note(client.sync_push(access.expose(), req).await)
 }
 
+/// The person's own web page settings, with the server's defaults.
+pub async fn account_preferences<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.account_preferences(access.expose()).await)
+}
+
+pub async fn set_account_preferences<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    p: &opnterm_proto::AccountPreferences,
+) -> Result<opnterm_proto::AccountPreferences, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.set_account_preferences(access.expose(), p).await)
+}
+
 /// Registration and two-factor settings (admins only).
 pub async fn admin_settings<T: Transport>(
     client: &ServerClient<T>,
@@ -567,6 +585,27 @@ pub async fn admin_set_disabled<T: Transport>(
             .admin_set_disabled(access.expose(), user, disabled)
             .await,
     )
+}
+
+/// Turns another account's two-factor off and signs it out everywhere (for
+/// someone who lost their authenticator and recovery codes).
+pub async fn admin_reset_two_factor<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    user: uuid::Uuid,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_reset_two_factor(access.expose(), user).await)
+}
+
+/// The server's version and, when the admin turned the check on, the
+/// newest release.
+pub async fn admin_update_status<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::UpdateStatus, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_update_status(access.expose()).await)
 }
 
 /// Server backups: status, last run and the backups kept (admins only).

@@ -1,0 +1,6 @@
+fe80::1 dev eth0 lladdr a4:83:e7:01:02:03 router REACHABLE
+2001:db8::7 dev eth0 FAILED
+fe80::ba27:ebff:fe12:3456 dev eth0 lladdr b8:27:eb:12:34:56 STALE
+fe80::3 dev eth0  INCOMPLETE
+ff02::fb dev eth0 lladdr 33:33:00:00:00:fb NOARP
+2001:db8::20 dev wlan0 lladdr 00:1b:54:aa:bb:cc DELAY

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Account endpoints: `GET /v1/account/vault`, `POST /v1/account/password`.
+//! Account endpoints: `GET /v1/account/vault`, `POST /v1/account/password`,
+//! and `GET`/`PUT /v1/account/preferences` (the web page's own settings).
 
 use super::auth::{auth_key, revoke_sessions, validate_vault_fields};
 use super::{ApiJson, AuthUser, ClientIp, State, settle};
@@ -7,7 +8,10 @@ use crate::limit::{self, Key};
 use crate::{error::AppError, now};
 use axum::Json;
 use axum::extract::State as S;
-use opnterm_proto::{B64, ChangePasswordRequest, Empty, ErrorCode, KdfParamsWire, VaultResponse};
+use opnterm_proto::{
+    AccountPreferences, B64, ChangePasswordRequest, Empty, ErrorCode, KdfParamsWire, VaultResponse,
+    valid_animation_id,
+};
 use rusqlite::{TransactionBehavior, params};
 
 pub async fn vault(S(state): S<State>, user: AuthUser) -> Result<Json<VaultResponse>, AppError> {
@@ -105,4 +109,61 @@ pub async fn change_password(
     settle(&state, &held, done).await?;
     tracing::info!("password changed; other sessions revoked");
     Ok(Json(Empty {}))
+}
+
+/// The admin's default sign-in animation.
+pub(crate) fn default_animation(c: &rusqlite::Connection) -> Result<String, AppError> {
+    Ok(
+        crate::db::get_text_setting(c, crate::api::admin::ANIMATION_SETTING)?
+            .unwrap_or_else(|| opnterm_proto::DEFAULT_SIGNIN_ANIMATION.to_string()),
+    )
+}
+
+fn read_preferences(c: &rusqlite::Connection, uid: &str) -> Result<AccountPreferences, AppError> {
+    let own: Option<String> = c.query_row(
+        "SELECT signin_animation FROM users WHERE id = ?1",
+        [uid],
+        |r| r.get(0),
+    )?;
+    Ok(AccountPreferences {
+        signin_animation: own,
+        server_signin_animation: Some(default_animation(c)?),
+    })
+}
+
+pub async fn preferences(
+    S(state): S<State>,
+    user: AuthUser,
+) -> Result<Json<AccountPreferences>, AppError> {
+    let uid = user.uid;
+    let p = state.db.call(move |c| read_preferences(c, &uid)).await?;
+    Ok(Json(p))
+}
+
+/// Saves the person's own settings; `signin_animation: null` goes back to
+/// the server's default.
+pub async fn set_preferences(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<AccountPreferences>,
+) -> Result<Json<AccountPreferences>, AppError> {
+    if req
+        .signin_animation
+        .as_deref()
+        .is_some_and(|a| !valid_animation_id(a))
+    {
+        return Err(AppError::bad_request("unknown sign-in animation"));
+    }
+    let uid = user.uid;
+    let p = state
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE users SET signin_animation = ?1 WHERE id = ?2",
+                params![req.signin_animation, &uid],
+            )?;
+            read_preferences(c, &uid)
+        })
+        .await?;
+    Ok(Json(p))
 }

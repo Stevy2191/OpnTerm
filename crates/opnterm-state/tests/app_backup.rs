@@ -655,3 +655,63 @@ fn security_settings_are_listed() {
     assert!(lines[0].contains("never"));
     assert!(lines[1].contains("sleeps"));
 }
+
+#[test]
+fn discovery_data_stays_out_of_snapshots_exports_and_backups() {
+    use opnterm_core::discovery_store::DiscoveryDb;
+    use opnterm_core::export::{ExportOptions, Selection, export};
+
+    // Distinctive values, so a leak anywhere shows up as a substring.
+    const MARKS: [&str; 5] = [
+        "10.77.66.0/24",
+        "de:ad:be:ef:77:66",
+        "mark-wifi-7766",
+        "mark-device-key-7766",
+        "mark-device-name-7766",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("db.sqlite")).unwrap();
+    let path = store.discovery_path().unwrap();
+    let mut d = AppData::new(store).unwrap();
+    let ws = home(&mut d);
+
+    let db = DiscoveryDb::open(&path).unwrap();
+    let net = db
+        .add_network(MARKS[0], Some(MARKS[1]), Some(MARKS[2]), 1_700_000_000_000)
+        .unwrap();
+    db.rename_network(net, Some("mark-network-name-7766"))
+        .unwrap();
+    db.save_device(net, MARKS[3], &serde_json::json!({ "name": MARKS[4] }))
+        .unwrap();
+    assert_eq!(db.networks().unwrap()[0].devices, 1);
+
+    let check = |what: &str, text: &str| {
+        // The output is not empty: the workspace's own host is there.
+        assert!(text.contains("router"), "{what} has the workspace's data");
+        for m in MARKS.iter().chain(&["mark-network-name-7766"]) {
+            assert!(!text.contains(m), "{what} leaks Discovery data: {m}");
+        }
+    };
+
+    // The workspace snapshot that sync, export and backup are built from.
+    let snap = d.snapshot(ws).unwrap();
+    check("snapshot", &format!("{snap:?}"));
+
+    // A workspace export, unencrypted so its bytes can be searched.
+    let bytes = export(
+        snap,
+        &Selection::default(),
+        &ExportOptions {
+            include_secrets: false,
+            passphrase: None,
+        },
+    )
+    .unwrap();
+    check("export", &String::from_utf8_lossy(&bytes));
+
+    // The whole-app backup, as written (before encryption) and as read back.
+    let backup = backup_of(&d);
+    check("backup", &serde_json::to_string(&backup).unwrap());
+    let read = read_backup(&write_backup(&backup, PASS).unwrap(), PASS).unwrap();
+    check("restored backup", &serde_json::to_string(&read).unwrap());
+}

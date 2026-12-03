@@ -51,6 +51,8 @@ pub(crate) struct AppState {
     pub monitor: sessions::monitor::Monitor,
     /// Scheduled snippets running now (level 2).
     pub runs: sessions::schedules::Runs,
+    /// The opt-in update check's last answer.
+    pub updates: api::update::Updates,
 }
 
 pub(crate) fn now() -> i64 {
@@ -66,7 +68,15 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     let conn = db::open(&config.data_dir, &config.db_path())
         .map_err(|e| format!("cannot open database {}: {e}", config.db_path().display()))?;
     if let Some(token) = ensure_setup_token(&conn).map_err(|e| format!("database error: {e}"))? {
-        println!("setup link: {}/setup/{token}", config.public_url);
+        // Apps that predate the server's web page take the older link. The
+        // web link comes last: install.sh shows the last `setup link:` line.
+        // Its token is after `#`, which browsers never send, so it stays
+        // out of the server's and any proxy's logs.
+        println!(
+            "for the OpnTerm app instead: {}/setup/{token}",
+            config.public_url
+        );
+        println!("setup link: {}/#setup={token}", config.public_url);
     }
     backup::clean_leftovers(&config.data_dir);
     relay::close_leftovers(&conn).map_err(|e| format!("database error: {e}"))?;
@@ -108,6 +118,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         tunnels: sessions::tunnels::Tunnels::new(config.sessions.clone()),
         monitor: sessions::monitor::Monitor::default(),
         runs: sessions::schedules::Runs::default(),
+        updates: api::update::Updates::new(config.test_releases_url.clone()),
     });
     backups.spawn_scheduler();
     sessions::spawn_sweeper(state.clone());

@@ -46,6 +46,10 @@ pub fn close(id: u32) {
 
 /// Opens the files of `host` in a new tab, where `place` says.
 pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
+    if !ctx.server.get_untracked().browser_terminals() {
+        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+        return;
+    }
     let name = ctx
         .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
         .flatten();

@@ -37,7 +37,9 @@ cargo build --locked -p opnterm-web --target wasm32-unknown-unknown --profile we
   --config "target.wasm32-unknown-unknown.rustflags=[\"--remap-path-prefix=$ROOT=/opnterm\", \"--remap-path-prefix=$CARGO_DIR=/cargo\"]"
 rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
-wasm-bindgen --target web --no-typescript --out-dir "$OUT/pkg" \
+# Without the function names (about 10 MB), which wasm-opt would drop
+# too, so the size is the same where it is not installed (as in CI).
+wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$OUT/pkg" \
   target/wasm32-unknown-unknown/web/opnterm-web.wasm
 if command -v wasm-opt >/dev/null; then
   wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \

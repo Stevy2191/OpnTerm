@@ -1,6 +1,6 @@
 [package]
 name = "opnterm-sysevents"
-description = "OpnTerm: notices when the computer sleeps or its screen locks"
+description = "OpnTerm: notices when the computer sleeps or its screen locks, and reads the reduced-motion setting"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,6 +26,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSWorkspace",
+    # NSWorkspace.accessibilityDisplayShouldReduceMotion
+    "NSAccessibility",
 ] }
 
 # logind over D-Bus; gpui already brings in zbus on Linux.

@@ -833,7 +833,7 @@ fn group_header(
                 .text_color(theme.text_muted)
                 .child(if g.collapsed { "\u{25b8}" } else { "\u{25be}" }),
         )
-        .child(crate::sidebar::folder_glyph(theme.accent).flex_shrink_0())
+        .child(crate::sidebar::folder_glyph(crate::chrome::folder_color(theme)).flex_shrink_0())
         .child(
             div()
                 .min_w_0()
@@ -841,7 +841,7 @@ fn group_header(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(theme.accent)
+                .text_color(crate::chrome::folder_color(theme))
                 .child(g.title.clone()),
         )
         .child(
@@ -1614,12 +1614,15 @@ impl Render for DashboardView {
             .size_full()
             .min_w_0()
             .min_h_0()
+            .relative()
             .gap(px(12.0))
             .p(px(16.0))
             .bg(theme.bg)
             .text_color(theme.text)
             .font_family(theme.ui_font.clone())
             .text_size(theme.ui_size)
+            // A circuit board's traces in the margins (Copper Circuit).
+            .children(crate::chrome::board(&theme, crate::chrome::PAGE_TRACES))
             .child(header)
             .children(offline_note)
             .child(cards)

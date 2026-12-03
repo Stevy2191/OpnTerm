@@ -1,0 +1,1297 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The admin area (admins only): what the app's admin settings did, on the
+//! server's own web page. Users (disable, reset two-factor, server
+//! sessions), invite links, sign-in rules and the default sign-in animation,
+//! server features, backups, the connection logs, tunnels, and the server's
+//! version with an opt-in update notice.
+//!
+//! The server checks every request: these screens only show what an admin
+//! may change. Backup settings and a new backup key need the admin's master
+//! password, which is checked in this tab (only the auth key it gives is
+//! sent).
+
+use crate::app::{Ctx, client};
+use leptos::prelude::*;
+use opnterm_web_core::anim::{self, ANIMATIONS, OFF};
+use opnterm_web_core::browser;
+use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
+use opnterm_web_core::proto::server_sessions::{Level, LogEntry, Policy};
+use opnterm_web_core::proto::{
+    AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
+    CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, RelayLogEntry, RelayProtocol, SftpTarget,
+    UpdateStatus,
+};
+use opnterm_web_core::sync::{self, SharedSession, SyncError};
+use std::future::Future;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Users,
+    Invites,
+    SignIn,
+    Features,
+    Backups,
+    Logs,
+    Tunnels,
+    Server,
+}
+
+const TABS: [(Tab, &str); 8] = [
+    (Tab::Users, "Users"),
+    (Tab::Invites, "Invites"),
+    (Tab::SignIn, "Sign-in"),
+    (Tab::Features, "Features"),
+    (Tab::Backups, "Backups"),
+    (Tab::Logs, "Logs"),
+    (Tab::Tunnels, "Tunnels"),
+    (Tab::Server, "Server"),
+];
+
+/// What every part of the area shares.
+#[derive(Clone, Copy)]
+struct Admin {
+    ctx: Ctx,
+    settings: RwSignal<Option<AdminSettings>>,
+    working: RwSignal<bool>,
+    problem: RwSignal<Option<String>>,
+    note: RwSignal<Option<String>>,
+}
+
+impl Admin {
+    fn shared(&self) -> Option<SharedSession> {
+        self.ctx
+            .account
+            .with_value(|a| a.as_ref().map(|a| a.shared()))
+    }
+
+    /// Runs `work` against the server, then `done` with its answer; a
+    /// failure shows at the top of the area.
+    fn act<T, Fut>(
+        self,
+        work: impl FnOnce(SharedSession) -> Fut + 'static,
+        done: impl FnOnce(T) + 'static,
+    ) where
+        T: 'static,
+        Fut: Future<Output = Result<T, SyncError>> + 'static,
+    {
+        self.act_or(work, done, || {});
+    }
+
+    /// As `act`, and `failed` runs when it fails.
+    fn act_or<T, Fut>(
+        self,
+        work: impl FnOnce(SharedSession) -> Fut + 'static,
+        done: impl FnOnce(T) + 'static,
+        failed: impl FnOnce() + 'static,
+    ) where
+        T: 'static,
+        Fut: Future<Output = Result<T, SyncError>> + 'static,
+    {
+        let Some(shared) = self.shared() else {
+            return;
+        };
+        self.working.set(true);
+        self.problem.set(None);
+        self.note.set(None);
+        leptos::task::spawn_local(async move {
+            let res = work(shared).await;
+            self.working.set(false);
+            match res {
+                Ok(v) => done(v),
+                Err(e) => {
+                    self.problem.set(Some(e.user_message()));
+                    failed();
+                }
+            }
+        });
+    }
+
+    /// Saves the settings with `change` made to them.
+    fn save(self, change: impl FnOnce(&mut AdminSettings)) {
+        let Some(mut s) = self.settings.get_untracked() else {
+            return;
+        };
+        change(&mut s);
+        let settings = self.settings;
+        self.act_or(
+            move |sh| async move { sync::admin_set_settings(&client(), &sh, &s).await },
+            move |s: AdminSettings| {
+                // The page's own Connect and Files follow at once.
+                if let Some(on) = s.web_client {
+                    self.ctx.server.update(|st| {
+                        if let crate::text::ServerState::Ready(info) = st {
+                            info.browser_terminals = Some(on);
+                        }
+                    });
+                }
+                settings.set(Some(s));
+            },
+            // A checkbox already shows the change: show the saved state.
+            move || settings.update(|_| {}),
+        );
+    }
+
+    fn me(&self) -> Option<opnterm_web_core::proto::UserInfo> {
+        self.ctx.rev.track();
+        self.ctx
+            .account
+            .with_value(|a| a.as_ref().map(|a| a.user()))
+    }
+}
+
+fn when(secs: i64) -> String {
+    browser::local_time(secs * 1000)
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+        _ => format!("{:.2} GB", bytes as f64 / 1_073_741_824.0),
+    }
+}
+
+/// The web page's link for an invite (the token after `#`, so it never
+/// reaches the server's logs), from the app's link the server gives.
+fn web_invite_link(r: &CreateInviteResponse) -> String {
+    let base = r
+        .url
+        .strip_suffix(&format!("/invite/{}", r.token))
+        .map(str::to_string)
+        .unwrap_or_else(browser::origin);
+    format!("{base}/#invite={}", r.token)
+}
+
+/// The admin area, in place of the hosts.
+#[component]
+pub(crate) fn AdminArea() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let ad = Admin {
+        ctx,
+        settings: RwSignal::new(None),
+        working: RwSignal::new(false),
+        problem: RwSignal::new(None),
+        note: RwSignal::new(None),
+    };
+    provide_context(ad);
+    let settings = ad.settings;
+    ad.act(
+        |sh| async move { sync::admin_settings(&client(), &sh).await },
+        move |s| settings.set(Some(s)),
+    );
+    let tab = RwSignal::new(Tab::Users);
+    let no_two_factor = move || ad.me().is_some_and(|u| !u.totp_enabled);
+    view! {
+        <section class="card admin" data-busy=move || ad.working.get().to_string()>
+            <div class="admin-head">
+                <h1>"Server admin"</h1>
+                <span class="spacer"></span>
+                <button class="secondary" on:click=move |_| ctx.admin_open.set(false)>
+                    "Back to hosts"
+                </button>
+            </div>
+            <p class="muted small">"These apply to everyone on this server."</p>
+            <Show when=no_two_factor>
+                <div class="banner warn" role="note">
+                    "Your admin account has no two-factor sign-in. Anyone with your master \
+                     password could change this server."
+                    " "
+                    <button type="button" on:click=move |_| ctx.two_factor_open.set(true)>
+                        "Set up two-factor"
+                    </button>
+                </div>
+            </Show>
+            <nav class="segs admin-tabs" aria-label="Admin">
+                {TABS
+                    .iter()
+                    .map(|&(t, label)| {
+                        view! {
+                            <button
+                                class="seg"
+                                class:current=move || tab.get() == t
+                                aria-pressed=move || (tab.get() == t).to_string()
+                                on:click=move |_| {
+                                    ad.problem.set(None);
+                                    ad.note.set(None);
+                                    tab.set(t);
+                                }
+                            >
+                                {label}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </nav>
+            <Show when=move || ad.problem.get().is_some()>
+                <p class="banner err" role="alert">{move || ad.problem.get()}</p>
+            </Show>
+            <Show when=move || ad.note.get().is_some()>
+                <p class="banner ok" role="status">{move || ad.note.get()}</p>
+            </Show>
+            {move || match tab.get() {
+                Tab::Users => view! { <Users /> }.into_any(),
+                Tab::Invites => view! { <Invites /> }.into_any(),
+                Tab::SignIn => view! { <SignInRules /> }.into_any(),
+                Tab::Features => view! { <Features /> }.into_any(),
+                Tab::Backups => view! { <Backups /> }.into_any(),
+                Tab::Logs => view! { <Logs /> }.into_any(),
+                Tab::Tunnels => view! { <Tunnels /> }.into_any(),
+                Tab::Server => view! { <ServerInfo /> }.into_any(),
+            }}
+        </section>
+    }
+}
+
+/// A setting with its explanation.
+fn switch(
+    id: &'static str,
+    label: &'static str,
+    help: String,
+    on: impl Fn() -> bool + Send + Sync + 'static,
+    enabled: impl Fn() -> bool + Send + Sync + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoView {
+    view! {
+        <div class="setting">
+            <label class="check">
+                <input
+                    type="checkbox"
+                    id=id
+                    prop:checked=on
+                    disabled=move || !enabled()
+                    on:change=move |ev| set(event_target_checked(&ev))
+                />
+                {label}
+            </label>
+            <p class="muted small">{help}</p>
+        </div>
+    }
+}
+
+// ----- Users -----
+
+#[component]
+fn Users() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let users: RwSignal<Option<Vec<AdminUser>>> = RwSignal::new(None);
+    let reload = move || {
+        ad.act(
+            |sh| async move { sync::admin_users(&client(), &sh).await },
+            move |r| users.set(Some(r.users)),
+        )
+    };
+    reload();
+    let me = move || ad.me().map(|u| u.id);
+    let sessions_on = move || {
+        ad.settings
+            .get()
+            .and_then(|s| s.server_sessions)
+            .is_some_and(|p| p.per_session)
+    };
+    let require_2fa = move || ad.settings.get().is_some_and(|s| s.require_2fa);
+    let row = move |u: AdminUser| {
+        let mine = me() == Some(u.id);
+        let id = u.id;
+        let email = u.email.clone();
+        let disable = {
+            let email = email.clone();
+            move |_| {
+                let to = !u.disabled;
+                if to
+                    && !browser::confirm(&format!(
+                        "Disable {email}? The account is signed out everywhere and can't sign \
+                         in until you enable it again."
+                    ))
+                {
+                    return;
+                }
+                ad.act(
+                    move |sh| async move { sync::admin_set_disabled(&client(), &sh, id, to).await },
+                    move |()| reload(),
+                );
+            }
+        };
+        let reset = {
+            let email = email.clone();
+            move |_| {
+                let again = if require_2fa() {
+                    ", then sets it up again (this server requires it)"
+                } else {
+                    ""
+                };
+                if !browser::confirm(&format!(
+                    "Reset two-factor for {email}? Their authenticator and recovery codes stop \
+                     working and they are signed out everywhere. They sign in with their master \
+                     password alone{again}."
+                )) {
+                    return;
+                }
+                let email = email.clone();
+                ad.act(
+                    move |sh| async move { sync::admin_reset_two_factor(&client(), &sh, id).await },
+                    move |()| {
+                        ad.note.set(Some(format!(
+                            "Two-factor reset for {email}; signed out everywhere."
+                        )));
+                        reload();
+                    },
+                );
+            }
+        };
+        let allow = move |ev: leptos::ev::Event| {
+            let to = event_target_checked(&ev);
+            ad.act(
+                move |sh| async move {
+                    sync::admin_set_server_sessions(&client(), &sh, id, to).await
+                },
+                move |()| reload(),
+            );
+        };
+        view! {
+            <tr class="user" class:off=u.disabled data-email=email.clone()>
+                <td>
+                    {email.clone()}
+                    {mine.then(|| view! { <span class="muted small">" (you)"</span> })}
+                </td>
+                <td>{if u.is_admin { "Admin" } else { "User" }}</td>
+                <td class="totp">{if u.totp_enabled { "On" } else { "Off" }}</td>
+                <td>
+                    {move || if sessions_on() {
+                        view! {
+                            <input
+                                type="checkbox"
+                                class="allow-sessions"
+                                aria-label="Allow server sessions"
+                                prop:checked=u.server_sessions
+                                disabled=move || ad.working.get()
+                                on:change=allow
+                            />
+                        }
+                        .into_any()
+                    } else {
+                        view! { <span class="muted small">"Off"</span> }.into_any()
+                    }}
+                </td>
+                <td class="state">{if u.disabled { "Disabled" } else { "Active" }}</td>
+                <td class="actions-cell">
+                    {(!mine).then(|| view! {
+                        <button
+                            type="button"
+                            class=if u.disabled { "secondary" } else { "danger" }
+                            disabled=move || ad.working.get()
+                            on:click=disable.clone()
+                        >
+                            {if u.disabled { "Enable" } else { "Disable" }}
+                        </button>
+                        {u.totp_enabled.then(|| view! {
+                            <button
+                                type="button"
+                                class="secondary"
+                                disabled=move || ad.working.get()
+                                on:click=reset.clone()
+                            >
+                                "Reset two-factor"
+                            </button>
+                        })}
+                    })}
+                </td>
+            </tr>
+        }
+    };
+    view! {
+        <div class="admin-part">
+            <p class="muted small">
+                "Disabling an account signs it out everywhere and ends its sessions on the server. \
+                 Resetting two-factor is for someone who lost their authenticator and recovery codes."
+            </p>
+            <div class="table-wrap">
+                <table class="ftable users">
+                    <thead>
+                        <tr>
+                            <th>"Email"</th>
+                            <th>"Role"</th>
+                            <th>"Two-factor"</th>
+                            <th title="May use server sessions">"Server sessions"</th>
+                            <th>"State"</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {move || users.get().unwrap_or_default().into_iter().map(row).collect_view()}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
+
+// ----- Invites -----
+
+#[component]
+fn Invites() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let made: RwSignal<Option<CreateInviteResponse>> = RwSignal::new(None);
+    let create = move |_| {
+        ad.act(
+            |sh| async move { sync::admin_create_invite(&client(), &sh).await },
+            move |r| made.set(Some(r)),
+        )
+    };
+    let copy = move |text: String| {
+        leptos::task::spawn_local(async move {
+            match browser::copy(&text).await {
+                Ok(()) => ad.note.set(Some("Link copied.".into())),
+                Err(e) => ad.problem.set(Some(e)),
+            }
+        });
+    };
+    let registration = move || ad.settings.get().is_some_and(|s| s.registration_open);
+    view! {
+        <div class="admin-part">
+            <p class="muted small">
+                "A link for one new account. It works once and for 7 days."
+                {move || registration().then_some(
+                    " Anyone can create an account on this server now (Sign-in), so a link is \
+                     only needed to skip that.",
+                )}
+            </p>
+            <div class="actions">
+                <button type="button" id="create-invite" disabled=move || ad.working.get() on:click=create>
+                    "Create invite link"
+                </button>
+            </div>
+            {move || made.get().map(|r| {
+                let web = web_invite_link(&r);
+                let app = r.url.clone();
+                let (w, a) = (web.clone(), app.clone());
+                view! {
+                    <div class="invite">
+                        <label>
+                            "For this web page"
+                            <input id="invite-web" readonly prop:value=web />
+                        </label>
+                        <div class="actions">
+                            <button type="button" class="secondary" on:click=move |_| copy(w.clone())>
+                                "Copy"
+                            </button>
+                        </div>
+                        <label>
+                            "For the OpnTerm app"
+                            <input id="invite-app" readonly prop:value=app />
+                        </label>
+                        <div class="actions">
+                            <button type="button" class="secondary" on:click=move |_| copy(a.clone())>
+                                "Copy"
+                            </button>
+                        </div>
+                        <p class="muted small">{format!("Works until {}.", when(r.expires_at))}</p>
+                    </div>
+                }
+            })}
+        </div>
+    }
+}
+
+// ----- Sign-in rules -----
+
+#[component]
+fn SignInRules() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let loaded = move || ad.settings.get().is_some() && !ad.working.get();
+    let current = move || {
+        ad.settings
+            .get()
+            .and_then(|s| s.signin_animation)
+            .unwrap_or_else(|| DEFAULT_SIGNIN_ANIMATION.into())
+    };
+    let pick = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        ad.save(move |s| s.signin_animation = Some(v));
+    };
+    view! {
+        <div class="admin-part">
+            {switch(
+                "registration-open",
+                "Allow new users to register",
+                "When off, people can only join with an invite link from an admin.".into(),
+                move || ad.settings.get().is_some_and(|s| s.registration_open),
+                loaded,
+                move |on| ad.save(move |s| s.registration_open = on),
+            )}
+            {switch(
+                "require-2fa",
+                "Require two-factor for everyone",
+                "Users without it set it up at their next sign-in; nobody can turn it off while \
+                 this is on."
+                    .into(),
+                move || ad.settings.get().is_some_and(|s| s.require_2fa),
+                loaded,
+                move |on| ad.save(move |s| s.require_2fa = on),
+            )}
+            <div class="setting">
+                <label>
+                    "Sign-in animation"
+                    <select id="default-animation" disabled=move || !loaded() on:change=pick>
+                        {move || {
+                            let cur = current();
+                            let known = cur == OFF || anim::find(&cur).is_some();
+                            let mut opts: Vec<(String, String)> = ANIMATIONS
+                                .iter()
+                                .map(|a| (a.id.to_string(), a.name.to_string()))
+                                .collect();
+                            opts.push((OFF.into(), "Off".into()));
+                            if !known {
+                                opts.push((cur.clone(), cur.clone()));
+                            }
+                            opts.into_iter()
+                                .map(|(id, name)| {
+                                    let sel = id == cur;
+                                    view! { <option value=id selected=sel>{name}</option> }
+                                })
+                                .collect_view()
+                        }}
+                    </select>
+                </label>
+                <p class="muted small">
+                    "Plays after signing in to this page, for everyone who did not choose their \
+                     own (Account)."
+                </p>
+            </div>
+        </div>
+    }
+}
+
+// ----- Features -----
+
+#[component]
+fn Features() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let loaded = move || ad.settings.get().is_some() && !ad.working.get();
+    let policy = move || {
+        ad.settings
+            .get()
+            .and_then(|s| s.server_sessions)
+            .unwrap_or_default()
+    };
+    let set_policy = move |change: fn(&mut Policy, bool), on: bool| {
+        ad.save(move |s| {
+            let mut p = s.server_sessions.unwrap_or_default();
+            change(&mut p, on);
+            if !p.per_session {
+                p.stored = false;
+            }
+            s.server_sessions = Some(p);
+        })
+    };
+    view! {
+        <div class="admin-part">
+            {switch(
+                "browser-terminals",
+                "Browser terminals",
+                "Lets people open SSH and Telnet sessions and files on this page. Encryption \
+                 still happens in their browser, but the server connects to their hosts for \
+                 them and logs which ones (Logs). When off, the page still shows and edits hosts."
+                    .into(),
+                move || ad.settings.get().is_some_and(|s| s.web_client.unwrap_or(false)),
+                loaded,
+                move |on| ad.save(move |s| s.web_client = Some(on)),
+            )}
+            {switch(
+                "sessions-per-session",
+                "Server sessions",
+                "Lets users you allow (Users) have this server run SSH and Telnet sessions that \
+                 keep going when they close the app. The credential stays in the server's \
+                 memory for that session only. Needs OPNTERM_SESSIONS_KEY."
+                    .into(),
+                move || policy().per_session,
+                loaded,
+                move |on| set_policy(|p, on| p.per_session = on, on),
+            )}
+            {switch(
+                "sessions-stored",
+                "Credentials kept on the server",
+                "Also lets allowed users have the server keep a host's credentials, for \
+                 sessions it starts by itself, tunnels, monitoring and scheduled snippets."
+                    .into(),
+                move || policy().stored,
+                move || loaded() && policy().per_session,
+                move |on| set_policy(|p, on| p.stored = on, on),
+            )}
+            <p class="muted small">
+                "Monitoring has no switch of its own: it is part of server sessions."
+            </p>
+        </div>
+    }
+}
+
+// ----- Backups -----
+
+const WEEKDAYS: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// The form's fields, filled from the server's settings.
+#[derive(Clone, Copy)]
+struct BackupForm {
+    every: RwSignal<String>,
+    weekday: RwSignal<u8>,
+    hour: RwSignal<u8>,
+    keep: RwSignal<String>,
+    sftp: RwSignal<bool>,
+    host: RwSignal<String>,
+    port: RwSignal<String>,
+    username: RwSignal<String>,
+    directory: RwSignal<String>,
+    host_key: RwSignal<String>,
+}
+
+impl BackupForm {
+    fn new() -> Self {
+        BackupForm {
+            every: RwSignal::new("off".into()),
+            weekday: RwSignal::new(0),
+            hour: RwSignal::new(3),
+            keep: RwSignal::new("14".into()),
+            sftp: RwSignal::new(false),
+            host: RwSignal::new(String::new()),
+            port: RwSignal::new("22".into()),
+            username: RwSignal::new(String::new()),
+            directory: RwSignal::new(String::new()),
+            host_key: RwSignal::new(String::new()),
+        }
+    }
+
+    fn fill(&self, s: &BackupSettings) {
+        match s.schedule {
+            BackupSchedule::Off => self.every.set("off".into()),
+            BackupSchedule::Daily { hour } => {
+                self.every.set("daily".into());
+                self.hour.set(hour);
+            }
+            BackupSchedule::Weekly { weekday, hour } => {
+                self.every.set("weekly".into());
+                self.weekday.set(weekday);
+                self.hour.set(hour);
+            }
+        }
+        self.keep.set(s.keep.to_string());
+        match &s.target {
+            BackupTarget::Local => self.sftp.set(false),
+            BackupTarget::Sftp(t) => {
+                self.sftp.set(true);
+                self.host.set(t.host.clone());
+                self.port.set(t.port.to_string());
+                self.username.set(t.username.clone());
+                self.directory.set(t.directory.clone());
+                self.host_key.set(t.host_key.clone());
+            }
+        }
+    }
+
+    fn port(&self) -> Result<u16, String> {
+        self.port
+            .get_untracked()
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or_else(|| "The port is a number from 1 to 65535.".into())
+    }
+
+    fn read(&self) -> Result<BackupSettings, String> {
+        let (hour, weekday) = (self.hour.get_untracked(), self.weekday.get_untracked());
+        let schedule = match self.every.get_untracked().as_str() {
+            "daily" => BackupSchedule::Daily { hour },
+            "weekly" => BackupSchedule::Weekly { weekday, hour },
+            _ => BackupSchedule::Off,
+        };
+        let keep: u32 = self
+            .keep
+            .get_untracked()
+            .trim()
+            .parse()
+            .ok()
+            .filter(|k| (1..=365).contains(k))
+            .ok_or("Keep from 1 to 365 backups.")?;
+        let target = if self.sftp.get_untracked() {
+            let t = SftpTarget {
+                host: self.host.get_untracked().trim().into(),
+                port: self.port()?,
+                username: self.username.get_untracked().trim().into(),
+                directory: self.directory.get_untracked().trim().into(),
+                host_key: self.host_key.get_untracked().trim().into(),
+            };
+            if t.host.is_empty() || t.username.is_empty() || t.directory.is_empty() {
+                return Err("Fill in the SFTP server, user and folder.".into());
+            }
+            if t.host_key.is_empty() {
+                return Err("Look up the SFTP server's host key first.".into());
+            }
+            BackupTarget::Sftp(t)
+        } else {
+            BackupTarget::Local
+        };
+        Ok(BackupSettings {
+            schedule,
+            keep,
+            target,
+        })
+    }
+}
+
+fn text_field(label: &'static str, id: &'static str, value: RwSignal<String>) -> impl IntoView {
+    view! {
+        <label>
+            {label}
+            <input id=id prop:value=move || value.get() on:input=move |ev| value.set(event_target_value(&ev)) />
+        </label>
+    }
+}
+
+#[component]
+fn Backups() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let status: RwSignal<Option<BackupStatus>> = RwSignal::new(None);
+    let form = BackupForm::new();
+    let password = RwSignal::new(String::new());
+    let new_key: RwSignal<Option<(String, String)>> = RwSignal::new(None);
+    let shown = move |s: BackupStatus| {
+        if let Some(set) = &s.settings {
+            form.fill(set);
+        }
+        status.set(Some(s));
+    };
+    let reload = move || {
+        ad.act(
+            |sh| async move { sync::admin_backup_status(&client(), &sh).await },
+            shown,
+        )
+    };
+    reload();
+    let header = move || {
+        ad.ctx
+            .account
+            .with_value(|a| a.as_ref().map(|a| a.header().clone()))
+    };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let settings = match form.read() {
+            Ok(s) => s,
+            Err(e) => return ad.problem.set(Some(e)),
+        };
+        let pw = password.get_untracked();
+        if pw.is_empty() {
+            return ad.problem.set(Some(
+                "Enter your master password to save backup settings.".into(),
+            ));
+        }
+        let Some(h) = header() else { return };
+        ad.act(
+            move |sh| async move { sync::admin_set_backup(&client(), &sh, &h, &pw, settings).await },
+            move |s| {
+                password.set(String::new());
+                ad.note.set(Some("Backup settings saved.".into()));
+                shown(s);
+            },
+        );
+    };
+    let make_key = move |_| {
+        let pw = password.get_untracked();
+        if pw.is_empty() {
+            return ad.problem.set(Some(
+                "Enter your master password to make a backup key.".into(),
+            ));
+        }
+        if status.get_untracked().is_some_and(|s| s.key_id.is_some())
+            && !browser::confirm(
+                "Make a new backup key? New backups use it; older backups still need the key \
+                 they were made with.",
+            )
+        {
+            return;
+        }
+        let Some(h) = header() else { return };
+        ad.act(
+            move |sh| async move { sync::admin_new_backup_key(&client(), &sh, &h, &pw).await },
+            move |k| {
+                password.set(String::new());
+                new_key.set(Some((k.key, k.key_id)));
+                reload();
+            },
+        );
+    };
+    let run = move |_| {
+        ad.act(
+            |sh| async move { sync::admin_backup_run(&client(), &sh).await },
+            move |s| {
+                ad.note.set(Some("Backup started.".into()));
+                shown(s);
+            },
+        )
+    };
+    let probe = move |_| {
+        let host = form.host.get_untracked().trim().to_string();
+        let port = match form.port() {
+            Ok(p) => p,
+            Err(e) => return ad.problem.set(Some(e)),
+        };
+        if host.is_empty() {
+            return ad.problem.set(Some("Enter the SFTP server first.".into()));
+        }
+        ad.act(
+            move |sh| async move { sync::admin_backup_probe(&client(), &sh, &host, port).await },
+            move |r| {
+                ad.note.set(Some(format!(
+                    "The server answered with an {} key. Check it matches the SFTP server's \
+                     before saving.",
+                    r.key_type
+                )));
+                form.host_key.set(r.host_key);
+            },
+        )
+    };
+    let copy = move |text: String| {
+        leptos::task::spawn_local(async move {
+            match browser::copy(&text).await {
+                Ok(()) => ad.note.set(Some("Copied.".into())),
+                Err(e) => ad.problem.set(Some(e)),
+            }
+        });
+    };
+    let st = move || status.get();
+    view! {
+        <div class="admin-part backups">
+            {move || st().map(|s| {
+                let key = match (&s.key_id, s.key_created_at) {
+                    (Some(id), Some(at)) => format!("Backup key {id}, made {}.", when(at)),
+                    (Some(id), None) => format!("Backup key {id}."),
+                    _ => "No backup key yet. Backups need one.".into(),
+                };
+                let last = s.last_run.as_ref().map(|r| {
+                    let what = if r.ok {
+                        format!(
+                            "Last backup {}: {}{}",
+                            when(r.finished_at),
+                            r.file.clone().unwrap_or_default(),
+                            r.size.map(|b| format!(" ({})", size(b))).unwrap_or_default()
+                        )
+                    } else {
+                        format!("Last backup failed {}: {}", when(r.finished_at), r.message)
+                    };
+                    view! { <p class:err=!r.ok id="backup-last">{what}</p> }
+                });
+                let next = s.next_run_at.map(|t| format!("Next backup {}.", when(t)));
+                view! {
+                    <p id="backup-key">{key}</p>
+                    {last}
+                    {s.running.then(|| view! { <p class="muted">"A backup is running\u{2026}"</p> })}
+                    {next.map(|n| view! { <p class="muted small">{n}</p> })}
+                }
+            })}
+            {move || new_key.get().map(|(k, id)| {
+                let c = k.clone();
+                view! {
+                    <div class="banner warn new-key">
+                        <p>
+                            {format!("Backup key {id}. ")}
+                            "Keep it somewhere safe now: the server can't show it again, and a \
+                             backup can't be restored without it."
+                        </p>
+                        <p class="recovery-key" id="backup-key-text">{k}</p>
+                        <div class="actions">
+                            <button type="button" class="secondary" on:click=move |_| copy(c.clone())>"Copy"</button>
+                            <button type="button" class="secondary" on:click=move |_| new_key.set(None)>"Done"</button>
+                        </div>
+                    </div>
+                }
+            })}
+            <div class="actions">
+                <button
+                    type="button"
+                    id="backup-now"
+                    disabled=move || {
+                        ad.working.get()
+                            || st().is_none_or(|s| s.running || s.key_id.is_none() || s.settings.is_none())
+                    }
+                    on:click=run
+                >
+                    "Back up now"
+                </button>
+                <button type="button" class="secondary" disabled=move || ad.working.get() on:click=move |_| reload()>
+                    "Refresh"
+                </button>
+            </div>
+            <form class="backup-form" on:submit=save>
+                <h3>"Where and when"</h3>
+                <div class="row-fields">
+                    <label>
+                        "Back up"
+                        <select id="backup-every" on:change=move |ev| form.every.set(event_target_value(&ev))>
+                            <option value="off" selected=move || form.every.get() == "off">"Only when I say"</option>
+                            <option value="daily" selected=move || form.every.get() == "daily">"Every day"</option>
+                            <option value="weekly" selected=move || form.every.get() == "weekly">"Every week"</option>
+                        </select>
+                    </label>
+                    <Show when=move || form.every.get() == "weekly">
+                        <label>
+                            "On"
+                            <select on:change=move |ev| form.weekday.set(event_target_value(&ev).parse().unwrap_or(0))>
+                                {WEEKDAYS.iter().enumerate().map(|(i, d)| {
+                                    let i = i as u8;
+                                    view! { <option value=i.to_string() selected=move || form.weekday.get() == i>{*d}</option> }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    </Show>
+                    <Show when=move || form.every.get() != "off">
+                        <label>
+                            "At (UTC)"
+                            <select on:change=move |ev| form.hour.set(event_target_value(&ev).parse().unwrap_or(0))>
+                                {(0u8..24).map(|h| view! {
+                                    <option value=h.to_string() selected=move || form.hour.get() == h>{format!("{h:02}:00")}</option>
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    </Show>
+                    {text_field("Keep this many", "backup-keep", form.keep)}
+                </div>
+                <label>
+                    "Keep them"
+                    <select id="backup-target" on:change=move |ev| form.sftp.set(event_target_value(&ev) == "sftp")>
+                        <option value="local" selected=move || !form.sftp.get()>"In the server's backup folder"</option>
+                        <option value="sftp" selected=move || form.sftp.get()>"On an SFTP server"</option>
+                    </select>
+                </label>
+                {move || (!form.sftp.get()).then(|| {
+                    let ok = st().is_none_or(|s| s.local_available);
+                    view! {
+                        <p class="muted small" class:err=!ok>
+                            {if ok {
+                                "OPNTERM_BACKUP_DIR on the server's host (it may be a mounted SMB or NFS share)."
+                            } else {
+                                "The server's backup folder is missing or not writable: set OPNTERM_BACKUP_DIR."
+                            }}
+                        </p>
+                    }
+                })}
+                <Show when=move || form.sftp.get()>
+                    <div class="row-fields">
+                        {text_field("SFTP server", "sftp-host", form.host)}
+                        {text_field("Port", "sftp-port", form.port)}
+                        {text_field("User", "sftp-user", form.username)}
+                    </div>
+                    {text_field("Folder (must exist)", "sftp-dir", form.directory)}
+                    <label>
+                        "Host key"
+                        <input id="sftp-host-key" readonly prop:value=move || form.host_key.get() placeholder="SHA256:\u{2026}" />
+                    </label>
+                    <div class="actions">
+                        <button type="button" class="secondary" disabled=move || ad.working.get() on:click=probe>
+                            "Look up host key"
+                        </button>
+                    </div>
+                    {move || st().map(|s| {
+                        let k = s.sftp_public_key.clone();
+                        let c = k.clone();
+                        view! {
+                            <label>
+                                "This server's key, for the SFTP account's authorized_keys"
+                                <input readonly prop:value=k />
+                            </label>
+                            <div class="actions">
+                                <button type="button" class="secondary" on:click=move |_| copy(c.clone())>"Copy"</button>
+                            </div>
+                        }
+                    })}
+                </Show>
+                <label>
+                    "Your master password"
+                    <input
+                        type="password"
+                        id="backup-password"
+                        autocomplete="current-password"
+                        prop:value=move || password.get()
+                        on:input=move |ev| password.set(event_target_value(&ev))
+                    />
+                </label>
+                <p class="muted small">
+                    "Needed to save these settings or make a backup key, so a stolen sign-in can't \
+                     send backups elsewhere. It is checked in this tab and never sent."
+                </p>
+                <div class="actions">
+                    <button type="submit" id="backup-save" disabled=move || ad.working.get()>"Save"</button>
+                    <button type="button" class="secondary" id="backup-new-key" disabled=move || ad.working.get() on:click=make_key>
+                        {move || if st().is_some_and(|s| s.key_id.is_some()) { "New backup key" } else { "Make backup key" }}
+                    </button>
+                </div>
+            </form>
+            {move || {
+                let files = st().map(|s| s.backups).unwrap_or_default();
+                (!files.is_empty()).then(|| view! {
+                    <h3>"Backups kept"</h3>
+                    <table class="ftable">
+                        <thead><tr><th>"File"</th><th>"Made"</th><th class="num">"Size"</th></tr></thead>
+                        <tbody>
+                            {files.into_iter().map(|f| view! {
+                                <tr><td>{f.name}</td><td class="small">{when(f.created_at)}</td><td class="num">{size(f.size)}</td></tr>
+                            }).collect_view()}
+                        </tbody>
+                    </table>
+                })
+            }}
+        </div>
+    }
+}
+
+// ----- Logs -----
+
+fn protocol(p: RelayProtocol) -> &'static str {
+    match p {
+        RelayProtocol::Ssh => "SSH",
+        RelayProtocol::Telnet => "Telnet",
+        RelayProtocol::Unknown => "?",
+    }
+}
+
+#[component]
+fn Logs() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let relay: RwSignal<Option<Vec<RelayLogEntry>>> = RwSignal::new(None);
+    let sessions: RwSignal<Option<Vec<LogEntry>>> = RwSignal::new(None);
+    let reload = move || {
+        ad.act(
+            |sh| async move {
+                let c = client();
+                let r = sync::admin_relay_log(&c, &sh).await?;
+                let s = sync::admin_server_sessions_log(&c, &sh).await?;
+                Ok((r.entries, s.entries))
+            },
+            move |(r, s)| {
+                relay.set(Some(r));
+                sessions.set(Some(s));
+            },
+        )
+    };
+    reload();
+    let relay_row = |e: RelayLogEntry| {
+        let to = if e.address.is_empty() {
+            format!("{}:{}", e.host, e.port)
+        } else if e.address == e.host {
+            format!("{}:{}", e.address, e.port)
+        } else {
+            format!("{} ({}:{})", e.host, e.address, e.port)
+        };
+        view! {
+            <tr>
+                <td class="small">{when(e.started_at)}</td>
+                <td>{e.email}</td>
+                <td>{to}</td>
+                <td>{protocol(e.protocol)}</td>
+                <td class="small">{e.client_ip}</td>
+                <td class="num">{format!("{} / {}", size(e.bytes_up), size(e.bytes_down))}</td>
+                <td>{e.outcome}</td>
+            </tr>
+        }
+    };
+    let session_row = |e: LogEntry| {
+        let to = match (e.address, e.port) {
+            (Some(a), Some(p)) => format!("{a}:{p}"),
+            (Some(a), None) => a,
+            _ => String::new(),
+        };
+        let level = match e.level {
+            Level::PerSession => "This session",
+            Level::Stored => "Kept",
+        };
+        view! {
+            <tr>
+                <td class="small">{when(e.at)}</td>
+                <td>{e.email}</td>
+                <td>{e.event}</td>
+                <td>{to}</td>
+                <td>{level}</td>
+                <td class="small">{e.detail.unwrap_or_default()}</td>
+            </tr>
+        }
+    };
+    view! {
+        <div class="admin-part">
+            <div class="actions">
+                <button type="button" class="secondary" disabled=move || ad.working.get() on:click=move |_| reload()>
+                    "Refresh"
+                </button>
+            </div>
+            <h3>"Browser terminals"</h3>
+            <p class="muted small">"Connections this page made through the server, newest first."</p>
+            <div class="table-wrap">
+                <table class="ftable relay-log">
+                    <thead><tr>
+                        <th>"Started"</th><th>"Account"</th><th>"Host"</th><th>"Kind"</th>
+                        <th>"From"</th><th class="num">"Sent / received"</th><th>"Outcome"</th>
+                    </tr></thead>
+                    <tbody>{move || relay.get().unwrap_or_default().into_iter().map(relay_row).collect_view()}</tbody>
+                </table>
+            </div>
+            {move || relay.get().is_some_and(|r| r.is_empty()).then(|| view! { <p class="muted small">"None yet."</p> })}
+            <h3>"Server sessions"</h3>
+            <div class="table-wrap">
+                <table class="ftable sessions-log">
+                    <thead><tr>
+                        <th>"When"</th><th>"Account"</th><th>"What"</th><th>"Host"</th><th>"Credential"</th><th>"Detail"</th>
+                    </tr></thead>
+                    <tbody>{move || sessions.get().unwrap_or_default().into_iter().map(session_row).collect_view()}</tbody>
+                </table>
+            </div>
+            {move || sessions.get().is_some_and(|r| r.is_empty()).then(|| view! { <p class="muted small">"None yet."</p> })}
+        </div>
+    }
+}
+
+// ----- Tunnels -----
+
+#[component]
+fn Tunnels() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let list: RwSignal<Option<TunnelList>> = RwSignal::new(None);
+    let reload = move || {
+        ad.act(
+            |sh| async move { sync::level2::admin_tunnels(&client(), &sh).await },
+            move |l| list.set(Some(l)),
+        )
+    };
+    reload();
+    let row = move |t: Tunnel, can_publish: bool| {
+        let id = t.id;
+        let to = !t.published;
+        let publish = move |_| {
+            ad.act(
+                move |sh| async move {
+                    sync::level2::admin_publish_tunnel(&client(), &sh, id, to).await
+                },
+                move |l| list.set(Some(l)),
+            )
+        };
+        let state = match t.state {
+            TunnelState::Starting => "Starting".to_string(),
+            TunnelState::Listening => format!("Listening, {} connected", t.connections),
+            TunnelState::Failed => format!("Failed: {}", t.error.unwrap_or_default()),
+        };
+        view! {
+            <tr>
+                <td>{t.email.unwrap_or_default()}</td>
+                <td>{format!("{}:{}", t.to_host, t.to_port)}</td>
+                <td class="num">{t.port}</td>
+                <td>{if t.published { "Published" } else { "Docker network" }}</td>
+                <td class="small">{state}</td>
+                <td>
+                    <button
+                        type="button"
+                        class="secondary"
+                        disabled=move || ad.working.get() || (!t.published && !can_publish)
+                        on:click=publish
+                    >
+                        {if t.published { "Unpublish" } else { "Publish" }}
+                    </button>
+                </td>
+            </tr>
+        }
+    };
+    view! {
+        <div class="admin-part">
+            <p class="muted small">
+                {move || match list.get().and_then(|l| l.published_ports) {
+                    Some((a, b)) => format!(
+                        "Tunnels only reach containers on the server's Docker network until \
+                         published. Published tunnels use ports {a}\u{2013}{b}, which must be \
+                         mapped to the server's host."
+                    ),
+                    None => "Tunnels only reach containers on the server's Docker network. \
+                             Publishing is off: set OPNTERM_TUNNELS_PUBLISHED_PORTS and map \
+                             those ports."
+                        .into(),
+                }}
+            </p>
+            <div class="table-wrap">
+                <table class="ftable">
+                    <thead><tr>
+                        <th>"Account"</th><th>"To"</th><th class="num">"Port"</th><th>"Reachable on"</th><th>"State"</th><th></th>
+                    </tr></thead>
+                    <tbody>
+                        {move || list.get().map(|l| {
+                            let can = l.published_ports.is_some();
+                            l.tunnels.into_iter().map(|t| row(t, can)).collect_view()
+                        })}
+                    </tbody>
+                </table>
+            </div>
+            {move || list.get().is_some_and(|l| l.tunnels.is_empty()).then(|| view! { <p class="muted small">"No tunnels."</p> })}
+        </div>
+    }
+}
+
+// ----- Server -----
+
+#[component]
+fn ServerInfo() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let status: RwSignal<Option<UpdateStatus>> = RwSignal::new(None);
+    let reload = move || {
+        ad.act(
+            |sh| async move { sync::admin_update_status(&client(), &sh).await },
+            move |s| status.set(Some(s)),
+        )
+    };
+    reload();
+    // Look again once the check is turned on or off.
+    Effect::new(move |seen: Option<Option<bool>>| {
+        let on = ad.settings.get().and_then(|s| s.update_check);
+        if seen.is_some_and(|before| before != on) {
+            reload();
+        }
+        on
+    });
+    let loaded = move || ad.settings.get().is_some() && !ad.working.get();
+    view! {
+        <div class="admin-part">
+            <p id="server-version">
+                {move || status.get().map(|s| format!("OpnTerm server {}", s.current))}
+            </p>
+            {switch(
+                "update-check",
+                "Tell me when a newer server is out",
+                "The server then asks GitHub for the newest release, at most once a day and \
+                 only when an admin opens this page. Off: the server never asks."
+                    .into(),
+                move || ad.settings.get().and_then(|s| s.update_check).unwrap_or(false),
+                loaded,
+                move |on| ad.save(move |s| s.update_check = Some(on)),
+            )}
+            {move || status.get().filter(|s| s.check).map(|s| {
+                if let Some(p) = s.problem {
+                    view! { <p class="err" id="update-status">{format!("Could not check: {p}.")}</p> }.into_any()
+                } else if s.newer {
+                    let latest = s.latest.unwrap_or_default();
+                    view! {
+                        <div class="banner warn" id="update-status">
+                            {format!("OpnTerm server {} is out. ", latest.trim_start_matches('v'))}
+                            {s.url.map(|u| view! {
+                                <a href=u target="_blank" rel="noopener noreferrer">"What's new"</a>
+                            })}
+                        </div>
+                    }
+                    .into_any()
+                } else {
+                    let checked = s.checked_at.map(|t| format!(" (checked {})", when(t))).unwrap_or_default();
+                    view! { <p class="muted" id="update-status">{format!("This is the newest release{checked}.")}</p> }.into_any()
+                }
+            })}
+        </div>
+    }
+}

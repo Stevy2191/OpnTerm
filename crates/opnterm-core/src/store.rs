@@ -108,6 +108,26 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY(workspace, host)
     );
 ",
+    // Device-local Discovery data (see `discovery_store.rs`): remembered
+    // networks and their devices. Never synced, never in a snapshot, a
+    // backup or an export.
+    "
+    CREATE TABLE discovery_networks(
+        id INTEGER PRIMARY KEY,
+        subnet TEXT NOT NULL,
+        gateway_mac TEXT,
+        wifi TEXT,
+        name TEXT,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL
+    );
+    CREATE TABLE discovery_devices(
+        network INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY(network, key)
+    ) WITHOUT ROWID;
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

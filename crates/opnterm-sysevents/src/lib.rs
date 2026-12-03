@@ -8,6 +8,9 @@
 //! - Linux: logind over D-Bus (`PrepareForSleep`, and the session's `Lock`
 //!   signal and `LockedHint` property).
 //!
+//! It also reads whether the system asks for reduced motion
+//! ([`reduce_motion`]), which skips the unlock animation.
+//!
 //! The app also notices a sleep afterwards with
 //! `opnterm_vault::SleepDetector`, which needs no system support at all, so
 //! a missing notification here only means the lock comes on wake.
@@ -39,6 +42,9 @@ mod imp {
     pub fn watch(_: async_channel::Sender<super::SystemEvent>) -> Option<Watcher> {
         None
     }
+    pub fn reduce_motion() -> Option<bool> {
+        None
+    }
 }
 
 /// Keeps the notifications coming while it is alive.
@@ -50,4 +56,17 @@ pub struct Watcher {
 /// when the system offers no way to watch (the wake-up check still works).
 pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {
     imp::watch(events).map(|inner| Watcher { _inner: inner })
+}
+
+/// Whether the system asks apps to reduce motion, or `None` when it cannot
+/// be read. It may block (on Linux a D-Bus call, or `gsettings`), so call it
+/// off the UI thread.
+///
+/// - macOS: `NSWorkspace.accessibilityDisplayShouldReduceMotion` (System
+///   Settings > Accessibility > Display > Reduce motion).
+/// - Linux: the settings portal's `org.freedesktop.appearance`
+///   `reduced-motion`, GNOME's `enable-animations` and KDE's
+///   `AnimationDurationFactor`; without a portal, `gsettings`.
+pub fn reduce_motion() -> Option<bool> {
+    imp::reduce_motion()
 }

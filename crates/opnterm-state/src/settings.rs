@@ -15,9 +15,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use crate::dashboard::{DashboardPrefs, StartScreen};
+use crate::discovery::DiscoveryPrefs;
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
 use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
+use opnterm_skin::UnlockAnimation;
 
 /// Version written by this build.
 pub const SETTINGS_VERSION: u64 = 1;
@@ -98,7 +100,7 @@ impl SkinChoice {
             }
             .into(),
             Self::Classic => "Classic".into(),
-            Self::Copper => "Copper".into(),
+            Self::Copper => "Copper Circuit".into(),
             Self::Steampunk => "Steampunk".into(),
             Self::Cursed => "Cursed".into(),
             Self::User(id) => id.clone(),
@@ -163,6 +165,11 @@ pub struct Settings {
     pub start_screen: StartScreen,
     /// Settings > Dashboard and the Dashboard list's choices.
     pub dashboard: DashboardPrefs,
+    /// The Discovery tab's columns, sort, port choice and saved address
+    /// lists (never the devices found).
+    pub discovery: DiscoveryPrefs,
+    /// Settings > Appearance > Unlock animation.
+    pub unlock_animation: UnlockAnimation,
 }
 
 impl Default for Settings {
@@ -192,6 +199,8 @@ impl Default for Settings {
             last_update_check: None,
             start_screen: StartScreen::Dashboard,
             dashboard: DashboardPrefs::default(),
+            discovery: DiscoveryPrefs::default(),
+            unlock_animation: UnlockAnimation::MatchSkin,
         }
     }
 }
@@ -262,6 +271,8 @@ const KNOWN: &[&str] = &[
     "last_update_check",
     "start_screen",
     "dashboard",
+    "discovery",
+    "unlock_animation",
 ];
 
 fn font_name(v: Option<&Value>) -> Option<String> {
@@ -334,6 +345,10 @@ impl SettingsFile {
                 .and_then(Value::as_str)
                 .map_or(d.start_screen, StartScreen::from_key),
             dashboard: DashboardPrefs::from_json(get("dashboard")),
+            discovery: DiscoveryPrefs::from_json(get("discovery")),
+            unlock_animation: get("unlock_animation")
+                .and_then(Value::as_str)
+                .map_or(d.unlock_animation, UnlockAnimation::from_key),
         };
         let version = get("version")
             .and_then(Value::as_u64)
@@ -388,6 +403,8 @@ impl SettingsFile {
             "last_update_check": s.last_update_check,
             "start_screen": s.start_screen.key(),
             "dashboard": s.dashboard.to_json(),
+            "discovery": s.discovery.to_json(),
+            "unlock_animation": s.unlock_animation.key(),
         });
         if let Value::Object(k) = known {
             obj.extend(k);

@@ -685,12 +685,15 @@ fn admin_endpoints_require_admin() {
         (
             200,
             &json!({"registration_open": false, "require_2fa": false,
-                    "server_sessions": {"per_session": false, "stored": false}})
+                    "server_sessions": {"per_session": false, "stored": false},
+                    "signin_animation": "molten_pour", "update_check": false})
         )
     );
     let (st, v) = s.put_auth("/v1/admin/settings", &a, &settings);
     let mut want = settings.clone();
     want["server_sessions"] = json!({"per_session": false, "stored": false});
+    want["signin_animation"] = json!("molten_pour");
+    want["update_check"] = json!(false);
     assert_eq!((st, &v), (200, &want));
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["registration_open"], true);

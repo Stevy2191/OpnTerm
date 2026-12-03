@@ -22,6 +22,9 @@ pub enum TabKind {
     Dashboard,
     /// The Metrics page of an SSH host (one per host per window).
     Metrics(HostId),
+    /// Network discovery: scan, the devices found and actions on them
+    /// (one per window).
+    Discovery,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -59,6 +62,8 @@ pub struct Tab {
 }
 /// Title of the Dashboard tab.
 pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
+/// Title of the Discovery tab.
+pub const DISCOVERY_TAB_TITLE: &str = "Discovery";
 
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
@@ -248,6 +253,24 @@ impl Workbench {
         let id = self.open(TabKind::Dashboard, DASHBOARD_TAB_TITLE.to_string());
         self.set_status(id, TabStatus::Connected);
         id
+    }
+
+    /// Shows the Discovery tab: activates the open one, or opens it in the
+    /// focused pane (one per window). Returns the tab and whether it was
+    /// opened now.
+    pub fn open_discovery(&mut self) -> (TabId, bool) {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Discovery)
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return (id, false);
+        }
+        let id = self.open(TabKind::Discovery, DISCOVERY_TAB_TITLE.to_string());
+        self.set_status(id, TabStatus::Connected);
+        (id, true)
     }
 
     /// Shows the Metrics page of `host`: activates its open tab, or opens

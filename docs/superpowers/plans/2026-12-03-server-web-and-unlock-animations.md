@@ -44,22 +44,162 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Part | Status | Done (date · commit · who) |
 |---|---|---|
 | Plan written and approved by the owner | Done | 2026-12-03 · fa530bf · Stevy2191 (Claude) |
-| Phase 1a: first set-up on the server's web page | Not started | |
-| Phase 1b: sign-in page with animation and per-user choice | Not started | |
-| Phase 1c: admin area on the web page | Not started | |
-| Phase 1d: web client always behind sign-in | Not started | |
+| Phase 1a: first set-up on the server's web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
+| Phase 1b: sign-in page with animation and per-user choice | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
+| Phase 1c: admin area on the web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
+| Phase 1d: web client always behind sign-in | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
 | Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
-| Phase 3a: shared animation list (names, timings) | In progress (Stevy2191 / Claude, 2026-12-03) | |
-| Phase 3b: app Unlock animation setting and the five animations | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 3a: shared animation list (names, timings) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
+| Phase 3b: app Unlock animation setting and the five animations | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 3c: the same animations on the server's web page | Not started | |
-| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | In progress (Stevy2191 / Claude, 2026-12-03) | |
-| Phase 4b: Copper renamed Copper Circuit, using the new variants | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
+| Phase 4b: Copper renamed Copper Circuit, using the new variants | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
+| Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | Done | 2026-12-03 · 3c6fff3 · Stevy2191 (Claude) |
+| Phase 5b: admin account at install (username + email, temporary password) | Not started | |
+| Phase 5c: sign-in by username or email | Not started | |
+| Phase 5d: first sign-in with the temporary password sets the master password, recovery key, optional two-factor | Not started | |
+| Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | Installer side done (`opnterm-server publish`); web page part not started | 2026-12-03 · 3c6fff3 · Stevy2191 (Claude) (installer side) |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 
 ### Changes to the plan
 
-None yet.
+- 2026-12-03 (Phases 3 and 4):
+  - Added `button = "connector"` (gold primary buttons, as in the mock-up).
+  - The gold active tab puts status lights and warnings on a small dark chip so they stay visible.
+  - Skins choose their unlock animation with a new `[variants] unlock` key. Older apps ignore the key, so Steampunk and Cursed keep `min_app_version` 0.1.8.
+  - Copper Circuit's `min_app_version` stays 0.3.0 until the next release. A test fails at the 0.3.1 bump until it is raised.
+  - Real blood was shortened from the mock-up's 4.0 s to 3.4 s.
+  - The animation also plays when unlocking from the sidebar after an auto-lock.
+  - The metrics page has no circuit traces yet.
+  - The reduced-motion check on macOS is compiled only in CI so far.
+- 2026-12-03 (Phase 5a and the installer side of 5e):
+  - The command is `opnterm-server`, written next to `compose.yml` and linked as
+    `/usr/local/bin/opnterm-server`. Not `opnterm`, which the desktop app's Linux
+    packages install as `/usr/bin/opnterm`. It has `publish`, `unpublish`, `ports`,
+    `status` and `upgrade`.
+  - The server takes one range of published ports and picks a free port from it
+    itself. So `publish` widens that one range (the ports between are mapped too),
+    and `unpublish` takes ports off its ends only, or `all`. For the web page to show
+    "run `opnterm-server publish 5432`" for a port the admin chose, the server would
+    have to let the admin choose the port (5e, web part).
+  - New installer options: `--advanced` (asks the folder and the port),
+    `--reconfigure` (asks the questions again on an existing install),
+    `--trusted-proxies LIST|docker|private`, and `--proxy local` (the same as `http`).
+    `--publish-ports` is still accepted but never asked.
+  - The DNS check for Caddy compares the domain's addresses with this machine's own
+    interfaces. It asks no outside service, so behind a router it can only warn.
+  - "In Docker on this machine" trusts the gateway of the server's Docker network. The
+    installer reads it after `docker compose up --no-start`, before the first start.
+
+**2026-12-03 (AbyssalOath, Phase 1).** Questions raised before building Phase 1,
+answered by the owner (through AbyssalOath). Why: details the plan left open, found
+in the server and web client code.
+
+1. **Setup link.** The server prints `https://<server>/#setup=<token>`: the part after
+   `#` never reaches the server or a reverse proxy's logs. The `/setup/<token>` link
+   still works for apps that predate Phase 2 (printed on a second line).
+2. **The web client ships with every server.** First set-up needs its WebAssembly to
+   derive keys in the tab. A server started without the files shows a short page
+   saying so.
+3. **Two-factor at set-up** is offered with a Skip, and required only when "Require
+   two-factor" is on. The admin area reminds an admin who has none.
+4. **Older apps** can still create the first account with the setup link until
+   Phase 2.
+5. **Passkey** on the sign-in page is the existing per-browser passkey, not server
+   passkey accounts.
+6. **Each user's sign-in animation** is saved on their account (a small endpoint),
+   so it follows them to other browsers.
+7. **1b and 3c:** 1b builds the sign-in transition, the admin default and the
+   per-user choice, with a short placeholder transition per animation id. 3c
+   replaces the placeholders with the real Molten pour and Torn open drawings. The
+   server accepts any short animation id, so 3a's shared list decides the names.
+8. **The admin area also covers** the relay connection log, the server-sessions log,
+   allowing server sessions per user, and publishing tunnels (all things the app can
+   do today).
+9. **Reset two-factor** (new endpoint) also signs the user out everywhere and is
+   logged. No "delete user" or "make admin" in this plan.
+10. **Update notice** is opt-in (admin setting, off by default). Only then does the
+    server ask GitHub for the latest release.
+11. **Monitoring** has no separate switch: it is part of server sessions (level 2).
+12. **`web_client` becomes the "Browser terminals" switch** (the relay only). The page
+    is always served; with terminals off it still shows and edits hosts. Older apps
+    that change `web_client` still do the right thing.
+13. **One bundle at `/app/`.** `/` redirects to `/app/` (existing links, bookmarks and
+    the installed web app keep working). The web client was 1315 KiB gzipped after
+    1a, under its 1728 KiB budget; the budget is raised only if the admin area needs it.
+14. **First workspace.** An account created on the web page gets its first workspace
+    (named after the email, as the app names it), so hosts can be added at once. For
+    Phase 2: an app signing in to an account that already has workspaces should not
+    add an empty one of its own.
+
+**2026-12-03 (AbyssalOath, Phase 1b).** How 1b was built, for 3a and 3c:
+
+1. **Ids.** The web page uses `molten_pour` (the default, `DEFAULT_SIGNIN_ANIMATION`
+   in `opnterm-proto`), `torn_open` and `off`. The server accepts any id that
+   `valid_animation_id` allows and stores it, so 3a's shared list can add ids
+   without a server change; the page plays the default for an id it does not know.
+2. **Where the list lives for now:** `crates/opnterm-web-core/src/anim.rs` (names,
+   lengths, which one plays). 3a can replace it with the shared list.
+3. **Drawings:** short CSS placeholders in `apps/opnterm-web/static/style.css`
+   (`.anim-molten_pour`, `.anim-torn_open`). 3c replaces them, keeping the ids,
+   the `.signin-anim` overlay and its rules (a click or key ends it, nothing with
+   reduced motion, the vault already underneath).
+4. **Per-user choice:** a new "Account" dialog in the web page's header (sign-in
+   animation and two-factor). Kept on the account (`GET`/`PUT
+   /v1/account/preferences`, server migration 8), so it follows the person to every
+   browser. It plays after signing in and after unlocking.
+5. **Admin default:** `AdminSettings.signin_animation` on the server; the admin
+   area's control for it comes in 1c. `AdminSettings.update_check` was added at the
+   same time for 1c's update notice.
+
+**2026-12-03 (AbyssalOath, Phase 1c).** How 1c was built, for Phase 2b ("Manage
+server..." in the app) and the docs:
+
+1. **Where it is:** an "Admin" button in the web page's header, for admins only,
+   shows the admin area in place of the hosts (`apps/opnterm-web/src/admin.rs`).
+   Tabs: Users, Invites, Sign-in, Features, Backups, Logs, Tunnels, Server. It
+   reminds an admin who has no two-factor, with a "Set up two-factor" button.
+2. **Reset two-factor** is `POST /v1/admin/users/{id}/reset-2fa`: two-factor off,
+   recovery codes deleted, every session of the account ended (access tokens stop
+   working at once). Not for the admin's own account (400). Logged without the
+   account's address. Sessions running on the server are left alone: only a
+   disabled account loses them.
+3. **Invite links:** the page shows two links for each invite: the web page's
+   (`{public_url}/#invite=<token>`, made from the app's link the server returns)
+   and the app's (`/invite/<token>`, unchanged).
+4. **Update notice:** `GET /v1/admin/update` (`UpdateStatus` in `opnterm-proto`)
+   gives the server's version, and the newest release only while the admin's
+   `update_check` is on. The server asks GitHub only then, when an admin opens the
+   Server tab, at most once a day (once an hour after a failure), with a generic
+   User-Agent. The answer is kept in memory. This needed an HTTP client on the
+   server (`reqwest` with rustls, already in the workspace) and `semver`.
+   `OPNTERM_TEST_RELEASES_URL` (debug builds only) points tests at a stand-in.
+5. **Backups** need the admin's master password to save settings or make a key,
+   as in the app. It is checked in the tab and never sent.
+6. **Size:** the web client is 1430 KiB gzipped with the admin area, under its
+   1728 KiB budget.
+
+**2026-12-03 (AbyssalOath, Phase 1d).** How 1d was built:
+
+1. **The page is always served** (since 1a) and everything in it is behind
+   sign-in. `web_client` is now only the "Browser terminals" switch: it stops the
+   relay (tickets are refused with "browser terminals are turned off on this
+   server", and open connections end, as before).
+2. **The page knows the switch:** `GET /v1/info` has an optional
+   `browser_terminals` (on, and the server has the web page's files). `None` from an
+   older server counts as on, since such a server served the page only when it was
+   on. The page asks again on signing in and unlocking, and follows at once when
+   the admin changes it in the admin area.
+3. **When it is off,** the host details show a short note instead of Connect and
+   Files. Hosts can still be seen and edited. Opening a terminal or files by any
+   other path (split panes) is refused with the same note.
+4. **The app's admin switch** is now labelled "Browser terminals", with text that
+   is right for new and older servers. That is the only change to the app; Phase
+   2b replaces that page.
+5. **For 3c:** the ids main's shared list uses (`opnterm-skin`'s `UnlockStyle`,
+   snake_case) match the ids the web page and server already use. 3c can switch
+   `opnterm-web-core/src/anim.rs` to that list with no server change.
 
 ## Owner decisions (2026-12-03)
 
@@ -106,6 +246,40 @@ None yet.
   - other developers' files are touched as little as possible. The server and
     web client are mostly the coworker's code, so that work is coordinated with
     them.
+
+### Owner decisions for Phase 5 (2026-12-03)
+
+1. **No tunnel ports at install.**
+   - Publishing a tunnel on a port of the server machine is done when you set up
+     the tunnel on the web page.
+   - The page shows the one command to run on the server, for example
+     `opnterm-server publish 5432`, because Docker can't add a host port from
+     inside the container.
+   - Docker's isolation stays as it is.
+2. **Questions depend on the answers.** The installer asks "How will people reach
+   this server?" and follows up per answer:
+   - **My own reverse proxy** (Nginx Proxy Manager, Traefik, …): the public address
+     and the proxy's address, for trusted proxies.
+   - **Set up HTTPS for me (Caddy):** the domain, with a DNS check.
+   - **Only on my local network:** nothing more.
+
+   There is no Cloudflare-specific option; a tunnel counts as "my own proxy". Then
+   a summary to confirm before anything is written.
+3. **Admin account during install:** ask for a username and an email; at the end,
+   print a random temporary password.
+4. **Sign-in by username or email.**
+5. **Keep the current encryption design.** Vault keys are made only on the user's
+   device or in their browser tab, never on the server; the owner chose this over
+   a fully server-side design. So the temporary password only gets the admin
+   through the first sign-in:
+   - On that first sign-in the vault is created on their device from the master
+     password they choose.
+   - They save the recovery key and may set up two-factor.
+   - The temporary password expires once used, or after 24 hours.
+   - Re-running the installer can issue a new one.
+
+   Account recovery (3.4) stays planned, as the safe way to get back into an
+   account.
 
 ## Phases
 
@@ -213,12 +387,81 @@ None yet.
   - screenshots of Copper Circuit, and of the other skins to show they are
     unchanged.
 
+### Phase 5: the install script (`deploy/install.sh`)
+
+**Coordination.** The installer's admin account replaces Phase 1a's set-up link
+for new installs. Phase 1a is on branch `AO_server-web`, so 5b–5d build on it
+once it is on main: the server and web parts are coordinated with its author. 5a
+and 5e's installer side can start now. The set-up link stays for older apps until
+Phase 2.
+
+**5a. Questions that follow the answers**
+- First question: how will people reach the server? (my own proxy / Caddy / local
+  network only).
+- **Own proxy:** the public `https://` address and the proxy's IP, written as
+  `OPNTERM_TRUSTED_PROXIES`.
+- **Caddy:** the domain, a check that its DNS points at this machine, and ports 80
+  and 443 free.
+- **Local:** this machine's address and a free port.
+- The install folder and port keep sensible defaults and are asked only with
+  `--advanced`.
+- No tunnel-port question.
+- A summary ("This will: …") to confirm before anything is written. `--yes` and
+  flags still work for scripts.
+- Upgrades and restores keep working and say clearly what is kept.
+
+**5b. Admin account at install**
+- Ask for a username (letters, digits, `.`, `_`, `-`) and an email.
+- The installer runs a server command in the container (`opnterm-server
+  create-admin --username … --email …`). It creates a pending admin account with
+  a random temporary password, about 20 characters from an unambiguous alphabet.
+- **What is stored:** only a slow hash of the temporary password. No vault and no
+  keys are made on the server.
+- **Who sees it:** the password is printed once at the end and never logged.
+- **A second run:** re-running the installer, or `opnterm-server
+  reset-admin-password`, issues a new one while the account is still pending.
+
+**5c. Username or email**
+- Accounts get a unique username; sign-in accepts either.
+- Existing accounts get a username from their email's local part, made unique.
+  They can change it on the web page.
+- Rate limits and the "unknown account" answers apply to both, so the sign-in
+  page doesn't reveal which usernames exist.
+
+**5d. First sign-in with the temporary password**
+- In the browser or the app, the temporary password is accepted only for this
+  step. Then:
+  1. Choose the master password. The vault is created on the device or in the tab.
+  2. Save the recovery key.
+  3. Optionally set up two-factor (required if "Require two-factor" is on).
+- The pending account then becomes a normal one and the temporary password stops
+  working.
+- **Expiry:** 24 hours, shown in the installer's output.
+
+**5e. Publishing tunnel ports**
+- The installer stops asking.
+- When a tunnel is set to listen on a port of the server machine, the web page
+  shows the command to run on the server to publish it, and its status
+  (published or not yet).
+- Unpublishing works the same way.
+
+**Tests**
+- A non-interactive install for each of the three answers, in the installer test
+  suite.
+- `create-admin`, then a temporary-password sign-in, then setting the master
+  password, then a normal sign-in.
+- An expired or used temporary password is refused.
+- Sign-in works with username and with email, and an unknown name gives the same
+  answer as a wrong password.
+- An upgrade keeps the data, `.env` and the admin.
+
 ## Build order
 
 1. **Phase 3 (app part) and Phase 4:** app only, independent of the server.
 2. **Phase 1:** server and web, coordinated with the coworker.
 3. **Phase 2:** app linking, after Phase 1 is on main.
 4. **Phase 3 (web part):** with Phase 1.
+5. **Phase 5:** 5a and the installer side of 5e now; 5b–5d after Phase 1a is on main (coordinated with its author).
 
 Each phase gets a review, fixes, the three checks and a push to main. Release
 when the owner asks.

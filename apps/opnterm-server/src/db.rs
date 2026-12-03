@@ -2,7 +2,7 @@
 //! SQLite schema, migrations and access.
 
 use crate::error::AppError;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -224,6 +224,11 @@ CREATE TABLE metrics_samples (
 );
 CREATE INDEX metrics_samples_host ON metrics_samples(user_id, host, at_ms);
 ",
+    // 8: the server's web page: each person's own sign-in animation (an id,
+    // NULL for the admin's default, which is in `settings`).
+    "
+ALTER TABLE users ADD COLUMN signin_animation TEXT;
+",
 ];
 
 /// The newest schema version this server knows.
@@ -400,6 +405,15 @@ pub fn get_setting(conn: &Connection, key: &str) -> Result<bool, AppError> {
     Ok(v.as_deref() == Some("true"))
 }
 
+/// A setting kept as text (`None` when it was never set).
+pub fn get_text_setting(conn: &Connection, key: &str) -> Result<Option<String>, AppError> {
+    Ok(conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
 pub fn user_count(conn: &Connection) -> Result<i64, AppError> {
     Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
 }
@@ -457,9 +471,9 @@ mod tests {
         let path = dir.path().join("x.db");
         {
             let c = Connection::open(&path).unwrap();
-            c.pragma_update(None, "user_version", 8).unwrap();
+            c.pragma_update(None, "user_version", 9).unwrap();
             assert!(
-                MIGRATIONS.len() < 8,
+                MIGRATIONS.len() < 9,
                 "raise this to a version past the newest"
             );
         }
@@ -468,8 +482,8 @@ mod tests {
         assert!(matches!(
             e,
             DbError::NewerFormat {
-                found: 8,
-                supported: 7
+                found: 9,
+                supported: 8
             }
         ));
         assert!(e.to_string().contains("newer"));

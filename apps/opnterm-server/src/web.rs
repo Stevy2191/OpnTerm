@@ -3,12 +3,14 @@
 //!
 //! The client is a static bundle (HTML, JS, WebAssembly) built from
 //! `apps/opnterm-web`; it talks to this server's API from the browser like the
-//! desktop app does. It is served only when the folder holds an `index.html`
-//! and an admin turned the `web_client` setting on; otherwise `/app/` is a 404.
-//! The page reaches hosts through the relay (`crate::relay`).
+//! desktop app does. It is the server's own web page (first set-up, sign-in,
+//! the admin area and the vault), so it is always served when the folder
+//! holds an `index.html`; without the files, `/app/` says so. The admin's
+//! `web_client` setting ("Browser terminals") only decides whether the page
+//! may reach hosts through the relay (`crate::relay`).
 
 use crate::api::State;
-use crate::{db, error::AppError};
+use crate::error::AppError;
 use axum::extract::{Path, State as S};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -41,6 +43,13 @@ pub async fn redirect() -> Redirect {
     Redirect::permanent("/app/")
 }
 
+/// `/` -> the web page. Relative, so a server behind a proxy under a path
+/// prefix lands on its own page; a `#setup=` or `#invite=` part of the link
+/// stays with the browser across the redirect.
+pub async fn root() -> Redirect {
+    Redirect::to("app/")
+}
+
 pub async fn index(state: S<State>, headers: HeaderMap) -> Result<Response, AppError> {
     serve(state, headers, String::new()).await
 }
@@ -56,11 +65,12 @@ pub async fn file(
 async fn serve(S(state): S<State>, headers: HeaderMap, path: String) -> Result<Response, AppError> {
     let not_found = || AppError::code(ErrorCode::NotFound);
     let Some(dir) = state.web_dir.clone() else {
-        return Err(not_found());
+        return if path.is_empty() {
+            Ok(crate::pages::no_web_files())
+        } else {
+            Err(not_found())
+        };
     };
-    if !state.db.call(|c| db::get_setting(c, "web_client")).await? {
-        return Err(not_found());
-    }
     let rel = if path.is_empty() {
         "index.html"
     } else {

@@ -376,20 +376,22 @@ impl Connector for AppConnector {
     }
 }
 
-/// Runs "Scan network" scans on the tokio runtime and hands their events
-/// to the dialog on the main thread.
+/// Runs network scans on the tokio runtime and hands their events to the
+/// Discovery tab on the main thread.
 struct AppScanner;
 
 impl NetworkScanner for AppScanner {
-    fn start(&self, targets: Vec<Ipv4Addr>, cx: &mut App, mut on_event: ScanEvents) -> ScanHandle {
+    fn start(
+        &self,
+        targets: Vec<Ipv4Addr>,
+        opts: opnterm_scan::ScanOptions,
+        cx: &mut App,
+        mut on_event: ScanEvents,
+    ) -> ScanHandle {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let (fwd, events) = async_channel::unbounded();
         let rt = cx.global::<Runtime>();
-        let job = rt.spawn(opnterm_scan::scan(
-            targets,
-            opnterm_scan::ScanOptions::default(),
-            tx,
-        ));
+        let job = rt.spawn(opnterm_scan::scan(targets, opts, tx));
         // tokio channel -> main thread. Both loops end once the scan task
         // ends (finished or aborted), which closes the channels.
         rt.spawn(async move {
@@ -517,6 +519,8 @@ struct Shell {
     /// Host and Files tabs that are connected (closing one logs
     /// "disconnected" for the Dashboard).
     connected_tabs: HashSet<TabId>,
+    /// The unlock animation while it plays (above everything).
+    unlock_overlay: Option<Entity<opnterm_ui::UnlockOverlay>>,
 }
 
 /// Dragged by the sidebar's edge to resize it.
@@ -573,6 +577,24 @@ impl Shell {
             }
         });
         let snippets = cx.new(|cx| SnippetsPanel::new(data.clone(), modals.clone(), cx));
+        // Any key skips the unlock animation and goes no further: this runs
+        // before key bindings, so no shortcut acts under the overlay. With
+        // no overlay it does nothing.
+        let skip_shell = cx.entity().downgrade();
+        let skip_on_key = cx.intercept_keystrokes(move |_, _, cx| {
+            let Some(shell) = skip_shell.upgrade() else {
+                return;
+            };
+            let Some(overlay) = shell.read(cx).unlock_overlay.clone() else {
+                return;
+            };
+            shell.update(cx, |s, cx| {
+                s.unlock_overlay = None;
+                cx.notify();
+            });
+            overlay.update(cx, |o, cx| o.skip(cx));
+            cx.stop_propagation();
+        });
         let subs = vec![
             cx.subscribe(&snippets, |this: &mut Shell, _, ev: &SnippetsEvent, cx| {
                 this.snippets_event(ev, cx)
@@ -607,6 +629,7 @@ impl Shell {
                 this.data_changed(cx);
                 cx.notify();
             }),
+            skip_on_key,
         ];
         let tunnels = Tunnels::new(cx);
         opnterm_ui::collector_runner::CollectorRunner::set_approvals(
@@ -725,6 +748,7 @@ impl Shell {
             forwards_dialog: None,
             tunnels,
             connected_tabs: HashSet::new(),
+            unlock_overlay: None,
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -776,7 +800,35 @@ impl Shell {
         }
         let data = self.data.clone();
         let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
+        // Unlocked (not cancelled): the unlock animation plays over the
+        // Dashboard, which is already there; the vault work is done.
+        opnterm_ui::unlock_anim::prefetch_reduce_motion();
+        cx.subscribe(
+            &view,
+            move |this: &mut Shell, _, _: &opnterm_ui::Dismissed, cx| {
+                if this.data.read(cx).is_unlocked(ws) {
+                    this.play_unlock_animation(cx);
+                }
+            },
+        )
+        .detach();
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn play_unlock_animation(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = opnterm_ui::UnlockOverlay::start(&self.data, cx) else {
+            return;
+        };
+        cx.subscribe(
+            &view,
+            |this: &mut Shell, _, _: &opnterm_ui::UnlockOverlayDone, cx| {
+                this.unlock_overlay = None;
+                cx.notify();
+            },
+        )
+        .detach();
+        self.unlock_overlay = Some(view);
+        cx.notify();
     }
 
     /// Restore from a backup (menu, Settings, or first run). Whenever the
@@ -887,12 +939,18 @@ impl Shell {
         opnterm_ui::ServerSessions::clear(cx);
         // Dashboard checks stop and close their connections at once.
         opnterm_ui::collector_runner::CollectorRunner::stop(cx);
+        // Discovery's scan, rescan and continuous ping stop too.
+        let discovery: Vec<_> = self.content.discovery.values().cloned().collect();
+        for v in discovery {
+            v.update(cx, |v, cx| v.on_lock(cx));
+        }
         self.data.update(cx, |d, cx| {
             if d.lock_all() {
                 cx.notify();
             }
         });
         self.modals.update(cx, |m, cx| m.close_all(cx));
+        self.unlock_overlay = None;
         cx.notify();
     }
 
@@ -1262,8 +1320,13 @@ impl Shell {
             line.encoding = "";
             line.device = None;
         }
-        if dashboard {
-            line.connection = "Dashboard".into();
+        let discovery = self
+            .workbench
+            .read(cx)
+            .tab(tab)
+            .is_some_and(|t| t.kind == TabKind::Discovery);
+        if dashboard || discovery {
+            line.connection = if dashboard { "Dashboard" } else { "Discovery" }.into();
             line.size = String::new();
             line.encoding = "";
             line.device = None;
@@ -1503,6 +1566,7 @@ impl Shell {
             || !closed_files.is_empty()
             || !closed_tmux.is_empty()
             || self.content.metrics.keys().any(|t| !open.contains(t))
+            || self.content.discovery.keys().any(|t| !open.contains(t))
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
@@ -1512,6 +1576,8 @@ impl Shell {
             // A closed Metrics tab's page lets go of its host: its detail
             // runs stop.
             content.metrics.retain(|t, _| open.contains(t));
+            // A closed Discovery tab's scans and ping stop with its view.
+            content.discovery.retain(|t, _| open.contains(t));
         }
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
@@ -1684,6 +1750,7 @@ impl Shell {
                 hosts,
                 elsewhere,
             } => self.workspace_removed(name, hosts, *elsewhere, cx),
+            SidebarEvent::OpenDiscovery(dest) => self.open_discovery(*dest, cx),
             SidebarEvent::SignInAgain(ws) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
                 if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals, *ws, cx) {
@@ -1713,6 +1780,40 @@ impl Shell {
             .find(|h| h.id == host)
             .ok_or("the host was deleted")?;
         Ok(connect_plan(host, snap, ws))
+    }
+
+    /// Shows the Discovery tab (one per window); Add as host puts new
+    /// hosts in `dest` first when given.
+    fn open_discovery(
+        &mut self,
+        dest: Option<(WorkspaceId, Option<opnterm_core::ids::FolderId>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut opened = None;
+        self.update(cx, |w| opened = Some(w.open_discovery()));
+        let Some((tab, _)) = opened else { return };
+        let view = match self.content.discovery.get(&tab) {
+            Some(v) => v.clone(),
+            None => {
+                let (data, modals, wb) = (
+                    self.data.clone(),
+                    self.modals.clone(),
+                    self.workbench.clone(),
+                );
+                let view = cx.new(|cx| opnterm_ui::DiscoveryView::new(data, modals, wb, tab, cx));
+                // Connect opens terminals and Files tabs.
+                let sub = cx.subscribe(&view, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
+                    this.sidebar_event(ev, cx)
+                });
+                self.subscriptions.insert(tab, sub);
+                Rc::make_mut(&mut self.content)
+                    .discovery
+                    .insert(tab, view.clone());
+                view
+            }
+        };
+        view.update(cx, |v, cx| v.set_destination(dest, cx));
+        cx.notify();
     }
 
     /// Shows the Metrics page of an SSH host (one tab per host).
@@ -2533,6 +2634,9 @@ impl Shell {
         } else if let Some(view) = active.and_then(|t| self.content.metrics.get(&t)) {
             view.focus_handle(cx).focus(window, cx);
             self.focused_tab = active;
+        } else if let Some(view) = active.and_then(|t| self.content.discovery.get(&t)) {
+            view.focus_handle(cx).focus(window, cx);
+            self.focused_tab = active;
         } else if active.is_none() {
             self.focus.focus(window, cx);
             self.focused_tab = None;
@@ -2556,7 +2660,7 @@ impl Shell {
                 TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) | TabKind::Metrics(h) => {
                     hosts.contains(&h)
                 }
-                TabKind::Local | TabKind::Dashboard => false,
+                TabKind::Local | TabKind::Dashboard | TabKind::Discovery => false,
             })
             .map(|t| t.id)
             .collect();
@@ -2677,6 +2781,9 @@ impl Render for Shell {
                     this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));
                 }))
                 .key_context("Workbench")
+                .on_action(cx.listener(|this, _: &opnterm_ui::OpenDiscovery, _, cx| {
+                    this.open_discovery(None, cx);
+                }))
                 .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
                     this.update(cx, |w| {
                         w.open_dashboard();
@@ -2785,8 +2892,9 @@ impl Render for Shell {
                         )
                         .when(snippets_open, |d| d.child(self.snippets.clone())),
                 )
-                .children(opnterm_ui::chrome::drips(&theme))
-                .child(self.modals.clone());
+                .children(opnterm_ui::chrome::frame_overlay(&theme))
+                .child(self.modals.clone())
+                .children(self.unlock_overlay.clone());
         opnterm_ui::chrome::window_frame(root, &theme)
     }
 }

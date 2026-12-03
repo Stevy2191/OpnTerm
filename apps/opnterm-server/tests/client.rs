@@ -245,6 +245,8 @@ async fn two_factor_setup_and_sign_in_with(s: &Server) {
             require_2fa: true,
             web_client: None,
             server_sessions: None,
+            signin_animation: None,
+            update_check: None,
         },
     )
     .await

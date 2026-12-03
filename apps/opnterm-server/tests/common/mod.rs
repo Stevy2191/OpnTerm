@@ -80,9 +80,15 @@ impl Server {
             let line = line.trim_end().to_string();
             if let Some(link) = line.strip_prefix("setup link: ") {
                 let tok = link
-                    .strip_prefix("http://localhost/setup/")
+                    .strip_prefix("http://localhost/#setup=")
                     .unwrap_or_else(|| panic!("unexpected setup link {link}"));
                 setup_token = Some(tok.to_string());
+            }
+            if let Some(link) = line.strip_prefix("for the OpnTerm app instead: ") {
+                assert!(
+                    link.starts_with("http://localhost/setup/"),
+                    "unexpected app setup link {link}"
+                );
             }
             if let Some(a) = line.strip_prefix("listening on ") {
                 break a.to_string();

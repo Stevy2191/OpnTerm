@@ -28,7 +28,7 @@ use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, Wor
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
-use opnterm_web_core::sync::{PendingSignIn, ServerClient, SyncError, check_server};
+use opnterm_web_core::sync::{JoinToken, PendingSignIn, ServerClient, SyncError, check_server};
 use opnterm_web_core::view::{self, CopyWhat, Row, WorkspaceView};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,6 +37,22 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
 
 pub(crate) type Account = Box<WebAccount<FetchTransport>>;
+
+/// Asks the server about itself again (on opening the page, signing in and
+/// unlocking): an admin may have turned browser terminals on or off. A
+/// failure after the first answer keeps that answer.
+pub(crate) fn recheck_server(ctx: Ctx) {
+    let server = ctx.server;
+    leptos::task::spawn_local(async move {
+        match check_server(&client()).await {
+            Ok(info) => server.set(ServerState::Ready(info)),
+            Err(e) if !matches!(server.get_untracked(), ServerState::Ready(_)) => {
+                server.set(ServerState::Failed(e.user_message()))
+            }
+            Err(_) => {}
+        }
+    });
+}
 
 pub(crate) fn client() -> ServerClient<FetchTransport> {
     ServerClient::new(FetchTransport::same_origin())
@@ -83,8 +99,13 @@ pub(crate) enum Pane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     SignIn,
+    /// Creating an account: first set-up, an invite, or open registration.
+    Create,
+    /// The new account's recovery key, shown once.
+    Recovery,
     Code,
-    NeedsSetup,
+    /// Two-factor the server requires before the first session.
+    TwoFactorSetup,
     Locked,
     Vault,
 }
@@ -126,6 +147,26 @@ pub(crate) struct Ctx {
     /// A passkey set up in this browser, and its dialog.
     pub(crate) passkey: RwSignal<Option<PasskeyRecord>>,
     pub(crate) passkey_open: RwSignal<bool>,
+    /// What the server said when the page opened.
+    pub(crate) server: RwSignal<ServerState>,
+    /// A setup or invite token from the link that opened the page.
+    pub(crate) join: RwSignal<Option<JoinToken>>,
+    /// A new account between its recovery key and the vault.
+    pub(crate) created: StoredValue<Option<crate::join::Created>, LocalStorage>,
+    pub(crate) recovery: StoredValue<Option<zeroize::Zeroizing<String>>, LocalStorage>,
+    /// The account was made on this page: it gets its first workspace.
+    pub(crate) new_account: StoredValue<bool>,
+    /// Offer two-factor once the vault shows (after set-up).
+    pub(crate) offer_two_factor: StoredValue<bool>,
+    pub(crate) two_factor_open: RwSignal<bool>,
+    /// The sign-in animation playing now, and which `start` it belongs to.
+    pub(crate) anim: RwSignal<Option<opnterm_web_core::anim::Animation>>,
+    pub(crate) anim_ticket: StoredValue<u32>,
+    /// The person's own settings and the server's defaults (once fetched).
+    pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
+    pub(crate) account_open: RwSignal<bool>,
+    /// The admin area shows in place of the hosts (admins only).
+    pub(crate) admin_open: RwSignal<bool>,
 }
 
 impl Ctx {
@@ -154,6 +195,18 @@ impl Ctx {
             terms: Terms::new(),
             passkey: RwSignal::new(None),
             passkey_open: RwSignal::new(false),
+            server: RwSignal::new(ServerState::Checking),
+            join: RwSignal::new(None),
+            created: StoredValue::new_local(None),
+            recovery: StoredValue::new_local(None),
+            new_account: StoredValue::new(false),
+            offer_two_factor: StoredValue::new(false),
+            two_factor_open: RwSignal::new(false),
+            anim: RwSignal::new(None),
+            anim_ticket: StoredValue::new(0),
+            prefs: RwSignal::new(None),
+            account_open: RwSignal::new(false),
+            admin_open: RwSignal::new(false),
         }
     }
 
@@ -226,6 +279,7 @@ impl Ctx {
         self.filter.set(String::new());
         self.expanded.set(HashSet::new());
         self.note.set(None);
+        self.admin_open.set(false);
     }
 
     /// Signed in: use the stored items, show the vault, then sync.
@@ -242,9 +296,11 @@ impl Ctx {
         self.reset_view();
         self.autolock
             .update_value(|l| l.activity(browser::now_ms()));
+        let shared = a.shared();
         self.account.set_value(Some(a));
         self.screen.set(Screen::Vault);
         self.rev.update(|r| *r += 1);
+        crate::welcome::after_sign_in(self, shared);
         self.sync().await;
     }
 
@@ -254,6 +310,7 @@ impl Ctx {
             .update_value(|l| l.activity(browser::now_ms()));
         self.screen.set(Screen::Vault);
         self.rev.update(|r| *r += 1);
+        crate::welcome::after_unlock(self);
         leptos::task::spawn_local(self.sync());
     }
 
@@ -406,6 +463,7 @@ impl Ctx {
         self.clear_clipboard_now();
         self.reset_view();
         self.workspace.set(None);
+        crate::welcome::forget(self);
         self.screen.set(Screen::SignIn);
         self.rev.update(|r| *r += 1);
     }
@@ -517,14 +575,11 @@ pub fn App() -> impl IntoView {
     provide_context(crate::look::Look::new());
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
+    crate::welcome::watch_keys(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
-    let server = RwSignal::new(ServerState::Checking);
-    leptos::task::spawn_local(async move {
-        server.set(match check_server(&client()).await {
-            Ok(info) => ServerState::Ready(info),
-            Err(e) => ServerState::Failed(e.user_message()),
-        });
-    });
+    ctx.join.set(crate::join::token_from_address());
+    crate::join::watch_server(ctx);
+    recheck_server(ctx);
     let signed_in = move || matches!(ctx.screen.get(), Screen::Locked | Screen::Vault);
     let email = move || {
         ctx.rev.track();
@@ -533,6 +588,11 @@ pub fn App() -> impl IntoView {
             .unwrap_or_default()
     };
     let in_vault = move || ctx.screen.get() == Screen::Vault;
+    let is_admin = move || {
+        ctx.rev.track();
+        ctx.account
+            .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
+    };
     let terminal_shown = move || in_vault() && terms.active.get().is_some();
     view! {
         <div class="page" class:wide=terminal_shown>
@@ -558,6 +618,23 @@ pub fn App() -> impl IntoView {
                         >
                             "Passkey"
                         </button>
+                        <button
+                            class="secondary"
+                            title="Your sign-in animation and two-factor"
+                            on:click=move |_| ctx.account_open.set(true)
+                        >
+                            "Account"
+                        </button>
+                        <Show when=is_admin>
+                            <button
+                                class="secondary"
+                                class:current=move || ctx.admin_open.get()
+                                title="Users, invites, backups and server features"
+                                on:click=move |_| ctx.admin_open.update(|o| *o = !*o)
+                            >
+                                "Admin"
+                            </button>
+                        </Show>
                         <button class="secondary" on:click=move |_| ctx.lock()>"Lock"</button>
                     </Show>
                     <button
@@ -575,10 +652,15 @@ pub fn App() -> impl IntoView {
                 <TabBar />
             </Show>
             {move || match ctx.screen.get() {
-                Screen::SignIn => view! { <SignIn server=server /> }.into_any(),
+                Screen::SignIn => view! { <SignIn /> }.into_any(),
+                Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),
+                Screen::Recovery => view! { <crate::join::RecoveryKey /> }.into_any(),
                 Screen::Code => view! { <Code /> }.into_any(),
-                Screen::NeedsSetup => view! { <NeedsSetup /> }.into_any(),
+                Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
                 Screen::Locked => view! { <Locked /> }.into_any(),
+                Screen::Vault if terms.active.get().is_none() && ctx.admin_open.get() && is_admin() => {
+                    view! { <crate::admin::AdminArea /> }.into_any()
+                }
                 Screen::Vault if terms.active.get().is_none() => view! { <Vault /> }.into_any(),
                 Screen::Vault => ().into_any(),
             }}
@@ -592,6 +674,9 @@ pub fn App() -> impl IntoView {
             </div>
             <Questions />
             <crate::passkey::PasskeyDialog />
+            <crate::join::TwoFactorDialog />
+            <crate::welcome::AccountDialog />
+            <crate::welcome::SignInAnimation />
             <footer class="muted">
                 {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
                 " \u{b7} Your master password, credentials and sessions are encrypted in this \
@@ -603,8 +688,9 @@ pub fn App() -> impl IntoView {
 }
 
 #[component]
-fn SignIn(server: RwSignal<ServerState>) -> impl IntoView {
+fn SignIn() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let server = ctx.server;
     let pw: NodeRef<leptos::html::Input> = NodeRef::new();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -624,7 +710,10 @@ fn SignIn(server: RwSignal<ServerState>) -> impl IntoView {
                     ctx.pending.set_value(Some(p));
                     ctx.screen.set(Screen::Code);
                 }
-                Ok(SignInStep::NeedsTwoFactorSetup) => ctx.screen.set(Screen::NeedsSetup),
+                Ok(SignInStep::NeedsTwoFactorSetup(p)) => {
+                    ctx.pending.set_value(Some(p));
+                    ctx.screen.set(Screen::TwoFactorSetup);
+                }
                 Err(e) => ctx.fail(&e),
             }
         });
@@ -660,9 +749,26 @@ fn SignIn(server: RwSignal<ServerState>) -> impl IntoView {
                     {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
                 </button>
             </form>
+            <Show
+                when=move || crate::join::can_create(ctx)
+                fallback=|| view! {
+                    <p class="muted small">"New here? Ask this server's admin for an invite link."</p>
+                }
+            >
+                <button
+                    type="button"
+                    class="secondary"
+                    on:click=move |_| {
+                        ctx.error.set(None);
+                        ctx.screen.set(Screen::Create);
+                    }
+                >
+                    "Create an account"
+                </button>
+            </Show>
             <p class="muted small">
-                "New accounts are created in the OpnTerm app. The master password is checked \
-                 in this browser; only a key derived from it is sent."
+                "The master password is checked in this browser; only a key derived from it is \
+                 sent."
             </p>
         </section>
     }
@@ -726,21 +832,6 @@ fn Code() -> impl IntoView {
                     "Cancel"
                 </button>
             </form>
-        </section>
-    }
-}
-
-#[component]
-fn NeedsSetup() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    view! {
-        <section class="card narrow">
-            <h1>"Set up two-factor first"</h1>
-            <p>
-                "This server requires two-factor sign-in and your account does not have it \
-                 yet. Set it up in the OpnTerm app (Settings, Workspaces), then sign in here."
-            </p>
-            <button on:click=move |_| ctx.screen.set(Screen::SignIn)>"Back"</button>
         </section>
     }
 }
@@ -1101,6 +1192,7 @@ fn HostDetails(id: HostId) -> impl IntoView {
                     <dd>{value}</dd>
                 }
             };
+            let terminals = ctx.server.get().browser_terminals();
             let name = d.name.clone();
             let delete = move |_| {
                 let Some(ws) = ctx.workspace_id() else { return };
@@ -1124,15 +1216,18 @@ fn HostDetails(id: HostId) -> impl IntoView {
                     {d.jump_host.clone().map(|j| field("Through", j))}
                     {(!d.host_keys.is_empty()).then(|| field("Host key", d.host_keys.join("\n")))}
                 </dl>
+                {(!terminals).then(|| view! {
+                    <p class="muted small terminals-off">{crate::text::TERMINALS_OFF}</p>
+                })}
                 <div class="actions">
-                    {d.connectable.then(|| view! {
+                    {(d.connectable && terminals).then(|| view! {
                         <button on:click=move |_| {
                             if let Some(ws) = ctx.workspace_id() {
                                 open_host(ctx, ctx.terms, ws, id, Place::Here);
                             }
                         }>"Connect"</button>
                     })}
-                    {d.has_files.then(|| view! {
+                    {(d.has_files && terminals).then(|| view! {
                         <button class="secondary" on:click=move |_| {
                             if let Some(ws) = ctx.workspace_id() {
                                 crate::files::open_files(ctx, ctx.terms, ws, id, Place::Here);

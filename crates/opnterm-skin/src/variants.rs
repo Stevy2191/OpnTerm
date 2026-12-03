@@ -8,6 +8,9 @@ pub enum TabShape {
     Rect,
     Arched,
     Tag,
+    /// A gold-plated edge-connector finger: the active tab is gold with
+    /// dark text (Copper Circuit).
+    Connector,
 }
 
 /// The status bar, and how it shows the active tab's traffic ("flow
@@ -65,6 +68,8 @@ pub enum ButtonStyle {
     Flat,
     Pill,
     Seal,
+    /// Gold-plated like a connector finger (Copper Circuit).
+    Connector,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -88,6 +93,8 @@ pub struct Variants {
     pub status_dot: DotStyle,
     pub terminal_frame: TerminalFrame,
     pub card: CardStyle,
+    /// The unlock animation "Match skin" plays (`None`: Molten pour).
+    pub unlock: Option<crate::unlock::UnlockStyle>,
 }
 
 /// The frame drawn around the window.
@@ -100,6 +107,10 @@ pub enum FrameStyle {
     Brass,
     /// A blood line with drips under the title bar (Cursed).
     Drips,
+    /// A circuit board: faint gold traces and solder points behind the
+    /// panels' content, and gold lines under the title bar and above the
+    /// status bar (Copper Circuit).
+    Circuit,
 }
 
 /// How the app name in the title bar is drawn.
@@ -112,6 +123,9 @@ pub enum TitleStyle {
     Nameplate,
     /// The display font, between two skulls.
     Blackletter,
+    /// A silkscreened board label: "OPNTERM · <SKIN NAME>" in small
+    /// mono capitals (Copper Circuit).
+    Silkscreen,
 }
 
 /// A connection-status dot.
@@ -124,6 +138,8 @@ pub enum DotStyle {
     Bulb,
     /// A small flame.
     Candle,
+    /// A square solder pad with a ring.
+    Pad,
 }
 
 /// The border around the terminal.
@@ -136,6 +152,9 @@ pub enum TerminalFrame {
     Porthole,
     /// A dark mirror with a red inner glow.
     Mirror,
+    /// A gold-bordered component outline with a solder point in each
+    /// corner.
+    Component,
 }
 
 /// Snippet cards.

@@ -203,8 +203,11 @@ impl Settings {
         Ok(out)
     }
 
+    /// Empties the password field. Called once a save is done, when the
+    /// editor may be gone (the pane rebuilt by a sync meanwhile): then
+    /// there is nothing to empty.
     fn clear_secrets(&self) {
-        if let Some(i) = self.own_pw.get_untracked() {
+        if let Some(i) = self.own_pw.try_get_untracked().flatten() {
             i.set_value("");
         }
     }
@@ -898,13 +901,16 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
             saving.set(false);
             match r {
                 Ok(()) => {
-                    for i in [pw.get_untracked(), pass.get_untracked()]
+                    // The editor may be gone by now (the pane rebuilt by a
+                    // sync meanwhile): its fields with it.
+                    for i in [pw.try_get_untracked(), pass.try_get_untracked()]
                         .into_iter()
+                        .flatten()
                         .flatten()
                     {
                         i.set_value("");
                     }
-                    if let Some(t) = key.get_untracked() {
+                    if let Some(t) = key.try_get_untracked().flatten() {
                         t.set_value("");
                     }
                     ctx.move_from(here, Pane::Credential(Some(cid)));
@@ -929,7 +935,8 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
             match browser::read_text_file(&file).await {
                 Ok(text) => {
                     key_note.set(Some(private_key_label(&text)));
-                    if let Some(t) = key.get_untracked() {
+                    // Gone meanwhile with its editor: dropped.
+                    if let Some(t) = key.try_get_untracked().flatten() {
                         t.set_value(&text);
                     }
                 }

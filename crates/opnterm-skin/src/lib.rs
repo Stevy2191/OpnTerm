@@ -6,11 +6,13 @@ pub mod contrast;
 pub mod package;
 pub mod strings;
 pub mod tokens;
+pub mod unlock;
 pub mod variants;
 
 pub use contrast::{SkinWarning, contrast_ratio};
 pub use strings::{Strings, default_strings};
 pub use tokens::{Rgba, Tokens};
+pub use unlock::{UnlockAnimation, UnlockStyle};
 pub use variants::{
     ButtonStyle, CardStyle, DotStyle, FrameStyle, SectionHeaderStyle, StatusBarStyle, TabShape,
     TerminalFrame, TitleStyle, Variants,

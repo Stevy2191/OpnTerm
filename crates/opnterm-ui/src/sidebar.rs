@@ -28,7 +28,6 @@ use crate::dialogs::{ConfirmDialog, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
 use crate::modal::ModalLayer;
-use crate::scan::ScanDialog;
 use crate::settings::AppSettings;
 use crate::ssh_config_dialog::SshConfigDialog;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -66,6 +65,9 @@ pub enum SidebarEvent {
     },
     /// Sign in again to a signed-out server workspace.
     SignInAgain(WorkspaceId),
+    /// Show the Discovery tab; Add as host puts new hosts in this
+    /// workspace and folder first.
+    OpenDiscovery(Option<(WorkspaceId, Option<FolderId>)>),
 }
 
 /// What the sidebar shows about a host's tunnel.
@@ -652,25 +654,18 @@ impl SidebarView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
-    /// Scans the network for hosts to add to `w`, inside `folder` when given.
+    /// Opens the Discovery tab to find devices and add them to `w`,
+    /// inside `folder` when given.
     pub fn scan_network(
         &mut self,
         w: WorkspaceId,
         folder: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
-        let data = self.data.read(cx);
-        if !data.is_unlocked(w) {
+        if !self.data.read(cx).is_unlocked(w) {
             return;
         }
-        let name = match folder {
-            Some(f) => self.node_name(w, NodeRef::Folder(f), cx),
-            None => data.workspace(w).map(|x| x.name.clone()),
-        };
-        let Some(name) = name else { return };
-        let data = self.data.clone();
-        let view = cx.new(|cx| ScanDialog::new(data, w, folder, name, cx));
-        self.modals.update(cx, |m, cx| m.show(view, cx));
+        cx.emit(SidebarEvent::OpenDiscovery(Some((w, folder))));
     }
 
     /// Adds hosts from `~/.ssh/config` to `w`, inside `folder` when given.
@@ -706,9 +701,13 @@ impl SidebarView {
     /// Scans into the current workspace, in the selected folder (or the
     /// selected host's folder).
     pub fn scan_current(&mut self, cx: &mut Context<Self>) {
-        if let Some(w) = self.current_workspace(cx) {
-            let folder = self.current_folder(cx);
-            self.scan_network(w, folder, cx);
+        match self.current_workspace(cx) {
+            Some(w) => {
+                let folder = self.current_folder(cx);
+                self.scan_network(w, folder, cx);
+            }
+            // Everything locked: Discovery still opens.
+            None => cx.emit(SidebarEvent::OpenDiscovery(None)),
         }
     }
 
@@ -1183,13 +1182,13 @@ impl SidebarView {
                             })),
                     )
                     // A folder reads as a folder, not a host: a folder icon
-                    // and its name in the accent colour (as the Dashboard's
-                    // and Metrics' group headings).
-                    .child(folder_glyph(theme.accent).flex_shrink_0())
+                    // and its name in the accent colour, or gold (as the
+                    // Dashboard's group headings).
+                    .child(folder_glyph(crate::chrome::folder_color(theme)).flex_shrink_0())
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.accent)
+                            .text_color(crate::chrome::folder_color(theme))
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -2001,6 +2000,7 @@ impl Render for SidebarView {
             );
 
         let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -2008,6 +2008,8 @@ impl Render for SidebarView {
             .bg(theme.bg_sidebar)
             .border_r_1()
             .border_color(theme.border)
+            // A circuit board's traces, behind the rows (Copper Circuit).
+            .children(crate::chrome::board(&theme, crate::chrome::SIDEBAR_TRACES))
             .child(
                 div()
                     .px(px(12.0))
