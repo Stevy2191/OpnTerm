@@ -12,6 +12,9 @@ use opnterm_state::{ForwardMark, Tab, TabKind, TabStatus, Workbench};
 use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
 
+/// The Discovery tab's mark (a target: devices found around you).
+const DISCOVERY_GLYPH: &str = "\u{25ce}";
+
 /// Renders the tabs of the focused pane of a [`Workbench`], plus a "new tab"
 /// button.
 #[derive(IntoElement)]
@@ -123,6 +126,13 @@ fn tab_element(
                 .child("\u{25a6}"),
         ),
         TabKind::Metrics(_) => el.child(crate::sidebar::metrics_glyph(ink(theme.accent))),
+        TabKind::Discovery => el.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(ink(theme.accent))
+                .child(DISCOVERY_GLYPH),
+        ),
         TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => {
             let dot =
                 crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme);
@@ -347,6 +357,43 @@ impl RenderOnce for TabStrip {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(crate::OpenDashboard), cx);
             });
+        // Opens (or brings back) the window's Discovery tab (also View ›
+        // Discovery, ⇧⌘N / Ctrl+Shift+N).
+        let on_discovery = active
+            .and_then(|a| tabs.iter().find(|t| t.id == a))
+            .is_some_and(|t| t.kind == TabKind::Discovery);
+        let disc_shortcut = if cfg!(target_os = "macos") {
+            "\u{21e7}\u{2318}N"
+        } else {
+            "Ctrl+Shift+N"
+        };
+        let discovery = div()
+            .id("discovery-open")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(m::TAB_HEIGHT - 6.0))
+            .mb(px(3.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .text_size(px(12.5))
+            .text_color(if on_discovery {
+                theme.accent
+            } else {
+                theme.text_muted
+            })
+            .when(on_discovery, |d| d.bg(theme.bg_panel))
+            .hover(|s| s.text_color(theme.text))
+            .child(div().text_size(px(11.0)).child(DISCOVERY_GLYPH))
+            .child("Discovery")
+            .tooltip(crate::widgets::tooltip(format!(
+                "Find devices on a network ({disc_shortcut})"
+            )))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(crate::OpenDiscovery), cx);
+            });
         strip
             .child(
                 div()
@@ -367,6 +414,7 @@ impl RenderOnce for TabStrip {
             )
             .child(div().flex_1())
             .child(dashboard)
+            .child(discovery)
             .child(snippets)
     }
 }

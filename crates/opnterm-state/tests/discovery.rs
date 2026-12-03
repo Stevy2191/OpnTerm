@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Discovery tab's logic: sorting, filtering, column choices, what to
+//! scan, actions and export.
+
+use std::net::Ipv4Addr;
+
+use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::model::{Host, HostSettings, Protocol};
+use opnterm_core::order::OrderKey;
+use opnterm_core::repo::WorkspaceSnapshot;
+use opnterm_state::discovery::*;
+use serde_json::Value;
+
+fn dev(ip: &str) -> DiscoveredDevice {
+    DiscoveredDevice {
+        addr: Some(ip.parse().unwrap()),
+        answering: true,
+        ..DiscoveredDevice::default()
+    }
+}
+
+fn ips(devices: &[DiscoveredDevice], rows: &[usize]) -> Vec<String> {
+    rows.iter().map(|i| devices[*i].ip().to_string()).collect()
+}
+
+#[test]
+fn ip_sorts_numerically() {
+    let devices = vec![
+        dev("10.0.0.20"),
+        dev("10.0.0.3"),
+        dev("10.0.0.100"),
+        dev("9.255.255.255"),
+    ];
+    let rows = view_rows(&devices, "", Column::Ip, false);
+    assert_eq!(
+        ips(&devices, &rows),
+        ["9.255.255.255", "10.0.0.3", "10.0.0.20", "10.0.0.100"]
+    );
+    let rows = view_rows(&devices, "", Column::Ip, true);
+    assert_eq!(ips(&devices, &rows)[0], "10.0.0.100");
+}
+
+#[test]
+fn unknown_values_sort_last_both_ways() {
+    let mut a = dev("10.0.0.1");
+    a.name = Some("zeta".into());
+    a.rtt_us = Some(900);
+    let mut b = dev("10.0.0.2");
+    b.name = Some("Alpha".into());
+    b.rtt_us = Some(5_000);
+    let c = dev("10.0.0.3");
+    let devices = vec![a, b, c];
+    // Names compare without case.
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Name, false)),
+        ["10.0.0.2", "10.0.0.1", "10.0.0.3"]
+    );
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Name, true)),
+        ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+    );
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Rtt, true)),
+        ["10.0.0.2", "10.0.0.1", "10.0.0.3"]
+    );
+}
+
+#[test]
+fn sort_by_ports_status_and_ties() {
+    let mut a = dev("10.0.0.5");
+    a.open_ports = vec![22, 80, 443];
+    let mut b = dev("10.0.0.6");
+    b.open_ports = vec![22];
+    let mut c = dev("10.0.0.7");
+    c.answering = false;
+    let d = dev("10.0.0.4");
+    let devices = vec![a, b, c, d];
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Ports, false)),
+        ["10.0.0.6", "10.0.0.5", "10.0.0.4", "10.0.0.7"]
+    );
+    // Answering first; ties by IP.
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Status, false)),
+        ["10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7"]
+    );
+}
+
+#[test]
+fn filter_matches_every_word_anywhere() {
+    let mut nas = dev("192.168.1.20");
+    nas.name = Some("Office NAS".into());
+    nas.vendor = Some("Synology Incorporated".into());
+    nas.open_ports = vec![22, 5000];
+    nas.mac = Some("00:11:32:aa:bb:cc".into());
+    let mut tv = dev("192.168.1.31");
+    tv.names = vec![("Bonjour".into(), "Living Room".into())];
+    tv.services = vec!["_airplay._tcp".into()];
+    let devices = vec![nas, tv];
+    let f = |q: &str| ips(&devices, &view_rows(&devices, q, Column::Ip, false));
+    assert_eq!(f(""), ["192.168.1.20", "192.168.1.31"]);
+    assert_eq!(f("synology"), ["192.168.1.20"]);
+    assert_eq!(f("ssh nas"), ["192.168.1.20"]);
+    assert_eq!(f("5000"), ["192.168.1.20"]);
+    assert_eq!(f("00:11:32"), ["192.168.1.20"]);
+    assert_eq!(f("airplay"), ["192.168.1.31"]);
+    assert_eq!(f("living"), ["192.168.1.31"]);
+    assert_eq!(f(".1.3"), ["192.168.1.31"]);
+    assert!(f("printer").is_empty());
+}
+
+#[test]
+fn column_prefs_round_trip_and_repair() {
+    let mut p = DiscoveryPrefs::default();
+    assert!(!p.is_shown(Column::Type), "type is hidden by default");
+    assert_eq!(p.visible()[0], Column::Status);
+    p.toggle(Column::Mac);
+    p.toggle(Column::Type);
+    p.toggle(Column::Name); // cannot be hidden
+    p.move_column(Column::Vendor, -1);
+    p.move_column(Column::Status, -1); // already first
+    p.sort_by(Column::Rtt);
+    p.sort_by(Column::Rtt);
+    p.ports = PortPreset::Custom;
+    p.custom_ports = "22, 8000-8010".into();
+    p.parallel = 64;
+    p.save_targets("Office", "10.1.1.0/24").unwrap();
+    p.save_targets("Lab", "10.9.0.1-50").unwrap();
+    p.save_targets("Office", "10.1.2.0/24").unwrap();
+    // The same caps as reading the settings back.
+    assert!(p.save_targets(&"n".repeat(101), "10.0.0.1").is_err());
+    assert!(p.save_targets("Big", &"1".repeat(4001)).is_err());
+    assert!(p.save_targets(" ", "10.0.0.1").is_err());
+    assert!(p.set_custom_ports(&"2".repeat(2001)).is_err());
+    assert_eq!(p.saved_targets[0].name, "Office");
+    assert_eq!(p.saved_targets.len(), 2);
+    assert!(!p.is_shown(Column::Mac));
+    assert!(p.is_shown(Column::Type));
+    assert!(p.is_shown(Column::Name));
+    let i = p.columns.iter().position(|c| *c == Column::Vendor).unwrap();
+    assert_eq!(p.columns[i + 1], Column::Mac);
+    assert_eq!((p.sort, p.descending), (Column::Rtt, true));
+
+    let back = DiscoveryPrefs::from_json(Some(&p.to_json()));
+    assert_eq!(back, p);
+
+    // A damaged or old value: duplicates dropped, missing columns added,
+    // Name cannot be hidden, parallel clamped.
+    let v: Value = serde_json::json!({
+        "columns": ["ip", "ip", "name", "bogus"],
+        "hidden": ["name", "rtt"],
+        "sort": "nope",
+        "parallel": 100000,
+        "saved_targets": [{"name": "", "targets": "x"}, {"name": "ok", "targets": "10.0.0.1"}],
+    });
+    let p = DiscoveryPrefs::from_json(Some(&v));
+    assert_eq!(p.columns.len(), Column::ALL.len());
+    assert_eq!(&p.columns[..2], &[Column::Ip, Column::Name]);
+    assert_eq!(p.hidden, vec![Column::Rtt]);
+    assert_eq!(p.sort, Column::Ip);
+    assert_eq!(p.parallel, 1024);
+    assert_eq!(p.saved_targets.len(), 1);
+    assert_eq!(DiscoveryPrefs::from_json(None), DiscoveryPrefs::default());
+}
+
+#[test]
+fn settings_keep_discovery_prefs() {
+    let mut s = opnterm_state::Settings::default();
+    s.discovery.hidden.push(Column::Vendor);
+    s.discovery.save_targets("Home", "192.168.1.0/24").unwrap();
+    let text = opnterm_state::SettingsFile::new(s.clone()).to_json();
+    assert_eq!(opnterm_state::SettingsFile::parse(&text).settings, s);
+}
+
+fn v4(s: &str) -> Ipv4Addr {
+    s.parse().unwrap()
+}
+
+#[test]
+fn targets_lists_ranges_and_subnets() {
+    assert_eq!(parse_targets("10.0.0.7").unwrap(), vec![v4("10.0.0.7")]);
+    // A /24 without its network and broadcast addresses.
+    let t = parse_targets("192.168.1.0/24").unwrap();
+    assert_eq!(t.len(), 254);
+    assert_eq!(t[0], v4("192.168.1.1"));
+    assert_eq!(t[253], v4("192.168.1.254"));
+    // /32 and /31 keep every address.
+    assert_eq!(
+        parse_targets("127.0.0.1/32").unwrap(),
+        vec![v4("127.0.0.1")]
+    );
+    assert_eq!(parse_targets("10.0.0.4/31").unwrap().len(), 2);
+    // Ranges, full or by last number.
+    assert_eq!(parse_targets("10.1.1.1-10.1.1.254").unwrap().len(), 254);
+    assert_eq!(
+        parse_targets("10.1.1.10-12").unwrap(),
+        vec![v4("10.1.1.10"), v4("10.1.1.11"), v4("10.1.1.12")]
+    );
+    // A list, mixed separators, overlaps once, sorted.
+    let t = parse_targets("10.0.0.9, 10.0.0.1-3;\n10.0.0.2 10.0.0.0/30").unwrap();
+    assert_eq!(
+        t,
+        vec![
+            v4("10.0.0.1"),
+            v4("10.0.0.2"),
+            v4("10.0.0.3"),
+            v4("10.0.0.9")
+        ]
+    );
+    // Two /24s fit.
+    assert_eq!(
+        parse_targets("10.0.1.0/24, 10.0.2.0/24").unwrap().len(),
+        508
+    );
+}
+
+#[test]
+fn targets_errors_and_caps() {
+    assert!(parse_targets("").is_err());
+    assert!(parse_targets("  ,  ").is_err());
+    assert!(
+        parse_targets("10.0.0.300")
+            .unwrap_err()
+            .contains("10.0.0.300")
+    );
+    assert!(parse_targets("10.0.0.0/33").is_err());
+    assert!(
+        parse_targets("10.0.0.9-3")
+            .unwrap_err()
+            .contains("ends before")
+    );
+    assert!(parse_targets("nas.local").is_err());
+    // A /22 is the most; a /21 or five /24s are too many.
+    assert_eq!(parse_targets("10.0.0.0/22").unwrap().len(), 1022);
+    assert!(
+        parse_targets("10.0.0.0/21")
+            .unwrap_err()
+            .contains("at most 1,024")
+    );
+    let five = "10.0.1.0/24 10.0.2.0/24 10.0.3.0/24 10.0.4.0/24 10.0.5.0/24";
+    assert!(parse_targets(five).is_err());
+    // A huge entry is refused without expanding it.
+    assert!(
+        parse_targets("0.0.0.0/0")
+            .unwrap_err()
+            .contains("4,294,967,294")
+    );
+    // Overlaps count once: a /22 given twice, and inside a wider range.
+    assert_eq!(
+        parse_targets("10.0.0.0/22 10.0.0.0/22").unwrap().len(),
+        1022
+    );
+    assert_eq!(
+        parse_targets("10.0.0.1-10.0.3.254, 10.0.1.0/24")
+            .unwrap()
+            .len(),
+        1022
+    );
+    // The union is what is counted: 1,025 addresses in adjacent pieces.
+    assert!(
+        parse_targets("10.0.0.0-10.0.3.255, 10.0.4.0")
+            .unwrap_err()
+            .contains("1,025")
+    );
+}
+
+#[test]
+fn port_lists() {
+    assert_eq!(parse_ports("443, 22 80").unwrap(), vec![22, 80, 443]);
+    assert_eq!(
+        parse_ports("8000-8003,8001").unwrap(),
+        vec![8000, 8001, 8002, 8003]
+    );
+    assert!(parse_ports("").is_err());
+    assert!(parse_ports("0").is_err());
+    assert!(parse_ports("70000").is_err());
+    assert!(parse_ports("90-80").is_err());
+    assert!(parse_ports("ssh").is_err());
+    assert_eq!(parse_ports("1-1024").unwrap().len(), 1024);
+    assert!(parse_ports("1-1025").is_err());
+    assert!(parse_ports("1-65535").is_err());
+}
+
+#[test]
+fn browser_and_wake_availability() {
+    let mut d = dev("10.0.0.5");
+    assert!(browser_urls(&d).is_empty());
+    assert!(!can_wake(&d));
+    d.open_ports = vec![22, 80, 443, 8080, 8443];
+    assert_eq!(
+        browser_urls(&d),
+        [
+            "https://10.0.0.5/",
+            "http://10.0.0.5/",
+            "https://10.0.0.5:8443/",
+            "http://10.0.0.5:8080/"
+        ]
+    );
+    d.open_ports = vec![8080];
+    assert_eq!(browser_urls(&d), ["http://10.0.0.5:8080/"]);
+    d.mac = Some("a4:83:e7:01:02:03".into());
+    assert!(can_wake(&d));
+}
+
+#[test]
+fn suggested_protocols() {
+    assert_eq!(suggested_protocol(&[]), Protocol::Ssh);
+    assert_eq!(suggested_protocol(&[23, 80]), Protocol::Telnet);
+    assert_eq!(suggested_protocol(&[22, 23]), Protocol::Ssh);
+    assert_eq!(suggested_protocol(&[445, 3389]), Protocol::Rdp);
+    assert_eq!(suggested_protocol(&[5900]), Protocol::Vnc);
+    assert_eq!(ConnectKind::Files.protocol(), Protocol::Ssh);
+}
+
+fn host(ws: WorkspaceId, name: &str, address: &str, protocol: Protocol) -> Host {
+    Host {
+        id: HostId::new(),
+        workspace: ws,
+        folder: None,
+        name: name.into(),
+        protocol,
+        address: address.into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    }
+}
+
+#[test]
+fn connect_uses_a_matching_saved_host() {
+    let ws = WorkspaceId::new();
+    let by_ip = host(ws, "nas", "192.168.1.20", Protocol::Ssh);
+    let by_name = host(ws, "nas-telnet", "nas.local.", Protocol::Telnet);
+    let other = host(ws, "other", "192.168.1.21", Protocol::Ssh);
+    let snap = WorkspaceSnapshot {
+        hosts: vec![other.clone(), by_ip.clone(), by_name.clone()],
+        ..WorkspaceSnapshot::default()
+    };
+    let mut d = dev("192.168.1.20");
+    d.host_names = vec!["nas.local".into()];
+    assert_eq!(connect_host(&d, ConnectKind::Ssh, &snap), Some(by_ip.id));
+    assert_eq!(connect_host(&d, ConnectKind::Files, &snap), Some(by_ip.id));
+    // Host names are not matched (by_name has `nas.local`): Connect adds
+    // a host first.
+    assert_eq!(connect_host(&d, ConnectKind::Telnet, &snap), None);
+    // No RDP host: Connect adds one first.
+    assert_eq!(connect_host(&d, ConnectKind::Rdp, &snap), None);
+}
+
+#[test]
+fn add_as_host() {
+    let ws = WorkspaceId::new();
+    let snap = WorkspaceSnapshot::default();
+    let mut d = dev("10.0.0.9");
+    d.name = Some("printer".into());
+    let h = host_from_device(&d, "  ", Protocol::Telnet, None, ws, None, &snap).unwrap();
+    assert_eq!(
+        (h.name.as_str(), h.address.as_str(), h.protocol),
+        ("printer", "10.0.0.9", Protocol::Telnet)
+    );
+    assert_eq!((h.workspace, h.port), (ws, None));
+    let h = host_from_device(&d, "Front desk", Protocol::Ssh, Some(2222), ws, None, &snap).unwrap();
+    assert_eq!((h.name.as_str(), h.port), ("Front desk", Some(2222)));
+    // The protocol's own port is not stored.
+    let h = host_from_device(&d, "", Protocol::Ssh, Some(22), ws, None, &snap).unwrap();
+    assert_eq!(h.port, None);
+    // No name at all: the address.
+    let h = host_from_device(&dev("10.0.0.8"), "", Protocol::Ssh, None, ws, None, &snap).unwrap();
+    assert_eq!(h.name, "10.0.0.8");
+}
+
+#[test]
+fn merge_keeps_details_not_reported_again() {
+    let mut d = dev("10.0.0.5");
+    d.first_seen = 1_000;
+    d.last_seen = 1_000;
+    d.ping = true;
+    d.rtt_us = Some(1500);
+    let mut full = dev("10.0.0.5");
+    full.name = Some("nas".into());
+    full.mac = Some("00:11:32:aa:bb:cc".into());
+    full.ping = true;
+    full.rtt_us = Some(1500);
+    full.open_ports = vec![22];
+    d.merge(full, 2_000);
+    assert_eq!(d.name.as_deref(), Some("nas"));
+    assert_eq!((d.first_seen, d.last_seen), (1_000, 2_000));
+    // A later report without names (a rescan's sweep) keeps them.
+    let mut partial = dev("10.0.0.5");
+    partial.open_ports = vec![22, 80];
+    d.merge(partial, 3_000);
+    assert_eq!(d.name.as_deref(), Some("nas"));
+    assert_eq!(d.mac.as_deref(), Some("00:11:32:aa:bb:cc"));
+    assert_eq!(d.open_ports, vec![22, 80]);
+    assert!(!d.ping);
+    assert_eq!(d.last_seen, 3_000);
+}
+
+#[test]
+fn csv_cells_are_quoted_and_guarded() {
+    assert_eq!(csv_cell("plain"), "plain");
+    assert_eq!(csv_cell("a,b"), "\"a,b\"");
+    assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
+    assert_eq!(csv_cell("two\nlines"), "\"two\nlines\"");
+    assert_eq!(csv_cell("=1+2"), "'=1+2");
+    assert_eq!(csv_cell("+44 20"), "'+44 20");
+    assert_eq!(csv_cell("-cmd"), "'-cmd");
+    assert_eq!(csv_cell("@SUM(A1)"), "'@SUM(A1)");
+    assert_eq!(csv_cell("\tx"), "'\tx");
+    // Guarded and quoted.
+    assert_eq!(
+        csv_cell("=HYPERLINK(\"x\",1)"),
+        "\"'=HYPERLINK(\"\"x\"\",1)\""
+    );
+    assert_eq!(csv_cell(""), "");
+}
+
+#[test]
+fn export_csv_and_json_of_the_filtered_rows() {
+    let mut a = dev("10.0.0.2");
+    a.name = Some("=evil, \"box\"".into());
+    a.open_ports = vec![22, 443];
+    a.rtt_us = Some(1234);
+    a.mac = Some("00:11:22:33:44:55".into());
+    a.first_seen = 1_764_770_607_000;
+    a.last_seen = 1_764_770_607_000;
+    let mut b = dev("10.0.0.1");
+    b.name = Some("hidden by filter".into());
+    let devices = vec![a, b];
+    let rows = view_rows(&devices, "evil", Column::Ip, false);
+    let cols = [
+        Column::Status,
+        Column::Name,
+        Column::Ip,
+        Column::Ports,
+        Column::Rtt,
+    ];
+    let csv = export_csv(&devices, &rows, &cols);
+    assert_eq!(
+        csv,
+        "Status,Name,IP address,Open ports,Response (ms)\r\n\
+         Answering,\"'=evil, \"\"box\"\"\",10.0.0.2,22 443,1.2\r\n"
+    );
+    let json: Value = serde_json::from_str(&export_json(&devices, &rows)).unwrap();
+    let list = json.as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["ip"], "10.0.0.2");
+    assert_eq!(list[0]["name"], "=evil, \"box\"");
+    assert_eq!(list[0]["open_ports"], serde_json::json!([22, 443]));
+    assert_eq!(list[0]["mac"], "00:11:22:33:44:55");
+    assert_eq!(list[0]["response_ms"], 1.234);
+    assert!(list[0]["first_seen"].as_str().unwrap().ends_with('Z'));
+    assert!(export_file_name("csv", 0).starts_with("opnterm-discovery-"));
+}
+
+#[test]
+fn texts() {
+    assert_eq!(rtt_text(420), "0.4 ms");
+    assert_eq!(rtt_text(12_400), "12 ms");
+    let mut d = dev("10.0.0.1");
+    d.open_ports = vec![22, 443, 8081];
+    assert_eq!(ports_text(&d), "SSH, HTTPS, 8081");
+}

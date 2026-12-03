@@ -12,6 +12,7 @@ pub mod connector;
 pub mod credentials;
 pub mod dashboard;
 pub mod dialogs;
+pub mod discovery;
 pub mod files;
 pub mod folder_panel;
 pub mod forwards_dialog;
@@ -56,6 +57,7 @@ pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};
 pub use dashboard::DashboardView;
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
+pub use discovery::DiscoveryView;
 pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
 pub use folder_panel::FolderPanel;
 pub use forwards_dialog::ForwardsDialog;
@@ -65,7 +67,7 @@ pub use modal::{ModalLayer, ModalsClosed};
 pub use offload::{AsyncRuntime, Offload, Spawner, offload, spawn_async};
 pub use panes::{PaneContent, PaneView};
 pub use profiles::Profiles;
-pub use scan::{NetworkScanner, ScanDialog, ScanEvents, ScanHandle, ScannerHandle};
+pub use scan::{NetworkScanner, ScanEvents, ScanHandle, ScannerHandle};
 pub use server_dialogs::AddWorkspaceDialog;
 pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
@@ -128,7 +130,8 @@ gpui::actions!(
         BackUpOpnTerm,
         /// Restore an `.opnbackup` file.
         RestoreFromBackup,
-        /// Find hosts on a subnet and add them.
+        /// Find devices on a network (opens the Discovery tab, adding to
+        /// the sidebar's current folder).
         ScanNetwork,
         /// Add a workspace: local, or a server account.
         AddWorkspace,
@@ -162,6 +165,8 @@ gpui::actions!(
         ZoomReset,
         /// Show the Dashboard tab (opens it if closed).
         OpenDashboard,
+        /// Show the Discovery tab (opens it if closed).
+        OpenDiscovery,
         /// Focus the Dashboard's host filter.
         FocusDashboardFilter,
     ]

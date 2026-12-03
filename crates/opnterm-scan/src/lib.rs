@@ -25,8 +25,9 @@ pub mod names;
 pub mod neigh;
 pub mod oui;
 pub mod targets;
+pub mod wol;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -52,6 +53,24 @@ pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
 /// Ports probed by default: SSH, Telnet, and common management ports that
 /// show a device is there (web UI, RDP).
 pub const DEFAULT_PORTS: &[u16] = &[22, 23, 80, 443, 3389];
+
+/// The "Common 100" preset: the 100 TCP ports most often found open
+/// (after nmap's frequency table), ascending.
+pub const COMMON_PORTS: [u16; 100] = [
+    7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143,
+    144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646,
+    873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000,
+    2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190,
+    5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443,
+    8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157,
+];
+
+/// Pings `addr` once (unprivileged ICMP): the round-trip time, `Ok(None)`
+/// when no reply came within `timeout`, or an error when ping is not
+/// available here. `seq` tells successive pings apart.
+pub async fn ping(addr: Ipv4Addr, seq: u16, timeout: Duration) -> io::Result<Option<Duration>> {
+    icmp::ping_once(addr, seq, timeout).await
+}
 
 /// One IPv4 network interface of this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +243,8 @@ pub struct Device {
     pub sys_descr: Option<String>,
     /// It answered ping.
     pub ping: bool,
+    /// The round-trip time of its first ping reply.
+    pub rtt: Option<Duration>,
     /// Probed ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
     /// From the neighbour table; only for a directly attached subnet.
@@ -247,6 +268,7 @@ impl Device {
             workgroup: None,
             sys_descr: None,
             ping: false,
+            rtt: None,
             open_ports: Vec::new(),
             mac: None,
             vendor: None,
@@ -284,6 +306,11 @@ impl Device {
 pub enum ScanEvent {
     /// `done` of `total` addresses checked.
     Progress { done: usize, total: usize },
+    /// During the sweep: a device has an open port or answered ping (or
+    /// now both). Only its address, ports and ping are known yet.
+    /// Addresses that only refused connections are not reported here;
+    /// [`ScanEvent::Found`] gives the full list.
+    Answered(Box<Device>),
     /// The sweep is done: the devices found, by address. Their names are
     /// being looked up; each change comes as [`ScanEvent::Updated`].
     Found { devices: Vec<Device> },
@@ -315,7 +342,7 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         None
     };
     // Ping runs alongside the port probes.
-    let pinged: Arc<Mutex<HashSet<Ipv4Addr>>> = Arc::default();
+    let pinged: Arc<Mutex<HashMap<Ipv4Addr, Duration>>> = Arc::default();
     let ping = tokio::spawn(icmp::sweep(
         targets.clone(),
         opts.ping_interval,
@@ -330,13 +357,46 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         probes.spawn(probe_host(addr, ports, timeout, sem));
     }
     let mut answered: BTreeMap<Ipv4Addr, Vec<u16>> = BTreeMap::new();
+    // What has been reported as it came in, to report only changes.
+    let mut live: HashMap<Ipv4Addr, Device> = HashMap::new();
     let mut done: usize = 0;
     while let Some(r) = probes.join_next().await {
         done += 1;
+        let mut changed: Vec<Ipv4Addr> = Vec::new();
         if let Ok(p) = r
             && p.answered
         {
+            // Only an open port is reported now: an address that only
+            // refused may be a firewall answering for it, which only the
+            // end of the sweep can tell (it comes with `Found`).
+            if !p.open.is_empty() || live.contains_key(&p.addr) {
+                let d = live.entry(p.addr).or_insert_with(|| Device::new(p.addr));
+                d.open_ports = p.open.clone();
+                changed.push(p.addr);
+            }
             answered.insert(p.addr, p.open);
+        }
+        // Ping replies that came in meanwhile.
+        let replies: Vec<(Ipv4Addr, Duration)> = pinged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(a, t)| (*a, *t))
+            .collect();
+        for (addr, rtt) in replies {
+            let d = live.entry(addr).or_insert_with(|| Device::new(addr));
+            if !d.ping {
+                d.ping = true;
+                d.rtt = Some(rtt);
+                changed.push(addr);
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for addr in changed {
+            if let Some(d) = live.get(&addr) {
+                let _ = events.send(ScanEvent::Answered(Box::new(d.clone()))).await;
+            }
         }
         if done.is_multiple_of(8) || done == total {
             let _ = events.try_send(ScanEvent::Progress { done, total });
@@ -346,20 +406,21 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     let pinged = std::mem::take(&mut *pinged.lock().unwrap_or_else(|e| e.into_inner()));
     let refusal_only = answered
         .iter()
-        .filter(|(a, open)| open.is_empty() && !pinged.contains(a))
+        .filter(|(a, open)| open.is_empty() && !pinged.contains_key(a))
         .count();
     let refusals_ignored = refusals_unreliable(refusal_only, total);
     if refusals_ignored {
-        answered.retain(|a, open| !open.is_empty() || pinged.contains(a));
+        answered.retain(|a, open| !open.is_empty() || pinged.contains_key(a));
     }
-    for addr in &pinged {
+    for addr in pinged.keys() {
         answered.entry(*addr).or_default();
     }
 
     let mut devices: Vec<Device> = answered
         .into_iter()
         .map(|(addr, open_ports)| Device {
-            ping: pinged.contains(&addr),
+            ping: pinged.contains_key(&addr),
+            rtt: pinged.get(&addr).copied(),
             open_ports,
             ..Device::new(addr)
         })
