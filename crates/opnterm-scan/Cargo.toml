@@ -15,6 +15,12 @@ socket2 = { version = "0.6", features = ["all"] }
 if-addrs = "0.15"
 # Reverse DNS (getnameinfo) for the names of found devices.
 dns-lookup = "3"
+# Unpacks the built-in IEEE manufacturer table (data/oui.txt.gz).
+flate2 = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The routing sysctl that holds the neighbour (ARP/NDP) table.
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }

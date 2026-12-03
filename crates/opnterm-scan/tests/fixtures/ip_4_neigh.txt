@@ -1,0 +1,7 @@
+192.168.1.1 dev eth0 lladdr a4:83:e7:01:02:03 REACHABLE
+192.168.1.20 dev eth0 lladdr b8:27:eb:12:34:56 STALE
+192.168.1.21 dev eth0 lladdr b8:27:eb:12:34:57 DELAY
+192.168.1.22 dev eth0 lladdr b8:27:eb:12:34:58 PROBE
+192.168.1.23 dev eth0  FAILED
+192.168.1.24 dev eth0  INCOMPLETE
+192.168.1.99 dev eth0 lladdr 00:1b:54:aa:bb:cc PERMANENT

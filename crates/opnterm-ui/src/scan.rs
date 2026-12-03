@@ -226,6 +226,9 @@ impl ScanDialog {
                         name: d.name,
                         ping: d.ping,
                         open_ports: d.open_ports,
+                        mac: d.mac.map(|m| m.to_string()),
+                        vendor: d.vendor.map(|v| v.to_string()),
+                        arp_only: d.arp_only,
                     })
                     .collect();
                 self.rows = scan_rows(found, &snap);
@@ -468,9 +471,33 @@ impl ScanDialog {
                         )
                         .child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .min_w_0()
                                 .text_size(px(11.5))
                                 .text_color(theme.text_muted)
-                                .child(answered_text(&row.device)),
+                                .child(div().flex_none().child(answered_text(&row.device)))
+                                .child(div().flex_none().child("\u{b7}"))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .font_family(theme.mono_font.clone())
+                                        .child(
+                                            row.device
+                                                .mac
+                                                .clone()
+                                                .unwrap_or_else(|| "\u{2014}".into()),
+                                        ),
+                                )
+                                .children(row.device.vendor.clone().map(|v| {
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(format!("\u{b7} {v}"))
+                                })),
                         ),
                 );
             let protocol = {

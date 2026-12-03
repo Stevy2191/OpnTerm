@@ -20,6 +20,12 @@ pub struct FoundDevice {
     pub ping: bool,
     /// Ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
+    /// `a4:83:e7:01:02:03`, for a device on a directly attached subnet.
+    pub mac: Option<String>,
+    /// The manufacturer, or "Private address" for a randomised MAC.
+    pub vendor: Option<String>,
+    /// Found only in the neighbour table: it answered ARP, nothing else.
+    pub arp_only: bool,
 }
 
 /// One row of the results list.
@@ -54,7 +60,8 @@ pub fn suggested_protocol(open_ports: &[u16]) -> Protocol {
     }
 }
 
-/// What answered, for the list: "SSH, Telnet, HTTPS", "Ping", "Answered".
+/// What answered, for the list: "SSH, Telnet, HTTPS", "Ping", "Answered",
+/// "ARP only".
 pub fn answered_text(d: &FoundDevice) -> String {
     let mut parts: Vec<String> = d
         .open_ports
@@ -73,6 +80,9 @@ pub fn answered_text(d: &FoundDevice) -> String {
         parts.push("ping".into());
     }
     if parts.is_empty() {
+        if d.arp_only {
+            return "ARP only".into();
+        }
         // It only refused a connection: something is there.
         return "Answered".into();
     }

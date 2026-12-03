@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 //! Finds devices on a subnet for "Scan network": this machine's interfaces,
 //! whether a subnet is reachable, and a sweep that pings every address and
 //! tries the ports OpnTerm can connect to.
@@ -11,11 +11,17 @@
 //!   when one of the probed ports accepts a connection, or refuses it
 //!   (a refusal means something answered at that address).
 //! - **Names** come from reverse DNS.
+//! - **MAC addresses** come from the system's neighbour table, read after
+//!   the sweep (its packets fill the table), for devices on a directly
+//!   attached subnet; the **manufacturer** from the built-in IEEE registry.
 //!
 //! Scans run only when the user starts one, on the addresses they chose,
 //! and nothing is sent anywhere else.
 
 mod icmp;
+pub mod mac;
+pub mod neigh;
+pub mod oui;
 pub mod targets;
 
 use std::collections::{BTreeMap, HashSet};
@@ -36,6 +42,8 @@ const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "this computer"
 };
 
+pub use mac::{MacAddr, Vendor, vendor_of};
+pub use neigh::{Neighbour, attach_neighbours};
 pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
 
 /// Ports probed by default: SSH, Telnet, and common management ports that
@@ -189,6 +197,13 @@ pub struct Device {
     pub ping: bool,
     /// Probed ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
+    /// From the neighbour table; only for a directly attached subnet.
+    pub mac: Option<MacAddr>,
+    /// From `mac`.
+    pub vendor: Option<Vendor>,
+    /// Found only through the neighbour table: it answered ARP but neither
+    /// ping nor a port.
+    pub arp_only: bool,
 }
 
 /// What a running scan reports.
@@ -214,6 +229,15 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     let total = targets.len();
     let _ = events.send(ScanEvent::Progress { done: 0, total }).await;
 
+    // Kept to add devices that answer only ARP, after the sweep.
+    let scanned = targets.clone();
+    // Where the neighbour table has no states (macOS), what it held before
+    // the sweep tells which entries the sweep confirmed.
+    let before = if neigh::SNAPSHOT_BEFORE {
+        tokio::task::spawn_blocking(neigh::read_table).await.ok()
+    } else {
+        None
+    };
     // Ping runs alongside the port probes.
     let pinged: Arc<Mutex<HashSet<Ipv4Addr>>> = Arc::default();
     let ping = tokio::spawn(icmp::sweep(
@@ -263,8 +287,31 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
             name: None,
             ping: pinged.contains(&addr),
             open_ports,
+            mac: None,
+            vendor: None,
+            arp_only: false,
         })
         .collect();
+    // The sweep made the system ask for each address's MAC (ARP), so the
+    // table now has entries for the devices that answered it.
+    let (table, ifaces) = tokio::task::spawn_blocking(|| {
+        oui::table();
+        (neigh::read_table(), interfaces())
+    })
+    .await
+    .unwrap_or_default();
+    // Linux may still be confirming some entries: give them a few seconds.
+    let target_set: HashSet<Ipv4Addr> = scanned.iter().copied().collect();
+    let known: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
+    let table = neigh::settle(
+        table,
+        neigh::read_table,
+        &target_set,
+        &known,
+        Duration::from_secs(6),
+    )
+    .await;
+    attach_neighbours(&mut devices, before.as_deref(), &table, &scanned, &ifaces);
     if opts.resolve_names && !devices.is_empty() {
         let _ = events.send(ScanEvent::Resolving).await;
         resolve_names(&mut devices).await;

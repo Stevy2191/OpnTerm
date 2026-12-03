@@ -11,6 +11,9 @@ fn dev(addr: &str, name: Option<&str>, ports: &[u16], ping: bool) -> FoundDevice
         name: name.map(str::to_string),
         ping,
         open_ports: ports.to_vec(),
+        mac: None,
+        vendor: None,
+        arp_only: false,
     }
 }
 
@@ -28,6 +31,13 @@ fn protocol_and_text() {
         answered_text(&dev("10.0.0.1", None, &[], false)),
         "Answered"
     );
+    let arp = FoundDevice {
+        mac: Some("b8:27:eb:12:34:56".into()),
+        vendor: Some("Raspberry Pi Foundation".into()),
+        arp_only: true,
+        ..dev("10.0.0.1", None, &[], false)
+    };
+    assert_eq!(answered_text(&arp), "ARP only");
     assert_eq!(
         answered_text(&dev("10.0.0.1", None, &[8080], false)),
         "Port 8080"

@@ -5117,7 +5117,9 @@ name = "opnterm-scan"
 version = "0.3.0"
 dependencies = [
  "dns-lookup",
+ "flate2",
  "if-addrs",
+ "libc",
  "socket2",
  "tokio",
 ]
