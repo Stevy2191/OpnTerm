@@ -41,10 +41,11 @@ It builds on what exists:
 | 4. Device type and OS | #27 | Not started | |
 | 5. Remember networks and devices: new, gone, changed | #29 | Not started | |
 | 6. Watch a network and alert | #30 | Not started | |
+| 7. Discovery on the server (opt-in, admin-only) | — | Not started | |
 
 ### Changes to the plan
 
-None yet.
+- 2026-12-03 (owner): added part 7, discovery on the server. The owner wants the server, as the main controller, to discover and watch its own network as well. Parts 1–6 are unchanged and stay local to the computer.
 
 ## Shared rules (from #31)
 
@@ -139,3 +140,30 @@ the checks and a push to main, then the plan is updated.
    - **Alerts:** system notifications and Dashboard "Needs attention" entries.
    - **Device controls:** "mark as known", and a "trusted devices only" mode.
    - **History:** a timeline per network.
+7. **Discovery on the server (owner decision, 2026-12-03).**
+   - **What it does:** the same scanner code (`opnterm-scan`, names, type rules)
+     runs on the server, so it can discover and watch the network it sits on
+     around the clock, with nobody's laptop present.
+   - **Who and how:**
+     - opt-in and admin-only;
+     - set up on the server's web page: which subnets, the interval, and alerts
+       on or off;
+     - results and alerts appear in the web page's Discovery view and, for
+       people the admin allows, in the app.
+   - **Network access:** the Docker bridge network hides the neighbour table and
+     multicast (Bonjour, NetBIOS, UPnP), so full discovery needs host networking,
+     or a small helper container that has it.
+     - The installer offers it as an opt-in question ("Let the server discover
+       devices on this network?"), and `opnterm-server` can turn it on later.
+     - Without it the server still does ping and port checks, with no MACs and
+       fewer names.
+   - **Where the data lives:**
+     - in the server's database;
+     - included in server backups;
+     - never mixed with the apps' local discovery data;
+     - visible to admins and the people they allow.
+   - **Rules:** the same as parts 1–6. Only the subnets the admin chose, capped
+     probes, untrusted parsing, nothing from devices logged.
+   - **Order:** after part 6 and after Phase 1 of
+     `2026-12-03-server-web-and-unlock-animations.md` (the admin area), with
+     which it is coordinated. The server and web code are mostly the coworker's.
