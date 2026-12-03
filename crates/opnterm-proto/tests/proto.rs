@@ -41,6 +41,7 @@ fn admin_user() -> AdminUser {
         totp_enabled: true,
         disabled: false,
         created_at: 1,
+        server_sessions: true,
     }
 }
 
@@ -129,6 +130,7 @@ fn roundtrip_every_type() {
         registration_open: true,
         setup_needed: false,
         require_2fa: true,
+        sessions_key: Some(b(32)),
     });
     rt(PreloginRequest {
         email: "a@b.c".into(),
@@ -213,7 +215,35 @@ fn roundtrip_every_type() {
     rt(AdminSettings {
         registration_open: false,
         require_2fa: true,
+        web_client: None,
+        server_sessions: None,
     });
+    rt(AdminSettings {
+        registration_open: true,
+        require_2fa: false,
+        web_client: Some(true),
+        server_sessions: Some(opnterm_proto::server_sessions::Policy {
+            per_session: true,
+            stored: false,
+        }),
+    });
+    // Older peers neither send nor expect the field.
+    let old: AdminSettings =
+        serde_json::from_str(r#"{"registration_open":true,"require_2fa":false}"#).unwrap();
+    assert_eq!(old.web_client, None);
+    assert!(!serde_json::to_string(&old).unwrap().contains("web_client"));
+    assert_eq!(old.server_sessions, None);
+    assert!(
+        !serde_json::to_string(&old)
+            .unwrap()
+            .contains("server_sessions")
+    );
+    // An older server's user list and info have no server-session fields.
+    let u: AdminUser = serde_json::from_str(
+        r#"{"id":"00000000-0000-0000-0000-000000000000","email":"a@b.c","is_admin":false,"totp_enabled":false,"disabled":false,"created_at":1}"#,
+    )
+    .unwrap();
+    assert!(!u.server_sessions);
     rt(CreateInviteResponse {
         token: "t".into(),
         url: "u".into(),

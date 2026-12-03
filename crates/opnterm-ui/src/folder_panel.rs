@@ -13,13 +13,15 @@ use gpui::{
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::InheritField;
-use opnterm_core::model::{CredentialChoice, Folder, Inheritable, Protocol};
+use opnterm_core::model::{
+    CredentialChoice, Folder, Inheritable, Protocol, ServerSessions, WorkspaceKind,
+};
 use opnterm_state::{
     AppData, ProxyMode, apply_to_own, apply_to_own_label, device_choices_in, device_label_in,
     inherit_summary, jump_preview, parse_proxy_command, subtree, summary_header, summary_lines,
 };
 
-use crate::dialogs::Dismissed;
+use crate::dialogs::{ConfirmDialog, Dismissed};
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
@@ -30,6 +32,7 @@ use crate::widgets::{
 
 pub struct FolderPanel {
     data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
     workspace: WorkspaceId,
     folder: Folder,
     apply_to_own: bool,
@@ -83,6 +86,7 @@ impl FolderPanel {
             ];
             FolderPanel {
                 data,
+                modals: modals.clone(),
                 workspace,
                 proxy_mode: ProxyMode::of(&folder.defaults.proxy_command),
                 folder,
@@ -160,6 +164,63 @@ impl FolderPanel {
                     .err()
                     .map(|e| format!("Connect through: {} could not connect: {e}.", h.name))
             })
+    }
+
+    /// Sets the folder's server-sessions choice; turning it on asks first
+    /// (what the folder had is what its hosts had).
+    fn choose_server_sessions(
+        &mut self,
+        value: Inheritable<ServerSessions>,
+        cx: &mut Context<Self>,
+    ) {
+        // What "Inherit" means here: the nearest folder above that sets it,
+        // else the workspace, else off.
+        let inherited = {
+            let d = self.data.read(cx);
+            let from_folders = d.snapshot(self.workspace).and_then(|snap| {
+                opnterm_core::inherit::folder_chain(&snap.folders, self.folder.parent)
+                    .into_iter()
+                    .find_map(|f| f.defaults.server_sessions.value().copied())
+            });
+            from_folders
+                .or_else(|| {
+                    d.workspace(self.workspace)
+                        .and_then(|w| w.defaults.server_sessions.value().copied())
+                })
+                .unwrap_or(ServerSessions::Off)
+        };
+        let before = self
+            .folder
+            .defaults
+            .server_sessions
+            .value()
+            .copied()
+            .unwrap_or(inherited);
+        let after = value.value().copied().unwrap_or(inherited);
+        let more = after.hands_over_more(before);
+        let Some((title, body, action)) = after.confirmation(true).filter(|_| more) else {
+            self.folder.defaults.server_sessions = value;
+            cx.notify();
+            return;
+        };
+        let panel = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                title,
+                body,
+                action,
+                move |cx| {
+                    let value = value.clone();
+                    let _ = panel.update(cx, |this, cx| {
+                        this.folder.defaults.server_sessions = value;
+                        cx.notify();
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn row(label: &str, control: impl IntoElement, theme: &Theme) -> gpui::Div {
@@ -372,6 +433,44 @@ impl Render for FolderPanel {
             );
         }
 
+        // Server sessions, for every host inside (server workspaces only).
+        let server_ws = self
+            .data
+            .read(cx)
+            .workspaces()
+            .iter()
+            .find(|w| w.id == self.workspace)
+            .is_some_and(|w| matches!(w.kind, WorkspaceKind::Server { .. }));
+        let server = server_ws.then(|| {
+            let choices = [
+                ("Inherit", Inheritable::Inherit),
+                ("Off", Inheritable::Value(ServerSessions::Off)),
+                (
+                    "Per session",
+                    Inheritable::Value(ServerSessions::PerSession),
+                ),
+                ("Kept", Inheritable::Value(ServerSessions::Stored)),
+            ];
+            let mut seg = segments(&theme).w(px(400.0));
+            for (i, (label, value)) in choices.into_iter().enumerate() {
+                let selected = d.server_sessions == value;
+                seg = seg.child(
+                    segment(("folder-server", i), label, selected, true, &theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.choose_server_sessions(value.clone(), cx)
+                        }),
+                    ),
+                );
+            }
+            let note = match &d.server_sessions {
+                Inheritable::Inherit => "The hosts inside take this from the parent folder or \
+                     the workspace."
+                    .to_string(),
+                Inheritable::Value(v) => v.explanation().to_string(),
+            };
+            Self::row("Server sessions", seg, &theme).child(caption(note, &theme))
+        });
+
         // Connect through a jump host, for every host inside.
         let host_name = |id: HostId| {
             snap.hosts
@@ -528,6 +627,7 @@ impl Render for FolderPanel {
                     &theme,
                 )),
             )
+            .children(server)
             .child(Self::row("Connect through", jump_dd, &theme).child(caption(
                 "A jump host the hosts inside connect through, unless they set their \
                      own. A jump host in this folder connects directly itself.",

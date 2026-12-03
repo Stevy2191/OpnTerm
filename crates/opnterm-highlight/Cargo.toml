@@ -7,7 +7,16 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The regex engine: `full` (regex, the apps) or `lite` (regex-lite, about
+# 200 KiB less WebAssembly, for the web client; ASCII classes, which is what
+# device output and the built-in profiles use). With both, `full` is used.
+default = ["full"]
+full = ["dep:regex"]
+lite = ["dep:regex-lite"]
+
 [dependencies]
-regex = "1"
+regex = { version = "1", optional = true }
+regex-lite = { version = "0.1", optional = true }
 serde.workspace = true
 toml = "0.8"

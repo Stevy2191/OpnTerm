@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 use crate::address::JoinToken;
 use crate::client::ServerClient;
 use crate::transport::Transport;
-use crate::{SyncError, unix_now};
+use crate::{SyncError, blocking, unix_now};
 
 /// Refresh the access token when it has less than this left (seconds).
 const REFRESH_MARGIN: u64 = 60;
@@ -85,8 +85,9 @@ enum Unlock {
         salt: [u8; 16],
         kdf: KdfParams,
         /// Only for the fallback when the fetched header was sealed with
-        /// other parameters than prelogin returned.
-        password: Zeroizing<String>,
+        /// other parameters than prelogin returned. None when signing in
+        /// with stored keys (a passkey in the web client).
+        password: Option<Zeroizing<String>>,
     },
     /// A new account: the vault was made on this device.
     Ready {
@@ -143,15 +144,6 @@ pub enum RefreshOutcome {
     /// The server ended this device's session (signed out elsewhere,
     /// refresh token reused, account disabled). Sign in again.
     SignedOut,
-}
-
-/// Runs blocking key derivation off the async runtime.
-async fn blocking<R: Send + 'static>(
-    f: impl FnOnce() -> R + Send + 'static,
-) -> Result<R, SyncError> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| SyncError::Protocol("key derivation was interrupted".into()))
 }
 
 fn wire(k: &KdfParams) -> KdfParamsWire {
@@ -295,8 +287,50 @@ pub async fn sign_in<T: Transport>(
         keys,
         salt,
         kdf,
-        password: pw,
+        password: Some(pw),
     };
+    login_outcome(client, res, unlock).await
+}
+
+/// Signs in with keys derived earlier from the master password (kept by
+/// the web client under a passkey), with no Argon2 run. `salt` and `kdf`
+/// are the ones the keys were derived with: if the server's differ, the
+/// password was changed since and the keys are no good
+/// (`PasswordChangedElsewhere`); nothing is sent then.
+pub async fn sign_in_with_keys<T: Transport>(
+    client: &ServerClient<T>,
+    email: &str,
+    keys: ServerKeys,
+    salt: [u8; 16],
+    kdf: KdfParams,
+    device_name: &str,
+) -> Result<SignInOutcome, SyncError> {
+    let email = normalize_email(email).ok_or(SyncError::BadEmail)?;
+    let pre = client.prelogin(&email).await?;
+    if salt16(&pre.salt)? != salt || from_wire(&pre.kdf) != kdf {
+        return Err(SyncError::PasswordChangedElsewhere);
+    }
+    client.check_kdf(&kdf)?;
+    let req = LoginRequest {
+        email,
+        auth_key: auth_b64(&keys.auth),
+        device_name: device_name.to_string(),
+    };
+    let res = client.login(&req).await?;
+    let unlock = Unlock::Keys {
+        keys,
+        salt,
+        kdf,
+        password: None,
+    };
+    login_outcome(client, res, unlock).await
+}
+
+async fn login_outcome<T: Transport>(
+    client: &ServerClient<T>,
+    res: LoginResponse,
+    unlock: Unlock,
+) -> Result<SignInOutcome, SyncError> {
     match res {
         LoginResponse::Ok(tokens) => {
             let session = Session::from_tokens(tokens, unix_now());
@@ -353,11 +387,13 @@ async fn finish<T: Transport>(
             client.check_kdf(&header.kdf)?;
             let vault = if header.salt == salt && header.kdf == kdf {
                 header.unlock_with_server_keys(&keys)?
-            } else {
+            } else if let Some(password) = password {
                 // The server returned other parameters at prelogin than the
                 // header was sealed with (it should not): a full unlock.
                 let h = header.clone();
                 blocking(move || h.unlock(&password)).await??
+            } else {
+                return Err(SyncError::PasswordChangedElsewhere);
             };
             Ok(SignedIn {
                 vault,

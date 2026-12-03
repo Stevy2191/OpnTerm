@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Terminals (phase W3): SSH with a saved password and a saved key, the host
+key question, keyboard-interactive sign-in, Telnet direct (with its warning)
+and through a jump host, tmux surviving a reconnect, the PTY following the
+window size, locking with sessions open, closing and signing out."""
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cdp import PASSWORD, VISIBLE, Browser  # noqa: E402
+
+# The fixture's host key, as ssh-keygen shows it (run.sh sets it).
+FINGERPRINT = os.environ.get("OPNTERM_FP", "")
+ACTIVE = VISIBLE + "[0]"
+
+with Browser(1300, 800) as b:
+    b.open()
+    b.sign_in()
+    print("1 signed in")
+
+    def connect(name):
+        b.js("[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == %s).click()"
+             % json.dumps(name))
+        b.wait("[...document.querySelectorAll('.actions button')].some(x => x.innerText == 'Connect')", "Connect")
+        b.click(".actions button", "Connect")
+
+    def hosts():
+        b.click("nav.tabs .tab", "Hosts")
+
+    def wait_screen(text, what, timeout=25):
+        b.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes(%s)" % json.dumps(text), what, timeout)
+
+    dialog = lambda: b.js("document.querySelector('.dialog')?.innerText || ''")
+
+    connect("modern")
+    d = b.wait("document.querySelector('.dialog')?.innerText", "the host key question")
+    if FINGERPRINT:
+        assert FINGERPRINT in d, "the fingerprint the browser saw is not the host's"
+    b.click(".dialog button", "Trust and connect")
+    wait_screen("$", "the shell prompt")
+    b.type("echo hello-$((6*7)); stty size")
+    wait_screen("hello-42", "command output")
+    lines = [l for l in b.screen().split("\n") if l.strip()]
+    big = lines[-2].split()
+    print("2 host key checked; command ran; stty size", big)
+    b.shot("w3-terminal.png")
+
+    # The PTY follows the window.
+    b.call("Emulation.setDeviceMetricsOverride", width=900, height=600, deviceScaleFactor=1, mobile=False)
+    time.sleep(0.8)
+    b.type("stty size")
+    time.sleep(1.0)
+    small = [l for l in b.screen().split("\n") if l.strip()][-2].split()
+    assert small != big and int(small[1]) < int(big[1]), (big, small)
+    print("3 after a resize:", small)
+    b.call("Emulation.setDeviceMetricsOverride", width=1300, height=800, deviceScaleFactor=1, mobile=False)
+
+    # The key was saved: no question the second time; a saved private key.
+    hosts()
+    connect("modern-key")
+    wait_screen("$", "the key sign-in prompt")
+    assert not dialog(), "asked about the host key again"
+    b.type("whoami")
+    wait_screen("opnterm\n", "whoami")
+    print("4 signed in with the vault's key, no second question")
+
+    # Keyboard-interactive only, with no saved credential: the sign-in dialog.
+    hosts()
+    connect("kbd-only")
+    b.wait("document.querySelector('.dialog')?.innerText.includes('Sign in to')", "the sign-in dialog")
+    b.js("""(() => { const i = document.querySelectorAll('.dialog input');
+        i[0].value = 'opnterm'; i[1].value = 'opnterm';
+        document.querySelector('.dialog form').requestSubmit(); })()""")
+    b.wait("document.querySelector('.dialog')?.innerText.includes('First connection')", "its host key")
+    b.click(".dialog button", "Trust and connect")
+    wait_screen("$", "the keyboard-interactive prompt")
+    print("5 keyboard-interactive sign-in")
+
+    # Telnet straight through the relay: a warning first.
+    hosts()
+    connect("telnet-direct")
+    d = b.wait("document.querySelector('.dialog')?.innerText", "the Telnet warning")
+    assert "not encrypted" in d.lower() or "unencrypted" in d.lower(), d
+    b.click(".dialog button", "Connect anyway")
+    wait_screen("login:", "the Telnet login", 30)
+    b.type("opnterm")
+    wait_screen("assword", "the Telnet password prompt")
+    b.type("opnterm")
+    time.sleep(1.5)
+    b.type("echo telnet-$((2+3))")
+    wait_screen("telnet-5", "Telnet output")
+    print("6 Telnet, after the warning")
+
+    # Telnet through a jump host: encrypted to the jump host, no warning.
+    hosts()
+    connect("telnet-via")
+    time.sleep(1.0)
+    assert not dialog(), "warned about Telnet through a jump host"
+    wait_screen("login:", "the Telnet login through the jump host", 30)
+    print("7 Telnet through a jump host, no warning")
+
+    # tmux: the session survives a dropped connection.
+    hosts()
+    connect("tmux-box")
+    time.sleep(3)
+    b.type("export MARK=kept-$((40+2))")
+    time.sleep(0.5)
+    b.type("kill -HUP $PPID 2>/dev/null; tmux detach")
+    bar = "[...document.querySelectorAll('.tabview:not(.hidden) .term-bar button')]"
+    b.wait(bar + ".some(x => x.innerText == 'Reconnect')", "the Reconnect bar", 20)
+    b.js(bar + ".find(x => x.innerText == 'Reconnect').click()")
+    time.sleep(3)
+    b.type("echo $MARK")
+    wait_screen("kept-42", "the same tmux session")
+    print("8 reconnected to the same tmux session")
+
+    # Locked: terminals hidden, still running after unlocking.
+    b.click("header button", "Lock")
+    b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
+    assert b.js("document.querySelector('.sessions').classList.contains('hidden')")
+    b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
+         % json.dumps(PASSWORD))
+    b.wait("document.querySelector('h1')?.innerText != 'Locked'", "unlocked")
+    b.js("[...document.querySelectorAll('.tab .tab-name')].find(t => t.innerText.trim() == 'modern').click()")
+    time.sleep(0.3)
+    b.type("echo still-$((1+1))")
+    wait_screen("still-2", "the session after unlocking")
+    print("9 locked with sessions open: hidden, alive after unlocking")
+
+    n = b.js("document.querySelectorAll('.tab-close').length")
+    b.js("document.querySelector('.tab-close').click()")
+    b.wait("document.querySelectorAll('.tab-close').length == %d" % (n - 1), "a tab closed")
+    b.click("header button", "Sign out")
+    b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
+    assert b.js("document.querySelectorAll('.xterm').length") == 0, "terminals left after signing out"
+    print("10 closed a tab; signing out ended the rest")
+    b.assert_clean("11")

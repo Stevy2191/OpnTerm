@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/opnterm-mac", "apps/opnterm-server"]
+members = ["crates/*", "apps/opnterm-mac", "apps/opnterm-server", "apps/opnterm-web"]
 
 [workspace.package]
 version = "0.2.11"
@@ -32,3 +32,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [profile.dev.package.argon2]
 opt-level = 3
+
+# The web client's WebAssembly (apps/opnterm-web/build.sh): small over fast.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

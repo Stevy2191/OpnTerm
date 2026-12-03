@@ -34,6 +34,7 @@ fn record(token: &str) -> ServerSessionRecord {
         user_id: Uuid::new_v4(),
         refresh_token: Secret::from(token),
         device_name: "Mac".into(),
+        sessions_key: None,
     }
 }
 
@@ -176,6 +177,7 @@ fn duplicate_accounts_are_refused() {
         registration_open: true,
         setup_needed: false,
         require_2fa: false,
+        sessions_key: None,
     }));
     assert_eq!(f.submit_sign_in("ME@example.com", PW), None);
     assert_eq!(f.error.as_deref(), Some(ALREADY_ADDED));
@@ -235,6 +237,24 @@ fn signing_in_again_updates_the_same_workspace() {
         "r2"
     );
 
+    // A pinned sessions key survives signing in again; only trusting a new
+    // one by hand replaces it.
+    pin_sessions_key(&mut d, ws, [5u8; 32]).unwrap();
+    let mut again = record("r2b");
+    again.sessions_key = Some([6u8; 32]);
+    let v2 = new_header.unlock("the new password").unwrap();
+    apply_sign_in_again(&mut d, ws, v2, new_header.clone(), &again).unwrap();
+    let rec = d.server_session(ws).unwrap().unwrap();
+    assert_eq!(
+        (rec.refresh_token.expose(), rec.sessions_key),
+        ("r2b", Some([5u8; 32]))
+    );
+    pin_sessions_key(&mut d, ws, [6u8; 32]).unwrap();
+    assert_eq!(
+        d.server_session(ws).unwrap().unwrap().sessions_key,
+        Some([6u8; 32])
+    );
+
     // While locked: signing in unlocks it too.
     d.lock(ws);
     let v3 = new_header.unlock("the new password").unwrap();
@@ -272,6 +292,7 @@ fn admin_rows_hide_disabling_yourself() {
             totp_enabled: true,
             disabled: false,
             created_at: 1_764_460_800, // 2025-11-30 UTC
+            server_sessions: false,
         },
         AdminUser {
             id: them,
@@ -280,6 +301,7 @@ fn admin_rows_hide_disabling_yourself() {
             totp_enabled: false,
             disabled: true,
             created_at: 1_764_547_200,
+            server_sessions: false,
         },
     ];
     let rows = admin_rows(&users, me);
@@ -302,6 +324,15 @@ fn admin_rows_hide_disabling_yourself() {
         admin_rows(&[enabled], me)[0].action,
         Some(("Disable", true))
     );
+    // Server sessions: allowed for yourself too (it is per account).
+    assert_eq!(rows[0].sessions_action, ("Allow server sessions", true));
+    let allowed = AdminUser {
+        server_sessions: true,
+        ..users[0].clone()
+    };
+    let r = &admin_rows(&[allowed], me)[0];
+    assert_eq!(r.sessions_action, ("Stop server sessions", false));
+    assert!(r.details.contains("server sessions allowed"));
 }
 
 #[test]
@@ -446,4 +477,46 @@ fn failed_token_save_does_not_block_locking() {
     };
     assert_eq!(settle_action(false, saved, None), SettleAction::Keep);
     assert_eq!(settle_action(true, saved, None), SettleAction::SignOut);
+}
+
+#[test]
+fn running_on_the_server_rows() {
+    use opnterm_proto::server_sessions::{Kind, Level, Protocol, Running};
+    use opnterm_state::{ago_text, running_row};
+    assert_eq!(ago_text(100, 90), "just now");
+    assert_eq!(ago_text(1000, 1000 - 300), "5 min ago");
+    assert_eq!(ago_text(10_000, 10_000 - 7200), "2 h ago");
+    assert_eq!(ago_text(200_000, 200_000 - 86_400), "1 day ago");
+    assert_eq!(ago_text(0, 10), "just now");
+    let mut r = Running {
+        id: uuid::Uuid::new_v4(),
+        host: uuid::Uuid::new_v4(),
+        level: Level::PerSession,
+        kind: Kind::Terminal,
+        protocol: Protocol::Ssh,
+        address: "10.0.0.5".into(),
+        port: 22,
+        started: 1000,
+        active: 1000,
+        viewers: 0,
+        title: Some(" vim ".into()),
+    };
+    let row = running_row(&r, Some("web"), 1000 + 120);
+    assert_eq!(row.name, "web");
+    assert_eq!(
+        row.details,
+        "vim \u{b7} started 2 min ago \u{b7} nobody attached"
+    );
+    assert!(row.can_attach);
+    // Not in this vault: where it connected, and End only.
+    r.viewers = 2;
+    let row = running_row(&r, None, 1000);
+    assert_eq!(row.name, "10.0.0.5:22");
+    assert!(row.details.ends_with("2 devices attached"));
+    assert!(!row.can_attach);
+    // Files sessions are not attached to as a terminal.
+    r.kind = Kind::Files;
+    let row = running_row(&r, Some("web"), 1000);
+    assert!(row.details.starts_with("Files"));
+    assert!(!row.can_attach);
 }

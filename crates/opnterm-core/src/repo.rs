@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Workspace-scoped repository: JSON payloads encrypted per record.
 use crate::ids::WorkspaceId;
-use crate::model::{Credential, CredentialChoice, Folder, Host, HostSettings, Snippet};
+use crate::model::{Credential, Folder, Host, Snippet};
+#[cfg(feature = "sqlite")]
+use crate::model::{CredentialChoice, HostSettings};
+#[cfg(feature = "sqlite")]
 use crate::store::{RECORD_FORMAT, RecordKind, Store, StoreError, uuid_from_blob};
+#[cfg(feature = "sqlite")]
 use opnterm_vault::UnlockedVault;
+#[cfg(feature = "sqlite")]
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(feature = "sqlite")]
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "sqlite")]
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -18,6 +26,7 @@ pub struct KnownHostEntry {
 }
 
 impl KnownHostEntry {
+    #[cfg(feature = "sqlite")]
     fn matches(&self, other: &KnownHostEntry) -> bool {
         self.host.to_lowercase() == other.host.to_lowercase()
             && self.port == other.port
@@ -47,6 +56,7 @@ pub struct WorkspaceSnapshot {
     pub snippets: Vec<Snippet>,
 }
 
+#[cfg(feature = "sqlite")]
 pub struct WorkspaceRepo<'a> {
     pub store: &'a Store,
     pub vault: &'a UnlockedVault,
@@ -54,6 +64,7 @@ pub struct WorkspaceRepo<'a> {
 }
 
 /// Milliseconds since the epoch (record `updated_at`; sync compares them).
+#[cfg(feature = "sqlite")]
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -61,6 +72,7 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg(feature = "sqlite")]
 impl WorkspaceRepo<'_> {
     fn ws_blob(&self) -> [u8; 16] {
         *self.workspace.0.as_bytes()

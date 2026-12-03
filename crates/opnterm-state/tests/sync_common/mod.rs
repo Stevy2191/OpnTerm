@@ -130,6 +130,7 @@ pub fn device(header: &VaultHeader, user: Uuid, name: &str) -> (AppData, Workspa
                 user_id: user,
                 refresh_token: Secret::from("r"),
                 device_name: "Mac".into(),
+                sessions_key: None,
             },
         )
         .unwrap();

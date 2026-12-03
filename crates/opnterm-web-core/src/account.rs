@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A signed-in account in the browser: the session, the vault header, the
+//! encrypted items and, while unlocked, the vault key and what it decrypts.
+//!
+//! Locking drops the key and every decrypted item; the session and the
+//! ciphertext stay, so unlocking needs only the master password (one Argon2
+//! run, no network). Nothing here is written to browser storage except the
+//! ciphertext cache ([`ItemCache`]), which also holds changes made here
+//! until the server has them ([`crate::edit`]).
+
+use crate::cache::ItemCache;
+use crate::edit::{Change, Live};
+use crate::view::VaultView;
+use opnterm_core::ids::WorkspaceId;
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_proto::UserInfo;
+use opnterm_sync::{
+    NetRequest, NetResponse, PendingSignIn, Round, RoundReport, ServerClient, SharedSession,
+    SignInOutcome, SignedIn, SyncError, Transport, complete_totp, pull_items, push_items, sign_in,
+    sign_in_with_keys, sign_out,
+};
+use opnterm_vault::{ServerKeys, UnlockedVault, VaultHeader};
+use std::sync::Arc;
+
+/// The name the server lists this session under (admins see it).
+pub const DEVICE_NAME: &str = "Web browser";
+
+/// Where this browser keeps the server sessions key it pinned for `user`
+/// (in [`crate::browser::save`]; a public key, so not secret).
+pub fn sessions_pin_name(user: uuid::Uuid) -> String {
+    format!("sessions-key:{user}")
+}
+
+/// The stored pin (64 hex digits) as a key.
+pub fn decode_pin(s: &str) -> Option<[u8; 32]> {
+    let s = s.trim();
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+pub fn encode_pin(key: &[u8; 32]) -> String {
+    key.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Asks the server about server sessions and compares its key with the
+/// pin this browser keeps, pinning it the first time. `None`: the server
+/// predates server sessions.
+#[cfg(target_arch = "wasm32")]
+pub async fn check_sessions_key<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<Option<opnterm_sync::pin::SessionsKeyView>, String> {
+    let st = match opnterm_sync::server_sessions(client, shared).await {
+        Ok(st) => st,
+        Err(SyncError::Api(e)) if e.code == opnterm_proto::ErrorCode::NotFound => return Ok(None),
+        Err(e) => return Err(e.user_message()),
+    };
+    let name = sessions_pin_name(shared.user().id);
+    let pinned = crate::browser::load(&name)
+        .await
+        .and_then(|s| decode_pin(&s));
+    let view = opnterm_sync::pin::sessions_key_view(pinned.as_ref(), &st);
+    if let Some(key) = view.pin {
+        crate::browser::save(&name, &encode_pin(&key)).await;
+    }
+    Ok(Some(view))
+}
+
+/// "Trust the new key": pins `key` for `user` in this browser.
+#[cfg(target_arch = "wasm32")]
+pub async fn trust_sessions_key(user: uuid::Uuid, key: &[u8; 32]) {
+    crate::browser::save(&sessions_pin_name(user), &encode_pin(key)).await;
+}
+
+/// Where a sign-in got to.
+pub enum SignInStep<T> {
+    Done(Box<WebAccount<T>>),
+    /// Ask for a code from the authenticator app (or a recovery code).
+    NeedsCode(PendingSignIn),
+    /// The server requires two-factor and the account has none yet. It is
+    /// set up in the desktop app for now.
+    NeedsTwoFactorSetup,
+}
+
+/// Signs in with email and master password (prelogin, one Argon2 run,
+/// login, vault header). `client` is for the steps before the account
+/// exists; the account gets its own.
+pub async fn start_sign_in<T: Transport>(
+    client: &ServerClient<T>,
+    account_client: impl FnOnce() -> ServerClient<T>,
+    email: &str,
+    password: &str,
+    server_url: &str,
+) -> Result<SignInStep<T>, SyncError> {
+    Ok(match sign_in(client, email, password, DEVICE_NAME).await? {
+        SignInOutcome::SignedIn(s) => {
+            SignInStep::Done(Box::new(WebAccount::new(account_client(), s, server_url)))
+        }
+        SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
+        SignInOutcome::TotpSetupRequired(_) => SignInStep::NeedsTwoFactorSetup,
+    })
+}
+
+/// Signs in with keys a passkey gave back ([`crate::passkey`]), with no
+/// Argon2 run. Two-factor still applies.
+pub async fn start_sign_in_with_keys<T: Transport>(
+    client: &ServerClient<T>,
+    account_client: impl FnOnce() -> ServerClient<T>,
+    record: &crate::passkey::PasskeyRecord,
+    keys: ServerKeys,
+    server_url: &str,
+) -> Result<SignInStep<T>, SyncError> {
+    let salt = record
+        .salt()
+        .ok_or_else(|| SyncError::Protocol("the passkey record has no salt".into()))?;
+    let out = sign_in_with_keys(client, &record.email, keys, salt, record.kdf, DEVICE_NAME).await?;
+    Ok(match out {
+        SignInOutcome::SignedIn(s) => {
+            SignInStep::Done(Box::new(WebAccount::new(account_client(), s, server_url)))
+        }
+        SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
+        SignInOutcome::TotpSetupRequired(_) => SignInStep::NeedsTwoFactorSetup,
+    })
+}
+
+/// Finishes a sign-in with a code. A refused code gives the pending
+/// sign-in back (try again); `None` means start over.
+pub async fn finish_sign_in<T: Transport>(
+    client: ServerClient<T>,
+    pending: PendingSignIn,
+    code: &str,
+    server_url: &str,
+) -> Result<Box<WebAccount<T>>, (SyncError, Option<PendingSignIn>)> {
+    let s = complete_totp(&client, pending, code).await?;
+    Ok(Box::new(WebAccount::new(client, s, server_url)))
+}
+
+pub struct WebAccount<T> {
+    client: ServerClient<T>,
+    shared: SharedSession,
+    header: VaultHeader,
+    vault: Option<UnlockedVault>,
+    cache: ItemCache,
+    /// Shared, so the page can keep showing it while a sync has the
+    /// account.
+    view: Arc<VaultView>,
+    server_url: String,
+}
+
+impl<T: Transport> WebAccount<T> {
+    fn new(client: ServerClient<T>, s: SignedIn, server_url: &str) -> Self {
+        let user = s.session.user.id;
+        WebAccount {
+            client,
+            shared: SharedSession::new(s.session),
+            header: s.header,
+            vault: Some(s.vault),
+            cache: ItemCache::new(user),
+            view: Arc::default(),
+            server_url: server_url.to_string(),
+        }
+    }
+
+    /// The server API, for calls this type does not wrap.
+    pub fn client(&self) -> &ServerClient<T> {
+        &self.client
+    }
+
+    pub fn user(&self) -> UserInfo {
+        self.shared.user()
+    }
+
+    /// The session, for calls made alongside this account (relay tickets).
+    pub fn shared(&self) -> SharedSession {
+        self.shared.clone()
+    }
+
+    /// The server ended this session (signed out elsewhere, disabled).
+    pub fn is_signed_out(&self) -> bool {
+        self.shared.is_signed_out()
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.vault.is_none()
+    }
+
+    /// The decrypted vault; empty while locked.
+    pub fn view(&self) -> &VaultView {
+        &self.view
+    }
+
+    /// The decrypted vault, for the page to hold on to (dropped when the
+    /// vault locks).
+    pub fn shared_view(&self) -> Arc<VaultView> {
+        self.view.clone()
+    }
+
+    /// The encrypted items, to keep in browser storage.
+    pub fn cache(&self) -> &ItemCache {
+        &self.cache
+    }
+
+    /// Starts from items kept from an earlier visit (ignored if they belong
+    /// to another account), so the next sync pulls only what changed.
+    pub fn use_cache(&mut self, cache: ItemCache) {
+        if cache.user == self.cache.user
+            && (cache.revision > self.cache.revision || !cache.pending.is_empty())
+        {
+            self.cache = cache;
+            self.redecrypt();
+        }
+    }
+
+    /// Forgets the vault key and everything decrypted with it.
+    pub fn lock(&mut self) {
+        self.vault = None;
+        self.view = Arc::default();
+    }
+
+    /// The account's vault header (for setting up a passkey).
+    pub fn header(&self) -> &VaultHeader {
+        &self.header
+    }
+
+    /// Unlocks with keys a passkey gave back, on this device only.
+    pub fn unlock_with_keys(&mut self, keys: &ServerKeys) -> Result<(), SyncError> {
+        let vault = self
+            .header
+            .unlock_with_server_keys(keys)
+            .map_err(|_| SyncError::PasswordChangedElsewhere)?;
+        self.vault = Some(vault);
+        self.redecrypt();
+        Ok(())
+    }
+
+    /// Unlocks with the master password, on this device only.
+    pub fn unlock(&mut self, password: &str) -> Result<(), SyncError> {
+        let vault = self.header.unlock(password)?;
+        self.vault = Some(vault);
+        self.redecrypt();
+        Ok(())
+    }
+
+    fn redecrypt(&mut self) {
+        if let Some(v) = &self.vault {
+            self.view = Arc::new(VaultView::decrypt(v, &self.cache, &self.server_url));
+        }
+    }
+
+    /// Changes made here that the server does not have yet.
+    pub fn unsynced(&self) -> usize {
+        self.cache.pending.len()
+    }
+
+    /// Makes a change (shown at once; [`Self::sync`] sends it). Needs the
+    /// vault unlocked. The error is in plain words.
+    pub fn change(&mut self, change: Change, now_ms: i64) -> Result<(), String> {
+        let vault = self.vault.as_ref().ok_or("the vault is locked")?;
+        crate::edit::apply(&mut self.cache, vault, &self.view, change, now_ms)?;
+        self.redecrypt();
+        Ok(())
+    }
+
+    /// One sync round, as the apps run it: pull every item stored since
+    /// the last one (merging into changes made here), then push those
+    /// changes. While locked it only pulls, and not at all with changes
+    /// waiting (they need the key to merge). A server whose revision went
+    /// backwards (restored from a backup) is pulled again from the start.
+    pub async fn sync(&mut self) -> Result<RoundReport, SyncError> {
+        let Some(vault) = self.vault.as_ref() else {
+            if self.cache.pending.is_empty() {
+                self.pull_locked().await?;
+            }
+            return Ok(RoundReport::default());
+        };
+        let mut started_over = false;
+        let report = 'again: loop {
+            let mut round = Round::new();
+            let mut live = Live {
+                cache: &mut self.cache,
+                vault,
+            };
+            while let Some(req) = round.next(&mut live, vault)? {
+                let resp = match req {
+                    NetRequest::Pull { since } => {
+                        let page = pull_items(&self.client, &self.shared, since).await?;
+                        if page.server_revision < since && !started_over {
+                            started_over = true;
+                            live.cache.items.clear();
+                            live.cache.revision = 0;
+                            continue 'again;
+                        }
+                        NetResponse::Pull(page)
+                    }
+                    NetRequest::Push(r) => {
+                        NetResponse::Push(push_items(&self.client, &self.shared, &r).await?)
+                    }
+                };
+                round.handle(&mut live, vault, resp)?;
+            }
+            break round.into_report();
+        };
+        self.redecrypt();
+        Ok(report)
+    }
+
+    /// Pulls without the key: only ciphertext changes.
+    async fn pull_locked(&mut self) -> Result<(), SyncError> {
+        let mut fresh = self.cache.clone();
+        let mut first = true;
+        loop {
+            let page = pull_items(&self.client, &self.shared, fresh.revision).await?;
+            if first && page.server_revision < fresh.revision {
+                fresh = ItemCache::new(fresh.user);
+                first = false;
+                continue;
+            }
+            first = false;
+            if !fresh.apply_page(&page)? {
+                break;
+            }
+        }
+        self.cache = fresh;
+        Ok(())
+    }
+
+    /// Saves a host key the user trusted (on first connection) for every
+    /// device, as the apps do: a new known-host item, synced now. Needs the
+    /// vault unlocked. The error is in plain words.
+    pub async fn save_known_host(
+        &mut self,
+        workspace: WorkspaceId,
+        entry: &KnownHostEntry,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let already = self
+            .view
+            .workspace(workspace)
+            .is_some_and(|w| w.known_hosts.iter().any(|k| same_key(k, entry)));
+        if already {
+            return Ok(());
+        }
+        self.change(Change::KnownHost(workspace, entry.clone()), now_ms)?;
+        let report = self.sync().await.map_err(|e| e.user_message())?;
+        match report.rejected.first() {
+            Some((_, code)) => Err(format!("the server did not store it ({code:?})")),
+            None => Ok(()),
+        }
+    }
+
+    /// Ends the session on the server. The caller drops the account and its
+    /// stored items afterwards, whatever this returns.
+    pub async fn sign_out(&self) -> Result<(), SyncError> {
+        sign_out(&self.client, &self.shared).await
+    }
+}
+
+fn same_key(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
+    a.host.eq_ignore_ascii_case(&b.host)
+        && a.port == b.port
+        && a.algorithm == b.algorithm
+        && a.fingerprint_sha256 == b.fingerprint_sha256
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pins_round_trip() {
+        let k = [0xa5u8; 32];
+        assert_eq!(super::decode_pin(&super::encode_pin(&k)), Some(k));
+        assert_eq!(super::decode_pin("zz"), None);
+        assert_eq!(super::decode_pin(&"g".repeat(64)), None);
+    }
+
+    use super::*;
+
+    #[test]
+    fn same_key_ignores_the_case_of_the_host_only() {
+        let k = KnownHostEntry {
+            host: "router.lan".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:abc".into(),
+        };
+        let mut other = k.clone();
+        other.host = "ROUTER.lan".into();
+        assert!(same_key(&k, &other));
+        other.port = 2222;
+        assert!(!same_key(&k, &other));
+        other = KnownHostEntry {
+            fingerprint_sha256: "SHA256:xyz".into(),
+            ..k.clone()
+        };
+        assert!(!same_key(&k, &other));
+    }
+}

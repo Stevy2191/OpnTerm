@@ -23,6 +23,7 @@ async-channel.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+serde_json.workspace = true
 opnterm-sync = { path = "../opnterm-sync" }
 opnterm-proto = { path = "../opnterm-proto" }
 # The device name sent with a sign-in.

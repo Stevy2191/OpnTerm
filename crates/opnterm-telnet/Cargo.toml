@@ -7,10 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Sessions over tokio (the apps). Off for the web client.
+default = ["native"]
+native = ["dep:tokio", "dep:bytes"]
+
 [dependencies]
-opnterm-core = { path = "../opnterm-core" }
-bytes.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "rt", "sync", "macros"] }
+opnterm-core = { path = "../opnterm-core", default-features = false }
+bytes = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["net", "io-util", "rt", "sync", "macros"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }

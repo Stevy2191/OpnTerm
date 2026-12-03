@@ -4,7 +4,7 @@ use crate::algorithms::AlgorithmPolicy;
 use crate::ids::{CredentialId, FolderId, HostId};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
-    Inheritable, Route, Workspace,
+    Inheritable, Route, ServerSessions, Workspace,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,8 @@ pub struct EffectiveSettings {
     pub jump_host: Sourced<Option<HostId>>,
     /// The command that carries the connection, if any (ProxyCommand).
     pub proxy_command: Sourced<Option<String>>,
+    /// Whether the server may connect to the host by itself.
+    pub server_sessions: Sourced<ServerSessions>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +66,7 @@ pub enum InheritField {
     Metrics,
     JumpHost,
     ProxyCommand,
+    ServerSessions,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -152,6 +155,7 @@ pub fn resolve(
         metrics: pick(&layers, |s| &s.metrics),
         jump_host: pick(&layers, |s| &s.jump_host),
         proxy_command: pick(&layers, |s| &s.proxy_command),
+        server_sessions: pick(&layers, |s| &s.server_sessions),
     }
 }
 
@@ -183,5 +187,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::Metrics => s.metrics = Inheritable::Inherit,
         InheritField::JumpHost => s.jump_host = Inheritable::Inherit,
         InheritField::ProxyCommand => s.proxy_command = Inheritable::Inherit,
+        InheritField::ServerSessions => s.server_sessions = Inheritable::Inherit,
     }
 }

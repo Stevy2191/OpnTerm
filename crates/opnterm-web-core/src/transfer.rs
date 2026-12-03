@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Copies between the browser and a server's files (the Files tab), over
+//! [`SftpConn`](crate::session::SftpConn).
+//!
+//! Uploads read the picked or dropped file a slice at a time, so a large
+//! file never sits in memory whole. Downloads stream to a file the user
+//! picks where the browser can (the File System Access API, in Chrome and
+//! Edge); elsewhere they collect in memory up to [`MEMORY_CAP`] and are
+//! then saved like any download.
+
+use std::cell::Cell;
+
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use opnterm_ssh::sftp::{CHUNK, Remote, err};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+/// The largest download kept in memory where files cannot be streamed.
+pub const MEMORY_CAP: u64 = 256 * 1024 * 1024;
+
+const CANCELLED: &str = "Cancelled";
+
+/// Where a download goes.
+pub enum Saver {
+    /// A file the user picked, written as the bytes arrive.
+    Stream(JsValue),
+    /// Collected here, saved when complete.
+    Memory {
+        name: String,
+        parts: Array,
+        size: u64,
+    },
+}
+
+/// Whether this browser can stream downloads to a picked file.
+pub fn can_stream() -> bool {
+    web_sys::window()
+        .and_then(|w| Reflect::get(&w, &"showSaveFilePicker".into()).ok())
+        .is_some_and(|f| f.is_function())
+}
+
+fn js_error(e: &JsValue) -> String {
+    e.dyn_ref::<js_sys::Error>()
+        .map(|e| String::from(e.message()))
+        .or_else(|| e.as_string())
+        .unwrap_or_else(|| "the browser refused".into())
+}
+
+async fn call(target: &JsValue, method: &str, args: &Array) -> Result<JsValue, JsValue> {
+    let f: Function = Reflect::get(target, &method.into())?.dyn_into()?;
+    let p: Promise = f.apply(target, args)?.dyn_into()?;
+    JsFuture::from(p).await
+}
+
+impl Saver {
+    /// Asks where to save `name` (`size` bytes, when known). Call it
+    /// straight from the click: the browser shows its picker only then.
+    /// `Ok(None)`: the user cancelled.
+    pub async fn choose(name: &str, size: Option<u64>) -> Result<Option<Saver>, String> {
+        if !can_stream() {
+            if size.is_some_and(|s| s > MEMORY_CAP) {
+                return Err(format!(
+                    "{name} is too large to download in this browser (the limit is 256 MiB). \
+                     Use Chrome or Edge, or the OpnTerm app."
+                ));
+            }
+            return Ok(Some(Saver::Memory {
+                name: name.to_string(),
+                parts: Array::new(),
+                size: 0,
+            }));
+        }
+        let window = web_sys::window().ok_or("No window.")?;
+        let opts = Object::new();
+        let _ = Reflect::set(&opts, &"suggestedName".into(), &name.into());
+        let handle = match call(&window, "showSaveFilePicker", &Array::of1(&opts)).await {
+            Ok(h) => h,
+            Err(e) => {
+                let abort = Reflect::get(&e, &"name".into())
+                    .ok()
+                    .and_then(|n| n.as_string())
+                    .is_some_and(|n| n == "AbortError");
+                return if abort {
+                    Ok(None)
+                } else {
+                    Err(format!("Could not save {name}: {}", js_error(&e)))
+                };
+            }
+        };
+        let writable = call(&handle, "createWritable", &Array::new())
+            .await
+            .map_err(|e| format!("Could not save {name}: {}", js_error(&e)))?;
+        Ok(Some(Saver::Stream(writable)))
+    }
+
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match self {
+            Saver::Stream(w) => {
+                let chunk = Uint8Array::from(bytes);
+                call(w, "write", &Array::of1(&chunk))
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("Could not write the file: {}", js_error(&e)))
+            }
+            Saver::Memory { parts, size, .. } => {
+                *size += bytes.len() as u64;
+                if *size > MEMORY_CAP {
+                    return Err("The file is too large to download in this browser (the \
+                                limit is 256 MiB). Use Chrome or Edge, or the OpnTerm app."
+                        .into());
+                }
+                parts.push(&Uint8Array::from(bytes));
+                Ok(())
+            }
+        }
+    }
+
+    async fn finish(self) -> Result<(), String> {
+        match self {
+            Saver::Stream(w) => call(&w, "close", &Array::new())
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("Could not save the file: {}", js_error(&e))),
+            Saver::Memory { name, parts, .. } => save_blob(&name, &parts),
+        }
+    }
+
+    /// Drops what was written (a cancelled or failed download).
+    pub async fn abort(self) {
+        if let Saver::Stream(w) = self {
+            let _ = call(&w, "abort", &Array::new()).await;
+        }
+    }
+}
+
+/// Hands `parts` to the browser as the download `name`.
+fn save_blob(name: &str, parts: &Array) -> Result<(), String> {
+    let fail = |e: JsValue| format!("Could not save {name}: {}", js_error(&e));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type("application/octet-stream");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(parts, &opts).map_err(fail)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(fail)?;
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or("No page.")?;
+    let a: web_sys::HtmlAnchorElement = document
+        .create_element("a")
+        .map_err(fail)?
+        .dyn_into()
+        .map_err(|_| "No link element.".to_string())?;
+    a.set_href(&url);
+    a.set_download(name);
+    a.click();
+    // The browser has the blob once the download started.
+    let revoke = Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    if let Some(w) = web_sys::window() {
+        let _ =
+            w.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000);
+    }
+    Ok(())
+}
+
+/// Bytes `start..end` of a picked or dropped file.
+async fn slice(file: &web_sys::File, start: u64, end: u64) -> Result<Vec<u8>, String> {
+    let name = file.name();
+    let fail = |e: JsValue| format!("Could not read {name}: {}", js_error(&e));
+    let part = file
+        .slice_with_f64_and_f64(start as f64, end as f64)
+        .map_err(fail)?;
+    let buf = JsFuture::from(part.array_buffer()).await.map_err(fail)?;
+    Ok(Uint8Array::new(&buf).to_vec())
+}
+
+/// Copies the server file `path` into `saver`, calling `progress` with
+/// the bytes so far. Stops when `cancel` is set; the saver is discarded on
+/// any failure.
+pub async fn download(
+    remote: &Remote,
+    path: &str,
+    mut saver: Saver,
+    progress: &dyn Fn(u64),
+    cancel: &Cell<bool>,
+) -> Result<u64, String> {
+    let mut src = match remote.open_read(path).await {
+        Ok(f) => f,
+        Err(e) => {
+            saver.abort().await;
+            return Err(e.0);
+        }
+    };
+    let mut buf = vec![0u8; CHUNK];
+    let mut done = 0u64;
+    let copied = async {
+        loop {
+            if cancel.get() {
+                return Err(CANCELLED.to_string());
+            }
+            let n = src
+                .read(&mut buf)
+                .await
+                .map_err(|e| err("Could not read", path, e).0)?;
+            if n == 0 {
+                return Ok(done);
+            }
+            saver.write(&buf[..n]).await?;
+            done += n as u64;
+            progress(done);
+        }
+    }
+    .await;
+    let _ = src.shutdown().await;
+    match copied {
+        Ok(n) => saver.finish().await.map(|_| n),
+        Err(e) => {
+            saver.abort().await;
+            Err(e)
+        }
+    }
+}
+
+/// Copies a picked or dropped file to the server as `path` (replacing it),
+/// calling `progress` with the bytes so far. Stops when `cancel` is set;
+/// a partial file is removed.
+pub async fn upload(
+    remote: &Remote,
+    file: &web_sys::File,
+    path: &str,
+    progress: &dyn Fn(u64),
+    cancel: &Cell<bool>,
+) -> Result<u64, String> {
+    let size = file.size() as u64;
+    let mut dst = remote.open_write(path).await.map_err(|e| e.0)?;
+    let mut done = 0u64;
+    let copied = async {
+        while done < size {
+            if cancel.get() {
+                return Err(CANCELLED.to_string());
+            }
+            let end = (done + CHUNK as u64).min(size);
+            let bytes = slice(file, done, end).await?;
+            if bytes.is_empty() {
+                return Err(format!("Could not read {}: it changed.", file.name()));
+            }
+            dst.write_all(&bytes)
+                .await
+                .map_err(|e| err("Could not write", path, e).0)?;
+            done += bytes.len() as u64;
+            progress(done);
+        }
+        dst.flush()
+            .await
+            .map_err(|e| err("Could not write", path, e).0)?;
+        Ok(done)
+    }
+    .await;
+    let _ = dst.shutdown().await;
+    if copied.is_err() {
+        remote.discard(path).await;
+    }
+    copied
+}
+
+/// Whether `e` is the error a cancelled transfer ends with.
+pub fn is_cancelled(e: &str) -> bool {
+    e == CANCELLED
+}

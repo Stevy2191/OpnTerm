@@ -16,9 +16,14 @@
 use std::collections::HashSet;
 use std::future::Future;
 
-use opnterm_core::ids::{AccountId, WorkspaceId};
+#[cfg(feature = "store")]
+use opnterm_core::ids::AccountId;
+use opnterm_core::ids::WorkspaceId;
+#[cfg(feature = "store")]
 use opnterm_core::repo::WorkspaceRepo;
-use opnterm_core::store::{RecordKind, Store, StoreError};
+#[cfg(feature = "store")]
+use opnterm_core::store::Store;
+use opnterm_core::store::{RecordKind, StoreError};
 use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
 use opnterm_proto::sync_limits::{MAX_ITEM_BYTES, PAGE_MAX_BYTES, PAGE_MAX_ITEMS};
 use opnterm_proto::{
@@ -60,6 +65,7 @@ pub trait SyncStore {
 }
 
 /// [`SyncStore`] over the app's store for one unlocked account.
+#[cfg(feature = "store")]
 pub struct AccountStore<'a> {
     pub store: &'a Store,
     pub vault: &'a UnlockedVault,
@@ -68,6 +74,7 @@ pub struct AccountStore<'a> {
     pub workspaces: Vec<WorkspaceId>,
 }
 
+#[cfg(feature = "store")]
 impl SyncStore for AccountStore<'_> {
     fn server_revision(&self) -> Result<u64, StoreError> {
         self.store.server_revision(self.account.0)
@@ -204,8 +211,8 @@ impl Default for Round {
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
 

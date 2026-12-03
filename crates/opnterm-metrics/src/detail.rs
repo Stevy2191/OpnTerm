@@ -9,7 +9,7 @@
 //! network throughput. All arithmetic on host figures saturates or is
 //! checked, and no NaN or infinity is ever produced.
 
-use opnterm_core::metrics_history::HistoryPoint;
+use opnterm_core::history_point::HistoryPoint;
 use serde::{Deserialize, Serialize};
 
 use crate::probe::{

@@ -592,6 +592,29 @@ impl Liveness {
 /// How far apart the failures of one round may begin: an up/down interval,
 /// or longer when the checks of all `hosts` take longer to time out with
 /// the parallel limit.
+/// How long the app's own sample of a host wins over the server's: the app
+/// sees the host from where the user is, so while it checks the host
+/// itself, the server's samples (level 2 monitoring) don't replace it.
+pub const OWN_SAMPLE_WINS_MS: i64 = 3 * 60_000;
+
+/// Whether the Dashboard shows `server`'s sample of a host instead of
+/// `shown`: it is newer, and the app has not checked the host itself for
+/// [`OWN_SAMPLE_WINS_MS`].
+pub fn use_server_sample(
+    shown: Option<&opnterm_metrics::HostSample>,
+    server: &opnterm_metrics::HostSample,
+    now_ms: i64,
+) -> bool {
+    match shown {
+        None => true,
+        Some(s) => {
+            server.at_ms > s.at_ms
+                && (s.source == opnterm_metrics::SampleSource::Server
+                    || now_ms - s.at_ms > OWN_SAMPLE_WINS_MS)
+        }
+    }
+}
+
 pub fn offline_window_ms(hosts: usize, limits: Limits) -> i64 {
     let l = limits.clamped();
     let interval = i64::from(l.status_interval_s) * 1000;
@@ -1534,5 +1557,33 @@ mod tests {
         // Out of order arrivals are sorted in.
         push_history(&mut h, s(HISTORY_MS * 10 - 5, HostStatus::Up));
         assert_eq!(h.last().unwrap().status, HostStatus::Down);
+    }
+
+    #[test]
+    fn server_samples_fill_in_when_the_app_does_not_check() {
+        use opnterm_metrics::{HostSample, HostStatus, SampleSource};
+        let at = |at_ms, source| HostSample {
+            host: HostId::new(),
+            at_ms,
+            source,
+            status: HostStatus::Up,
+            rtt_ms: None,
+            probe: None,
+            refused: false,
+            issue: None,
+        };
+        let now = 10_000_000;
+        let server = at(now - 1000, SampleSource::Server);
+        assert!(use_server_sample(None, &server, now));
+        // The app checked a minute ago: its own sample stays.
+        let own = at(now - 60_000, SampleSource::App);
+        assert!(!use_server_sample(Some(&own), &server, now));
+        // Not for a while: the server's newer one is shown.
+        let old = at(now - OWN_SAMPLE_WINS_MS - 1, SampleSource::App);
+        assert!(use_server_sample(Some(&old), &server, now));
+        // Server samples replace older server samples, never newer ones.
+        let shown = at(now - 30_000, SampleSource::Server);
+        assert!(use_server_sample(Some(&shown), &server, now));
+        assert!(!use_server_sample(Some(&server), &shown, now));
     }
 }

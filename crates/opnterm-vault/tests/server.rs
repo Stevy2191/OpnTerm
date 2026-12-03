@@ -276,3 +276,51 @@ fn change_server_password_with_new_params() {
     let (lv, lh, _) = create_vault(PW, KDF).unwrap();
     assert!(lv.change_server_password_with(&lh, "x", KDF).is_err());
 }
+
+#[test]
+fn passkey_sealed_keys_open_only_with_the_same_prf_and_owner() {
+    let salt = [7u8; 16];
+    let keys = derive_server_keys(PW, &salt, &KDF).unwrap();
+    let prf = [42u8; 32];
+    let owner = Uuid::from_u128(1);
+    let sealed = seal_server_keys(&prf, owner.as_bytes(), &keys).unwrap();
+    // The format: an HKDF key from the PRF output, and the AAD naming it.
+    let wrap = Key32::from_bytes(hkdf32(&prf, b"opnterm passkey unlock"));
+    let aad = [b"opnterm passkey keys v1".as_slice(), owner.as_bytes()].concat();
+    let both = open(&wrap, &aad, &sealed).unwrap();
+    assert_eq!(&both[..32], keys.vault.as_bytes());
+    assert_eq!(&both[32..], keys.auth.as_bytes());
+
+    let back = open_server_keys(&prf, owner.as_bytes(), &sealed).unwrap();
+    assert_eq!(back.vault.as_bytes(), keys.vault.as_bytes());
+    assert_eq!(back.auth.as_bytes(), keys.auth.as_bytes());
+    // Unlocks the vault the password made.
+    let (_, header, _, _) = create_server_vault(PW, KDF).unwrap();
+    let theirs = derive_server_keys(PW, &header.salt, &header.kdf).unwrap();
+    let sealed2 = seal_server_keys(&prf, owner.as_bytes(), &theirs).unwrap();
+    let opened = open_server_keys(&prf, owner.as_bytes(), &sealed2).unwrap();
+    assert!(header.unlock_with_server_keys(&opened).is_ok());
+
+    // Another passkey, another account, a changed byte: refused.
+    let other = [43u8; 32];
+    assert_eq!(
+        open_server_keys(&other, owner.as_bytes(), &sealed).err(),
+        Some(VaultError::Tampered)
+    );
+    assert_eq!(
+        open_server_keys(&prf, Uuid::from_u128(2).as_bytes(), &sealed).err(),
+        Some(VaultError::Tampered)
+    );
+    let mut bent = sealed.clone();
+    let last = bent.len() - 1;
+    bent[last] ^= 1;
+    assert_eq!(
+        open_server_keys(&prf, owner.as_bytes(), &bent).err(),
+        Some(VaultError::Tampered)
+    );
+    // A PRF output shorter than WebAuthn's is not taken.
+    assert_eq!(
+        seal_server_keys(&prf[..16], owner.as_bytes(), &keys).err(),
+        Some(VaultError::Malformed)
+    );
+}

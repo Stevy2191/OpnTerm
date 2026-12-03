@@ -119,6 +119,9 @@ pub enum Row {
         /// "user@address", with ":port" when it is not the protocol's
         /// default; just the address when no user name is known.
         address: String,
+        /// Set to server sessions (its own setting or a folder's): the
+        /// "Server" badge.
+        badge: Option<&'static str>,
     },
 }
 
@@ -264,12 +267,23 @@ impl Walk<'_> {
                     {
                         continue;
                     }
+                    let chain = opnterm_core::inherit::folder_chain(&snap.folders, h.folder);
+                    let badge = opnterm_core::inherit::resolve(
+                        h,
+                        &chain,
+                        self.workspace,
+                        &snap.credentials,
+                    )
+                    .server_sessions
+                    .value
+                    .badge();
                     out.push(Row::Host {
                         id: hid,
                         depth,
                         name: h.name.clone(),
                         protocol: h.protocol,
                         address: host_address_line(h, snap, self.workspace),
+                        badge,
                     });
                 }
             }

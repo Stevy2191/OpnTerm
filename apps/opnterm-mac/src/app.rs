@@ -47,7 +47,8 @@ use opnterm_ui::{
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{
-    LogAction, auto_retry_text, error_text, log_action, log_dir, mismatch_of, target, with_forwards,
+    LogAction, ServerRoute, auto_retry_text, error_text, level_of, log_action, log_dir,
+    mismatch_of, server_target, target, with_forwards, with_note,
 };
 use crate::install;
 use crate::menus;
@@ -427,6 +428,10 @@ struct HostTab {
     /// The tmux session this tab attaches to ("Start in tmux"), chosen at
     /// the first connect and kept for reconnects.
     tmux: Option<String>,
+    /// The session on the server this tab is attached to (server
+    /// sessions), attached to again on reconnect. Closing the tab leaves
+    /// it running there.
+    server: Option<uuid::Uuid>,
 }
 
 /// The port forwards running on a terminal tab's connection.
@@ -1842,6 +1847,38 @@ impl Shell {
         tmux: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.open_host_with(workspace, host, tmux, None, cx);
+    }
+
+    /// "Attach" in Settings: a tab attached to `session`, running on the
+    /// server for `host` (or the tab already attached to it).
+    fn attach_server_session(&mut self, cx: &mut Context<Self>) {
+        let Some((workspace, host, session)) = opnterm_ui::server_sessions::AttachRequest::take(cx)
+        else {
+            return;
+        };
+        self.modals.update(cx, |m, cx| m.close_all(cx));
+        let open = self
+            .host_tabs
+            .iter()
+            .find(|(_, h)| h.server == Some(session))
+            .map(|(t, _)| *t);
+        if let Some(tab) = open {
+            self.update(cx, |w| w.activate(tab));
+            cx.notify();
+            return;
+        }
+        self.open_host_with(workspace, host, None, Some(session), cx);
+    }
+
+    fn open_host_with(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        tmux: Option<String>,
+        server: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         let name = self
             .data
             .read(cx)
@@ -1861,6 +1898,7 @@ impl Shell {
                 host,
                 connection: None,
                 tmux,
+                server,
             },
         );
         Rc::make_mut(&mut self.content)
@@ -1956,13 +1994,27 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
+        // For a host set to server sessions, a Files session on the server
+        // first; this computer when it can't (Q8).
+        let server = if plan.settings.server_sessions.value.is_on() {
+            self.server_route_for_files(&plan, cx)
+        } else {
+            Ok(None)
+        };
         let target = target(&plan, None);
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
-                async move { opnterm_connect::open_sftp(&target, prompter).await },
+                async move {
+                    if let Ok(Some(route)) = server
+                        && let Ok(sftp) = route.open_files().await
+                    {
+                        return Ok((sftp, None));
+                    }
+                    opnterm_connect::open_sftp(&target, prompter).await
+                },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
                         save_trusted_key(
@@ -2074,6 +2126,7 @@ impl Shell {
                 self.forwards_elsewhere.remove(&tab);
             }
         }
+        let server = self.server_route(tab, &plan, session.as_deref(), !configured.is_empty(), cx);
         let forwards = forwards_to_start(configured, owner.is_some() || in_tunnel);
         let target = with_forwards(target(&plan, session.as_deref()), forwards);
         let this = cx.weak_entity();
@@ -2081,15 +2134,118 @@ impl Shell {
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
-                async move { opnterm_connect::open(&target, size, prompter).await },
-                move |result, cx| {
+                async move {
+                    // The server first, for a host set to server sessions;
+                    // this computer when it can't (Q8), saying why.
+                    let note = match server {
+                        Ok(None) => None,
+                        Err(why) => Some(why),
+                        Ok(Some(route)) => match route.open(size).await {
+                            Ok((id, session)) => {
+                                let opened = Opened {
+                                    session,
+                                    new_known_host: None,
+                                    sudo_password: None,
+                                    forwards: None,
+                                };
+                                return (Ok(opened), Some(id));
+                            }
+                            Err(why) => Some(why),
+                        },
+                    };
+                    let opened = opnterm_connect::open(&target, size, prompter).await;
+                    let opened = opened.map(|mut o| {
+                        if let Some(why) = note {
+                            o.session =
+                                with_note(o.session, opnterm_sync::server_run::fallback_note(&why));
+                        }
+                        o
+                    });
+                    (opened, None)
+                },
+                move |(result, server), cx| {
                     let trusted = verified.take_trusted_keys();
                     let _ = this.update(cx, |shell, cx| {
+                        if let Some(ht) = shell.host_tabs.get_mut(&tab) {
+                            ht.server = server;
+                        }
                         shell.remote_ready(tab, plan, result, trusted, cx)
                     });
                 },
             )
             .detach();
+    }
+
+    /// A route to open a Files session for `plan`'s host on the server.
+    fn server_route_for_files(
+        &self,
+        plan: &ConnectPlan,
+        cx: &App,
+    ) -> Result<Option<ServerRoute>, String> {
+        self.route_with(plan, server_target(plan, false), None, None, cx)
+            .map(Some)
+    }
+
+    fn route_with(
+        &self,
+        plan: &ConnectPlan,
+        target: Result<opnterm_proto::server_sessions::Target, String>,
+        command: Option<String>,
+        attached: Option<uuid::Uuid>,
+        cx: &App,
+    ) -> Result<ServerRoute, String> {
+        let ws = plan.host.workspace;
+        let Some((client, shared)) = opnterm_ui::ServerSessions::live_for(&self.data, ws, cx)
+        else {
+            return Err("this workspace isn\u{2019}t signed in to its server".into());
+        };
+        let pinned = self
+            .data
+            .read(cx)
+            .server_session(ws)
+            .ok()
+            .flatten()
+            .and_then(|r| r.sessions_key);
+        Ok(ServerRoute {
+            client,
+            shared,
+            pinned,
+            host: plan.host.id.0,
+            target,
+            command,
+            attached,
+            level: level_of(plan.settings.server_sessions.value),
+            metrics: plan.metrics,
+        })
+    }
+
+    /// How tab `tab` reaches its host through the server: `Ok(None)` when
+    /// it doesn't (server sessions off for the host, and no session to
+    /// attach to again), `Err` why it can't now.
+    fn server_route(
+        &self,
+        tab: TabId,
+        plan: &ConnectPlan,
+        tmux: Option<&str>,
+        forwards: bool,
+        cx: &App,
+    ) -> Result<Option<ServerRoute>, String> {
+        let attached = self.host_tabs.get(&tab).and_then(|h| h.server);
+        let on = plan.settings.server_sessions.value.is_on();
+        if !on && attached.is_none() {
+            return Ok(None);
+        }
+        let target = if on {
+            server_target(plan, forwards)
+        } else {
+            Err("server sessions are off for this host".into())
+        };
+        let command = match (plan.host.protocol, tmux) {
+            (Protocol::Ssh, Some(s)) => Some(opnterm_state::tmux_command(s)),
+            _ => None,
+        };
+        self.route_with(plan, target, command, attached, cx)
+            .map(Some)
     }
 
     /// The tmux session for a host tab when "Start in tmux" is on: the one
@@ -2458,6 +2614,11 @@ impl Render for Shell {
                     this.show_add_workspace(false, cx)
                 }))
                 .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::AttachServerSession, _, cx| {
+                        this.attach_server_session(cx)
+                    }),
+                )
                 .on_action(
                     cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
                 )

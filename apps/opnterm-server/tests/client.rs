@@ -243,6 +243,8 @@ async fn two_factor_setup_and_sign_in_with(s: &Server) {
         &opnterm_proto::AdminSettings {
             registration_open: true,
             require_2fa: true,
+            web_client: None,
+            server_sessions: None,
         },
     )
     .await
@@ -338,4 +340,72 @@ async fn rate_limit_message_with(s: &Server) {
         "{}",
         e.user_message()
     );
+}
+
+#[test]
+fn sign_in_with_stored_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(sign_in_with_stored_keys_with(&s));
+}
+
+/// The web client's passkey sign-in: keys derived from the password once,
+/// kept, and used later without the password; refused once the password
+/// changes.
+async fn sign_in_with_stored_keys_with(s: &Server) {
+    let c = connect(s);
+    let tok = JoinToken::Setup(s.setup_token.clone().unwrap());
+    let admin = signed_in(
+        create(&c, "admin@example.com", Some(tok))
+            .await
+            .unwrap()
+            .next,
+    );
+    let id = Uuid::new_v4();
+    let sealed = admin.vault.encrypt_item(id, 1, b"secret host");
+    let (salt, kdf) = (admin.header.salt, admin.header.kdf);
+    let keys = || derive_server_keys(PW, &salt, &kdf).unwrap();
+
+    let c2 = connect(s);
+    let web = signed_in(
+        sign_in_with_keys(&c2, "Admin@example.com", keys(), salt, kdf, "Web browser")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(web.header, admin.header);
+    assert_eq!(
+        web.vault.decrypt_item(id, 1, &sealed).unwrap(),
+        b"secret host"
+    );
+    // Neither the password nor the vault or account key went out.
+    let secrets = vec![
+        ("password", PW.as_bytes().to_vec()),
+        ("vault key", keys().vault.as_bytes().to_vec()),
+        ("account key", account_key_bytes(&web.vault).to_vec()),
+    ];
+    assert_nothing_secret(&c2.transport().requests(), &secrets);
+
+    // Keys of another password: refused by the server.
+    let wrong = derive_server_keys("not the password at all", &salt, &kdf).unwrap();
+    let e = sign_in_with_keys(&c2, "admin@example.com", wrong, salt, kdf, "Web browser")
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some(ErrorCode::InvalidCredentials));
+
+    // The password changes on another device: the kept keys are out of
+    // date, found before anything is sent.
+    let shared = SharedSession::new(admin.session.clone());
+    change_password(
+        &c,
+        &shared,
+        &admin.header,
+        PW,
+        "a brand new master password!!",
+    )
+    .await
+    .unwrap();
+    let e = sign_in_with_keys(&c2, "admin@example.com", keys(), salt, kdf, "Web browser")
+        .await
+        .unwrap_err();
+    assert!(matches!(e, SyncError::PasswordChangedElsewhere), "{e:?}");
 }

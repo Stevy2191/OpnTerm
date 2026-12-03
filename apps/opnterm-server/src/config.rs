@@ -12,6 +12,8 @@ pub const DEFAULT_DATA: &str = "/data";
 /// The local backup folder inside the container (a bind mount of
 /// `OPNTERM_BACKUP_DIR` on the host, see compose.yml).
 pub const DEFAULT_BACKUP_DIR: &str = "/backups";
+/// Where the image keeps the browser client's files (`OPNTERM_WEB_DIR`).
+pub const DEFAULT_WEB_DIR: &str = "/usr/share/opnterm-server/web";
 pub const DB_FILE: &str = "opnterm-server.db";
 const MIN_SECRET_LEN: usize = 32;
 
@@ -25,9 +27,25 @@ pub struct Config {
     pub trusted_proxies: Vec<Cidr>,
     pub sync_quota: SyncQuota,
     pub backup_dir: PathBuf,
+    /// The browser client's files. Served at `/app/` when the folder holds an
+    /// `index.html` and an admin turned the web client on.
+    pub web_dir: PathBuf,
+    /// The connection relay for the web client (`OPNTERM_RELAY_*`).
+    pub relay: RelayConfig,
+    /// Limits of sessions running on the server (`OPNTERM_SESSIONS_*`).
+    pub sessions: SessionsConfig,
     /// Debug builds only (`OPNTERM_TEST_SFTP_KEY`): an OpenSSH private key
     /// file the server uses for SFTP backups instead of its own key.
     pub test_sftp_key: Option<PathBuf>,
+    /// The private sessions key for server sessions (`OPNTERM_SESSIONS_KEY`,
+    /// or a file named by `OPNTERM_SESSIONS_KEY_FILE`). Kept apart from the
+    /// database and never put in backups, so a stolen backup can't open what
+    /// apps sealed to it. `None`: server sessions can't be turned on.
+    pub sessions_key: Option<Zeroizing<[u8; 32]>>,
+    /// `OPNTERM_SESSIONS_KEY_PREVIOUS`: the sessions key before a change.
+    /// At start, what is kept sealed to it is sealed again to the new key;
+    /// remove the line afterwards.
+    pub sessions_key_previous: Option<Zeroizing<[u8; 32]>>,
 }
 
 /// Per-account limits of item sync.
@@ -58,6 +76,17 @@ impl std::fmt::Debug for Config {
             .field("trusted_proxies", &self.trusted_proxies)
             .field("sync_quota", &self.sync_quota)
             .field("backup_dir", &self.backup_dir)
+            .field("web_dir", &self.web_dir)
+            .field("relay", &self.relay)
+            .field("sessions", &self.sessions)
+            .field(
+                "sessions_key",
+                &self.sessions_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "sessions_key_previous",
+                &self.sessions_key_previous.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -82,9 +111,35 @@ impl Config {
                 .unwrap_or_else(|| DEFAULT_DATA.into()),
         );
         let secret_key = parse_secret(get("OPNTERM_SECRET_KEY").as_deref())?;
+        let sessions_key = sessions_key(&get)?;
+        let sessions_key_previous = match get("OPNTERM_SESSIONS_KEY_PREVIOUS")
+            .filter(|s| !s.trim().is_empty())
+        {
+            None => None,
+            Some(v) => {
+                let previous = key32(&v).map_err(|_| {
+                    SESSIONS_KEY_HELP
+                        .replace("OPNTERM_SESSIONS_KEY", "OPNTERM_SESSIONS_KEY_PREVIOUS")
+                })?;
+                if sessions_key.is_none() {
+                    return Err("OPNTERM_SESSIONS_KEY_PREVIOUS needs OPNTERM_SESSIONS_KEY".into());
+                }
+                Some(previous)
+            }
+        };
+        if sessions_key
+            .as_ref()
+            .is_some_and(|k| k.as_slice() == secret_key.as_slice())
+        {
+            return Err(
+                "OPNTERM_SESSIONS_KEY must not be the same as OPNTERM_SECRET_KEY: \
+                        backups hold the secret key, and the sessions key must stay out of them"
+                    .into(),
+            );
+        }
         let trusted_proxies = match get("OPNTERM_TRUSTED_PROXIES") {
             None => default_trusted_proxies(),
-            Some(s) => parse_cidr_list(&s)?,
+            Some(s) => parse_cidr_list("OPNTERM_TRUSTED_PROXIES", &s)?,
         };
         Ok(Config {
             public_url,
@@ -98,7 +153,16 @@ impl Config {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_BACKUP_DIR.into()),
             ),
+            web_dir: PathBuf::from(
+                get("OPNTERM_WEB_DIR")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| DEFAULT_WEB_DIR.into()),
+            ),
+            relay: RelayConfig::from_vars(&get)?,
+            sessions: SessionsConfig::from_vars(&get)?,
             test_sftp_key: test_sftp_key(&get),
+            sessions_key,
+            sessions_key_previous,
         })
     }
 
@@ -150,6 +214,44 @@ fn test_sftp_key(_get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 #[cfg(not(debug_assertions))]
 fn sync_quota(_get: &impl Fn(&str) -> Option<String>) -> Result<SyncQuota, String> {
     Ok(SyncQuota::default())
+}
+
+const SESSIONS_KEY_HELP: &str = "OPNTERM_SESSIONS_KEY must be base64 of exactly 32 random \
+     bytes (generate one with: openssl rand -base64 32)";
+
+/// `OPNTERM_SESSIONS_KEY`, or the first line of the file
+/// `OPNTERM_SESSIONS_KEY_FILE` names (a Docker secret, say).
+fn sessions_key(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+    let text = match (
+        get("OPNTERM_SESSIONS_KEY").filter(|s| !s.trim().is_empty()),
+        get("OPNTERM_SESSIONS_KEY_FILE").filter(|s| !s.trim().is_empty()),
+    ) {
+        (Some(_), Some(_)) => {
+            return Err("set OPNTERM_SESSIONS_KEY or OPNTERM_SESSIONS_KEY_FILE, not both".into());
+        }
+        (Some(v), None) => Zeroizing::new(v),
+        (None, Some(path)) => Zeroizing::new(
+            std::fs::read_to_string(path.trim())
+                .map_err(|e| format!("cannot read OPNTERM_SESSIONS_KEY_FILE {path:?}: {e}"))?,
+        ),
+        (None, None) => return Ok(None),
+    };
+    let line = text.lines().next().unwrap_or("").trim();
+    Ok(Some(key32(line)?))
+}
+
+/// 32 bytes of base64.
+fn key32(line: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    let bytes = Zeroizing::new(
+        [URL_SAFE_NO_PAD, URL_SAFE, STANDARD, STANDARD_NO_PAD]
+            .iter()
+            .find_map(|e| e.decode(line.trim().as_bytes()).ok())
+            .ok_or(SESSIONS_KEY_HELP)?,
+    );
+    let key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| SESSIONS_KEY_HELP)?;
+    Ok(Zeroizing::new(key))
 }
 
 pub(crate) fn parse_secret(v: Option<&str>) -> Result<Zeroizing<Vec<u8>>, String> {
@@ -223,12 +325,274 @@ pub fn default_trusted_proxies() -> Vec<Cidr> {
     .collect()
 }
 
-fn parse_cidr_list(s: &str) -> Result<Vec<Cidr>, String> {
+fn parse_cidr_list(name: &str, s: &str) -> Result<Vec<Cidr>, String> {
+    s.split([',', ' '])
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| Cidr::parse(p).ok_or_else(|| format!("{name}: {p:?} is not an IP or CIDR")))
+        .collect()
+}
+
+/// Limits of the sessions the server runs (server sessions). Where they
+/// may connect is the relay's policy ([`RelayConfig`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionsConfig {
+    /// `OPNTERM_SESSIONS_MAX_PER_USER`: sessions running per account.
+    pub max_per_user: usize,
+    /// `OPNTERM_SESSIONS_MAX_TOTAL`: sessions running on the whole server.
+    pub max_total: usize,
+    /// `OPNTERM_SESSIONS_IDLE_HOURS`: a terminal nobody has attached to for
+    /// this long ends.
+    pub idle_secs: u64,
+    /// `OPNTERM_SESSIONS_SCROLLBACK`: lines of scrollback kept per terminal.
+    pub scrollback: usize,
+    /// `OPNTERM_TUNNELS_PORTS`: the ports tunnels listen on (level 2), on
+    /// every interface of the container, so the Docker network only.
+    pub tunnel_ports: (u16, u16),
+    /// `OPNTERM_TUNNELS_PUBLISHED_PORTS`: the ports an admin may publish
+    /// tunnels on; compose maps them to the server's host. None: off.
+    pub published_ports: Option<(u16, u16)>,
+    /// `OPNTERM_TUNNELS_LOOPBACK_ONLY`: tunnels listen on 127.0.0.1 only
+    /// (a server run outside Docker).
+    pub tunnels_loopback: bool,
+}
+
+impl Default for SessionsConfig {
+    fn default() -> Self {
+        SessionsConfig {
+            max_per_user: 5,
+            max_total: 50,
+            idle_secs: 24 * 60 * 60,
+            scrollback: 2000,
+            tunnel_ports: (20000, 20999),
+            published_ports: None,
+            tunnels_loopback: false,
+        }
+    }
+}
+
+/// One range like `9000-9019` (or a single port).
+fn port_range(name: &str, s: &str) -> Result<(u16, u16), String> {
+    let bad = || format!("{name}: {s:?} is not a port or a range like 9000-9019");
+    let num = |n: &str| {
+        n.trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n >= 1024)
+            .ok_or_else(bad)
+    };
+    let (a, b) = match s.trim().split_once('-') {
+        Some((a, b)) => (num(a)?, num(b)?),
+        None => {
+            let p = num(s)?;
+            (p, p)
+        }
+    };
+    if a > b {
+        return Err(bad());
+    }
+    Ok((a, b))
+}
+
+impl SessionsConfig {
+    fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Result<SessionsConfig, String> {
+        let d = SessionsConfig::default();
+        let number = |k: &str, default: u64, min: u64, max: u64| -> Result<u64, String> {
+            match get(k).filter(|s| !s.trim().is_empty()) {
+                None => Ok(default),
+                Some(v) => v
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(|| {
+                        format!("{k} must be a whole number from {min} to {max}, got {v:?}")
+                    }),
+            }
+        };
+        Ok(SessionsConfig {
+            max_per_user: number(
+                "OPNTERM_SESSIONS_MAX_PER_USER",
+                d.max_per_user as u64,
+                1,
+                1000,
+            )? as usize,
+            max_total: number("OPNTERM_SESSIONS_MAX_TOTAL", d.max_total as u64, 1, 10_000)?
+                as usize,
+            idle_secs: number(
+                "OPNTERM_SESSIONS_IDLE_HOURS",
+                d.idle_secs / 3600,
+                1,
+                24 * 365,
+            )? * 3600,
+            scrollback: number(
+                "OPNTERM_SESSIONS_SCROLLBACK",
+                d.scrollback as u64,
+                0,
+                100_000,
+            )? as usize,
+            tunnel_ports: tunnel_ports(get)?.0,
+            published_ports: tunnel_ports(get)?.1,
+            tunnels_loopback: match get("OPNTERM_TUNNELS_LOOPBACK_ONLY")
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                None | Some("") | Some("false") | Some("0") | Some("no") => false,
+                Some("true") | Some("1") | Some("yes") => true,
+                Some(v) => {
+                    return Err(format!(
+                        "OPNTERM_TUNNELS_LOOPBACK_ONLY must be true or false, got {v:?}"
+                    ));
+                }
+            },
+        })
+    }
+}
+
+type TunnelPorts = ((u16, u16), Option<(u16, u16)>);
+
+/// The two tunnel port ranges, which must not overlap: a tunnel nobody
+/// published must never land on a published port.
+fn tunnel_ports(get: &impl Fn(&str) -> Option<String>) -> Result<TunnelPorts, String> {
+    let ports = match get("OPNTERM_TUNNELS_PORTS").filter(|s| !s.trim().is_empty()) {
+        None => SessionsConfig::default().tunnel_ports,
+        Some(s) => port_range("OPNTERM_TUNNELS_PORTS", &s)?,
+    };
+    let published = get("OPNTERM_TUNNELS_PUBLISHED_PORTS")
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| port_range("OPNTERM_TUNNELS_PUBLISHED_PORTS", &s))
+        .transpose()?;
+    if let Some((a, b)) = published
+        && a <= ports.1
+        && ports.0 <= b
+    {
+        return Err(
+            "OPNTERM_TUNNELS_PORTS and OPNTERM_TUNNELS_PUBLISHED_PORTS must not overlap".into(),
+        );
+    }
+    Ok((ports, published))
+}
+
+/// Where the relay may connect to, and how much it may carry. The built-in
+/// rules (no loopback, link-local or cloud metadata addresses, nor the
+/// server's own) are in `relay::policy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayConfig {
+    /// `OPNTERM_RELAY_ALLOW`: when not empty, only these networks, and the
+    /// built-in rules no longer apply to them (to reach a host on this
+    /// machine, for example).
+    pub allow: Vec<Cidr>,
+    /// `OPNTERM_RELAY_DENY`: never these networks (wins over `allow`).
+    pub deny: Vec<Cidr>,
+    /// `OPNTERM_RELAY_PORTS`: only these ports (inclusive ranges); empty is any.
+    pub ports: Vec<(u16, u16)>,
+    /// `OPNTERM_RELAY_TELNET`: whether Telnet (unencrypted) may be relayed.
+    pub telnet: bool,
+    /// `OPNTERM_RELAY_MAX_PER_USER`: open connections per account.
+    pub max_per_user: usize,
+    /// `OPNTERM_RELAY_MAX_TOTAL`: open connections on the whole server.
+    pub max_total: usize,
+    /// `OPNTERM_RELAY_IDLE_MINUTES`: a connection with no bytes either way
+    /// for this long is closed.
+    pub idle_secs: u64,
+    /// `OPNTERM_RELAY_RATE_KBPS`: bytes per second per account (both ways
+    /// together), in KiB; 0 is no limit.
+    pub rate_kib: u64,
+}
+
+impl Default for RelayConfig {
+    fn default() -> Self {
+        RelayConfig {
+            allow: Vec::new(),
+            deny: Vec::new(),
+            ports: Vec::new(),
+            telnet: true,
+            max_per_user: 10,
+            max_total: 200,
+            idle_secs: 30 * 60,
+            rate_kib: 0,
+        }
+    }
+}
+
+impl RelayConfig {
+    fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Result<RelayConfig, String> {
+        let d = RelayConfig::default();
+        let var = |k: &str| get(k).filter(|s| !s.trim().is_empty());
+        let number = |k: &str, default: u64, min: u64| -> Result<u64, String> {
+            match var(k) {
+                None => Ok(default),
+                Some(v) => v
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n >= min)
+                    .ok_or_else(|| {
+                        format!("{k} must be a whole number of at least {min}, got {v:?}")
+                    }),
+            }
+        };
+        Ok(RelayConfig {
+            allow: match var("OPNTERM_RELAY_ALLOW") {
+                None => Vec::new(),
+                Some(s) => parse_cidr_list("OPNTERM_RELAY_ALLOW", &s)?,
+            },
+            deny: match var("OPNTERM_RELAY_DENY") {
+                None => Vec::new(),
+                Some(s) => parse_cidr_list("OPNTERM_RELAY_DENY", &s)?,
+            },
+            ports: match var("OPNTERM_RELAY_PORTS") {
+                None => Vec::new(),
+                Some(s) => parse_ports(&s)?,
+            },
+            telnet: match var("OPNTERM_RELAY_TELNET").map(|v| v.trim().to_ascii_lowercase()) {
+                None => d.telnet,
+                Some(v) if ["1", "true", "yes", "on"].contains(&v.as_str()) => true,
+                Some(v) if ["0", "false", "no", "off"].contains(&v.as_str()) => false,
+                Some(v) => {
+                    return Err(format!(
+                        "OPNTERM_RELAY_TELNET must be true or false, got {v:?}"
+                    ));
+                }
+            },
+            max_per_user: number("OPNTERM_RELAY_MAX_PER_USER", d.max_per_user as u64, 1)? as usize,
+            max_total: number("OPNTERM_RELAY_MAX_TOTAL", d.max_total as u64, 1)? as usize,
+            idle_secs: number("OPNTERM_RELAY_IDLE_MINUTES", d.idle_secs / 60, 1)?
+                .saturating_mul(60),
+            rate_kib: number("OPNTERM_RELAY_RATE_KBPS", d.rate_kib, 0)?,
+        })
+    }
+
+    /// Whether `port` may be connected to.
+    pub fn port_allowed(&self, port: u16) -> bool {
+        port != 0
+            && (self.ports.is_empty() || self.ports.iter().any(|(a, b)| (*a..=*b).contains(&port)))
+    }
+}
+
+/// `22, 23, 2200-2299`.
+fn parse_ports(s: &str) -> Result<Vec<(u16, u16)>, String> {
     s.split([',', ' '])
         .filter(|p| !p.trim().is_empty())
         .map(|p| {
-            Cidr::parse(p)
-                .ok_or_else(|| format!("OPNTERM_TRUSTED_PROXIES: {p:?} is not an IP or CIDR"))
+            let bad =
+                || format!("OPNTERM_RELAY_PORTS: {p:?} is not a port or a range like 2200-2299");
+            let num = |n: &str| {
+                n.trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(bad)
+            };
+            match p.split_once('-') {
+                Some((a, b)) => {
+                    let (a, b) = (num(a)?, num(b)?);
+                    if a > b {
+                        return Err(bad());
+                    }
+                    Ok((a, b))
+                }
+                None => num(p).map(|n| (n, n)),
+            }
         })
         .collect()
 }
@@ -271,8 +635,146 @@ mod tests {
         assert_eq!(c.sync_quota, SyncQuota::default());
         assert_eq!(c.backup_dir, PathBuf::from("/backups"));
         assert_eq!(c.test_sftp_key, None);
+        assert_eq!(c.web_dir, PathBuf::from(DEFAULT_WEB_DIR));
+        let c = cfg(&[("OPNTERM_WEB_DIR", "/srv/web")]).unwrap();
+        assert_eq!(c.web_dir, PathBuf::from("/srv/web"));
         assert_eq!(c.sync_quota.max_items, 50_000);
         assert_eq!(c.sync_quota.max_bytes, 200 * 1024 * 1024);
+        assert_eq!(c.relay, RelayConfig::default());
+        assert_eq!(c.sessions, SessionsConfig::default());
+    }
+
+    #[test]
+    fn sessions_key() {
+        assert!(cfg(&[]).unwrap().sessions_key.is_none());
+        let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"; // 32 bytes of 1
+        let c = cfg(&[("OPNTERM_SESSIONS_KEY", key)]).unwrap();
+        assert_eq!(*c.sessions_key.unwrap(), [1u8; 32]);
+        let c = cfg(&[("OPNTERM_SESSIONS_KEY", key)]).unwrap();
+        assert!(!format!("{c:?}").contains(key));
+        // From a file (a Docker secret), first line only.
+        let dir = std::env::temp_dir().join(format!("opnterm-sk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("key");
+        std::fs::write(&f, format!("{key}\n")).unwrap();
+        let c = cfg(&[("OPNTERM_SESSIONS_KEY_FILE", f.to_str().unwrap())]).unwrap();
+        assert_eq!(*c.sessions_key.unwrap(), [1u8; 32]);
+        assert!(
+            cfg(&[
+                ("OPNTERM_SESSIONS_KEY", key),
+                ("OPNTERM_SESSIONS_KEY_FILE", f.to_str().unwrap())
+            ])
+            .is_err()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Not 32 bytes, not base64, or the same as the secret key: refused.
+        assert!(cfg(&[("OPNTERM_SESSIONS_KEY", "AQEB")]).is_err());
+        assert!(cfg(&[("OPNTERM_SESSIONS_KEY", "not base64!")]).is_err());
+        let e = cfg(&[("OPNTERM_SESSIONS_KEY", SECRET)]).err().unwrap();
+        assert!(e.contains("must not be the same"), "{e}");
+    }
+
+    #[test]
+    fn sessions_settings() {
+        let c = cfg(&[
+            ("OPNTERM_SESSIONS_MAX_PER_USER", "2"),
+            ("OPNTERM_SESSIONS_MAX_TOTAL", "9"),
+            ("OPNTERM_SESSIONS_IDLE_HOURS", "3"),
+            ("OPNTERM_SESSIONS_SCROLLBACK", "0"),
+        ])
+        .unwrap()
+        .sessions;
+        assert_eq!(
+            (c.max_per_user, c.max_total, c.idle_secs, c.scrollback),
+            (2, 9, 3 * 3600, 0)
+        );
+        for (k, v) in [
+            ("OPNTERM_SESSIONS_MAX_PER_USER", "0"),
+            ("OPNTERM_SESSIONS_IDLE_HOURS", "0"),
+            ("OPNTERM_SESSIONS_SCROLLBACK", "1000000"),
+            ("OPNTERM_SESSIONS_MAX_TOTAL", "many"),
+        ] {
+            assert!(cfg(&[(k, v)]).is_err(), "{k}={v}");
+        }
+    }
+
+    #[test]
+    fn tunnel_and_previous_key_settings() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.sessions.tunnel_ports, (20000, 20999));
+        assert_eq!(c.sessions.published_ports, None);
+        assert!(!c.sessions.tunnels_loopback);
+        let c = cfg(&[
+            ("OPNTERM_TUNNELS_PORTS", "30000-30099"),
+            ("OPNTERM_TUNNELS_PUBLISHED_PORTS", "9000-9019"),
+            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "true"),
+        ])
+        .unwrap()
+        .sessions;
+        assert_eq!(
+            (c.tunnel_ports, c.published_ports, c.tunnels_loopback),
+            ((30000, 30099), Some((9000, 9019)), true)
+        );
+        for (k, v) in [
+            ("OPNTERM_TUNNELS_PUBLISHED_PORTS", "20500-20600"),
+            ("OPNTERM_TUNNELS_PORTS", "80"),
+            ("OPNTERM_TUNNELS_PORTS", "9-1"),
+            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "maybe"),
+        ] {
+            assert!(cfg(&[(k, v)]).is_err(), "{k}={v}");
+        }
+        // The previous key needs a current one.
+        let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+        assert!(cfg(&[("OPNTERM_SESSIONS_KEY_PREVIOUS", key)]).is_err());
+        let c = cfg(&[
+            (
+                "OPNTERM_SESSIONS_KEY",
+                "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+            ),
+            ("OPNTERM_SESSIONS_KEY_PREVIOUS", key),
+        ])
+        .unwrap();
+        assert_eq!(*c.sessions_key_previous.unwrap(), [1u8; 32]);
+        assert!(!format!("{:?}", cfg(&[]).unwrap()).contains("AQEB"));
+    }
+
+    #[test]
+    fn relay_settings() {
+        let c = cfg(&[
+            ("OPNTERM_RELAY_ALLOW", "192.168.1.0/24 10.0.0.0/8"),
+            ("OPNTERM_RELAY_DENY", "192.168.1.1"),
+            ("OPNTERM_RELAY_PORTS", "22, 23,2200-2299"),
+            ("OPNTERM_RELAY_TELNET", "off"),
+            ("OPNTERM_RELAY_MAX_PER_USER", "3"),
+            ("OPNTERM_RELAY_MAX_TOTAL", "50"),
+            ("OPNTERM_RELAY_IDLE_MINUTES", "5"),
+            ("OPNTERM_RELAY_RATE_KBPS", "512"),
+        ])
+        .unwrap()
+        .relay;
+        assert_eq!(c.allow.len(), 2);
+        assert_eq!(c.deny, vec![Cidr::parse("192.168.1.1/32").unwrap()]);
+        assert_eq!(c.ports, vec![(22, 22), (23, 23), (2200, 2299)]);
+        assert!(!c.telnet);
+        assert_eq!(
+            (c.max_per_user, c.max_total, c.idle_secs, c.rate_kib),
+            (3, 50, 300, 512)
+        );
+        assert!(c.port_allowed(2250) && c.port_allowed(22));
+        assert!(!c.port_allowed(80) && !c.port_allowed(0));
+        assert!(RelayConfig::default().port_allowed(443));
+        assert!(!RelayConfig::default().port_allowed(0));
+        for (k, v) in [
+            ("OPNTERM_RELAY_PORTS", "0"),
+            ("OPNTERM_RELAY_PORTS", "30-20"),
+            ("OPNTERM_RELAY_PORTS", "ssh"),
+            ("OPNTERM_RELAY_ALLOW", "lan"),
+            ("OPNTERM_RELAY_TELNET", "maybe"),
+            ("OPNTERM_RELAY_MAX_PER_USER", "0"),
+            ("OPNTERM_RELAY_IDLE_MINUTES", "-1"),
+        ] {
+            assert!(cfg(&[(k, v)]).is_err(), "{k}={v}");
+        }
     }
 
     #[test]

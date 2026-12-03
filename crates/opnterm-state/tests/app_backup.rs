@@ -88,6 +88,7 @@ fn server(d: &mut AppData) {
             user_id: Uuid::new_v4(),
             refresh_token: Secret::from("refresh-token-xyz"),
             device_name: "Mac".into(),
+            sessions_key: None,
         },
     )
     .unwrap();

@@ -520,8 +520,10 @@ pub fn apply_import_mapped(
         }
     };
     let fix_settings = |s: &mut HostSettings| {
-        // Importing never starts forwards.
+        // Importing never starts forwards, and never lets the server
+        // connect to a host: that is turned on by hand, after a question.
         s.start_tunnels = false;
+        s.server_sessions = Inheritable::Inherit;
         fix_jump(s);
         fix_credential(s)
     };

@@ -1219,6 +1219,7 @@ impl SidebarView {
                 name,
                 protocol,
                 address,
+                badge,
             } => {
                 let (hid, node) = (*id, NodeRef::Host(*id));
                 let selected = self.selected == Some((w, node));
@@ -1255,6 +1256,17 @@ impl SidebarView {
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                .when_some(*badge, |d, badge| {
+                                    d.child(
+                                    div()
+                                        .id(("host-server", index))
+                                        .child(crate::widgets::pill(badge, theme.accent, theme))
+                                        .tooltip(tooltip(
+                                            "Server sessions: the server runs this host\u{2019}s \
+                                                 sessions when it can be reached",
+                                        )),
+                                )
+                                })
                                 .children(
                                     self.tunnels
                                         .get(&hid)

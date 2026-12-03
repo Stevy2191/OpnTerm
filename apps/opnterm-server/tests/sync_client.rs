@@ -56,6 +56,7 @@ fn record(s: &Session, device: &str) -> ServerSessionRecord {
         user_id: s.user.id,
         refresh_token: s.refresh_token.clone(),
         device_name: device.into(),
+        sessions_key: None,
     }
 }
 
@@ -722,5 +723,140 @@ fn create_rename_and_delete_a_workspace_reach_every_device() {
         );
         c.sync(&s.base).await.unwrap();
         assert_eq!(c.ws(), vec![home]);
+    });
+}
+
+/// The web client (`opnterm-web-core`) edits through the same round as the
+/// apps: its changes reach an app, an app's reach it, different fields
+/// merge, a clash leaves a notice where it was found, and nothing secret
+/// leaves the browser.
+#[test]
+fn web_and_app_edit_the_same_vault() {
+    use opnterm_web_core::account::{SignInStep, start_sign_in};
+    use opnterm_web_core::edit::Change;
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (me, _) = first_admin(&s).await;
+        let mut app = Device::from(&s.base, me, "Mac A");
+        let ws = app.only_ws();
+        let h = host(ws, "web", "10.0.0.1");
+        app.data.save_host(&h).unwrap();
+        app.sync(&s.base).await.unwrap();
+
+        let base = s.base.clone();
+        let step = start_sign_in(
+            &connect(&s.base),
+            move || connect(&base),
+            EMAIL,
+            PW,
+            &s.base,
+        )
+        .await
+        .unwrap();
+        let SignInStep::Done(mut web) = step else {
+            panic!("expected to be signed in")
+        };
+        web.sync().await.unwrap();
+        let wh = |w: &opnterm_web_core::account::WebAccount<_>| {
+            w.view().workspace(ws).unwrap().host(h.id).unwrap().clone()
+        };
+        assert_eq!(wh(&web).address, "10.0.0.1");
+
+        // The web renames and adds a host with a password of its own.
+        web.change(
+            Change::Host(Box::new(Host {
+                name: "web-renamed".into(),
+                ..wh(&web)
+            })),
+            10,
+        )
+        .unwrap();
+        let mut added = host(ws, "added-in-browser", "10.0.0.9");
+        added.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            id: CredentialId::new(),
+            workspace: ws,
+            name: String::new(),
+            username: "browser-only-user-name".into(),
+            domain: None,
+            kind: CredentialKind::VaultPassword {
+                password: Secret::from("browser-only-password-1234"),
+            },
+        }));
+        web.change(Change::Host(Box::new(added.clone())), 10)
+            .unwrap();
+        assert_eq!(web.unsynced(), 2);
+        let r = web.sync().await.unwrap();
+        assert_eq!((r.pushed, web.unsynced()), (2, 0));
+        app.sync(&s.base).await.unwrap();
+        let names: Vec<String> = app.hosts(ws).into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["added-in-browser", "web-renamed"]);
+
+        // Different fields at once: the app moves the address, the web
+        // sets a port. Both stay, on both.
+        let mut ah = app.hosts(ws).into_iter().find(|x| x.id == h.id).unwrap();
+        ah.address = "10.0.0.2".into();
+        app.data.save_host(&ah).unwrap();
+        web.change(
+            Change::Host(Box::new(Host {
+                port: Some(2222),
+                ..wh(&web)
+            })),
+            20,
+        )
+        .unwrap();
+        app.sync(&s.base).await.unwrap();
+        let r = web.sync().await.unwrap();
+        assert_eq!(r.conflicts, 0);
+        app.sync(&s.base).await.unwrap();
+        let got = app.hosts(ws).into_iter().find(|x| x.id == h.id).unwrap();
+        assert_eq!((got.address.as_str(), got.port), ("10.0.0.2", Some(2222)));
+        assert_eq!(
+            (wh(&web).address.as_str(), wh(&web).port),
+            ("10.0.0.2", Some(2222))
+        );
+
+        // The same field: the web finds the clash and keeps a notice;
+        // Restore sends its copy back to the app.
+        let mut ah = app.hosts(ws).into_iter().find(|x| x.id == h.id).unwrap();
+        ah.name = "from-app".into();
+        app.data.save_host(&ah).unwrap();
+        app.sync(&s.base).await.unwrap();
+        web.change(
+            Change::Host(Box::new(Host {
+                name: "from-web".into(),
+                ..wh(&web)
+            })),
+            1,
+        )
+        .unwrap();
+        let r = web.sync().await.unwrap();
+        assert_eq!(r.conflicts, 1);
+        assert_eq!(wh(&web).name, "from-app");
+        let n = web.view().notices.clone();
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].notice.label, "from-web");
+        web.change(Change::Restore(n[0].id), 2).unwrap();
+        web.sync().await.unwrap();
+        app.sync(&s.base).await.unwrap();
+        let got = app.hosts(ws).into_iter().find(|x| x.id == h.id).unwrap();
+        assert_eq!(got.name, "from-web");
+
+        // A delete in the browser reaches the app.
+        web.change(Change::Delete(ws, added.id.0), 3).unwrap();
+        web.sync().await.unwrap();
+        app.sync(&s.base).await.unwrap();
+        assert_eq!(app.hosts(ws).len(), 1);
+
+        let sent = web.client().transport().requests();
+        assert_nothing_secret(
+            &sent,
+            &[
+                ("password", PW.as_bytes().to_vec()),
+                ("host password", b"browser-only-password-1234".to_vec()),
+                ("username", b"browser-only-user-name".to_vec()),
+                ("host name", b"added-in-browser".to_vec()),
+            ],
+        );
     });
 }

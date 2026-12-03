@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Start in tmux": the session a tab attaches to, and the command that
-//! attaches to it (or creates it) on the server.
+//! attaches to it (or creates it) on the server. Shared by the apps and the
+//! web client.
 
 /// The tmux session for a new tab on `host_name`: `opnterm-<host>`, or
 /// `opnterm-<host>-2`, `-3`… when another open tab already uses that one.

@@ -244,6 +244,7 @@ fn pending_delete_survives_a_restart_and_finishes_later() {
             user_id: user,
             refresh_token: opnterm_core::secret::Secret::from("r"),
             device_name: "Mac".into(),
+            sessions_key: None,
         };
         let keep = d
             .add_server_workspace(

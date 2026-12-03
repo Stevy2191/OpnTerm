@@ -155,7 +155,7 @@ impl SyncServer {
                 };
                 (200, serde_json::to_value(resp).unwrap())
             }
-            Method::Put => (404, json!({})),
+            Method::Put | Method::Delete => (404, json!({})),
         }
     }
 }
@@ -660,6 +660,7 @@ async fn server_session_never_uploaded() {
             user_id: Uuid::new_v4(),
             refresh_token: Secret::from("stored-refresh-token-SECRET-1"),
             device_name: "Mac".into(),
+            sessions_key: None,
         })
         .unwrap();
     a.repo(ws).save_host(&host(ws, "web", "10.0.0.1")).unwrap();

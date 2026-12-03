@@ -166,6 +166,17 @@ impl Server {
         parse(r)
     }
 
+    pub fn delete_auth(&self, path: &str, access: &str) -> (u16, Value) {
+        let r = self
+            .client
+            .delete(format!("{}{path}", self.base))
+            .header("OpnTerm-Api", "1")
+            .bearer_auth(access)
+            .send()
+            .unwrap();
+        parse(r)
+    }
+
     /// POST as if relayed by the local (trusted) proxy for client `ip`.
     pub fn post_from(&self, ip: &str, path: &str, body: &Value) -> (u16, Value) {
         let r = self
@@ -218,6 +229,25 @@ impl Drop for Server {
 /// Run the binary expecting it to refuse to start; returns (status, stdout+stderr).
 pub fn run_expect_exit(dir: &Path, secret: &str) -> (ExitStatus, String) {
     let out = command(dir, secret)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run opnterm-server");
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status, s)
+}
+
+/// [`run_expect_exit`] with extra environment variables.
+pub fn run_expect_exit_with(
+    dir: &Path,
+    secret: &str,
+    extra: &[(&str, &str)],
+) -> (ExitStatus, String) {
+    let mut cmd = command(dir, secret);
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let out = cmd
         .stdin(Stdio::null())
         .output()
         .expect("run opnterm-server");
@@ -297,7 +327,12 @@ pub fn app_login(s: &Server, email: &str, password: &str) -> (u16, Value) {
 
 /// Start a fresh server and create the admin through the setup token.
 pub fn with_admin(dir: &Path) -> (Server, Account, Value) {
-    let s = Server::start(dir, &random_secret());
+    with_admin_env(dir, &[])
+}
+
+/// [`with_admin`] with extra environment variables for the server.
+pub fn with_admin_env(dir: &Path, extra: &[(&str, &str)]) -> (Server, Account, Value) {
+    let s = Server::start_with(dir, &random_secret(), extra);
     let admin = Account::new("admin@example.com");
     let tok = s.setup_token.clone().expect("setup link printed");
     let (st, v) = s.post("/v1/register", &admin.register_body(Some(&tok), None));
