@@ -15,7 +15,7 @@ version = "2.0.0"
 # not ask for more than the app's own version, so this stays 0.3.0 until the
 # release bump; raise it to that release's version then. The test
 # `circuit_skins_ask_for_the_release_that_has_them` fails until you do.
-min_app_version = "0.3.0"
+min_app_version = "0.3.1"
 license = "GPL-3.0-or-later"
 
 [tokens]
