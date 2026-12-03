@@ -7,7 +7,9 @@
 //! - [`keys`]: each device's own key.
 //! - [`Tunnel`]: one running network (its task, UDP socket and WireGuard
 //!   state), handing out [`WgStream`]s: TCP connections inside the network
-//!   that SSH and Telnet use like sockets.
+//!   that SSH and Telnet use like sockets. Addresses outside the network's
+//!   allowed addresses are refused before anything is sent.
+//! - [`dns`]: host names looked up through the network's name servers.
 //!
 //! # Why `gotatun`
 //!
@@ -36,13 +38,16 @@
 
 pub mod config;
 mod device;
+pub mod dns;
 pub mod keys;
 mod stack;
 mod stream;
+mod udp;
 
 pub use device::{CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, Status, Tunnel, TunnelConfig, WgError};
 pub use stack::TCP_BUFFER;
 pub use stream::WgStream;
+pub use udp::WgUdp;
 
 /// Curve25519 keys, for making each device's own WireGuard key.
 pub use gotatun::x25519;

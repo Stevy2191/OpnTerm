@@ -189,9 +189,9 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
   failing the whole pull. A kind that is known but device-local is still refused.
 - [x] Test `unknown_kind_skipped`: a pull containing `{"kind":"future_kind"}` applies the
   other items and keeps syncing.
-- [ ] Release this as its own version (CLAUDE.md "Releases") before Task 3 lands on
+- [x] Release this as its own version (CLAUDE.md "Releases") before Task 3 lands on
   `main`. Merged in PR #46 (on a branch from `main`, with a re-pull of skipped items once
-  the app knows their kind); goes out in 0.3.1.
+  the app knows their kind); released in 0.3.1.
 
 ## Task 3: Network records
 
@@ -244,7 +244,7 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
   used.
 - [x] `stream.rs`: `WgStream` implements `AsyncRead + AsyncWrite` with wakers, so SSH and
   SFTP get backpressure. Dropping it closes the TCP connection cleanly.
-- [ ] `dns.rs`: an A/AAAA lookup through the tunnel to the network's DNS servers via
+- [x] `dns.rs`: an A/AAAA lookup through the tunnel to the network's DNS servers via
   `hickory-proto` messages over a smoltcp UDP socket. With no DNS set, names fall back to
   the system resolver and the UI says so.
 - [ ] `manager.rs`: `NetworkManager::dial(network, host, port)` starts the network if
@@ -272,6 +272,18 @@ buffer and TCP then waited seconds to resend), and smoltcp's delayed ACK is off 
 back window updates). A rare 1 s pause remains when both directions are saturated and a
 receive buffer is completely full; `throughput_bounded_memory` (step 3) will show whether
 it matters. Steps 2 (DNS, allowed-IPs check on connect) and 3 (manager) follow.
+
+**Step 2 done 2026-12-03** (`dns.rs`, `udp.rs`; tests `dns_over_tunnel`,
+`outside_allowed_ips_refused`, plus `a_silent_name_server_is_reported` and
+`without_name_servers_the_computers_resolver_is_used`). `Tunnel::lookup` sends A and AAAA
+queries (random ids, replies checked for id, type and name) to each of the network's name
+servers in turn, 2 s each, and returns IPv4 addresses first with where the answer came
+from (`Via::Network`, `Via::System` with no name servers set, `Via::Address` for a
+literal address). "No such host" from a server is final; silence moves on to the next
+server. `Tunnel::connect` and `WgUdp::send_to` refuse an address outside AllowedIPs
+before anything is sent or any handshake is waited for, and a name server outside
+AllowedIPs is never asked. The refusal check lives on `Tunnel`, so the manager (step 3)
+gets it for free.
 
 ## Task 5: Connecting through a network
 

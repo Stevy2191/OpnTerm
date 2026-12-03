@@ -9,7 +9,7 @@
 //! an `.await`.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 use crate::keys;
 use crate::stack::{Stack, source};
 use crate::stream::WgStream;
+use crate::udp::WgUdp;
 use crate::x25519::{PublicKey, StaticSecret};
 
 /// How long [`Tunnel::connect`] waits for the first handshake.
@@ -58,6 +59,9 @@ pub struct TunnelConfig {
     pub bind: Option<SocketAddr>,
     pub addresses: Vec<IpNet>,
     pub allowed_ips: Vec<IpNet>,
+    /// Name servers inside the network; empty uses the computer's own
+    /// resolver (see [`crate::dns`]).
+    pub dns: Vec<IpAddr>,
     pub persistent_keepalive: Option<u16>,
     pub mtu: u16,
     pub handshake_timeout: Duration,
@@ -81,6 +85,7 @@ impl TunnelConfig {
             bind: None,
             addresses: network.addresses.clone(),
             allowed_ips: network.peer.allowed_ips.clone(),
+            dns: network.dns.clone(),
             persistent_keepalive: network.peer.persistent_keepalive,
             mtu: network.mtu,
             handshake_timeout: HANDSHAKE_TIMEOUT,
@@ -107,6 +112,10 @@ pub enum WgError {
     TimedOut(SocketAddr),
     /// The network stopped.
     Stopped(String),
+    /// The address is not one the network reaches (its AllowedIPs).
+    OutsideAllowed(IpAddr),
+    /// A host name could not be looked up.
+    Dns { name: String, why: String },
 }
 
 impl std::fmt::Display for WgError {
@@ -125,6 +134,12 @@ impl std::fmt::Display for WgError {
             Self::Refused(to) => write!(f, "{to} refused the connection"),
             Self::TimedOut(to) => write!(f, "{to} did not answer in time"),
             Self::Stopped(why) => write!(f, "The network stopped: {why}"),
+            Self::OutsideAllowed(ip) => write!(
+                f,
+                "{ip} is not in the network's allowed addresses (AllowedIPs), so it is not \
+                 reached through the network"
+            ),
+            Self::Dns { name, why } => write!(f, "Cannot look up {name}: {why}"),
         }
     }
 }
@@ -172,6 +187,8 @@ pub struct Tunnel {
     local_addr: SocketAddr,
     endpoint: String,
     handshake_timeout: Duration,
+    allowed: Arc<[IpNet]>,
+    pub(crate) dns: Vec<IpAddr>,
 }
 
 impl std::fmt::Debug for Tunnel {
@@ -245,12 +262,13 @@ impl Tunnel {
         });
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (status_tx, status) = watch::channel(Status::Handshaking);
+        let allowed: Arc<[IpNet]> = config.allowed_ips.into();
         let task = Task {
             shared: shared.clone(),
             tunn,
             udp,
             peer,
-            allowed_ips: config.allowed_ips,
+            allowed_ips: allowed.clone(),
             mtu: MtuWatcher::new(config.mtu),
             status: status_tx,
         };
@@ -265,7 +283,28 @@ impl Tunnel {
             local_addr,
             endpoint,
             handshake_timeout: config.handshake_timeout,
+            allowed,
+            dns: config.dns,
         })
+    }
+
+    /// Whether `ip` is reached through this network (its AllowedIPs).
+    pub fn allows(&self, ip: IpAddr) -> bool {
+        self.allowed.iter().any(|n| n.contains(&ip))
+    }
+
+    /// A UDP socket inside the network, on `port` or a free one.
+    pub fn bind_udp(&self, port: Option<u16>) -> Result<WgUdp, WgError> {
+        let mut st = self.shared.lock();
+        if let Some(why) = &st.stopped {
+            return Err(WgError::Stopped(why.clone()));
+        }
+        let handle = st.bind_udp(port).map_err(WgError::Config)?;
+        Ok(WgUdp::new(
+            self.shared.clone(),
+            handle,
+            self.allowed.clone(),
+        ))
     }
 
     /// The network's status, updated as it changes.
@@ -302,7 +341,12 @@ impl Tunnel {
     }
 
     /// Opens a TCP connection to `to` inside the network.
+    /// An address outside the network's allowed addresses is refused
+    /// before anything is sent.
     pub async fn connect(&self, to: SocketAddr) -> Result<WgStream, WgError> {
+        if !self.allows(to.ip()) {
+            return Err(WgError::OutsideAllowed(to.ip()));
+        }
         self.wait_up().await?;
         let handle = self.shared.lock().connect(to).map_err(WgError::Config)?;
         self.shared.wake.notify_one();
@@ -400,7 +444,7 @@ struct Task {
     /// Where the endpoint is: set from the configuration, then from where
     /// its authenticated packets come from (it may move too).
     peer: Option<SocketAddr>,
-    allowed_ips: Vec<IpNet>,
+    allowed_ips: Arc<[IpNet]>,
     mtu: MtuWatcher,
     status: watch::Sender<Status>,
 }

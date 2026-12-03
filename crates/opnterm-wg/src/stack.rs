@@ -10,7 +10,7 @@ use std::time::Duration;
 use opnterm_core::network::IpNet;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
-use smoltcp::socket::tcp;
+use smoltcp::socket::{tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpCidr};
 
@@ -20,6 +20,8 @@ pub const TCP_BUFFER: usize = 256 * 1024;
 /// Packets waiting each way between WireGuard and the stack. More are
 /// dropped, as a router would; TCP sends them again.
 const MAX_QUEUED: usize = 1024;
+/// Datagrams a UDP socket holds each way (DNS needs only a few).
+const UDP_PACKETS: usize = 16;
 /// How long a closed connection may wait for the other side's FIN before
 /// it is dropped.
 const CLOSE_GRACE: Duration = Duration::from_secs(30);
@@ -211,6 +213,30 @@ impl Stack {
         s.listen(port)
             .map_err(|e| format!("cannot listen on {port}: {e}"))?;
         Ok(self.sockets.add(s))
+    }
+
+    /// A UDP socket on `port`, or on a free port for `None` (DNS queries).
+    pub fn bind_udp(&mut self, port: Option<u16>) -> Result<SocketHandle, String> {
+        let buffer = || {
+            udp::PacketBuffer::new(
+                vec![udp::PacketMetadata::EMPTY; UDP_PACKETS],
+                vec![0; UDP_PACKETS * 1500],
+            )
+        };
+        let mut s = udp::Socket::new(buffer(), buffer());
+        let port = port.unwrap_or_else(|| {
+            let p = self.next_port;
+            self.next_port = if p == u16::MAX { 49152 } else { p + 1 };
+            p
+        });
+        s.bind(port)
+            .map_err(|e| format!("cannot use UDP port {port}: {e}"))?;
+        Ok(self.sockets.add(s))
+    }
+
+    /// A UDP socket was dropped; it holds no connection, so it goes now.
+    pub fn remove_udp(&mut self, h: SocketHandle) {
+        self.sockets.remove(h);
     }
 
     /// A stream was dropped: close its connection, and let it go once

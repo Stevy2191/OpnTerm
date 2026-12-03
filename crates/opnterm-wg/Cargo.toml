@@ -17,6 +17,8 @@ base64 = "0.22"
 getrandom = "0.3"
 zeroize.workspace = true
 bytes.workspace = true
+# DNS messages for lookups through the tunnel (already used by opnterm-scan).
+hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
 # Larger UDP buffers than tokio can ask for (already used by opnterm-scan).
 socket2 = "0.6"
 tokio = { workspace = true, features = ["net", "io-util"] }
@@ -34,3 +36,4 @@ smoltcp = { version = "0.14", default-features = false, features = [
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread"] }
+hickory-proto = { version = "0.26", default-features = false, features = ["std"] }

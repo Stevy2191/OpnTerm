@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use opnterm_core::secret::Secret;
+use opnterm_wg::dns::Via;
 use opnterm_wg::keys;
 use opnterm_wg::{Status, Tunnel, TunnelConfig, WgError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -37,6 +38,7 @@ fn config(
         bind: Some("127.0.0.1:0".parse().unwrap()),
         addresses: vec![address.parse().unwrap()],
         allowed_ips: vec![allowed.parse().unwrap()],
+        dns: Vec::new(),
         persistent_keepalive: None,
         mtu: 1420,
         handshake_timeout: Duration::from_secs(5),
@@ -308,4 +310,182 @@ fn a_network_record_makes_a_config() {
     bad.private_key = Secret::from("nope");
     let err = TunnelConfig::new(&network, &bad).err().unwrap();
     assert!(err.to_string().contains("this device's key"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_allowed_ips_refused() {
+    // An endpoint that never answers: a refusal must not wait for it.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    silent.set_nonblocking(true).unwrap();
+    let mut cfg = config(
+        &keys::generate(),
+        public(&keys::generate()),
+        "10.99.0.2/32",
+        "10.99.0.0/24",
+        Some(silent.local_addr().unwrap().to_string()),
+    );
+    cfg.dns = vec!["192.168.77.1".parse().unwrap()];
+    let client = Tunnel::start(cfg).await.unwrap();
+    // Only the first handshake has gone out so far.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut buf = [0u8; 2048];
+    while silent.recv(&mut buf).is_ok() {}
+
+    let started = Instant::now();
+    let outside: SocketAddr = "192.168.5.5:22".parse().unwrap();
+    let err = client.connect(outside).await.unwrap_err();
+    assert_eq!(err, WgError::OutsideAllowed(outside.ip()));
+    assert!(err.to_string().contains("AllowedIPs"), "{err}");
+    let err = client
+        .connect("[fd00::1]:22".parse().unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WgError::OutsideAllowed(_)));
+    assert!(client.allows("10.99.0.200".parse().unwrap()));
+    assert!(!client.allows("10.99.1.1".parse().unwrap()));
+
+    // UDP too, and a name server outside the network is not asked.
+    let udp = client.bind_udp(None).unwrap();
+    let e = udp.send_to(b"x", outside).await.unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+    let err = client.lookup("nas.lan").await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Cannot look up nas.lan: the network's name server 192.168.77.1 \
+         is not in its allowed addresses (AllowedIPs)"
+    );
+    assert!(started.elapsed() < Duration::from_secs(8));
+    // Nothing but handshakes left this side: no data packet (type 4).
+    while let Ok(n) = silent.recv(&mut buf) {
+        assert_eq!(buf[0], 1, "only handshake initiations, {n} bytes");
+    }
+}
+
+mod name_server {
+    use super::*;
+    use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
+    use hickory_proto::rr::rdata::{A, AAAA};
+    use hickory_proto::rr::{RData, Record, RecordType};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Answers on the endpoint's side of the tunnel, port 53: `nas.lan`
+    /// and `echo.lan`, "no such name" for the rest. Counts the queries.
+    pub async fn serve(server: Arc<Tunnel>, asked: Arc<AtomicUsize>) {
+        let socket = server.bind_udp(Some(53)).unwrap();
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let Ok((n, from)) = socket.recv_from(&mut buf).await else {
+                return;
+            };
+            asked.fetch_add(1, Ordering::SeqCst);
+            let Ok(q) = Message::from_vec(&buf[..n]) else {
+                continue;
+            };
+            let mut reply = Message::new(q.metadata.id, MessageType::Response, OpCode::Query);
+            let question = q.queries[0].clone();
+            let name = question.name().to_ascii().to_lowercase();
+            let a: Option<RData> = match (name.as_str(), question.query_type()) {
+                ("nas.lan.", RecordType::A) => Some(RData::A(A("10.99.0.50".parse().unwrap()))),
+                ("nas.lan.", RecordType::AAAA) => {
+                    Some(RData::AAAA(AAAA("fd00::50".parse().unwrap())))
+                }
+                ("echo.lan.", RecordType::A) => Some(RData::A(A(SERVER_IP.parse().unwrap()))),
+                ("echo.lan.", RecordType::AAAA) => None,
+                _ => {
+                    reply.metadata.response_code = ResponseCode::NXDomain;
+                    None
+                }
+            };
+            if let Some(rdata) = a {
+                reply.add_answer(Record::from_rdata(question.name().clone(), 60, rdata));
+            }
+            reply.add_query(question);
+            let _ = socket.send_to(&reply.to_vec().unwrap(), from).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_over_tunnel() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (client_key, server_key) = (keys::generate(), keys::generate());
+    let server = Arc::new(endpoint(&server_key, public(&client_key)).await);
+    let asked = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(name_server::serve(server.clone(), asked.clone()));
+    tokio::spawn(echo_forever(server.clone()));
+    let mut cfg = config(
+        &client_key,
+        public(&server_key),
+        "10.99.0.2/32",
+        "10.99.0.0/24",
+        Some(server.local_addr().to_string()),
+    );
+    cfg.dns = vec![SERVER_IP.parse().unwrap()];
+    let client = Tunnel::start(cfg).await.unwrap();
+
+    // `nas.lan` is a name only the network knows.
+    let r = client.lookup("nas.lan").await.unwrap();
+    assert_eq!(r.via, Via::Network);
+    assert_eq!(
+        r.addrs,
+        [
+            "10.99.0.50".parse::<std::net::IpAddr>().unwrap(),
+            "fd00::50".parse().unwrap()
+        ]
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "an A and an AAAA query");
+    assert_eq!(client.lookup("NAS.lan.").await.unwrap().addrs.len(), 2);
+
+    let err = client.lookup("missing.lan").await.unwrap_err();
+    assert_eq!(err.to_string(), "Cannot look up missing.lan: no such host");
+    assert!(matches!(
+        client.lookup("not a name!").await,
+        Err(WgError::Dns { .. })
+    ));
+    // An address is not looked up at all.
+    let before = asked.load(Ordering::SeqCst);
+    let r = client.lookup("10.99.0.7").await.unwrap();
+    assert_eq!((r.via, r.addrs.len()), (Via::Address, 1));
+    assert_eq!(asked.load(Ordering::SeqCst), before);
+
+    // A name, then a connection to it.
+    let ip = client.lookup("echo.lan").await.unwrap().addrs[0];
+    let mut s = client
+        .connect(SocketAddr::new(ip, ECHO_PORT))
+        .await
+        .unwrap();
+    assert_eq!(round_trip(&mut s, b"by name").await, b"by name");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_name_server_is_reported() {
+    // Inside the network, but nothing answers there.
+    let (client_key, server_key) = (keys::generate(), keys::generate());
+    let server = std::sync::Arc::new(endpoint(&server_key, public(&client_key)).await);
+    let mut cfg = config(
+        &client_key,
+        public(&server_key),
+        "10.99.0.2/32",
+        "10.99.0.0/24",
+        Some(server.local_addr().to_string()),
+    );
+    cfg.dns = vec!["10.99.0.9".parse().unwrap()];
+    let client = Tunnel::start(cfg).await.unwrap();
+    let started = Instant::now();
+    let err = client.lookup("nas.lan").await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Cannot look up nas.lan: the network's name servers did not answer"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_name_servers_the_computers_resolver_is_used() {
+    let p = pair().await;
+    let r = p.client.lookup("localhost").await.unwrap();
+    assert_eq!(r.via, Via::System);
+    assert!(r.addrs.iter().all(|a| a.is_loopback()), "{:?}", r.addrs);
 }
