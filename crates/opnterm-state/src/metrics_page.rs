@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use opnterm_core::ids::HostId;
 use opnterm_metrics::{
-    CpuCounters, Filesystem, HistoryPoint, HostDetail, HostStatus, Login, Logins, MetricsIssue,
-    ProbeError,
+    CpuCounters, Filesystem, HistoryPoint, HostDetail, HostSample, HostStatus, Login, Logins,
+    MetricsIssue, ProbeError,
 };
 
 use crate::dashboard::{age_text, issue_text};
@@ -104,6 +104,14 @@ impl Range {
             Range::Live => 2 * DETAIL_EVERY_MS + DETAIL_EVERY_MS / 2,
             r => (150_000).max(2 * r.bucket_ms()),
         }
+    }
+
+    /// How close a point of this computer's history must be for a server
+    /// point to be left out ([`fill_gaps`]): half the longest line drawn,
+    /// so a hole the graph would bridge anyway gets nothing from the
+    /// server.
+    pub fn fill_near_ms(self) -> i64 {
+        self.bridge_ms() / 2
     }
 
     /// How long a read of this range's history is used before it is read
@@ -301,6 +309,143 @@ pub fn points_graph(
 ) -> Graph {
     let series = figures.iter().map(|f| figure_series(points, *f)).collect();
     graph(series, range.end_ms(now_ms), range, scale)
+}
+
+// --- The server's history -------------------------------------------------
+
+/// The history points of the server's samples of a host (level 2
+/// monitoring): one for each sample whose probe found metrics, as the
+/// Dashboard records its own (a down host or a Telnet check gives none).
+pub fn server_points(samples: &[HostSample]) -> Vec<HistoryPoint> {
+    samples
+        .iter()
+        .filter_map(|s| {
+            s.probe
+                .as_ref()
+                .filter(|p| p.found_anything())
+                .map(|p| p.history_point(s.at_ms))
+        })
+        .collect()
+}
+
+/// `local` with the holes filled from `server`: a server point is taken
+/// only when no local point is within `near_ms` of it, so where this
+/// computer has history it is drawn as it is, and the server's shows only
+/// where this computer has none (it was off, asleep or away). Both are
+/// sorted by time; so is the result.
+pub fn fill_gaps(
+    local: &[HistoryPoint],
+    server: &[HistoryPoint],
+    near_ms: i64,
+) -> Vec<HistoryPoint> {
+    let covered = |at: i64| {
+        let i = local.partition_point(|p| p.at_ms < at);
+        let after = local.get(i).is_some_and(|p| p.at_ms - at <= near_ms);
+        let before = i > 0 && at - local[i - 1].at_ms <= near_ms;
+        after || before
+    };
+    let mut out: Vec<HistoryPoint> = local
+        .iter()
+        .copied()
+        .chain(server.iter().copied().filter(|p| !covered(p.at_ms)))
+        .collect();
+    out.sort_by_key(|p| p.at_ms);
+    out
+}
+
+/// How long a failed or impossible fetch of the server's history waits
+/// before the next.
+pub const SERVER_RETRY_MS: i64 = 60_000;
+
+/// The server's history of one host for its Metrics tab, in memory only:
+/// fetched once for the longest range shown, then only what is new, at
+/// most as often as the shortest range shown rereads its own history.
+#[derive(Debug, Default)]
+pub struct ServerHistory {
+    /// Covered from this time (the `since` of the last full fetch).
+    from: Option<i64>,
+    points: Vec<HistoryPoint>,
+    /// The newest sample's time (with or without metrics): the next
+    /// fetch asks for what came after it.
+    last_ms: Option<i64>,
+    fetched_at: Option<i64>,
+    retry_at: i64,
+    fetching: bool,
+}
+
+impl ServerHistory {
+    /// The points fetched, oldest first.
+    pub fn points(&self) -> &[HistoryPoint] {
+        &self.points
+    }
+
+    /// The `since` (Unix ms) of the fetch due at `now_ms` for a window
+    /// starting at `from_ms`, if one is: a full one when the window
+    /// starts before what is held (at once), else what is new, once
+    /// `every_ms` passed since the last. Never while one is running, nor
+    /// before a retry is due.
+    pub fn due(&self, from_ms: i64, every_ms: i64, now_ms: i64) -> Option<i64> {
+        if self.fetching || now_ms < self.retry_at {
+            return None;
+        }
+        match self.from {
+            Some(f) if f <= from_ms => {
+                let fresh = self.fetched_at.is_some_and(|t| now_ms - t < every_ms);
+                (!fresh).then(|| self.last_ms.map_or(f, |l| l.saturating_add(1).max(f)))
+            }
+            _ => Some(from_ms),
+        }
+    }
+
+    /// A fetch from `since` started.
+    pub fn start(&mut self) {
+        self.fetching = true;
+    }
+
+    /// No fetch can be made now (the workspace is not signed in to a
+    /// server): asks again after [`SERVER_RETRY_MS`].
+    pub fn unavailable(&mut self, now_ms: i64) {
+        self.retry_at = now_ms.saturating_add(SERVER_RETRY_MS);
+    }
+
+    /// The fetch from `since` ended at `now_ms`: its points and its newest
+    /// sample's time, or `None` when it failed (tried again after
+    /// [`SERVER_RETRY_MS`]). A fetch from before what is held replaces it;
+    /// a later one adds what is new. Points past the longest range go.
+    pub fn finish(
+        &mut self,
+        since: i64,
+        result: Option<(Vec<HistoryPoint>, Option<i64>)>,
+        now_ms: i64,
+    ) {
+        self.fetching = false;
+        let Some((points, last)) = result else {
+            self.unavailable(now_ms);
+            return;
+        };
+        if self.from.is_none_or(|f| since < f) {
+            self.from = Some(since);
+            self.points = points;
+            self.last_ms = last;
+        } else {
+            let newest = self.points.last().map_or(i64::MIN, |p| p.at_ms);
+            self.points
+                .extend(points.into_iter().filter(|p| p.at_ms > newest));
+            self.last_ms = self.last_ms.max(last);
+        }
+        self.fetched_at = Some(now_ms);
+        let keep_from = Range::Week.window(now_ms).0;
+        if self.from.is_some_and(|f| f < keep_from) {
+            self.points.retain(|p| p.at_ms >= keep_from);
+            self.from = Some(keep_from);
+        }
+    }
+
+    /// The next [`Self::due`] asks for what is new at once (Refresh).
+    pub fn expire(&mut self) {
+        self.fetched_at = None;
+        self.retry_at = 0;
+    }
 }
 
 /// Counters older than this give no average: the run's own one-second
@@ -795,6 +940,109 @@ impl DetailScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_gaps_takes_server_points_only_in_holes() {
+        let local = [
+            pt(0, Some(1.0)),
+            pt(60_000, Some(2.0)),
+            pt(600_000, Some(3.0)),
+        ];
+        let server = [
+            pt(30_000, Some(9.0)),  // between two local points
+            pt(200_000, Some(9.0)), // in the hole
+            pt(300_000, Some(9.0)), // in the hole
+            pt(560_000, Some(9.0)), // near the next local point
+            pt(900_000, Some(9.0)), // after the local history
+        ];
+        let at: Vec<i64> = fill_gaps(&local, &server, 75_000)
+            .iter()
+            .map(|p| p.at_ms)
+            .collect();
+        assert_eq!(at, [0, 60_000, 200_000, 300_000, 600_000, 900_000]);
+        // No local history: all of the server's.
+        assert_eq!(fill_gaps(&[], &server, 75_000), server);
+        // No server history: the local one as it is.
+        assert_eq!(fill_gaps(&local, &[], 75_000), local);
+    }
+
+    #[test]
+    fn server_points_skip_samples_without_metrics() {
+        use opnterm_metrics::{ProbeResult, SampleSource};
+        let sample = |at: i64, probe: Option<ProbeResult>| HostSample {
+            host: HostId(uuid::Uuid::nil()),
+            at_ms: at,
+            source: SampleSource::Server,
+            status: HostStatus::Up,
+            rtt_ms: None,
+            probe,
+            refused: false,
+            issue: None,
+        };
+        let found = ProbeResult {
+            cpu_percent: Some(42.0),
+            ..ProbeResult::default()
+        };
+        let points = server_points(&[
+            sample(1, Some(found)),
+            sample(2, None),
+            sample(3, Some(ProbeResult::default())),
+        ]);
+        assert_eq!(points.len(), 1);
+        assert_eq!((points[0].at_ms, points[0].cpu), (1, Some(42.0)));
+    }
+
+    #[test]
+    fn server_history_fetches_full_then_new() {
+        let mut h = ServerHistory::default();
+        let now = 10 * 24 * 3_600_000;
+        let hour = Range::Hour.window(now).0;
+        // Nothing held: the whole window.
+        assert_eq!(h.due(hour, 30_000, now), Some(hour));
+        h.start();
+        assert_eq!(h.due(hour, 30_000, now), None, "one at a time");
+        h.finish(
+            hour,
+            Some((vec![pt(now - 1_000, None)], Some(now - 500))),
+            now,
+        );
+        // Fresh: nothing; later, only what came after the newest sample.
+        assert_eq!(h.due(hour, 30_000, now + 1_000), None);
+        assert_eq!(h.due(hour, 30_000, now + 30_000), Some(now - 499));
+        h.start();
+        h.finish(
+            now - 499,
+            Some((
+                vec![pt(now - 1_000, None), pt(now + 20_000, None)],
+                Some(now + 20_000),
+            )),
+            now + 30_000,
+        );
+        let at: Vec<i64> = h.points().iter().map(|p| p.at_ms).collect();
+        assert_eq!(at, [now - 1_000, now + 20_000], "no duplicate");
+        // A longer range: a full fetch at once, which replaces.
+        let week = Range::Week.window(now + 31_000).0;
+        assert_eq!(h.due(week, 30_000, now + 31_000), Some(week));
+        h.start();
+        h.finish(week, Some((vec![pt(week, None)], Some(week))), now + 32_000);
+        assert_eq!(h.points().len(), 1);
+        // A failure waits before the next try; Refresh does not wait.
+        assert!(h.due(week, 30_000, now + 70_000).is_some());
+        h.start();
+        h.finish(week, None, now + 70_000);
+        assert_eq!(h.due(week, 30_000, now + 71_000), None);
+        assert!(
+            h.due(week, 30_000, now + 70_000 + SERVER_RETRY_MS)
+                .is_some()
+        );
+        h.expire();
+        assert!(h.due(week, 30_000, now + 71_000).is_some());
+        // Not signed in: asked again later.
+        let mut h = ServerHistory::default();
+        h.unavailable(now);
+        assert_eq!(h.due(hour, 30_000, now + 1), None);
+        assert_eq!(h.due(hour, 30_000, now + SERVER_RETRY_MS), Some(hour));
+    }
 
     fn pt(at: i64, cpu: Option<f32>) -> HistoryPoint {
         HistoryPoint {

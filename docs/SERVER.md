@@ -362,7 +362,15 @@ and delete hosts, folders, saved credentials, snippets and workspace defaults.
   support depends on the version) and the page at an `https://` address (or
   `localhost`). Changing the master password elsewhere turns it off; signing out
   removes it.
-- **Not in a browser:** the Dashboard, port forwarding, folder uploads and downloads, and the SSH
+- **Dashboard and Metrics:** **Dashboard** in the list shows every host of the
+  workspace the server monitors (see Monitoring above): its status, CPU, memory and
+  disk, uptime and Docker, with what needs attention and since when. A host's
+  **Metrics** (from the Dashboard or the host's details) shows the latest figures
+  (load, memory, each disk, containers, system) and graphs of CPU, memory and disk
+  for 1 hour to 30 days, from the server's samples. A browser can't check hosts
+  itself, so hosts the server does not monitor are only counted; both refresh every
+  minute while shown.
+- **Not in a browser:** port forwarding, folder uploads and downloads, and the SSH
   agent.
 
 ### Checking the page your server serves
@@ -510,7 +518,9 @@ project's own.
   Dashboard's check every minute (SSH: status and metrics; Telnet: up or down),
   keeps the samples 30 days (every one for a day, then one per 15 minutes) and
   serves them to the apps, which show the server's sample when they haven't
-  checked the host themselves in the last 3 minutes. What needs attention is
+  checked the host themselves in the last 3 minutes. A host's Metrics page fills
+  the holes in its own history (time the app was closed) with the server's
+  samples, for CPU, memory and disk. What needs attention is
   shown in the apps as before. Alerts by webhook or email are planned for a later
   release.
 - **Scheduled snippets.** Up to 20 per account, each on a kept SSH host, every so

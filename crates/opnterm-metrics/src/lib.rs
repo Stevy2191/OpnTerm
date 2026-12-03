@@ -2,13 +2,16 @@
 //! Host metrics for the Dashboard: the read-only probe command run over SSH,
 //! its parser, and the serializable sample types with their merge rule.
 //!
-//! GUI-free so the server can reuse it unchanged.
+//! GUI-free so the server can reuse it unchanged. Without the default
+//! `check` feature (the TCP up/down check, which needs tokio's network)
+//! it builds for the web client too.
 
 pub mod api;
 pub mod attention;
 pub mod detail;
 pub mod probe;
 pub mod sample;
+#[cfg(feature = "check")]
 pub mod status;
 
 pub use attention::{Attention, attention};
@@ -22,4 +25,5 @@ pub use probe::{
     parse_probe,
 };
 pub use sample::{HostSample, HostStatus, MetricsIssue, ProbeError, SampleSource, newer};
+#[cfg(feature = "check")]
 pub use status::{CHECK_TIMEOUT, CheckError, NEXT_ADDRESS_DELAY, tcp_check, tcp_check_addrs};

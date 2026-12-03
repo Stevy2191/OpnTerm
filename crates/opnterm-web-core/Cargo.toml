@@ -11,6 +11,9 @@ publish = false
 # The shared crates without the app's SQLite store.
 opnterm-core = { path = "../opnterm-core", default-features = false }
 opnterm-proto = { path = "../opnterm-proto" }
+# The server's monitoring data (Dashboard and host metrics), without the
+# up/down check, which a browser cannot run.
+opnterm-metrics = { path = "../opnterm-metrics", default-features = false }
 opnterm-sync = { path = "../opnterm-sync", default-features = false }
 opnterm-vault = { path = "../opnterm-vault" }
 # Signing in, algorithm policy and host key checks, shared with the apps.
