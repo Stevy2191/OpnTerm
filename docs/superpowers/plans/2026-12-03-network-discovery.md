@@ -35,8 +35,8 @@ It builds on what exists:
 
 | Part | Issue | Status | Done (date · commit · who) |
 |---|---|---|---|
-| 1. MAC address and manufacturer | #25 | In progress (Stevy2191 / Claude, 2026-12-03) | |
-| 2. Device names: Bonjour, NetBIOS, UPnP, SNMP | #26 | Not started | |
+| 1. MAC address and manufacturer | #25 | Done | 2026-12-03 · ea9bedf · Stevy2191 (Claude) |
+| 2. Device names: Bonjour, NetBIOS, UPnP, SNMP | #26 | In progress (Stevy2191 / Claude, 2026-12-03) | |
 | 3. Full discovery view: table, details, actions, export, Wake-on-LAN | #28 | Not started | |
 | 4. Device type and OS | #27 | Not started | |
 | 5. Remember networks and devices: new, gone, changed | #29 | Not started | |
