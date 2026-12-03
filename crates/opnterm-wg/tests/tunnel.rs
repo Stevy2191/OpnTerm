@@ -489,3 +489,94 @@ async fn without_name_servers_the_computers_resolver_is_used() {
     assert_eq!(r.via, Via::System);
     assert!(r.addrs.iter().all(|a| a.is_loopback()), "{:?}", r.addrs);
 }
+
+const DISCARD_PORT: u16 = 9;
+
+/// Reads and throws away (port 9), counting bytes; `pause` holds reading.
+async fn discard_forever(
+    server: std::sync::Arc<Tunnel>,
+    pause: std::sync::Arc<tokio::sync::Notify>,
+    hold: bool,
+) {
+    while let Ok(mut s) = server.accept(DISCARD_PORT).await {
+        let pause = pause.clone();
+        tokio::spawn(async move {
+            if hold {
+                pause.notified().await;
+            }
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(1..) = s.read(&mut buf).await {}
+            let _ = s.write_all(b"done").await;
+        });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn throughput_bounded_memory() {
+    let p = pair().await;
+    let pause = std::sync::Arc::new(tokio::sync::Notify::new());
+    tokio::spawn(discard_forever(p.server.clone(), pause.clone(), true));
+    let to: SocketAddr = format!("{SERVER_IP}:{DISCARD_PORT}").parse().unwrap();
+
+    // Backpressure: the far side does not read, so a writer stops after
+    // about two buffers (this side's send buffer and the far side's
+    // receive buffer) instead of filling memory.
+    let mut s = p.client.connect(to).await.unwrap();
+    let chunk = vec![7u8; 64 * 1024];
+    let mut written = 0usize;
+    loop {
+        match tokio::time::timeout(Duration::from_millis(1500), s.write(&chunk)).await {
+            Ok(Ok(n)) => written += n,
+            Ok(Err(e)) => panic!("{e}"),
+            Err(_) => break,
+        }
+        assert!(
+            written <= 4 * opnterm_wg::TCP_BUFFER,
+            "{written} bytes taken"
+        );
+    }
+    eprintln!("backpressure after {written} bytes");
+    assert!(written >= opnterm_wg::TCP_BUFFER, "only {written} bytes");
+    pause.notify_one();
+
+    // Throughput one way (an SFTP transfer): about 20 MiB/s in a debug
+    // build on a laptop. The bound only catches stalls, not slow machines.
+    const MIB: usize = 1024 * 1024;
+    let total = 64 * MIB;
+    let started = Instant::now();
+    let mut sent = 0;
+    while sent < total {
+        s.write_all(&chunk).await.unwrap();
+        sent += chunk.len();
+    }
+    s.shutdown().await.unwrap();
+    let mut done = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(60), s.read_exact(&mut done))
+        .await
+        .expect("all bytes read in time")
+        .unwrap();
+    let secs = started.elapsed().as_secs_f64();
+    eprintln!("one way: {:.1} MiB/s", total as f64 / MIB as f64 / secs);
+    assert!(secs < 30.0, "64 MiB took {secs:.1} s");
+}
+
+/// Both directions full on one connection, with an application that stops
+/// reading while it writes (the echo server). It completes, but slowly:
+/// smoltcp 0.14 can round its window down past bytes already sent and then
+/// drops the ACKs it needs until a retransmit timeout (about 1 s) clears
+/// it. One-way transfers are not affected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_ways_at_once_completes() {
+    let p = pair().await;
+    let mut e = p.client.connect(echo_addr()).await.unwrap();
+    let data = pattern(4 * 1024 * 1024);
+    let started = Instant::now();
+    let back = tokio::time::timeout(Duration::from_secs(45), round_trip(&mut e, &data))
+        .await
+        .expect("echo in time");
+    assert!(back == data);
+    eprintln!(
+        "both ways: 4 MiB in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+}

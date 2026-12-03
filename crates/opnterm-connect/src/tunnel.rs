@@ -38,9 +38,6 @@ const STABLE: Duration = Duration::from_secs(60);
 const LOCKED_RECHECK: Duration = Duration::from_secs(30);
 /// How often a wait checks whether the computer slept.
 const WAKE_CHECK: Duration = Duration::from_secs(1);
-/// The wall clock running this far ahead of the monotonic clock (which
-/// stops while the computer sleeps) means the computer just woke.
-const SLEPT: Duration = Duration::from_secs(5);
 
 /// How long to wait before attempt `attempt + 1` (`attempt` counts from 0).
 pub fn retry_delay(attempt: u32) -> Duration {
@@ -300,7 +297,7 @@ impl Run {
                 _ = stopping(&mut self.stop) => return false,
                 _ = tick.tick() => {
                     let (w, m) = (SystemTime::now(), Instant::now());
-                    if slept(wall, w, m - mono) {
+                    if opnterm_core::wake::slept(wall, w, m - mono) {
                         return true;
                     }
                     (wall, mono) = (w, m);
@@ -308,14 +305,6 @@ impl Run {
             }
         }
     }
-}
-
-/// The time between two wall-clock readings ran ahead of the monotonic
-/// time between them: the computer slept in between.
-fn slept(before: SystemTime, after: SystemTime, monotonic: Duration) -> bool {
-    after
-        .duration_since(before)
-        .is_ok_and(|wall| wall > monotonic + SLEPT)
 }
 
 async fn until(deadline: Option<Instant>) {
@@ -466,35 +455,6 @@ mod tests {
         let secs: Vec<u64> = (0..8).map(|a| retry_delay(a).as_secs()).collect();
         assert_eq!(secs, [1, 2, 5, 10, 30, 30, 30, 30]);
         assert_eq!(retry_delay(u32::MAX).as_secs(), 30);
-    }
-
-    #[test]
-    fn sleep_is_noticed() {
-        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-        // Awake: wall and monotonic time agree.
-        assert!(!slept(
-            t0,
-            t0 + Duration::from_secs(1),
-            Duration::from_secs(1)
-        ));
-        // A small drift is not sleep.
-        assert!(!slept(
-            t0,
-            t0 + Duration::from_secs(3),
-            Duration::from_secs(1)
-        ));
-        // Ten minutes of wall time in one second of monotonic time.
-        assert!(slept(
-            t0,
-            t0 + Duration::from_secs(600),
-            Duration::from_secs(1)
-        ));
-        // The clock set back is not sleep.
-        assert!(!slept(
-            t0 + Duration::from_secs(600),
-            t0,
-            Duration::from_secs(1)
-        ));
     }
 
     #[test]

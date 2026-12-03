@@ -35,6 +35,7 @@ pub mod store;
 pub mod sync_store;
 pub mod tabs;
 pub mod tmux;
+pub mod wake;
 pub mod words;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

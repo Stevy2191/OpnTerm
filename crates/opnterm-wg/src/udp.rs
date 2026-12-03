@@ -36,6 +36,7 @@ impl WgUdp {
         handle: SocketHandle,
         allowed: Arc<[opnterm_core::network::IpNet]>,
     ) -> Self {
+        shared.opened();
         Self {
             shared,
             handle,
@@ -100,5 +101,6 @@ impl WgUdp {
 impl Drop for WgUdp {
     fn drop(&mut self) {
         self.shared.lock().remove_udp(self.handle);
+        self.shared.closed();
     }
 }

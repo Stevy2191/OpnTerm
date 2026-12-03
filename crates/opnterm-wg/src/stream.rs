@@ -38,6 +38,7 @@ fn stopped(why: &str) -> io::Error {
 
 impl WgStream {
     pub(crate) fn new(shared: Arc<Shared>, handle: SocketHandle, peer: SocketAddr) -> Self {
+        shared.opened();
         Self {
             shared,
             handle,
@@ -126,6 +127,7 @@ impl AsyncWrite for WgStream {
 impl Drop for WgStream {
     fn drop(&mut self) {
         self.shared.lock().release(self.handle);
+        self.shared.closed();
         self.shared.wake.notify_one();
     }
 }

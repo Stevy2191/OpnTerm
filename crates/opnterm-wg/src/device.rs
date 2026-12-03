@@ -10,8 +10,9 @@
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::BytesMut;
 use gotatun::noise::errors::WireGuardError;
@@ -48,6 +49,7 @@ const RECV_BATCH: usize = 256;
 
 /// Everything a tunnel needs. Made from a network and this device's key
 /// with [`TunnelConfig::new`].
+#[derive(Clone, PartialEq, Eq)]
 pub struct TunnelConfig {
     pub private_key: Zeroizing<[u8; 32]>,
     pub peer_public_key: [u8; 32],
@@ -156,18 +158,57 @@ pub enum Status {
     Stopped(String),
 }
 
+/// A network's traffic, for the status bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TunnelStats {
+    /// When keys were last agreed with the endpoint.
+    pub last_handshake: Option<SystemTime>,
+    /// Bytes inside the tunnel, received and sent.
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+/// What the task last read from the WireGuard state, and when.
+#[derive(Clone, Copy)]
+struct Snapshot {
+    at: Instant,
+    since_handshake: Option<Duration>,
+    bytes_in: u64,
+    bytes_out: u64,
+}
+
 /// What the network's task and its streams share.
 pub(crate) struct Shared {
     stack: Mutex<Stack>,
     /// Pokes the task after a stream read, wrote or closed.
     pub wake: Notify,
+    /// Streams and UDP sockets open now.
+    open: AtomicUsize,
+    /// When the last of them closed, or the network started.
+    last_used: Mutex<Instant>,
+    stats: Mutex<Snapshot>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic while holding a lock leaves nothing half-written that
+    // matters more than carrying on.
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Shared {
     pub fn lock(&self) -> MutexGuard<'_, Stack> {
-        // A panic while holding the lock leaves nothing half-written that
-        // matters more than carrying on.
-        self.stack.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.stack)
+    }
+
+    /// A stream or UDP socket was opened.
+    pub fn opened(&self) {
+        self.open.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A stream or UDP socket was dropped.
+    pub fn closed(&self) {
+        *lock(&self.last_used) = Instant::now();
+        self.open.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -259,6 +300,14 @@ impl Tunnel {
         let shared = Arc::new(Shared {
             stack: Mutex::new(Stack::new(&config.addresses, config.mtu)),
             wake: Notify::new(),
+            open: AtomicUsize::new(0),
+            last_used: Mutex::new(Instant::now()),
+            stats: Mutex::new(Snapshot {
+                at: Instant::now(),
+                since_handshake: None,
+                bytes_in: 0,
+                bytes_out: 0,
+            }),
         });
         let (commands, command_rx) = mpsc::unbounded_channel();
         let (status_tx, status) = watch::channel(Status::Handshaking);
@@ -305,6 +354,32 @@ impl Tunnel {
             handle,
             self.allowed.clone(),
         ))
+    }
+
+    /// How long nothing has used the network: no stream or UDP socket
+    /// open. `None` while one is.
+    pub fn idle_for(&self) -> Option<Duration> {
+        let since = *lock(&self.shared.last_used);
+        (self.shared.open.load(Ordering::SeqCst) == 0).then(|| since.elapsed())
+    }
+
+    /// Traffic and the last handshake, as of the last timer tick (250 ms).
+    pub fn stats(&self) -> TunnelStats {
+        let s = *lock(&self.shared.stats);
+        TunnelStats {
+            last_handshake: s
+                .since_handshake
+                .and_then(|d| SystemTime::now().checked_sub(s.at.elapsed() + d)),
+            bytes_in: s.bytes_in,
+            bytes_out: s.bytes_out,
+        }
+    }
+
+    /// Starts a new handshake on a new UDP socket, without waiting: after
+    /// a wake or a change of the computer's network.
+    pub fn nudge(&self) {
+        let (tx, _) = oneshot::channel();
+        let _ = self.commands.send(Command::Rebind(tx));
     }
 
     /// The network's status, updated as it changes.
@@ -498,7 +573,7 @@ impl Task {
                     // the network's end: the timers keep trying.
                     Err(_) => tokio::time::sleep(TIMER_TICK).await,
                 },
-                _ = timer.tick() => match self.tunn.update_timers() {
+                _ = timer.tick() => match self.tick() {
                     Ok(Some(p)) => self.send(p).await,
                     Ok(None) => {}
                     Err(WireGuardError::ConnectionExpired) => {
@@ -516,6 +591,18 @@ impl Task {
         };
         self.shared.lock().stop(why.clone());
         let _ = self.status.send(Status::Stopped(why));
+    }
+
+    /// Drives the protocol's timers and notes the traffic.
+    fn tick(&mut self) -> Result<Option<WgKind>, WireGuardError> {
+        let (since_handshake, tx, rx, _, _) = self.tunn.stats();
+        *lock(&self.shared.stats) = Snapshot {
+            at: Instant::now(),
+            since_handshake,
+            bytes_in: rx as u64,
+            bytes_out: tx as u64,
+        };
+        self.tunn.update_timers()
     }
 
     /// Runs the TCP/IP stack and encrypts what it sends. Returns how long

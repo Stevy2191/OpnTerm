@@ -247,18 +247,18 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
 - [x] `dns.rs`: an A/AAAA lookup through the tunnel to the network's DNS servers via
   `hickory-proto` messages over a smoltcp UDP socket. With no DNS set, names fall back to
   the system resolver and the UI says so.
-- [ ] `manager.rs`: `NetworkManager::dial(network, host, port)` starts the network if
+- [x] `manager.rs`: `NetworkManager::dial(network, host, port)` starts the network if
   needed, waits up to 10 s for a handshake, and refuses addresses outside `allowed_ips`.
   It stops the network after 5 idle minutes, re-handshakes after wake (reuse the wake
   check from `opnterm-connect/src/tunnel.rs`) and publishes a `NetworkStatus` (stopped /
   handshaking / up with last handshake, bytes in and out / failed with reason) on a
   `watch` channel.
-- [ ] Tests against an in-process peer (the same crate as the "server" side, with a smoltcp
+- [x] Tests against an in-process peer (the same crate as the "server" side, with a smoltcp
   TCP echo server behind it): `echo_round_trip`, `no_handshake_times_out`,
   `wrong_key_reports`, `outside_allowed_ips_refused`, `dns_over_tunnel`,
   `roams_after_network_change` (the client's UDP socket is replaced mid-stream),
   `idle_stop_and_restart`, `throughput_bounded_memory`.
-- [ ] Fuzz target for the `.conf` parser (`cargo fuzz`, not in CI).
+- [x] Fuzz target for the `.conf` parser (`cargo fuzz`, not in CI).
 
 **Step 1 done 2026-12-03** (`device.rs`, `stack.rs`, `stream.rs`; tests `echo_round_trip`,
 `no_handshake_times_out`, `wrong_key_reports`, `roams_after_network_change`, plus
@@ -284,6 +284,25 @@ server. `Tunnel::connect` and `WgUdp::send_to` refuse an address outside Allowed
 before anything is sent or any handshake is waited for, and a name server outside
 AllowedIPs is never asked. The refusal check lives on `Tunnel`, so the manager (step 3)
 gets it for free.
+
+**Step 3 done 2026-12-03** (`manager.rs`; tests `idle_stop_and_restart`,
+`throughput_bounded_memory`, plus `no_handshake_is_a_failed_status`,
+`a_changed_network_keeps_open_connections`, `a_change_of_network_carries_on` and
+`both_ways_at_once_completes`; fuzz target `crates/opnterm-wg/fuzz`, `conf_parse`).
+`NetworkManager::dial(&Network, &NetworkKey, host, port)` takes the records from the
+caller, so the crate stays free of the store. A literal address outside AllowedIPs is
+refused before the network starts. No handshake in time stops the tunnel and publishes
+`NetworkStatus::Failed`, so the next dial starts afresh. A network changed meanwhile (for
+example by sync) gets a new tunnel; connections already open keep the old one until they
+close. `network_changed()` moves every running network to a new UDP socket. The wake check
+moved from `opnterm-connect/src/tunnel.rs` to `opnterm_core::wake`, shared by both.
+Measured in a debug build: about 20 MiB/s one way, and a writer whose reader stops is held
+at exactly two buffers (512 KiB). With both directions full on one connection and an
+application that stops reading while it writes, smoltcp 0.14 stalls for about 1 s at a
+time: it rounds its scaled window down past bytes the sender already sent, then drops the
+sender's ACKs (their sequence number is past the zero window) until a retransmit timeout.
+smoltcp 0.14.0 is the newest release, so a fix means patching smoltcp (still to decide:
+a fork, or a fix sent upstream). One-way transfers are not affected.
 
 ## Task 5: Connecting through a network
 

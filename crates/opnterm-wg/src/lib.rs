@@ -10,6 +10,8 @@
 //!   that SSH and Telnet use like sockets. Addresses outside the network's
 //!   allowed addresses are refused before anything is sent.
 //! - [`dns`]: host names looked up through the network's name servers.
+//! - [`NetworkManager`]: the app's networks, started when a connection
+//!   needs one and stopped when idle, with each one's [`NetworkStatus`].
 //!
 //! # Why `gotatun`
 //!
@@ -40,11 +42,15 @@ pub mod config;
 mod device;
 pub mod dns;
 pub mod keys;
+mod manager;
 mod stack;
 mod stream;
 mod udp;
 
-pub use device::{CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, Status, Tunnel, TunnelConfig, WgError};
+pub use device::{
+    CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, Status, Tunnel, TunnelConfig, TunnelStats, WgError,
+};
+pub use manager::{IDLE_STOP, NetworkManager, NetworkStatus};
 pub use stack::TCP_BUFFER;
 pub use stream::WgStream;
 pub use udp::WgUdp;
