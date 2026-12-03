@@ -10,7 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
@@ -56,14 +56,25 @@ class EndToEndTest {
 
     private fun waitFor(timeoutMs: Long = 30_000, what: () -> Boolean) = rule.waitUntil(timeoutMs) { what() }
 
+    /**
+     * Fills the text field labelled `label`, once it is on screen. A dialog
+     * that was just opened may not show its fields yet on a slow emulator,
+     * and typing through the keyboard connection can fail while it starts,
+     * so the text is set directly (as autofill does).
+     */
+    private fun enter(label: String, text: String) {
+        waitFor { rule.onAllNodes(hasSetTextAction() and hasText(label)).fetchSemanticsNodes().isNotEmpty() }
+        field(label).performTextReplacement(text)
+    }
+
     private fun waitForText(text: String, timeoutMs: Long = 30_000) =
         waitFor(timeoutMs) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
 
     @Test
     fun createVaultAddHostConnectAndRunACommand() {
         // Vault
-        field("Master password").performTextInput("correct horse battery")
-        field("Repeat it").performTextInput("correct horse battery")
+        enter("Master password", "correct horse battery")
+        enter("Repeat it", "correct horse battery")
         rule.onNodeWithText("Create vault").performClick()
         waitForText("Your recovery key")
         rule.onNodeWithText("I've written it down").performClick()
@@ -74,11 +85,11 @@ class EndToEndTest {
         waitForText("Add your first host")
         shot("0-empty")
         rule.onNodeWithText("New host").performClick()
-        field("Name").performTextInput("fixture")
-        field("Address").performTextInput("10.0.2.2")
-        field("Port").performTextInput("2222")
-        field("Username").performTextInput("opnterm")
-        field("Password (optional)").performTextInput("opnterm")
+        enter("Name", "fixture")
+        enter("Address", "10.0.2.2")
+        enter("Port", "2222")
+        enter("Username", "opnterm")
+        enter("Password (optional)", "opnterm")
         rule.onNodeWithText("Save").performClick()
         waitForText("opnterm@10.0.2.2:2222")
         shot("1-hosts")
@@ -105,14 +116,13 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Snippets").performClick()
         waitForText("New")
         rule.onNodeWithText("New").performClick()
-        field("Name").performTextInput("Say")
-        field("Commands").performTextInput("echo snippet-{word}")
+        enter("Name", "Say")
+        enter("Commands", "echo snippet-{word}")
         rule.onNodeWithText("Save").performClick()
         waitForText("Say")
         shot("3-snippets-panel")
         rule.onNodeWithText("Say").performClick()
-        waitFor { rule.onAllNodes(hasSetTextAction() and hasText("word")).fetchSemanticsNodes().isNotEmpty() }
-        field("word").performTextInput("ok")
+        enter("word", "ok")
         rule.onNodeWithText("Send").performClick()
         waitFor {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("snippet-ok") }

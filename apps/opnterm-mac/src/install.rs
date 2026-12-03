@@ -950,7 +950,16 @@ mod tests {
     #[ignore]
     fn prepares_the_latest_linux_release() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let info = rt.block_on(crate::update::fetch_latest()).unwrap();
+        let info = match rt.block_on(crate::update::fetch_latest()) {
+            Ok(info) => info,
+            // GitHub limits API calls without a token per address, and CI
+            // runners share theirs: that says nothing about OpnTerm.
+            Err(e) if e.contains("403") || e.contains("429") => {
+                eprintln!("skipped: GitHub refused the release lookup ({e})");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
         let tmp = temp("latest-linux");
         let exe = tmp.join("opnterm");
         std::fs::write(&exe, b"old").unwrap();
