@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The web client's browser tests: a headless Chromium driven over the
+DevTools protocol, with nothing but Python's standard library (no npm, no
+browser driver to download). tests/web/run.sh starts the server and runs
+each test; a test exits non-zero on the first thing that is wrong.
+
+Settings come from the environment (run.sh sets them):
+  OPNTERM_URL       the server, e.g. http://127.0.0.1:18742
+  OPNTERM_PASSWORD  the seeded admin's master password
+  OPNTERM_KEY       the fixtures' private key file
+  OPNTERM_OUT       a folder for screenshots and downloads
+  CHROME            the browser (default: chromium, else google-chrome)
+"""
+import base64
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+URL = os.environ.get("OPNTERM_URL", "http://127.0.0.1:18742")
+PASSWORD = os.environ.get("OPNTERM_PASSWORD", "web test master password")
+KEY = os.environ.get("OPNTERM_KEY", "")
+OUT = os.environ.get("OPNTERM_OUT") or tempfile.mkdtemp(prefix="opnterm-web-")
+EMAIL = "admin@example.com"
+
+# Installed on every page before its own scripts run.
+HELPERS = r"""
+window.__csp = [];
+document.addEventListener('securitypolicyviolation',
+    e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI + ' ' + (e.sample || '')));
+window.__asked = [];
+window.confirm = (q) => { window.__asked.push(q); return true; };
+// A form field by its label's own text (the details pane's first).
+window.__label = (text) => {
+  const find = (sel) => [...document.querySelectorAll(sel)]
+      .find(l => l.firstChild && l.firstChild.textContent.trim() === text);
+  return find('.details label') || find('label');
+};
+window.__set = (text, value) => {
+  const el = window.__label(text).querySelector('input,select,textarea');
+  el.value = value;
+  el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true}));
+};
+window.__pick = (text, part) => {
+  const el = window.__label(text).querySelector('select');
+  const o = [...el.options].find(o => o.text === part || o.text.startsWith(part));
+  if (!o) throw new Error('no option ' + part + ' in ' + [...el.options].map(o => o.text));
+  el.value = o.value; el.dispatchEvent(new Event('change', {bubbles: true}));
+};
+window.__options = (text) => [...window.__label(text).querySelector('select').options].map(o => o.text);
+// Clicks the first match of `sel` whose first line of text is `text`.
+window.__click = (sel, text) => {
+  const b = [...document.querySelectorAll(sel)].find(x => x.innerText.trim().split('\n')[0] === text);
+  if (!b) throw new Error('no ' + sel + ' "' + text + '" among ' +
+      [...document.querySelectorAll(sel)].map(x => x.innerText.trim().split('\n')[0]));
+  b.click();
+};
+// Visible terminal i's text.
+window.__screen = (i) => [...document.querySelectorAll('.tabview:not(.hidden)')][i]
+    ?.querySelector('.xterm-rows')?.innerText || '';
+"""
+
+VISIBLE = "[...document.querySelectorAll('.tabview:not(.hidden)')]"
+
+
+class Page:
+    """One browser tab, over the DevTools WebSocket."""
+
+    def __init__(self, ws_url):
+        rest = ws_url[len("ws://"):]
+        hostport, path = rest.split("/", 1)
+        host, port = hostport.split(":")
+        self.s = socket.create_connection((host, int(port)))
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET /{path} HTTP/1.1\r\nHost: {hostport}\r\nUpgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                        f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += self.s.recv(1)
+        assert b" 101 " in buf.split(b"\r\n")[0], buf
+        self.id = 0
+        self.events = []
+
+    def _send(self, text):
+        data = text.encode()
+        mask = os.urandom(4)
+        n = len(data)
+        hdr = bytes([0x81])
+        if n < 126:
+            hdr += bytes([0x80 | n])
+        elif n < 65536:
+            hdr += bytes([0x80 | 126]) + struct.pack(">H", n)
+        else:
+            hdr += bytes([0x80 | 127]) + struct.pack(">Q", n)
+        self.s.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def _exact(self, n):
+        b = b""
+        while len(b) < n:
+            c = self.s.recv(n - len(b))
+            if not c:
+                raise EOFError("the browser went away")
+            b += c
+        return b
+
+    def _recv(self):
+        msg = b""
+        while True:
+            h = self._exact(2)
+            fin, n = h[0] & 0x80, h[1] & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._exact(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._exact(8))[0]
+            msg += self._exact(n)
+            if fin:
+                return msg.decode()
+
+    def call(self, method, **params):
+        self.id += 1
+        me = self.id
+        self._send(json.dumps({"id": me, "method": method, "params": params}))
+        while True:
+            m = json.loads(self._recv())
+            if m.get("id") == me:
+                if "error" in m:
+                    raise RuntimeError(f"{method}: {m['error']}")
+                return m.get("result", {})
+            self.events.append(m)
+
+    def js(self, expr, await_promise=False):
+        r = self.call("Runtime.evaluate", expression=expr, awaitPromise=await_promise,
+                      returnByValue=True)
+        if "exceptionDetails" in r:
+            d = r["exceptionDetails"]
+            raise RuntimeError(d.get("exception", {}).get("description") or d)
+        return r["result"].get("value")
+
+    def wait(self, expr, what, timeout=20):
+        """Waits until `expr` is truthy (wrap element lookups in !!)."""
+        end = time.time() + timeout
+        while time.time() < end:
+            v = self.js(expr)
+            if v:
+                return v
+            time.sleep(0.1)
+        raise AssertionError(f"timed out waiting for {what}; page: {self.js('document.body.innerText')!r}")
+
+    def click(self, sel, text):
+        self.js(f"window.__click({json.dumps(sel)}, {json.dumps(text)})")
+
+    def open(self, path="/app/"):
+        self.call("Page.navigate", url=URL + path)
+        self.wait("document.querySelector('#server-status')?.innerText.includes('Connected')",
+                  "the server status")
+
+    def sign_in(self, password=PASSWORD, wait=True):
+        self.js("""(() => { const e = document.querySelector('input[type=email]');
+            e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
+            document.querySelector('input[type=password]').value = %s;
+            document.querySelector('form button[type=submit]').click(); })()"""
+                % (json.dumps(EMAIL), json.dumps(password)))
+        if wait:
+            self.wait("document.querySelectorAll('.row.host').length >= 6", "the host list", 60)
+
+    def type(self, text, enter=True, term=0):
+        """Types into visible terminal `term` as the keyboard would."""
+        self.js(VISIBLE + f"[{term}].querySelector('textarea').focus()")
+        if text:
+            self.call("Input.insertText", text=text)
+        if enter:
+            self.key("Enter", "\r", 13)
+
+    def key(self, name, text, code):
+        for t in ("keyDown", "keyUp"):
+            extra = {"text": text} if t == "keyDown" and text else {}
+            self.call("Input.dispatchKeyEvent", type=t, key=name, code=name,
+                      windowsVirtualKeyCode=code, nativeVirtualKeyCode=code, **extra)
+
+    def screen(self, i=0):
+        return self.js(f"window.__screen({i})")
+
+    def set_files(self, selector, files):
+        """Puts files in a file input, as picking them would."""
+        root = self.call("DOM.getDocument")["root"]["nodeId"]
+        node = self.call("DOM.querySelector", nodeId=root, selector=selector)["nodeId"]
+        self.call("DOM.setFileInputFiles", files=files, nodeId=node)
+
+    def shot(self, name):
+        path = os.path.join(OUT, name)
+        with open(path, "wb") as f:
+            f.write(base64.b64decode(self.call("Page.captureScreenshot", format="png")["data"]))
+        return path
+
+    def problems(self):
+        """CSP violations and console errors seen so far."""
+        csp = self.js("window.__csp") or []
+        bad = [e for e in self.events if e.get("method") == "Runtime.exceptionThrown"
+               or (e.get("method") == "Log.entryAdded" and e["params"]["entry"]["level"] == "error")
+               or (e.get("method") == "Runtime.consoleAPICalled" and e["params"]["type"] == "error")]
+        return csp, [json.dumps(e)[:400] for e in bad]
+
+    def assert_clean(self, step, expected=()):
+        """No CSP violations, and no console errors but those that contain one
+        of `expected` (say, the 401 of a wrong password the test typed)."""
+        csp, errors = self.problems()
+        errors = [e for e in errors if not any(x in e for x in expected)]
+        assert not csp, f"CSP violations: {csp}"
+        assert not errors, f"console errors: {errors}"
+        print(f"{step} no CSP violations or console errors")
+
+
+def chrome_binary():
+    if os.environ.get("CHROME"):
+        return os.environ["CHROME"]
+    for name in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        if shutil.which(name):
+            return name
+    sys.exit("no Chromium or Chrome found (set CHROME)")
+
+
+class Browser:
+    """A headless browser with one page, closed on exit:
+
+        with Browser() as b:
+            b.open(); b.sign_in()
+    """
+
+    def __init__(self, width=1300, height=900, mobile=False, scale=1):
+        self.size = (width, height, mobile, scale)
+
+    def __enter__(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.profile = tempfile.mkdtemp(prefix="opnterm-chrome-")
+        self.proc = subprocess.Popen(
+            [chrome_binary(), "--headless=new", "--no-sandbox", "--disable-gpu",
+             "--no-first-run", f"--user-data-dir={self.profile}",
+             f"--remote-debugging-port={port}", "about:blank"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.port = port
+        page = None
+        for _ in range(200):
+            try:
+                pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list"))
+                page = next(p for p in pages if p["type"] == "page")
+                break
+            except Exception:
+                time.sleep(0.1)
+        assert page, "the browser did not start"
+        self.page = self._ready(page)
+        self.page.browser = self
+        return self.page
+
+    def new_page(self):
+        """Another tab of the same browser (it shares storage, not the page)."""
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/json/new?about:blank", method="PUT")
+        return self._ready(json.load(urllib.request.urlopen(req)))
+
+    def _ready(self, page):
+        b = Page(page["webSocketDebuggerUrl"])
+        for domain in ("Runtime", "Log", "Page", "DOM"):
+            b.call(f"{domain}.enable")
+        b.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        width, height, mobile, scale = self.size
+        b.call("Emulation.setDeviceMetricsOverride", width=width, height=height,
+               deviceScaleFactor=scale, mobile=mobile)
+        if mobile:
+            b.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+        b.call("Page.addScriptToEvaluateOnNewDocument", source=HELPERS)
+        return b
+
+    def __exit__(self, *exc):
+        self.proc.terminate()
+        try:
+            self.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        shutil.rmtree(self.profile, ignore_errors=True)
+        return False

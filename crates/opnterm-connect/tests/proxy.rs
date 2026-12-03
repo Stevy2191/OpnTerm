@@ -122,6 +122,7 @@ fn target(protocol: Protocol, address: &str, port: u16, command: &str) -> Target
             metrics: v(true),
             jump_host: v(None),
             proxy_command: v(Some(command.to_string())),
+            server_sessions: v(opnterm_core::model::ServerSessions::Off),
         },
         known_hosts: Vec::new(),
         command: None,

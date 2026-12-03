@@ -660,6 +660,9 @@ pub fn restore_workspaces(
                 out.workspaces.push((id, p.name.clone()));
                 let mut d = w.defaults.clone();
                 maps.remap_settings(&mut d, id);
+                // Like importing a file: a backup never turns server
+                // sessions on.
+                d.server_sessions = opnterm_core::model::Inheritable::Inherit;
                 if d != HostSettings::default()
                     && let Err(e) = data.save_workspace_defaults(id, &d)
                 {

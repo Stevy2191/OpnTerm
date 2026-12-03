@@ -1,0 +1,871 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Changing the vault from the browser.
+//!
+//! An edit is sealed into the cache's `pending` items at once (ciphertext,
+//! like everything kept in the browser) and sent by the sync round the apps
+//! use (`opnterm_sync::engine`): [`Live`] is that round's store. So a change
+//! made here merges with changes from other devices exactly as theirs do,
+//! field by field, and a clash leaves a conflict notice on the device that
+//! found it, which can put the losing copy back.
+//!
+//! Writes keep fields this version does not know (`opnterm_core::json::overlay`),
+//! as the apps' writes do.
+
+use crate::cache::{CachedItem, ItemCache};
+use crate::view::VaultView;
+use opnterm_core::ids::{FolderId, WorkspaceId};
+use opnterm_core::json::overlay;
+use opnterm_core::model::{Credential, CredentialChoice, Folder, Host, HostSettings, Snippet};
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::store::{RECORD_FORMAT, RecordKind, StoreError};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
+use opnterm_proto::B64;
+use opnterm_sync::engine::SyncStore;
+use opnterm_sync::{Envelope, SyncError, envelope};
+use opnterm_vault::UnlockedVault;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+fn corrupt(e: impl std::fmt::Display) -> StoreError {
+    StoreError::Corrupt(e.to_string())
+}
+
+fn open(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<Envelope, SyncError> {
+    envelope::open(vault, id, item.version, &item.ciphertext.0)
+}
+
+fn local(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<LocalRecord, StoreError> {
+    open(vault, id, item)
+        .and_then(|e| e.to_local(id, item.version))
+        .map_err(corrupt)
+}
+
+fn sealed(vault: &UnlockedVault, id: Uuid, version: u64, env: &Envelope) -> CachedItem {
+    CachedItem {
+        version,
+        revision: 0,
+        ciphertext: B64(envelope::seal(vault, id, version, env)),
+    }
+}
+
+/// A conflict notice as kept in the cache (sealed under its own id).
+#[derive(Serialize, Deserialize)]
+struct StoredNotice {
+    workspace: WorkspaceId,
+    notice: ConflictNotice,
+}
+
+/// A conflict notice, opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub id: Uuid,
+    pub workspace: WorkspaceId,
+    pub notice: ConflictNotice,
+}
+
+/// Opens the cache's conflict notices, newest first (unreadable ones are
+/// skipped).
+pub fn notices(vault: &UnlockedVault, cache: &ItemCache) -> Vec<Notice> {
+    let mut out: Vec<Notice> = cache
+        .notices
+        .iter()
+        .filter_map(|(id, ct)| {
+            let json = Zeroizing::new(vault.decrypt_item(*id, 1, &ct.0).ok()?);
+            let s: StoredNotice = serde_json::from_slice(&json).ok()?;
+            Some(Notice {
+                id: *id,
+                workspace: s.workspace,
+                notice: s.notice,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.notice.at.cmp(&a.notice.at).then(a.id.cmp(&b.id)));
+    out
+}
+
+/// The sync round's store: the cache, opened with the vault key.
+pub struct Live<'a> {
+    pub cache: &'a mut ItemCache,
+    pub vault: &'a UnlockedVault,
+}
+
+impl SyncStore for Live<'_> {
+    fn server_revision(&self) -> Result<u64, StoreError> {
+        Ok(self.cache.revision)
+    }
+
+    fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {
+        self.cache
+            .pending
+            .iter()
+            .map(|(id, item)| local(self.vault, *id, item))
+            .collect()
+    }
+
+    fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError> {
+        if let Some(p) = self.cache.pending.get(&id) {
+            return local(self.vault, id, p).map(Some);
+        }
+        // A server copy this version cannot read (newer format) is simply
+        // replaced by what the server sends now: nothing here changed it.
+        Ok(self
+            .cache
+            .items
+            .get(&id)
+            .and_then(|i| local(self.vault, id, i).ok()))
+    }
+
+    fn base(&self, _ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError> {
+        Ok(self
+            .cache
+            .items
+            .get(&id)
+            .map(|i| (i.version, i.ciphertext.0.clone())))
+    }
+
+    fn accepts_workspace(&self, _ws: WorkspaceId) -> Result<bool, StoreError> {
+        // Every item of the account is the account's: the page holds no
+        // other account and no Local workspace.
+        Ok(true)
+    }
+
+    fn apply(&mut self, batch: &[Applied], server_revision: Option<u64>) -> Result<(), StoreError> {
+        let revision = server_revision.unwrap_or(self.cache.revision);
+        for a in batch {
+            let id = a.record.id;
+            self.cache.items.insert(
+                id,
+                CachedItem {
+                    version: a.synced_version,
+                    revision,
+                    ciphertext: B64(a.base_ciphertext.clone()),
+                },
+            );
+            // A push answer: a change made here meanwhile stays pending.
+            if let Some(v) = a.only_if_version
+                && self.cache.pending.get(&id).is_some_and(|p| p.version != v)
+            {
+                continue;
+            }
+            if a.record.version == a.synced_version {
+                self.cache.pending.remove(&id);
+            } else {
+                // Merged with the server's copy: still to be pushed.
+                let env = Envelope::from_local(&a.record).map_err(corrupt)?;
+                let item = sealed(self.vault, id, a.record.version, &env);
+                self.cache.pending.insert(id, item);
+            }
+        }
+        if let Some(r) = server_revision {
+            self.cache.revision = r;
+        }
+        Ok(())
+    }
+
+    fn save_conflict(
+        &mut self,
+        workspace: WorkspaceId,
+        notice: &ConflictNotice,
+    ) -> Result<(), StoreError> {
+        let id = Uuid::new_v4();
+        let json = Zeroizing::new(
+            serde_json::to_vec(&StoredNotice {
+                workspace,
+                notice: notice.clone(),
+            })
+            .map_err(corrupt)?,
+        );
+        self.cache
+            .notices
+            .insert(id, B64(self.vault.encrypt_item(id, 1, &json)));
+        Ok(())
+    }
+}
+
+/// A change to the vault, made in the page.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Host(Box<Host>),
+    Folder(Box<Folder>),
+    Credential(Box<Credential>),
+    Snippet(Box<Snippet>),
+    KnownHost(WorkspaceId, KnownHostEntry),
+    /// The workspace's defaults (what folders and hosts inherit).
+    Defaults(WorkspaceId, Box<HostSettings>),
+    /// A host, credential or snippet.
+    Delete(WorkspaceId, Uuid),
+    /// A folder with every folder and host inside it.
+    DeleteFolder(WorkspaceId, FolderId),
+    /// Puts a conflict notice's losing copy back (it then syncs).
+    Restore(Uuid),
+    /// Drops a conflict notice.
+    Dismiss(Uuid),
+}
+
+/// What went wrong with a change, in the user's words.
+pub type ChangeError = String;
+
+fn check_ws(view: &VaultView, ws: WorkspaceId, of: WorkspaceId) -> Result<(), ChangeError> {
+    if ws != of {
+        return Err("it belongs to another workspace".into());
+    }
+    if view.workspace(ws).is_none() {
+        return Err("its workspace is not in this account".into());
+    }
+    Ok(())
+}
+
+fn check_settings(view: &VaultView, ws: WorkspaceId, s: &HostSettings) -> Result<(), ChangeError> {
+    match &s.credential {
+        CredentialChoice::Own(c) => check_ws(view, ws, c.workspace),
+        _ => Ok(()),
+    }
+}
+
+/// Applies `change` to the cache (as a pending change). `view` is the
+/// vault as the page shows it, for the checks and to find what a folder
+/// holds.
+pub fn apply(
+    cache: &mut ItemCache,
+    vault: &UnlockedVault,
+    view: &VaultView,
+    change: Change,
+    now_ms: i64,
+) -> Result<(), ChangeError> {
+    let put = |cache: &mut ItemCache, ws: WorkspaceId, kind: RecordKind, id: Uuid, v: Value| {
+        save(cache, vault, ws, kind, id, v, now_ms)
+    };
+    match change {
+        Change::Host(h) => {
+            check_ws(view, h.workspace, h.workspace)?;
+            check_settings(view, h.workspace, &h.settings)?;
+            put(cache, h.workspace, RecordKind::Host, h.id.0, json(&*h)?)
+        }
+        Change::Folder(f) => {
+            check_ws(view, f.workspace, f.workspace)?;
+            check_settings(view, f.workspace, &f.defaults)?;
+            if f.parent
+                .is_some_and(|p| p == f.id || ancestors(view, f.workspace, p).contains(&f.id))
+            {
+                return Err("a folder cannot go inside itself".into());
+            }
+            put(cache, f.workspace, RecordKind::Folder, f.id.0, json(&*f)?)
+        }
+        Change::Credential(c) => {
+            check_ws(view, c.workspace, c.workspace)?;
+            put(
+                cache,
+                c.workspace,
+                RecordKind::Credential,
+                c.id.0,
+                json(&*c)?,
+            )
+        }
+        Change::Snippet(s) => {
+            check_ws(view, s.workspace, s.workspace)?;
+            put(cache, s.workspace, RecordKind::Snippet, s.id.0, json(&*s)?)
+        }
+        Change::KnownHost(ws, k) => {
+            check_ws(view, ws, ws)?;
+            put(cache, ws, RecordKind::KnownHost, Uuid::new_v4(), json(&k)?)
+        }
+        Change::Defaults(ws, d) => {
+            check_ws(view, ws, ws)?;
+            check_settings(view, ws, &d)?;
+            put(cache, ws, RecordKind::WorkspaceDefaults, ws.0, json(&*d)?)
+        }
+        Change::Delete(ws, id) => {
+            check_ws(view, ws, ws)?;
+            delete(cache, vault, ws, id, now_ms)
+        }
+        Change::DeleteFolder(ws, folder) => {
+            check_ws(view, ws, ws)?;
+            let w = view.workspace(ws).expect("checked above");
+            let folders: HashSet<FolderId> = w
+                .folders
+                .iter()
+                .filter(|f| f.id == folder || ancestors(view, ws, f.id).contains(&folder))
+                .map(|f| f.id)
+                .collect();
+            for h in w
+                .hosts
+                .iter()
+                .filter(|h| h.folder.is_some_and(|f| folders.contains(&f)))
+            {
+                delete(cache, vault, ws, h.id.0, now_ms)?;
+            }
+            for f in folders {
+                delete(cache, vault, ws, f.0, now_ms)?;
+            }
+            Ok(())
+        }
+        Change::Restore(id) => {
+            let n = notices(vault, cache)
+                .into_iter()
+                .find(|n| n.id == id)
+                .ok_or("that notice is gone")?;
+            let kind = RecordKind::parse(&n.notice.kind)
+                .filter(|k| k.is_synced())
+                .ok_or("it is of a kind this version cannot restore")?;
+            if n.notice.lost_payload.is_null() {
+                delete(cache, vault, n.workspace, n.notice.record_id, now_ms)?;
+            } else {
+                save(
+                    cache,
+                    vault,
+                    n.workspace,
+                    kind,
+                    n.notice.record_id,
+                    n.notice.lost_payload,
+                    now_ms,
+                )?;
+            }
+            cache.notices.remove(&id);
+            Ok(())
+        }
+        Change::Dismiss(id) => {
+            cache.notices.remove(&id);
+            Ok(())
+        }
+    }
+}
+
+fn json<T: Serialize>(v: &T) -> Result<Value, ChangeError> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+/// The folders above `start` (its parent first), bounded so a cycle ends.
+fn ancestors(view: &VaultView, ws: WorkspaceId, start: FolderId) -> Vec<FolderId> {
+    let Some(w) = view.workspace(ws) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut cur = w
+        .folders
+        .iter()
+        .find(|f| f.id == start)
+        .and_then(|f| f.parent);
+    while let Some(id) = cur {
+        if out.contains(&id) || out.len() > w.folders.len() {
+            break;
+        }
+        out.push(id);
+        cur = w.folders.iter().find(|f| f.id == id).and_then(|f| f.parent);
+    }
+    out
+}
+
+fn readable(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<Envelope, ChangeError> {
+    open(vault, id, item).map_err(|e| match e {
+        SyncError::NewerFormat { .. } => {
+            "it was saved by a newer OpnTerm; update the app that serves this page".to_string()
+        }
+        _ => "it could not be read".to_string(),
+    })
+}
+
+/// Writes one record as a pending change, keeping the fields of the copy
+/// this page has that `value` does not know.
+fn save(
+    cache: &mut ItemCache,
+    vault: &UnlockedVault,
+    ws: WorkspaceId,
+    kind: RecordKind,
+    id: Uuid,
+    value: Value,
+    now_ms: i64,
+) -> Result<(), ChangeError> {
+    let (version, payload) = match cache.current(&id) {
+        Some(item) => {
+            let env = readable(vault, id, item)?;
+            if env.workspace != ws.0 || env.kind != kind.as_str() {
+                return Err("its id belongs to another item".into());
+            }
+            let payload = match &env.payload {
+                Some(old) => overlay(old, value),
+                None => value,
+            };
+            (item.version + 1, payload)
+        }
+        None => (1, value),
+    };
+    let env = Envelope {
+        workspace: ws.0,
+        kind: kind.as_str().to_string(),
+        format: RECORD_FORMAT,
+        deleted: false,
+        updated_at_ms: now_ms,
+        payload: Some(payload),
+    };
+    cache.pending.insert(id, sealed(vault, id, version, &env));
+    Ok(())
+}
+
+/// Deletes one record: a tombstone to push, or nothing at all for a record
+/// the server never had.
+fn delete(
+    cache: &mut ItemCache,
+    vault: &UnlockedVault,
+    ws: WorkspaceId,
+    id: Uuid,
+    now_ms: i64,
+) -> Result<(), ChangeError> {
+    if !cache.items.contains_key(&id) {
+        cache.pending.remove(&id);
+        return Ok(());
+    }
+    let item = cache.current(&id).expect("the server has it");
+    let env = readable(vault, id, item)?;
+    if env.workspace != ws.0 {
+        return Err("it belongs to another workspace".into());
+    }
+    if env.deleted {
+        return Ok(());
+    }
+    let version = item.version + 1;
+    let tomb = Envelope {
+        deleted: true,
+        payload: None,
+        updated_at_ms: now_ms,
+        format: RECORD_FORMAT,
+        ..env
+    };
+    cache.pending.insert(id, sealed(vault, id, version, &tomb));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_core::ids::{CredentialId, HostId, SnippetId};
+    use opnterm_core::model::{CredentialKind, Protocol, SortMode};
+    use opnterm_core::order::OrderKey;
+    use opnterm_core::repo::{WorkspaceInfo, workspace_info_id};
+    use opnterm_proto::{ErrorCode, PullResponse, PushRequest, PushResponse, PushResult, SyncItem};
+    use opnterm_sync::{NetRequest, NetResponse, Round, RoundReport};
+    use opnterm_vault::{KdfParams, create_server_vault};
+    use std::collections::BTreeMap;
+
+    /// A server that stores in order and answers a stale base with the
+    /// copy it holds (as the real one does).
+    #[derive(Default)]
+    struct Server {
+        items: BTreeMap<Uuid, (u64, u64, Vec<u8>)>,
+        revision: u64,
+    }
+
+    impl Server {
+        fn answer(&mut self, req: NetRequest) -> NetResponse {
+            match req {
+                NetRequest::Pull { since } => {
+                    let mut items: Vec<SyncItem> = self
+                        .items
+                        .iter()
+                        .filter(|(_, (_, r, _))| *r > since)
+                        .map(|(id, (v, r, c))| SyncItem {
+                            id: *id,
+                            version: *v,
+                            revision: *r,
+                            ciphertext: B64(c.clone()),
+                        })
+                        .collect();
+                    items.sort_by_key(|i| i.revision);
+                    NetResponse::Pull(PullResponse {
+                        items,
+                        server_revision: self.revision,
+                        has_more: false,
+                    })
+                }
+                NetRequest::Push(PushRequest { items }) => {
+                    let mut results = Vec::new();
+                    for i in items {
+                        let held = self.items.get(&i.id).map(|(v, ..)| *v).unwrap_or(0);
+                        if held != i.base_version {
+                            let (v, r, c) = self.items[&i.id].clone();
+                            results.push(PushResult::Conflict {
+                                current: SyncItem {
+                                    id: i.id,
+                                    version: v,
+                                    revision: r,
+                                    ciphertext: B64(c),
+                                },
+                            });
+                            continue;
+                        }
+                        if i.ciphertext.0.is_empty() {
+                            results.push(PushResult::Rejected {
+                                id: i.id,
+                                code: ErrorCode::BadRequest,
+                            });
+                            continue;
+                        }
+                        self.revision += 1;
+                        self.items
+                            .insert(i.id, (i.version, self.revision, i.ciphertext.0));
+                        results.push(PushResult::Accepted {
+                            id: i.id,
+                            revision: self.revision,
+                        });
+                    }
+                    NetResponse::Push(PushResponse {
+                        results,
+                        server_revision: self.revision,
+                    })
+                }
+            }
+        }
+    }
+
+    struct Device {
+        cache: ItemCache,
+    }
+
+    impl Device {
+        fn new() -> Self {
+            Device {
+                cache: ItemCache::new(Uuid::nil()),
+            }
+        }
+
+        fn round(&mut self, vault: &UnlockedVault, s: &mut Server) -> RoundReport {
+            let mut round = Round::new();
+            let mut live = Live {
+                cache: &mut self.cache,
+                vault,
+            };
+            while let Some(req) = round.next(&mut live, vault).unwrap() {
+                let resp = s.answer(req);
+                round.handle(&mut live, vault, resp).unwrap();
+            }
+            round.into_report()
+        }
+
+        fn view(&self, vault: &UnlockedVault) -> VaultView {
+            VaultView::decrypt(vault, &self.cache, "https://s")
+        }
+
+        fn change(&mut self, vault: &UnlockedVault, c: Change, at: i64) -> Result<(), String> {
+            let view = self.view(vault);
+            apply(&mut self.cache, vault, &view, c, at)
+        }
+    }
+
+    fn vault() -> UnlockedVault {
+        let kdf = KdfParams {
+            m_kib: 64,
+            t: 1,
+            p: 1,
+        };
+        create_server_vault("pw", kdf).unwrap().0
+    }
+
+    const WS: WorkspaceId = WorkspaceId(Uuid::from_u128(0xa000));
+
+    fn host(n: u128, name: &str) -> Host {
+        Host {
+            id: HostId(Uuid::from_u128(n)),
+            workspace: WS,
+            folder: None,
+            name: name.into(),
+            protocol: Protocol::Ssh,
+            address: format!("{name}.lan"),
+            port: None,
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        }
+    }
+
+    /// A device that pulled a workspace (named, so it shows).
+    fn seeded(vault: &UnlockedVault, s: &mut Server) -> Device {
+        let mut d = Device::new();
+        let env = Envelope {
+            workspace: WS.0,
+            kind: RecordKind::WorkspaceInfo.as_str().into(),
+            format: RECORD_FORMAT,
+            deleted: false,
+            updated_at_ms: 1,
+            payload: Some(
+                serde_json::to_value(WorkspaceInfo {
+                    name: "Home".into(),
+                })
+                .unwrap(),
+            ),
+        };
+        let id = workspace_info_id(WS);
+        s.revision += 1;
+        s.items
+            .insert(id, (1, s.revision, envelope::seal(vault, id, 1, &env)));
+        d.round(vault, s);
+        d
+    }
+
+    #[test]
+    fn edits_push_and_reach_another_device() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut a = seeded(&v, &mut s);
+        let mut b = seeded(&v, &mut s);
+        a.change(&v, Change::Host(Box::new(host(1, "nas"))), 10)
+            .unwrap();
+        // Shown at once, before any sync.
+        assert_eq!(a.view(&v).workspaces[0].hosts[0].name, "nas");
+        assert_eq!(a.cache.pending.len(), 1);
+        let r = a.round(&v, &mut s);
+        assert_eq!(r.pushed, 1);
+        assert!(a.cache.pending.is_empty());
+        b.round(&v, &mut s);
+        assert_eq!(b.view(&v).workspaces[0].hosts[0].address, "nas.lan");
+
+        // A delete reaches b too.
+        b.change(&v, Change::Delete(WS, Uuid::from_u128(1)), 20)
+            .unwrap();
+        assert!(b.view(&v).workspaces[0].hosts.is_empty());
+        b.round(&v, &mut s);
+        a.round(&v, &mut s);
+        assert!(a.view(&v).workspaces[0].hosts.is_empty());
+    }
+
+    #[test]
+    fn different_fields_merge_and_the_same_field_leaves_a_notice() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut a = seeded(&v, &mut s);
+        let mut b = seeded(&v, &mut s);
+        a.change(&v, Change::Host(Box::new(host(1, "nas"))), 10)
+            .unwrap();
+        a.round(&v, &mut s);
+        b.round(&v, &mut s);
+
+        // a renames, b changes the address: both stay.
+        let mut ha = host(1, "nas-renamed");
+        ha.address = "nas.lan".into();
+        let mut hb = host(1, "nas");
+        hb.address = "10.0.0.9".into();
+        a.change(&v, Change::Host(Box::new(ha)), 20).unwrap();
+        b.change(&v, Change::Host(Box::new(hb)), 21).unwrap();
+        a.round(&v, &mut s);
+        let r = b.round(&v, &mut s);
+        assert_eq!(r.conflicts, 0);
+        a.round(&v, &mut s);
+        for d in [&a, &b] {
+            let h = &d.view(&v).workspaces[0].hosts[0];
+            assert_eq!(
+                (h.name.as_str(), h.address.as_str()),
+                ("nas-renamed", "10.0.0.9")
+            );
+        }
+
+        // Both rename: the later edit wins; the device that found the clash
+        // keeps a notice, and Restore puts its copy back.
+        a.change(
+            &v,
+            Change::Host(Box::new(Host {
+                name: "from-a".into(),
+                ..a.view(&v).workspaces[0].hosts[0].clone()
+            })),
+            30,
+        )
+        .unwrap();
+        b.change(
+            &v,
+            Change::Host(Box::new(Host {
+                name: "from-b".into(),
+                ..b.view(&v).workspaces[0].hosts[0].clone()
+            })),
+            40,
+        )
+        .unwrap();
+        a.round(&v, &mut s);
+        let r = b.round(&v, &mut s);
+        assert_eq!(r.conflicts, 1);
+        assert_eq!(b.view(&v).workspaces[0].hosts[0].name, "from-b");
+        let n = notices(&v, &b.cache);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].workspace, WS);
+        assert_eq!(n[0].notice.lost_payload["name"], "from-a");
+        b.change(&v, Change::Restore(n[0].id), 50).unwrap();
+        assert!(b.cache.notices.is_empty());
+        b.round(&v, &mut s);
+        a.round(&v, &mut s);
+        assert_eq!(a.view(&v).workspaces[0].hosts[0].name, "from-a");
+    }
+
+    #[test]
+    fn unknown_fields_survive_a_web_edit() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut d = seeded(&v, &mut s);
+        // A newer app stored the host with a field this one does not know.
+        let mut json = serde_json::to_value(host(1, "nas")).unwrap();
+        json["from_the_future"] = serde_json::json!({"x": 1});
+        json["settings"]["also_new"] = serde_json::json!(true);
+        let env = Envelope {
+            workspace: WS.0,
+            kind: "host".into(),
+            format: RECORD_FORMAT,
+            deleted: false,
+            updated_at_ms: 1,
+            payload: Some(json),
+        };
+        let id = Uuid::from_u128(1);
+        s.revision += 1;
+        s.items
+            .insert(id, (1, s.revision, envelope::seal(&v, id, 1, &env)));
+        d.round(&v, &mut s);
+        let mut h = d.view(&v).workspaces[0].hosts[0].clone();
+        h.name = "renamed".into();
+        d.change(&v, Change::Host(Box::new(h)), 5).unwrap();
+        d.round(&v, &mut s);
+        let (ver, _, ct) = s.items[&id].clone();
+        let back = envelope::open(&v, id, ver, &ct).unwrap().payload.unwrap();
+        assert_eq!(back["name"], "renamed");
+        assert_eq!(back["from_the_future"]["x"], 1);
+        assert_eq!(back["settings"]["also_new"], true);
+    }
+
+    #[test]
+    fn folders_credentials_snippets_and_defaults() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut d = seeded(&v, &mut s);
+        let folder = |n: u128, parent: Option<u128>| Folder {
+            id: FolderId(Uuid::from_u128(n)),
+            workspace: WS,
+            parent: parent.map(|p| FolderId(Uuid::from_u128(p))),
+            name: format!("f{n}"),
+            sort_mode: SortMode::Custom,
+            order_key: OrderKey::first(),
+            defaults: HostSettings::default(),
+        };
+        d.change(&v, Change::Folder(Box::new(folder(1, None))), 1)
+            .unwrap();
+        d.change(&v, Change::Folder(Box::new(folder(2, Some(1)))), 1)
+            .unwrap();
+        // Not into itself, nor below its own child.
+        assert!(
+            d.change(&v, Change::Folder(Box::new(folder(1, Some(2)))), 1)
+                .is_err()
+        );
+        assert!(
+            d.change(&v, Change::Folder(Box::new(folder(1, Some(1)))), 1)
+                .is_err()
+        );
+        let mut h = host(10, "inner");
+        h.folder = Some(FolderId(Uuid::from_u128(2)));
+        d.change(&v, Change::Host(Box::new(h)), 1).unwrap();
+        d.change(&v, Change::Host(Box::new(host(11, "outer"))), 1)
+            .unwrap();
+        let cred = Credential {
+            id: CredentialId(Uuid::from_u128(20)),
+            workspace: WS,
+            name: "Admin".into(),
+            username: "root".into(),
+            domain: None,
+            kind: CredentialKind::VaultPassword {
+                password: "pw".into(),
+            },
+        };
+        d.change(&v, Change::Credential(Box::new(cred.clone())), 1)
+            .unwrap();
+        let defaults = HostSettings {
+            credential: CredentialChoice::Saved(cred.id),
+            ..HostSettings::default()
+        };
+        d.change(&v, Change::Defaults(WS, Box::new(defaults)), 1)
+            .unwrap();
+        let sn = Snippet {
+            id: SnippetId(Uuid::from_u128(30)),
+            workspace: WS,
+            name: "uptime".into(),
+            body: "uptime".into(),
+            profile: None,
+            order_key: OrderKey::first(),
+        };
+        d.change(&v, Change::Snippet(Box::new(sn)), 1).unwrap();
+        // A host of another workspace is refused.
+        let mut other = host(12, "x");
+        other.workspace = WorkspaceId(Uuid::from_u128(0xb));
+        assert!(d.change(&v, Change::Host(Box::new(other)), 1).is_err());
+        let r = d.round(&v, &mut s);
+        assert_eq!(r.pushed, 7);
+
+        let fresh = {
+            let mut f = Device::new();
+            f.round(&v, &mut s);
+            f
+        };
+        let w = &fresh.view(&v).workspaces[0];
+        assert_eq!(
+            (
+                w.folders.len(),
+                w.hosts.len(),
+                w.credentials.len(),
+                w.snippets.len()
+            ),
+            (2, 2, 1, 1)
+        );
+        assert_eq!(
+            w.workspace_ref().defaults.credential,
+            CredentialChoice::Saved(cred.id)
+        );
+
+        // Deleting the top folder takes the folder inside it and its host.
+        d.change(
+            &v,
+            Change::DeleteFolder(WS, FolderId(Uuid::from_u128(1))),
+            2,
+        )
+        .unwrap();
+        let w = &d.view(&v).workspaces[0];
+        assert!(w.folders.is_empty());
+        assert_eq!(w.hosts.len(), 1);
+        assert_eq!(d.round(&v, &mut s).pushed, 3);
+    }
+
+    #[test]
+    fn a_record_made_and_deleted_here_never_reaches_the_server() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut d = seeded(&v, &mut s);
+        d.change(&v, Change::Host(Box::new(host(1, "temp"))), 1)
+            .unwrap();
+        d.change(&v, Change::Delete(WS, Uuid::from_u128(1)), 2)
+            .unwrap();
+        assert!(d.cache.pending.is_empty());
+        assert_eq!(d.round(&v, &mut s).pushed, 0);
+    }
+
+    #[test]
+    fn pending_changes_and_notices_are_sealed_and_kept() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut d = seeded(&v, &mut s);
+        let mut h = host(1, "secret-name");
+        h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            id: CredentialId(Uuid::from_u128(2)),
+            workspace: WS,
+            name: String::new(),
+            username: "u".into(),
+            domain: None,
+            kind: CredentialKind::VaultPassword {
+                password: "hunter2".into(),
+            },
+        }));
+        d.change(&v, Change::Host(Box::new(h)), 1).unwrap();
+        let json = d.cache.to_json();
+        assert!(!json.contains("secret-name") && !json.contains("hunter2"));
+        let back = ItemCache::from_json(&json, Uuid::nil()).unwrap();
+        assert_eq!(back.pending.len(), 1);
+        assert_eq!(
+            VaultView::decrypt(&v, &back, "https://s").workspaces[0].hosts[0].name,
+            "secret-name"
+        );
+        // An older cache (before W4) still loads.
+        let old =
+            r#"{"format":1,"user":"00000000-0000-0000-0000-000000000000","revision":3,"items":{}}"#;
+        assert_eq!(ItemCache::from_json(old, Uuid::nil()).unwrap().revision, 3);
+    }
+}

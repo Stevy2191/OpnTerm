@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The account's items as the server stores them: id, version, revision and
+//! ciphertext. Nothing here is readable without the vault key, so it can be
+//! kept in the browser (IndexedDB) between visits, like the native apps'
+//! encrypted database. The next visit pulls only what changed since.
+//!
+//! Changes made in the browser wait in `pending`, sealed the same way, until
+//! the server accepts them (`crate::edit`), so a reload does not lose them;
+//! conflict notices (which stay on this device, as in the apps) are sealed
+//! too.
+
+use opnterm_proto::{B64, PullResponse};
+use opnterm_sync::SyncError;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use uuid::Uuid;
+
+/// Bumped when the stored shape changes; an older cache is dropped.
+pub const CACHE_FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CachedItem {
+    pub version: u64,
+    pub revision: u64,
+    pub ciphertext: B64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemCache {
+    pub format: u32,
+    /// The account these items belong to.
+    pub user: Uuid,
+    /// Pull from here next.
+    pub revision: u64,
+    pub items: BTreeMap<Uuid, CachedItem>,
+    /// Changed here, not accepted by the server yet: the record at its
+    /// local version (`revision` unused). Older caches have none.
+    #[serde(default)]
+    pub pending: BTreeMap<Uuid, CachedItem>,
+    /// Conflict notices, each sealed under its own id.
+    #[serde(default)]
+    pub notices: BTreeMap<Uuid, B64>,
+}
+
+impl ItemCache {
+    pub fn new(user: Uuid) -> Self {
+        ItemCache {
+            format: CACHE_FORMAT,
+            user,
+            revision: 0,
+            items: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            notices: BTreeMap::new(),
+        }
+    }
+
+    /// The item as this page has it: the change made here, else the
+    /// server's copy.
+    pub fn current(&self, id: &Uuid) -> Option<&CachedItem> {
+        self.pending.get(id).or_else(|| self.items.get(id))
+    }
+
+    /// Whether there is anything this cache holds besides a fresh start.
+    pub fn is_empty(&self) -> bool {
+        self.revision == 0
+            && self.items.is_empty()
+            && self.pending.is_empty()
+            && self.notices.is_empty()
+    }
+
+    /// A stored cache, if it is for `user` and in this format.
+    pub fn from_json(json: &str, user: Uuid) -> Option<Self> {
+        serde_json::from_str::<ItemCache>(json)
+            .ok()
+            .filter(|c| c.format == CACHE_FORMAT && c.user == user)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Adds one pull page; returns whether more pages follow. Refuses pages
+    /// the server should never send, like the native sync does.
+    pub fn apply_page(&mut self, page: &PullResponse) -> Result<bool, SyncError> {
+        if page.has_more && page.items.is_empty() {
+            return Err(SyncError::Protocol(
+                "an empty page with more to come".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        let mut last = self.revision;
+        for item in &page.items {
+            if !seen.insert(item.id) || item.revision <= last {
+                return Err(SyncError::Protocol("items out of order".into()));
+            }
+            last = item.revision;
+            if let Some(old) = self.items.get(&item.id)
+                && item.version < old.version
+            {
+                return Err(SyncError::Protocol(
+                    "the server sent an older version".into(),
+                ));
+            }
+        }
+        // Checked as a whole first: a refused page changes nothing.
+        for item in &page.items {
+            self.items.insert(
+                item.id,
+                CachedItem {
+                    version: item.version,
+                    revision: item.revision,
+                    ciphertext: item.ciphertext.clone(),
+                },
+            );
+        }
+        self.revision = if page.has_more {
+            last
+        } else {
+            last.max(page.server_revision)
+        };
+        Ok(page.has_more)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_proto::SyncItem;
+
+    fn item(id: u128, version: u64, revision: u64) -> SyncItem {
+        SyncItem {
+            id: Uuid::from_u128(id),
+            version,
+            revision,
+            ciphertext: B64(vec![id as u8, version as u8]),
+        }
+    }
+
+    fn page(items: Vec<SyncItem>, server_revision: u64, has_more: bool) -> PullResponse {
+        PullResponse {
+            items,
+            server_revision,
+            has_more,
+        }
+    }
+
+    #[test]
+    fn pages_add_up_and_newer_versions_replace() {
+        let mut c = ItemCache::new(Uuid::from_u128(9));
+        assert!(
+            c.apply_page(&page(vec![item(1, 1, 1), item(2, 1, 2)], 5, true))
+                .unwrap()
+        );
+        assert_eq!(c.revision, 2);
+        assert!(!c.apply_page(&page(vec![item(1, 2, 4)], 5, false)).unwrap());
+        assert_eq!(c.revision, 5);
+        assert_eq!(c.items.len(), 2);
+        assert_eq!(c.items[&Uuid::from_u128(1)].version, 2);
+        // An empty last page still moves the revision on.
+        assert!(!c.apply_page(&page(vec![], 7, false)).unwrap());
+        assert_eq!(c.revision, 7);
+    }
+
+    #[test]
+    fn bad_pages_are_refused() {
+        let mut c = ItemCache::new(Uuid::nil());
+        assert!(c.apply_page(&page(vec![], 3, true)).is_err());
+        assert!(
+            c.apply_page(&page(vec![item(1, 1, 2), item(2, 1, 2)], 3, false))
+                .is_err()
+        );
+        assert!(
+            c.apply_page(&page(vec![item(1, 1, 1), item(1, 2, 2)], 3, false))
+                .is_err()
+        );
+        c.apply_page(&page(vec![item(1, 3, 1)], 1, false)).unwrap();
+        assert!(c.apply_page(&page(vec![item(1, 2, 2)], 2, false)).is_err());
+        // A refused page changes nothing.
+        assert_eq!(c.revision, 1);
+        assert_eq!(c.items[&Uuid::from_u128(1)].version, 3);
+    }
+
+    #[test]
+    fn stored_cache_round_trips_for_its_user_only() {
+        let user = Uuid::from_u128(4);
+        let mut c = ItemCache::new(user);
+        c.apply_page(&page(vec![item(1, 1, 1)], 1, false)).unwrap();
+        let json = c.to_json();
+        assert_eq!(ItemCache::from_json(&json, user), Some(c.clone()));
+        assert_eq!(ItemCache::from_json(&json, Uuid::from_u128(5)), None);
+        assert_eq!(ItemCache::from_json("not json", user), None);
+        let old = json.replace("\"format\":1", "\"format\":0");
+        assert_eq!(ItemCache::from_json(&old, user), None);
+    }
+}

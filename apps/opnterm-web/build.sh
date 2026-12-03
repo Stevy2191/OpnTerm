@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the web client into <out-dir> (default dist/web): the page, its
+# script and style, pkg/ with the WebAssembly module, and vendor/ with the
+# terminal widget.
+#
+# Needs: rustup target wasm32-unknown-unknown, clang (for ring, once SSH is
+# in), and wasm-bindgen-cli at the version in Cargo.lock. wasm-opt (from
+# binaryen) is used when installed.
+#
+# Fails when the gzipped module is bigger than WEB_SIZE_BUDGET_KB (default
+# 1664, raised from 1536 for the server sessions screens), so size creep shows
+# up in CI. CI measures it without wasm-opt; the server image runs wasm-opt.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+OUT="${1:-$ROOT/dist/web}"
+BUDGET_KB="${WEB_SIZE_BUDGET_KB:-1664}"
+
+cd "$ROOT"
+WANT="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+HAVE="$(wasm-bindgen --version | awk '{print $2}')"
+if [ "$WANT" != "$HAVE" ]; then
+  echo "wasm-bindgen-cli $HAVE does not match wasm-bindgen $WANT in Cargo.lock;" >&2
+  echo "install it with: cargo install wasm-bindgen-cli --version $WANT --locked" >&2
+  exit 1
+fi
+
+# Source paths end up in the module (panic messages): make them the same
+# wherever it is built, so builds compare equal and carry no builder's home
+# folder.
+CARGO_DIR="$(cd "${CARGO_HOME:-$HOME/.cargo}" 2>/dev/null && pwd || echo /cargo)"
+cargo build --locked -p opnterm-web --target wasm32-unknown-unknown --profile web \
+  --config "target.wasm32-unknown-unknown.rustflags=[\"--remap-path-prefix=$ROOT=/opnterm\", \"--remap-path-prefix=$CARGO_DIR=/cargo\"]"
+rm -rf "$OUT"
+mkdir -p "$OUT/pkg"
+wasm-bindgen --target web --no-typescript --out-dir "$OUT/pkg" \
+  target/wasm32-unknown-unknown/web/opnterm-web.wasm
+if command -v wasm-opt >/dev/null; then
+  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+    -o "$OUT/pkg/opnterm-web_bg.wasm" "$OUT/pkg/opnterm-web_bg.wasm"
+fi
+cp "$HERE"/static/* "$OUT/"
+# The app's icons (tab, home screen, installed app), from the Linux packages.
+mkdir -p "$OUT/icons"
+cp "$ROOT"/packaging/linux/icons/opnterm-{32,256,512}.png "$OUT/icons/"
+# The terminal (xterm.js, MIT), vendored with its licence; see vendor/update.sh.
+mkdir -p "$OUT/vendor"
+cp "$HERE"/vendor/xterm.mjs "$HERE"/vendor/addon-fit.mjs "$HERE"/vendor/xterm.css \
+  "$HERE"/vendor/LICENSE-xterm "$HERE"/vendor/LICENSE-addon-fit "$OUT/vendor/"
+
+SIZE_KB=$(( $(gzip -9 -c "$OUT/pkg/opnterm-web_bg.wasm" | wc -c) / 1024 ))
+echo "web client: $(du -k "$OUT/pkg/opnterm-web_bg.wasm" | cut -f1) KiB, ${SIZE_KB} KiB gzipped (budget ${BUDGET_KB} KiB)"
+if [ "$SIZE_KB" -gt "$BUDGET_KB" ]; then
+  echo "the web client is over its size budget" >&2
+  exit 1
+fi

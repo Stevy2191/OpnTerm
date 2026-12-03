@@ -52,6 +52,11 @@
 //!   is written after a lock. Nothing is written for a host deleted
 //!   meanwhile either.
 //!
+//! - **The server's samples** (level 2 monitoring) are asked for every
+//!   [`SERVER_POLL_MS`] per signed-in server workspace and shown for a
+//!   host when they are newer and the app hasn't checked it itself lately
+//!   ([`use_server_sample`]). They are shown only: never stored or logged
+//!   here (the server keeps their history).
 //! - **Metrics page detail:** while a Metrics tab of a host is shown it
 //!   holds a [`DetailWatch`]; the host's [`DETAIL_COMMAND`] then runs every
 //!   5 s ([`DetailScheduler`]) on the same kept connection (one sign-in per
@@ -87,7 +92,7 @@ use opnterm_metrics::{
 };
 use opnterm_state::approvals::Approvals;
 use opnterm_state::collector::METRICS_RETRY_MS;
-use opnterm_state::dashboard::{Liveness, device_offline, offline_window_ms};
+use opnterm_state::dashboard::{Liveness, device_offline, offline_window_ms, use_server_sample};
 use opnterm_state::metrics_page::{
     DetailBlock, DetailInputs, DetailScheduler, LivePoint, LiveRing, SAVE_DETAIL_EVERY_MS,
     detail_block, interval_cpu,
@@ -111,6 +116,11 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A sample whose status did not change is stored again after this long,
 /// so the stored one is never much older than what the Dashboard shows.
 pub const SAVE_EVERY_MS: i64 = 5 * 60_000;
+/// How often the server's samples are asked for (level 2 monitoring).
+pub const SERVER_POLL_MS: i64 = 60_000;
+/// After the server refused (level 2 off, not allowed): ask again later.
+const SERVER_POLL_BACKOFF_MS: i64 = 10 * 60_000;
+
 /// Updates kept for a subscriber that does not read them; older ones are
 /// dropped.
 const SUBSCRIBER_BUFFER: usize = 1024;
@@ -285,6 +295,8 @@ pub struct CollectorRunner {
     /// Keys the connection tokens (which cover passwords and keys) with a
     /// secret of this run, so a token says nothing about them.
     keyed: RandomState,
+    /// When to next ask each server workspace for its samples.
+    server_poll: HashMap<WorkspaceId, i64>,
     /// The Metrics pages' detail runs.
     detail: DetailRuns,
     /// Each host's last CPU counters (from a probe or a detail run), so
@@ -380,6 +392,7 @@ impl Default for CollectorRunner {
             subscribers: Vec::new(),
             approvals: None,
             keyed: RandomState::new(),
+            server_poll: HashMap::new(),
             detail: DetailRuns::default(),
             cpu_last: HashMap::new(),
         }
@@ -1072,6 +1085,83 @@ pub fn collector_tick(data: &Entity<AppData>, cx: &mut App) {
     }
     for host in details {
         start_detail(data, host, cx);
+    }
+    poll_servers(data, now, cx);
+}
+
+/// Asks each signed-in server workspace with watched hosts for the
+/// server's samples, when due.
+fn poll_servers(data: &Entity<AppData>, now: i64, cx: &mut App) {
+    let due: Vec<WorkspaceId> = {
+        let r = cx.global::<CollectorRunner>();
+        let mut ws: Vec<WorkspaceId> = r.hosts.values().map(|w| w.workspace).collect();
+        ws.sort_unstable_by_key(|w| w.0);
+        ws.dedup();
+        ws.into_iter()
+            .filter(|w| r.server_poll.get(w).is_none_or(|t| *t <= now))
+            .collect()
+    };
+    for ws in due {
+        let Some(rx) =
+            crate::server_sessions::session_call(data, ws, cx, |client, shared| async move {
+                opnterm_sync::level2::server_metrics(&client, &shared).await
+            })
+        else {
+            continue;
+        };
+        cx.global_mut::<CollectorRunner>()
+            .server_poll
+            .insert(ws, now + SERVER_POLL_MS);
+        cx.spawn(async move |cx| {
+            let r = rx.recv().await;
+            cx.update(|cx| {
+                let parsed = match r {
+                    Ok(Ok(v)) => {
+                        serde_json::from_value::<opnterm_metrics::api::ServerMetrics>(v).ok()
+                    }
+                    _ => None,
+                };
+                match parsed {
+                    Some(m) => {
+                        merge_server(ws, m.hosts.into_iter().map(|h| h.latest).collect(), cx)
+                    }
+                    None => {
+                        if cx.has_global::<CollectorRunner>() {
+                            cx.global_mut::<CollectorRunner>()
+                                .server_poll
+                                .insert(ws, now_ms() + SERVER_POLL_BACKOFF_MS);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// Shows the server's samples of `ws`'s hosts where they are newer than
+/// what the app has (see [`use_server_sample`]). Not stored.
+pub fn merge_server(ws: WorkspaceId, samples: Vec<HostSample>, cx: &mut App) {
+    let now = now_ms();
+    if !cx.has_global::<CollectorRunner>() {
+        return;
+    }
+    let r = cx.global_mut::<CollectorRunner>();
+    for mut s in samples {
+        if !r.hosts.get(&s.host).is_some_and(|w| w.workspace == ws) {
+            continue;
+        }
+        s.source = SampleSource::Server;
+        if !use_server_sample(r.latest.get(&s.host), &s, now) {
+            continue;
+        }
+        r.latest.insert(s.host, s.clone());
+        let update = HostUpdate {
+            workspace: ws,
+            sample: s,
+        };
+        r.subscribers
+            .retain(|tx| tx.force_send(update.clone()).is_ok());
     }
 }
 

@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path, State as S};
 use opnterm_proto::{
     AdminSettings, AdminUser as AdminUserInfo, AdminUsersResponse, CreateInviteResponse,
-    DisableUserRequest, Empty, ErrorCode,
+    DisableUserRequest, Empty, ErrorCode, RelayLogResponse,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
@@ -24,48 +24,109 @@ pub async fn get_settings(
     S(state): S<State>,
     _admin: AdminUser,
 ) -> Result<Json<AdminSettings>, AppError> {
-    let s = state
-        .db
-        .call(|c| {
-            Ok(AdminSettings {
-                registration_open: db::get_setting(c, "registration_open")?,
-                require_2fa: db::get_setting(c, "require_2fa")?,
-            })
-        })
-        .await?;
+    let web = state.web_dir.is_some();
+    let s = state.db.call(move |c| read_settings(c, web)).await?;
     Ok(Json(s))
 }
 
+/// `web_client` is `None` when this server has no web client files, so the
+/// app shows no switch for it.
+fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, AppError> {
+    Ok(AdminSettings {
+        registration_open: db::get_setting(c, "registration_open")?,
+        require_2fa: db::get_setting(c, "require_2fa")?,
+        web_client: if web {
+            Some(db::get_setting(c, "web_client")?)
+        } else {
+            None
+        },
+        server_sessions: Some(crate::sessions::read_policy(c)?),
+    })
+}
+
+/// Saves the settings and returns them as stored. `web_client: None` (an app
+/// that predates the web client) leaves that setting as it is.
 pub async fn put_settings(
     S(state): S<State>,
     _admin: AdminUser,
     ApiJson(req): ApiJson<AdminSettings>,
 ) -> Result<Json<AdminSettings>, AppError> {
-    let s = req.clone();
-    state
+    let web = state.web_dir.is_some();
+    if req
+        .server_sessions
+        .is_some_and(|p| p.stored && !p.per_session)
+    {
+        return Err(AppError::bad_request(
+            "keeping credentials on the server needs server sessions turned on",
+        ));
+    }
+    if req
+        .server_sessions
+        .is_some_and(|p| p.per_session || p.stored)
+        && state.sessions_key.is_none()
+    {
+        return Err(AppError::bad_request(
+            "server sessions need OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
+        ));
+    }
+    let s = state
         .db
         .call(move |c| {
             let tx = c.transaction()?;
-            for (k, v) in [
-                ("registration_open", s.registration_open),
-                ("require_2fa", s.require_2fa),
-            ] {
+            let mut changes = vec![
+                ("registration_open", req.registration_open),
+                ("require_2fa", req.require_2fa),
+            ];
+            if let Some(w) = req.web_client {
+                changes.push(("web_client", w));
+            }
+            if let Some(p) = req.server_sessions {
+                changes.push((crate::sessions::PER_SESSION_SETTING, p.per_session));
+                changes.push((crate::sessions::STORED_SETTING, p.stored));
+            }
+            for (k, v) in changes {
                 tx.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     params![k, bool_str(v)],
                 )?;
             }
+            let s = read_settings(&tx, web)?;
             tx.commit()?;
-            Ok(())
+            Ok(s)
         })
         .await?;
+    // A level turned off ends its handoffs and its sessions at once.
+    let policy = s.server_sessions.unwrap_or_default();
+    for (on, level) in [
+        (
+            policy.per_session,
+            opnterm_proto::server_sessions::Level::PerSession,
+        ),
+        (policy.stored, opnterm_proto::server_sessions::Level::Stored),
+    ] {
+        if !on {
+            state.handoffs.forget_level(level);
+            state
+                .live
+                .end_level(level, "an admin turned server sessions off");
+        }
+    }
+    // Level 2 off: everything kept is deleted (credentials, tunnels,
+    // schedules and their runs, metrics).
+    if !policy.stored {
+        crate::sessions::stored::forget_all(&state).await?;
+    }
     tracing::info!(
-        "settings changed: registration_open={} require_2fa={}",
-        req.registration_open,
-        req.require_2fa
+        "settings changed: registration_open={} require_2fa={} web_client={} \
+         server_sessions={}/{}",
+        s.registration_open,
+        s.require_2fa,
+        s.web_client.unwrap_or(false),
+        policy.per_session,
+        policy.stored
     );
-    Ok(Json(req))
+    Ok(Json(s))
 }
 
 /// A single-use invite link, valid for 7 days. Only the token's hash is stored.
@@ -105,7 +166,7 @@ pub async fn list_users(
         .db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT id, email, is_admin, totp_enabled, disabled, created
+                "SELECT id, email, is_admin, totp_enabled, disabled, created, server_sessions
                  FROM users ORDER BY created, rowid",
             )?;
             let rows = st.query_map([], |r| {
@@ -118,6 +179,7 @@ pub async fn list_users(
                         totp_enabled: r.get(3)?,
                         disabled: r.get(4)?,
                         created_at: r.get(5)?,
+                        server_sessions: r.get(6)?,
                     },
                 ))
             })?;
@@ -149,6 +211,7 @@ pub async fn set_disabled(
         return Err(AppError::bad_request("you can't disable your own account"));
     }
     let disabled = req.disabled;
+    let id_for_handoffs = id.clone();
     state
         .db
         .call(move |c| {
@@ -176,6 +239,22 @@ pub async fn set_disabled(
             Ok(())
         })
         .await?;
+    if disabled {
+        state.handoffs.forget_user(&id_for_handoffs);
+        state
+            .live
+            .end_user(&id_for_handoffs, "the account was disabled");
+        crate::sessions::stored::forget_user(&state, &id_for_handoffs).await?;
+    }
     tracing::info!("account {}", if disabled { "disabled" } else { "enabled" });
     Ok(Json(Empty {}))
+}
+
+/// The newest relayed connections (web client), newest first: metadata only.
+pub async fn relay_log(
+    S(state): S<State>,
+    _admin: AdminUser,
+) -> Result<Json<RelayLogResponse>, AppError> {
+    let entries = state.db.call(|c| crate::relay::read_log(c)).await?;
+    Ok(Json(RelayLogResponse { entries }))
 }

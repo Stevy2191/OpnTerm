@@ -4,9 +4,14 @@
 //! `master = Argon2id(password, salt, params)` (never leaves this module);
 //! `vault = HKDF-SHA256(master, info = "opnterm vault")` unwraps the account key;
 //! `auth  = HKDF-SHA256(master, info = "opnterm auth")` is sent to the server.
+//!
+//! The web client can keep both keys in the browser for a passkey to unlock
+//! with: sealed under `HKDF-SHA256(prf, info = "opnterm passkey unlock")`,
+//! where `prf` is the passkey's WebAuthn PRF output (which only the
+//! passkey, after user verification, can produce).
 use crate::{
     SERVER_FORMAT, UnlockedVault, VaultError, VaultHeader,
-    aead::seal,
+    aead::{open, seal},
     header::{ACCOUNT_KEY_AAD, account_key_from},
     kdf::{KdfParams, Key32, derive_key},
     recovery::RecoveryKey,
@@ -18,6 +23,10 @@ use zeroize::Zeroizing;
 
 const VAULT_INFO: &[u8] = b"opnterm vault";
 const AUTH_INFO: &[u8] = b"opnterm auth";
+const PASSKEY_INFO: &[u8] = b"opnterm passkey unlock";
+const PASSKEY_AAD: &[u8] = b"opnterm passkey keys v1";
+/// The least PRF output taken (WebAuthn's is 32 bytes).
+const PRF_MIN: usize = 32;
 
 /// The authentication key sent to the server. The only key material allowed to
 /// leave the device. Not `Clone`; redacted `Debug`.
@@ -53,6 +62,60 @@ fn expand(master: &Key32, info: &[u8]) -> Zeroizing<[u8; 32]> {
         .expand(info, out.as_mut())
         .expect("32 bytes is a valid HKDF-SHA256 output length");
     out
+}
+
+fn passkey_key(prf: &[u8]) -> Result<Key32, VaultError> {
+    if prf.len() < PRF_MIN {
+        return Err(VaultError::Malformed);
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(None, prf)
+        .expand(PASSKEY_INFO, out.as_mut())
+        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    Ok(Key32(out))
+}
+
+fn passkey_aad(context: &[u8]) -> Vec<u8> {
+    [PASSKEY_AAD, context].concat()
+}
+
+/// Seals both keys under a passkey's PRF output (web client). `context`
+/// binds the result to its owner (the account's id), so it cannot be
+/// passed off as another account's.
+pub fn seal_server_keys(
+    prf: &[u8],
+    context: &[u8],
+    keys: &ServerKeys,
+) -> Result<Vec<u8>, VaultError> {
+    let mut both = Zeroizing::new([0u8; 64]);
+    both[..32].copy_from_slice(keys.vault.as_bytes());
+    both[32..].copy_from_slice(keys.auth.as_bytes());
+    Ok(seal(
+        &passkey_key(prf)?,
+        &passkey_aad(context),
+        both.as_ref(),
+    ))
+}
+
+/// Opens what [`seal_server_keys`] made, with the same PRF output and
+/// context; anything else is `Tampered`.
+pub fn open_server_keys(
+    prf: &[u8],
+    context: &[u8],
+    sealed: &[u8],
+) -> Result<ServerKeys, VaultError> {
+    let both = Zeroizing::new(open(&passkey_key(prf)?, &passkey_aad(context), sealed)?);
+    if both.len() != 64 {
+        return Err(VaultError::Malformed);
+    }
+    let mut vault = Zeroizing::new([0u8; 32]);
+    let mut auth = Zeroizing::new([0u8; 32]);
+    vault.copy_from_slice(&both[..32]);
+    auth.copy_from_slice(&both[32..]);
+    Ok(ServerKeys {
+        vault: Key32(vault),
+        auth: AuthKey(auth),
+    })
 }
 
 /// Derive the vault key and the auth key from a password with one Argon2id run.

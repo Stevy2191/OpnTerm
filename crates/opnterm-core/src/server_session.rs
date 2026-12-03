@@ -5,8 +5,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[cfg(feature = "sqlite")]
 use crate::repo::WorkspaceRepo;
 use crate::secret::Secret;
+#[cfg(feature = "sqlite")]
 use crate::store::{RecordKind, StoreError};
 
 /// One per server workspace. Not part of [`crate::repo::WorkspaceSnapshot`]
@@ -17,6 +19,11 @@ pub struct ServerSessionRecord {
     pub user_id: Uuid,
     pub refresh_token: Secret,
     pub device_name: String,
+    /// The server's sessions key (server sessions), pinned the first time
+    /// this device saw it, like an SSH host key. `None` until then (and for
+    /// records written before server sessions).
+    #[serde(default)]
+    pub sessions_key: Option<[u8; 32]>,
 }
 
 impl std::fmt::Debug for ServerSessionRecord {
@@ -26,10 +33,12 @@ impl std::fmt::Debug for ServerSessionRecord {
             .field("user_id", &self.user_id)
             .field("refresh_token", &"<redacted>")
             .field("device_name", &self.device_name)
+            .field("sessions_key_pinned", &self.sessions_key.is_some())
             .finish()
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl WorkspaceRepo<'_> {
     fn session_rows(&self) -> Result<Vec<(Uuid, ServerSessionRecord)>, StoreError> {
         self.load_with_ids(RecordKind::ServerSession)

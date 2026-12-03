@@ -807,3 +807,30 @@ fn remote_forwards_and_proxy_commands_travel_and_older_versions_skip_them() {
             .any(|f| f.defaults.proxy_command == Inheritable::Value(None))
     );
 }
+
+#[test]
+fn importing_never_turns_on_server_sessions() {
+    let mut snap = sample_with_forwards(WorkspaceId(n(999)));
+    snap.hosts[1].settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
+    snap.folders[0].defaults.server_sessions = Inheritable::Value(ServerSessions::PerSession);
+    let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
+    let e = env();
+    let bundle = read_export(&bytes, None).unwrap();
+    apply_import(bundle, &e.repo(), None, ConflictPolicy::KeepBoth, false).unwrap();
+    for h in e.repo().hosts().unwrap() {
+        assert_eq!(
+            h.settings.server_sessions,
+            Inheritable::Inherit,
+            "{}",
+            h.name
+        );
+    }
+    for f in e.repo().folders().unwrap() {
+        assert_eq!(
+            f.defaults.server_sessions,
+            Inheritable::Inherit,
+            "{}",
+            f.name
+        );
+    }
+}

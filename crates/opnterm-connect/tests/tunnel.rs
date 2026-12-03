@@ -150,6 +150,7 @@ fn target(
             metrics: v(true),
             jump_host: v(None),
             proxy_command: v(None),
+            server_sessions: v(opnterm_core::model::ServerSessions::Off),
         },
         known_hosts,
         command: None,

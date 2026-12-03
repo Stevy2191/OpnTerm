@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! API errors. Messages are fixed strings: never secrets, hashes or SQL text.
+//! API errors. Messages are fixed strings, or (`Told`) built only from what
+//! the user sent: never secrets, hashes or SQL text.
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -9,6 +10,8 @@ use opnterm_proto::{ApiError, ErrorCode};
 #[derive(Debug)]
 pub enum AppError {
     Api(ErrorCode, &'static str),
+    /// A message that names what the user asked for (a relay target).
+    Told(ErrorCode, String),
     /// Too busy; retry after this many seconds.
     RateLimited(u64),
     /// Too many failed attempts (rate limit or lockout); retry after this many seconds.
@@ -56,6 +59,7 @@ impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Api(code, msg) => write!(f, "{code:?}: {msg}"),
+            Self::Told(code, msg) => write!(f, "{code:?}: {msg}"),
             Self::RateLimited(s) => write!(f, "rate limited ({s} s)"),
             Self::TooManyAttempts(s) => write!(f, "too many attempts ({s} s)"),
             Self::Internal(e) => write!(f, "{e}"),
@@ -71,28 +75,29 @@ impl From<rusqlite::Error> for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let (code, message, retry_after) = match self {
-            Self::Api(code, msg) => (code, msg, None),
+        let (code, message, retry_after): (_, std::borrow::Cow<'static, str>, _) = match self {
+            Self::Api(code, msg) => (code, msg.into(), None),
+            Self::Told(code, msg) => (code, msg.into(), None),
             Self::RateLimited(secs) => (
                 ErrorCode::RateLimited,
-                "the server is busy; try again shortly",
+                "the server is busy; try again shortly".into(),
                 Some(secs),
             ),
             Self::TooManyAttempts(secs) => (
                 ErrorCode::RateLimited,
-                "too many attempts; try again later",
+                "too many attempts; try again later".into(),
                 Some(secs),
             ),
             Self::Internal(e) => {
                 tracing::error!("internal error: {e}");
-                (ErrorCode::Internal, "internal server error", None)
+                (ErrorCode::Internal, "internal server error".into(), None)
             }
         };
         let status =
             StatusCode::from_u16(code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         let body = ApiError {
             code,
-            message: message.into(),
+            message: message.into_owned(),
             retry_after,
         };
         let mut res = (status, Json(body)).into_response();

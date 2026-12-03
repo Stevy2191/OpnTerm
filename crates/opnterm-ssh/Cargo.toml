@@ -7,13 +7,32 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Sockets, files, the tokio runtime, SFTP and port forwarding (the apps).
+# Off for the web client, which brings its own transport and ring.
+default = ["native"]
+native = ["client", "russh/default"]
+# The client over tokio without picking a crypto backend: the server's
+# sessions use it with `ring` (it builds on musl with no extra toolchain).
+client = [
+    "sftp",
+    "tokio/net",
+    "tokio/rt",
+    "tokio/time",
+    "tokio/fs",
+]
+# SFTP over a channel ([`sftp::Remote`]); the apps and the web client.
+sftp = ["dep:russh-sftp"]
+# The crypto backend that builds for the browser (wasm32).
+ring = ["russh/ring"]
+
 [dependencies]
-russh = { version = "0.65", features = ["des", "dsa"] }
-russh-sftp = "=3.0.1"
-opnterm-core = { path = "../opnterm-core" }
+russh = { version = "0.65", default-features = false, features = ["des", "dsa", "rsa"] }
+russh-sftp = { version = "=3.0.1", optional = true }
+opnterm-core = { path = "../opnterm-core", default-features = false }
 bytes.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
-tokio = { workspace = true, features = ["net", "rt", "sync", "time", "fs", "io-util"] }
+tokio = { workspace = true, features = ["sync", "io-util"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "test-util"] }

@@ -75,6 +75,45 @@ jobs:
         with:
           command: check advisories licenses bans
 
+  # The browser client (apps/opnterm-web): lint the WebAssembly build,
+  # build the bundle the server image serves (within its size budget) and
+  # run it in a browser.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install clang and wasm-bindgen-cli
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang
+          want=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)
+          if [ "$(wasm-bindgen --version 2>/dev/null | awk '{print $2}')" != "$want" ]; then
+            cargo install --locked --force wasm-bindgen-cli --version "$want"
+          fi
+      - run: cargo clippy -p opnterm-web-core -p opnterm-web --target wasm32-unknown-unknown -- -D warnings
+      # Highlighting with the web client's regex engine.
+      - run: cargo test -p opnterm-highlight --no-default-features --features lite
+      - run: apps/opnterm-web/build.sh "$RUNNER_TEMP/web"
+      # The bundle in a real browser (the runner's Chrome) against a server
+      # and the SSH and Telnet fixtures: tests/web.
+      - run: docker compose -f tests/fixtures/compose.yml up -d --build --wait
+      - name: Browser tests
+        env:
+          CHROME: google-chrome
+          OPNTERM_OUT: ${{ runner.temp }}/web-e2e
+        run: tests/web/run.sh --web "$RUNNER_TEMP/web"
+      - name: Keep the screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e
+          path: ${{ runner.temp }}/web-e2e
+
   # The Android app: the Rust core for phones (arm64) and the emulator
   # (x86_64), lint, and the whole app on an emulator against the test SSH
   # server (create a vault, add the host, connect, run a command).
@@ -220,13 +259,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Lint and unit-test install.sh
+      - name: Lint and unit-test install.sh and check-web.sh
         run: |
           echo "DIR=$RUNNER_TEMP/opnterm" >>"$GITHUB_ENV"
           sudo apt-get update && sudo apt-get install -y shellcheck bats
-          bash -n deploy/install.sh
-          shellcheck deploy/install.sh
-          bats deploy/tests/install.bats
+          bash -n deploy/install.sh deploy/check-web.sh
+          shellcheck deploy/install.sh deploy/check-web.sh
+          bats deploy/tests/install.bats deploy/tests/check-web.bats
       - name: Build the image
         run: docker build -f deploy/Dockerfile -t opnterm-server:ci .
       - name: First install

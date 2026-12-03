@@ -388,6 +388,13 @@ impl AddWorkspaceDialog {
             user_id: s.session.user.id,
             refresh_token: s.session.refresh_token.clone(),
             device_name: this_device(),
+            // Pinned on first sign-in, like an SSH host key.
+            sessions_key: self
+                .flow
+                .info
+                .as_ref()
+                .and_then(|i| i.sessions_key.as_ref())
+                .and_then(|k| k.as_bytes().try_into().ok()),
         };
         let name = server_workspace_name(&self.account_email);
         let SignedIn {

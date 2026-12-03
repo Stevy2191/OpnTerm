@@ -10,45 +10,78 @@
 
 mod account;
 mod address;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod attach;
 mod client;
 pub mod engine;
 pub mod envelope;
 mod error;
 mod flows;
+pub mod level2;
 pub mod merge;
+pub mod pin;
+pub mod server_run;
 #[cfg(feature = "test-util")]
 pub mod testing;
 mod transport;
 
 pub use account::{
     Busy, SharedSession, admin_backup_probe, admin_backup_run, admin_backup_status,
-    admin_create_invite, admin_new_backup_key, admin_set_backup, admin_set_disabled,
-    admin_set_settings, admin_settings, admin_users, change_password, confirm_two_factor,
-    disable_two_factor, fresh_access, pull_items, push_items, sign_out, start_two_factor,
+    admin_create_invite, admin_new_backup_key, admin_relay_log, admin_server_sessions_log,
+    admin_set_backup, admin_set_disabled, admin_set_server_sessions, admin_set_settings,
+    admin_settings, admin_users, change_password, confirm_two_factor, disable_two_factor,
+    end_server_session, fresh_access, hand_off, pull_items, push_items, relay_ticket,
+    running_server_sessions, server_session_ticket, server_sessions, sign_out,
+    start_server_session, start_two_factor, withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;
+#[cfg(feature = "store")]
+pub use engine::AccountStore;
 pub use engine::{
-    AccountStore, NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore,
-    run_round, sync_round,
+    NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore, run_round,
+    sync_round,
 };
 pub use envelope::Envelope;
 pub use error::{SyncError, server_text};
 pub use flows::{
     CreateOutcome, PendingSignIn, RefreshOutcome, Session, SignInOutcome, SignedIn, check_server,
     complete_totp, confirm_totp_setup, confirm_totp_setup_signed_in, create_account,
-    create_account_with, logout, refresh_if_needed, resume_session, sign_in, start_totp_setup,
-    start_totp_setup_signed_in,
+    create_account_with, logout, refresh_if_needed, resume_session, sign_in, sign_in_with_keys,
+    start_totp_setup, start_totp_setup_signed_in,
 };
+pub use level2::store_credential;
 pub use merge::{Merged, merge};
-pub use transport::{HttpTransport, Method, Transport};
+#[cfg(not(target_arch = "wasm32"))]
+pub use transport::HttpTransport;
+pub use transport::{MAX_RESPONSE, Method, Transport, needs_version_header, request_timeout_secs};
 
 /// Sent as `User-Agent`.
 pub const USER_AGENT: &str = concat!("OpnTerm/", env!("CARGO_PKG_VERSION"));
 
-/// Unix time in seconds.
+/// Unix time in seconds (std's clock panics in a browser; `web-time` is
+/// std's on other targets).
 pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Runs blocking key derivation off the async runtime.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Result<R, SyncError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| SyncError::Protocol("key derivation was interrupted".into()))
+}
+
+/// In a browser there is no thread pool to hand it to: it runs here (the
+/// web client runs these flows in a Web Worker, off the page's thread).
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Result<R, SyncError> {
+    Ok(f())
 }

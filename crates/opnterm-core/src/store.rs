@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! SQLite-backed storage. Record payloads are encrypted by the caller
 //! (see `repo.rs`); this layer only sees ciphertext and metadata.
+#[cfg(feature = "sqlite")]
 use crate::ids::WorkspaceId;
+#[cfg(feature = "sqlite")]
 use crate::model::{Workspace, WorkspaceKind};
-use opnterm_vault::{VaultError, VaultHeader};
+use opnterm_vault::VaultError;
+#[cfg(feature = "sqlite")]
+use opnterm_vault::VaultHeader;
+#[cfg(feature = "sqlite")]
 use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(feature = "sqlite")]
 use std::path::Path;
+#[cfg(feature = "sqlite")]
 use uuid::Uuid;
 
 /// Format number written into every record row.
 pub const RECORD_FORMAT: u16 = 1;
 
 /// Migrations, indexed by `PRAGMA user_version` (entry `n` upgrades n -> n+1).
+#[cfg(feature = "sqlite")]
 const MIGRATIONS: &[&str] = &[
     "
     CREATE TABLE workspaces(
@@ -126,6 +134,7 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for StoreError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Sql(e.to_string())
@@ -202,12 +211,14 @@ impl RecordKind {
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub struct Store {
     pub(crate) conn: Connection,
     /// In-memory state of metrics history compaction (`metrics_history.rs`).
     pub(crate) compaction: std::sync::Mutex<crate::metrics_history::Compaction>,
 }
 
+#[cfg(feature = "sqlite")]
 impl Store {
     /// Opens (or creates) the database. A database from a newer OpnTerm is
     /// refused before anything is written to it (not even the WAL switch).
@@ -400,10 +411,12 @@ impl Store {
     }
 }
 
+#[cfg(feature = "sqlite")]
 pub(crate) fn uuid_from_blob(b: &[u8]) -> Result<Uuid, StoreError> {
     Uuid::from_slice(b).map_err(|e| StoreError::Corrupt(format!("bad uuid: {e}")))
 }
 
+#[cfg(feature = "sqlite")]
 impl Store {
     /// Raw connection access for integration tests that tamper with rows.
     #[doc(hidden)]

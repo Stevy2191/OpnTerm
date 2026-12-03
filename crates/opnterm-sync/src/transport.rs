@@ -3,14 +3,21 @@
 //! tests.
 
 use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
-use opnterm_proto::{API_VERSION, API_VERSION_HEADER, paths};
+use opnterm_proto::paths;
+#[cfg(not(target_arch = "wasm32"))]
+use opnterm_proto::{API_VERSION, API_VERSION_HEADER};
 use serde_json::Value;
 
+use crate::SyncError;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::USER_AGENT;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::address::{ServerAddress, UrlSecurity};
-use crate::{SyncError, USER_AGENT};
 
+#[cfg(not(target_arch = "wasm32"))]
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// No API answer is bigger: a full pull page is at most 3 MiB of raw
 /// ciphertext, about 4 MiB as base64 in JSON.
@@ -21,6 +28,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 /// Sends one JSON request. Returns the HTTP status and the JSON body
@@ -40,12 +48,14 @@ pub trait Transport: Send + Sync {
 /// reqwest over rustls. HTTPS only, except plain HTTP to this computer, or
 /// to a local-network host after the user confirmed the warning. Redirects
 /// are not followed (a redirect could carry the request to another host).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub struct HttpTransport {
     base: String,
     client: reqwest::Client,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for HttpTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpTransport")
@@ -54,6 +64,7 @@ impl std::fmt::Debug for HttpTransport {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HttpTransport {
     /// A transport for `address`. `plain_http_confirmed`: the user accepted
     /// the warning for plain HTTP to a local-network host
@@ -86,14 +97,73 @@ impl HttpTransport {
     pub fn base(&self) -> &str {
         &self.base
     }
+
+    /// Opens the WebSocket at `path` (with its query) on the same terms as
+    /// API calls: the same address, TLS and HTTPS rules. The handshake is
+    /// a plain HTTP/1.1 upgrade on this client's connection.
+    pub async fn websocket(
+        &self,
+        path: &str,
+    ) -> Result<tokio_tungstenite::WebSocketStream<reqwest::Upgraded>, crate::attach::WsRefused>
+    {
+        use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+        use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+        use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+        let key = generate_key();
+        let res = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header(reqwest::header::CONNECTION, "Upgrade")
+            .header(reqwest::header::UPGRADE, "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", &key)
+            .send()
+            .await
+            .map_err(|e| crate::attach::WsRefused::Network(network_text(e)))?;
+        if res.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+            return Err(crate::attach::WsRefused::Status(res.status().as_u16()));
+        }
+        let accept = res
+            .headers()
+            .get("Sec-WebSocket-Accept")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if accept.as_deref() != Some(derive_accept_key(key.as_bytes()).as_str()) {
+            return Err(crate::attach::WsRefused::Network(
+                "the server did not accept the WebSocket".into(),
+            ));
+        }
+        let io = res
+            .upgrade()
+            .await
+            .map_err(|e| crate::attach::WsRefused::Network(network_text(e)))?;
+        let mut config = WebSocketConfig::default();
+        config.max_message_size = Some(1024 * 1024);
+        Ok(
+            tokio_tungstenite::WebSocketStream::from_raw_socket(io, Role::Client, Some(config))
+                .await,
+        )
+    }
+}
+
+/// How long a request to `path` may take, in seconds: starting a server
+/// session connects to the host (through any jump hosts) and signs in
+/// first, so it gets longer.
+pub fn request_timeout_secs(path: &str) -> u64 {
+    if path == paths::SERVER_SESSIONS_START {
+        60
+    } else {
+        15
+    }
 }
 
 /// Whether `path` must carry the API version header (every `/v1` call
 /// except `GET /v1/info`, which says which versions the server speaks).
-pub(crate) fn needs_version_header(path: &str) -> bool {
+pub fn needs_version_header(path: &str) -> bool {
     path.starts_with("/v1/") && path != paths::INFO
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Describes a reqwest error without the URL (it holds no secret, but
 /// keeps messages short).
 fn network_text(e: reqwest::Error) -> String {
@@ -117,6 +187,7 @@ fn network_text(e: reqwest::Error) -> String {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Transport for HttpTransport {
     async fn send(
         &self,
@@ -130,6 +201,7 @@ impl Transport for HttpTransport {
             Method::Get => self.client.get(&url),
             Method::Post => self.client.post(&url),
             Method::Put => self.client.put(&url),
+            Method::Delete => self.client.delete(&url),
         };
         if needs_version_header(path) {
             req = req.header(API_VERSION_HEADER, API_VERSION.to_string());
@@ -141,6 +213,7 @@ impl Transport for HttpTransport {
             req = req.json(&body);
         }
         let res = req
+            .timeout(Duration::from_secs(request_timeout_secs(path)))
             .send()
             .await
             .map_err(|e| SyncError::Network(network_text(e)))?;

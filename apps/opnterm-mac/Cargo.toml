@@ -20,6 +20,10 @@ opnterm-core = { path = "../../crates/opnterm-core" }
 opnterm-term = { path = "../../crates/opnterm-term" }
 opnterm-connect = { path = "../../crates/opnterm-connect" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh" }
+opnterm-proto = { path = "../../crates/opnterm-proto" }
+opnterm-sync = { path = "../../crates/opnterm-sync" }
+uuid.workspace = true
+zeroize.workspace = true
 opnterm-scan = { path = "../../crates/opnterm-scan" }
 opnterm-sysevents = { path = "../../crates/opnterm-sysevents" }
 futures = { version = "0.3", default-features = false, features = ["std"] }

@@ -13,8 +13,8 @@ name = "opnterm-server"
 path = "src/main.rs"
 
 [dependencies]
-opnterm-proto = { path = "../../crates/opnterm-proto" }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path"] }
+opnterm-proto = { path = "../../crates/opnterm-proto", features = ["seal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path", "query", "ws"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "io-util", "time"] }
 rusqlite.workspace = true
 argon2.workspace = true
@@ -34,12 +34,22 @@ totp-rs = { version = "6", default-features = false, features = ["std", "otpauth
 # SFTP backups. ring, not aws-lc-rs: builds on musl with no extra toolchain.
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 russh-sftp = "=3.0.1"
+# Server sessions: the apps' SSH and Telnet clients (ring, as above), and a
+# terminal emulator that keeps each session's screen and scrollback.
+opnterm-core = { path = "../../crates/opnterm-core", default-features = false }
+opnterm-metrics = { path = "../../crates/opnterm-metrics" }
+opnterm-ssh = { path = "../../crates/opnterm-ssh", default-features = false, features = ["client", "ring"] }
+opnterm-telnet = { path = "../../crates/opnterm-telnet" }
+alacritty_terminal.workspace = true
+bytes.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 # umask(0o077): every file the server creates is private to its user.
-nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
+# net: getifaddrs, so the relay refuses the server's own addresses.
+nix = { version = "0.31", default-features = false, features = ["fs", "term", "net"] }
 
 [dev-dependencies]
 opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] }
@@ -47,7 +57,11 @@ opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] 
 opnterm-sync = { path = "../../crates/opnterm-sync", features = ["test-util"] }
 # The app's account view-models, checked against this server (tests/account.rs).
 opnterm-state = { path = "../../crates/opnterm-state" }
+# The web client's engine, checked against this server (tests/web_account.rs).
+opnterm-web-core = { path = "../../crates/opnterm-web-core" }
 # The app's local store, for the sync tests.
 opnterm-core = { path = "../../crates/opnterm-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+# A WebSocket client for the relay tests (tests/relay.rs).
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tempfile = "3"

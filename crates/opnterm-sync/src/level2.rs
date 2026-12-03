@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Level 2 of server sessions, from the apps: the credentials the server
+//! keeps, the tunnels and scheduled snippets it runs with them, and what
+//! it collects ([`opnterm_proto::level2`]). Each call gets a fresh access
+//! token first, like the others in [`crate::account`].
+
+use opnterm_proto::level2::{
+    PublishRequest, RunList, ScheduleList, ScheduleRequest, Scheduled, StoreRequest, StoredList,
+    TunnelList, TunnelRequest,
+};
+use opnterm_proto::{Empty, paths};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+use crate::transport::Method;
+use crate::{ServerClient, SharedSession, SyncError, Transport, fresh_access};
+
+async fn call<T: Transport, R: DeserializeOwned>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    method: Method,
+    path: &str,
+    body: Option<&impl Serialize>,
+) -> Result<R, SyncError> {
+    let body = body
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.authed(method, path, body, access.expose()).await)
+}
+
+const NO_BODY: Option<&()> = None;
+
+/// Keeps (or replaces) the host's sealed credential on the server.
+pub async fn store_credential<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    host: Uuid,
+    req: &StoreRequest,
+) -> Result<(), SyncError> {
+    let _: Empty = call(
+        client,
+        shared,
+        Method::Put,
+        &paths::server_sessions_stored(host),
+        Some(req),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The credentials the server keeps for this account.
+pub async fn stored_credentials<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<StoredList, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Get,
+        paths::SERVER_SESSIONS_STORED,
+        NO_BODY,
+    )
+    .await
+}
+
+/// Forgets the host's credential, with its tunnels, schedules and metrics.
+pub async fn forget_credential<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    host: Uuid,
+) -> Result<(), SyncError> {
+    let _: Empty = call(
+        client,
+        shared,
+        Method::Delete,
+        &paths::server_sessions_stored(host),
+        NO_BODY,
+    )
+    .await?;
+    Ok(())
+}
+
+/// This account's tunnels on the server.
+pub async fn tunnels<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<TunnelList, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Get,
+        paths::SERVER_SESSIONS_TUNNELS,
+        NO_BODY,
+    )
+    .await
+}
+
+/// Sets the host's tunnels (an empty list removes them).
+pub async fn set_tunnels<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    host: Uuid,
+    req: &TunnelRequest,
+) -> Result<TunnelList, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Put,
+        &paths::server_sessions_tunnels(host),
+        Some(req),
+    )
+    .await
+}
+
+/// Every account's tunnels (admins).
+pub async fn admin_tunnels<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<TunnelList, SyncError> {
+    call(client, shared, Method::Get, paths::ADMIN_TUNNELS, NO_BODY).await
+}
+
+/// Publishes a tunnel on the server's host, or takes it back (admins).
+pub async fn admin_publish_tunnel<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: Uuid,
+    published: bool,
+) -> Result<TunnelList, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Put,
+        &paths::admin_tunnel_publish(id),
+        Some(&PublishRequest { published }),
+    )
+    .await
+}
+
+/// This account's scheduled snippets.
+pub async fn schedules<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<ScheduleList, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Get,
+        paths::SERVER_SESSIONS_SCHEDULES,
+        NO_BODY,
+    )
+    .await
+}
+
+/// Adds a scheduled snippet.
+pub async fn add_schedule<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    req: &ScheduleRequest,
+) -> Result<Scheduled, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Post,
+        paths::SERVER_SESSIONS_SCHEDULES,
+        Some(req),
+    )
+    .await
+}
+
+/// Changes a scheduled snippet.
+pub async fn update_schedule<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: Uuid,
+    req: &ScheduleRequest,
+) -> Result<Scheduled, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Put,
+        &paths::server_sessions_schedule(id),
+        Some(req),
+    )
+    .await
+}
+
+/// Removes a scheduled snippet and its runs.
+pub async fn remove_schedule<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: Uuid,
+) -> Result<(), SyncError> {
+    let _: Empty = call(
+        client,
+        shared,
+        Method::Delete,
+        &paths::server_sessions_schedule(id),
+        NO_BODY,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Runs a scheduled snippet now (in the background on the server).
+pub async fn run_schedule_now<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: Uuid,
+) -> Result<(), SyncError> {
+    let _: Empty = call(
+        client,
+        shared,
+        Method::Post,
+        &paths::server_sessions_schedule_run(id),
+        NO_BODY,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A scheduled snippet's last runs, with their output.
+pub async fn schedule_runs<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: Uuid,
+) -> Result<RunList, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Get,
+        &paths::server_sessions_schedule_runs(id),
+        NO_BODY,
+    )
+    .await
+}
+
+/// The latest status and metrics the server collected for this account's
+/// hosts, as JSON (`opnterm_metrics::api::ServerMetrics`; the apps parse
+/// it, so this crate needs no metrics types).
+pub async fn server_metrics<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<serde_json::Value, SyncError> {
+    call(client, shared, Method::Get, paths::METRICS, NO_BODY).await
+}
+
+/// A host's samples since `since_ms`, as JSON
+/// (`opnterm_metrics::api::MetricsHistory`).
+pub async fn server_metrics_history<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    host: Uuid,
+    since_ms: i64,
+) -> Result<serde_json::Value, SyncError> {
+    let path = format!("{}?since={since_ms}", paths::metrics_history(host));
+    call(client, shared, Method::Get, &path, NO_BODY).await
+}

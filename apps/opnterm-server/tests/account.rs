@@ -246,6 +246,8 @@ async fn two_factor_on_then_off_with(s: &Server) {
         &AdminSettings {
             registration_open: false,
             require_2fa: true,
+            web_client: None,
+            server_sessions: None,
         },
     )
     .await
@@ -283,8 +285,18 @@ async fn admin_with(s: &Server) {
         let want = AdminSettings {
             registration_open: reg,
             require_2fa: tfa,
+            web_client: None,
+            server_sessions: None,
         };
-        assert_eq!(admin_set_settings(&c, &shared, &want).await.unwrap(), want);
+        // The server always says where server sessions stand (off here).
+        let got = admin_set_settings(&c, &shared, &want).await.unwrap();
+        assert_eq!(
+            got,
+            AdminSettings {
+                server_sessions: Some(Default::default()),
+                ..want
+            }
+        );
         let info = check_server(&c).await.unwrap();
         assert_eq!((info.registration_open, info.require_2fa), (reg, tfa));
     }

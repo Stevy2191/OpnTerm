@@ -4,11 +4,11 @@
 
 use std::path::PathBuf;
 
-use opnterm_core::ids::{CredentialId, FolderId, WorkspaceId};
-use opnterm_core::inherit::{Source, folder_chain};
-use opnterm_core::model::{Credential, CredentialChoice, CredentialKind, Host, Workspace};
-use opnterm_core::repo::WorkspaceSnapshot;
-use opnterm_core::secret::Secret;
+use crate::ids::{CredentialId, FolderId, WorkspaceId};
+use crate::inherit::{Source, folder_chain};
+use crate::model::{Credential, CredentialChoice, CredentialKind, Host, Workspace};
+use crate::repo::WorkspaceSnapshot;
+use crate::secret::Secret;
 
 use crate::forms::{CredentialFieldError, CredentialForm};
 
@@ -26,7 +26,7 @@ pub fn signs_in_with(c: &Credential) -> String {
 }
 
 /// The agent's product name, guessed from its socket path.
-pub(crate) fn agent_name(socket: &std::path::Path) -> Option<&'static str> {
+pub fn agent_name(socket: &std::path::Path) -> Option<&'static str> {
     let s = socket.to_string_lossy().to_lowercase();
     if s.contains("bitwarden") {
         Some("Bitwarden")

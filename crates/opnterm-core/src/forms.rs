@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use opnterm_core::ids::{FolderId, WorkspaceId};
-use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve, source_label};
-use opnterm_core::model::{
-    Credential, CredentialKind, Folder, Host, HostSettings, Protocol, Workspace,
-};
-use opnterm_core::order::OrderKey;
+use crate::ids::{FolderId, WorkspaceId};
+use crate::inherit::{InheritField, Source, folder_chain, resolve, source_label};
+use crate::model::{Credential, CredentialKind, Folder, Host, HostSettings, Protocol, Workspace};
+use crate::order::OrderKey;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldError {
@@ -214,6 +212,7 @@ pub fn inherited_hint(
         InheritField::Metrics => e.metrics.source,
         InheritField::JumpHost => e.jump_host.source,
         InheritField::ProxyCommand => e.proxy_command.source,
+        InheritField::ServerSessions => e.server_sessions.source,
     };
     source_label(&source, folders)
 }

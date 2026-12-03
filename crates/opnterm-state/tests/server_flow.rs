@@ -15,6 +15,7 @@ fn info(setup_needed: bool, registration_open: bool) -> InfoResponse {
         registration_open,
         setup_needed,
         require_2fa: false,
+        sessions_key: None,
     }
 }
 

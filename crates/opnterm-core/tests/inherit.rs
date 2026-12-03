@@ -203,6 +203,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::Metrics,
         InheritField::JumpHost,
         InheritField::ProxyCommand,
+        InheritField::ServerSessions,
     ] {
         clear_override(&mut h, field);
     }
@@ -230,4 +231,39 @@ fn settings_saved_before_tmux_load_and_inherit() {
     let s: HostSettings = serde_json::from_value(v).unwrap();
     assert_eq!(s.tmux, Inheritable::Inherit);
     assert_eq!(HostSettings::app_defaults().tmux, Inheritable::Value(false));
+}
+
+#[test]
+fn server_sessions_are_off_unless_set_and_folders_pass_them_down() {
+    let mut v = serde_json::to_value(HostSettings::default()).unwrap();
+    v.as_object_mut().unwrap().remove("server_sessions");
+    let s: HostSettings = serde_json::from_value(v).unwrap();
+    assert_eq!(s.server_sessions, Inheritable::Inherit);
+
+    let w = ws();
+    let h = host(&w, None);
+    let e = resolve(&h, &[], &w, &[]);
+    assert_eq!(e.server_sessions.value, ServerSessions::Off);
+    assert_eq!(e.server_sessions.source, Source::App);
+
+    let mut f = folder(&w, "Lab", None);
+    f.defaults.server_sessions = Inheritable::Value(ServerSessions::PerSession);
+    let h = host(&w, Some(f.id));
+    let e = resolve(&h, &[&f], &w, &[]);
+    assert_eq!(e.server_sessions.value, ServerSessions::PerSession);
+    assert_eq!(e.server_sessions.source, Source::Folder(f.id));
+}
+
+#[test]
+fn turning_server_sessions_up_asks_and_turning_down_does_not() {
+    use opnterm_core::model::ServerSessions::{Off, PerSession, Stored};
+    assert!(PerSession.hands_over_more(Off));
+    assert!(Stored.hands_over_more(PerSession));
+    assert!(!Off.hands_over_more(Stored));
+    assert!(!PerSession.hands_over_more(PerSession));
+    assert!(Off.confirmation(false).is_none());
+    let (title, body, _) = Stored.confirmation(true).unwrap();
+    assert!(title.contains("hosts in this folder") && body.contains("compromised"));
+    assert_eq!(Off.badge(), None);
+    assert_eq!(PerSession.badge(), Some("Server"));
 }

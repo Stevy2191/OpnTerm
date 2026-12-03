@@ -13,7 +13,8 @@ use opnterm_core::algorithms::{AlgKind, AlgorithmPolicy, SshAlgorithm};
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{InheritField, source_label};
 use opnterm_core::model::{
-    Credential, CredentialChoice, DeviceProfile, Host, Inheritable, Protocol, Workspace,
+    Credential, CredentialChoice, DeviceProfile, Host, Inheritable, Protocol, ServerSessions,
+    Workspace, WorkspaceKind,
 };
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
@@ -27,7 +28,7 @@ use opnterm_state::{
 
 use crate::connector::ConnectorHandle;
 use crate::credentials::CredentialsView;
-use crate::dialogs::{Dismissed, NameDialog};
+use crate::dialogs::{ConfirmDialog, Dismissed, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -1250,6 +1251,7 @@ impl HostEditor {
             return div().into_any_element();
         };
         let metrics = self.metrics_section(&ws, &snap, theme, cx);
+        let server = self.server_sessions_section(&ws, &snap, theme, cx);
         let through = self.connect_through(&ws, &snap, theme, cx);
         let proxy = self.proxy_command_section(&ws, &snap, theme, cx);
         let rest = if self.form.protocol == Protocol::Ssh {
@@ -1265,6 +1267,7 @@ impl HostEditor {
             .flex_col()
             .gap(px(20.0))
             .child(metrics)
+            .children(server)
             .child(through)
             .child(proxy)
             .child(rest)
@@ -1328,6 +1331,115 @@ impl HostEditor {
             .child(seg)
             .child(caption(note, theme))
             .into_any_element()
+    }
+
+    /// "Server sessions" (server workspaces only): whether the OpnTerm
+    /// server may connect to this host by itself. Turning it on asks first.
+    fn server_sessions_section(
+        &mut self,
+        ws: &Workspace,
+        snap: &WorkspaceSnapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !matches!(ws.kind, WorkspaceKind::Server { .. }) {
+            return None;
+        }
+        let mut preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
+        preview.settings.server_sessions = Inheritable::Inherit;
+        let inherited = effective(&preview, snap, ws).server_sessions.value;
+        let hint = inherited_hint(
+            &preview,
+            InheritField::ServerSessions,
+            &snap.folders,
+            ws,
+            &snap.credentials,
+        );
+        let current = self.form.settings.server_sessions.clone();
+        let now = match &current {
+            Inheritable::Inherit => inherited,
+            Inheritable::Value(v) => *v,
+        };
+        let mut seg = segments(theme).w(px(620.0));
+        for (i, (label, value)) in [
+            (
+                format!("Inherit ({}, {hint})", inherited.label()),
+                Inheritable::Inherit,
+            ),
+            ("Off".to_string(), Inheritable::Value(ServerSessions::Off)),
+            (
+                ServerSessions::PerSession.label().to_string(),
+                Inheritable::Value(ServerSessions::PerSession),
+            ),
+            (
+                ServerSessions::Stored.label().to_string(),
+                Inheritable::Value(ServerSessions::Stored),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = current == value;
+            seg = seg.child(
+                segment(("server-sessions", i), label, selected, true, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.choose_server_sessions(value.clone(), inherited, cx)
+                    }),
+                ),
+            );
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(caption("Server sessions", theme))
+                .child(seg)
+                .child(caption(now.explanation(), theme))
+                .into_any_element(),
+        )
+    }
+
+    /// Sets the server-sessions choice; one that hands the server more than
+    /// before asks first.
+    fn choose_server_sessions(
+        &mut self,
+        value: Inheritable<ServerSessions>,
+        inherited: ServerSessions,
+        cx: &mut Context<Self>,
+    ) {
+        let before = match &self.form.settings.server_sessions {
+            Inheritable::Inherit => inherited,
+            Inheritable::Value(v) => *v,
+        };
+        let after = match &value {
+            Inheritable::Inherit => inherited,
+            Inheritable::Value(v) => *v,
+        };
+        let more = after.hands_over_more(before);
+        let Some((title, body, action)) = after.confirmation(false).filter(|_| more) else {
+            self.form.settings.server_sessions = value;
+            cx.notify();
+            return;
+        };
+        let editor = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                title,
+                body,
+                action,
+                move |cx| {
+                    let value = value.clone();
+                    let _ = editor.update(cx, |this, cx| {
+                        this.form.settings.server_sessions = value;
+                        cx.notify();
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     /// "Proxy command": a command on this computer that carries the

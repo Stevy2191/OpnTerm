@@ -3,7 +3,6 @@
 //! and keepalive, exposed as a transport-agnostic [`SessionHandle`].
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,16 +10,15 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::repo::KnownHostEntry;
-use opnterm_core::secret::Secret;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput, TermSize};
-use russh::client::{self, DisconnectReason, KeyboardInteractiveAuthResponse};
-use russh::keys::agent::AgentIdentity;
-use russh::keys::agent::client::AgentClient;
-use russh::keys::{PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::client::{self, DisconnectReason};
+use russh::keys::{PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
+use crate::auth::authenticate;
+pub use crate::auth::{Prompter, SshAuth, SshError};
 use crate::forward::{ChannelOpener, ForwardStream, OpenFailure, RemoteListener, remote_refused};
 use crate::known_hosts::{HostKeyStatus, check, trusted_key_types};
 use crate::policy::{prefer_trusted_key_types, to_preferred};
@@ -28,8 +26,6 @@ use crate::policy::{prefer_trusted_key_types, to_preferred};
 const EVENT_CAPACITY: usize = 256;
 const INPUT_CAPACITY: usize = 64;
 const KEEPALIVE_MAX: usize = 2;
-/// Keyboard-interactive rounds tried when falling back from password auth.
-const KBD_PASSWORD_ROUNDS: usize = 3;
 /// Most output kept from one `exec_output` stream.
 const EXEC_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// How long `exec_output` waits for a command to finish.
@@ -71,29 +67,6 @@ const SHELL_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often [`SshClient::closed`] checks the connection.
 const CLOSED_POLL: Duration = Duration::from_millis(250);
 
-pub enum SshAuth {
-    Password(Secret),
-    Key {
-        pem: Secret,
-        passphrase: Option<Secret>,
-    },
-    Agent {
-        socket: PathBuf,
-    },
-    KeyboardInteractive,
-}
-
-impl std::fmt::Debug for SshAuth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SshAuth::Password(_) => f.write_str("Password(***)"),
-            SshAuth::Key { .. } => f.write_str("Key(***)"),
-            SshAuth::Agent { socket } => f.debug_struct("Agent").field("socket", socket).finish(),
-            SshAuth::KeyboardInteractive => f.write_str("KeyboardInteractive"),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct SshConnectOptions {
     pub host: String,
@@ -104,70 +77,6 @@ pub struct SshConnectOptions {
     /// 0 disables keepalives.
     pub keepalive_secs: u32,
     pub known_hosts: Vec<KnownHostEntry>,
-}
-
-/// Asks the user things during connect. Implemented by the UI.
-pub trait Prompter: Send + Sync {
-    /// Returns one answer per prompt, or `None` if the user cancelled.
-    fn keyboard_interactive(
-        &self,
-        name: String,
-        instructions: String,
-        prompts: Vec<(String, bool /*echo*/)>,
-    ) -> BoxFuture<'static, Option<Vec<Secret>>>;
-
-    /// Only called for [`HostKeyStatus::Unknown`].
-    fn confirm_host_key(&self, status: HostKeyStatus) -> BoxFuture<'static, bool>;
-
-    /// The handshake finished with a key the user just trusted: the server
-    /// has proved it holds that key. Called before authentication, so the
-    /// key can be saved even if signing in then fails (the user is not asked
-    /// about the same key again). Not called for keys that were already
-    /// trusted, nor when the handshake fails.
-    fn host_key_verified(&self, _entry: &KnownHostEntry) {}
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SshError {
-    HostKeyMismatch { expected: String, got: String },
-    HostKeyRejected,
-    AuthFailed,
-    NoCommonAlgorithm(String),
-    Disconnected,
-    Io(String),
-}
-
-impl std::fmt::Display for SshError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SshError::HostKeyMismatch { expected, got } => {
-                write!(f, "host key changed: expected {expected}, got {got}")
-            }
-            SshError::HostKeyRejected => f.write_str("host key not trusted"),
-            SshError::AuthFailed => f.write_str("authentication failed"),
-            SshError::NoCommonAlgorithm(e) => write!(f, "no common algorithm: {e}"),
-            SshError::Disconnected => f.write_str("disconnected"),
-            SshError::Io(e) => write!(f, "connection error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for SshError {}
-
-impl From<russh::Error> for SshError {
-    fn from(e: russh::Error) -> Self {
-        match e {
-            russh::Error::NoCommonAlgo { kind, .. } => {
-                SshError::NoCommonAlgorithm(format!("{kind:?}"))
-            }
-            russh::Error::IO(e) => SshError::Io(e.to_string()),
-            russh::Error::Disconnect
-            | russh::Error::SendError
-            | russh::Error::RecvError
-            | russh::Error::HUP => SshError::Disconnected,
-            other => SshError::Io(other.to_string()),
-        }
-    }
 }
 
 /// Decision taken in `check_server_key`, read back by `connect`.
@@ -462,6 +371,16 @@ impl SshClient {
             .map_err(|e| SshError::Io(format!("SFTP is not available: {e}")))
     }
 
+    /// Opens `subsystem` (such as `sftp`) on a new channel of this
+    /// connection, as a byte stream: for passing it on to someone else, who
+    /// speaks the subsystem's protocol (server sessions hand SFTP to the
+    /// device that attached).
+    pub async fn open_subsystem(&self, subsystem: &str) -> Result<ChannelStream, SshError> {
+        let channel = self.handle.channel_open_session().await?;
+        channel.request_subsystem(true, subsystem).await?;
+        Ok(channel.into_stream())
+    }
+
     /// Runs `command` on a new channel (no PTY) and returns its output and
     /// exit status. Output past `EXEC_MAX_BYTES` is dropped.
     ///
@@ -652,140 +571,6 @@ impl Drop for RemotePort {
             });
         }
     }
-}
-
-/// Returns `Ok(false)` for every rejected credential.
-async fn authenticate(
-    handle: &mut client::Handle<ClientHandler>,
-    user: &str,
-    auth: SshAuth,
-    prompter: &dyn Prompter,
-) -> Result<bool, SshError> {
-    match auth {
-        SshAuth::Password(pw) => {
-            if handle
-                .authenticate_password(user, pw.expose())
-                .await?
-                .success()
-            {
-                return Ok(true);
-            }
-            // Many servers only offer keyboard-interactive for passwords.
-            password_via_keyboard_interactive(handle, user, &pw).await
-        }
-        SshAuth::Key { pem, passphrase } => {
-            let key = match russh::keys::decode_secret_key(
-                pem.expose(),
-                passphrase.as_ref().map(|p| p.expose()),
-            ) {
-                Ok(k) => k,
-                // Wrong passphrase or unreadable key.
-                Err(_) => return Ok(false),
-            };
-            let hash = if key.algorithm().is_rsa() {
-                handle.best_supported_rsa_hash().await?.flatten()
-            } else {
-                None
-            };
-            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-            Ok(handle.authenticate_publickey(user, key).await?.success())
-        }
-        SshAuth::Agent { socket } => {
-            let mut agent = AgentClient::connect_uds(&socket)
-                .await
-                .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
-            let identities = agent
-                .request_identities()
-                .await
-                .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
-            for identity in identities {
-                let AgentIdentity::PublicKey { key, .. } = identity else {
-                    continue;
-                };
-                let hash = if key.algorithm().is_rsa() {
-                    handle.best_supported_rsa_hash().await?.flatten()
-                } else {
-                    None
-                };
-                match handle
-                    .authenticate_publickey_with(user, key, hash, &mut agent)
-                    .await
-                {
-                    Ok(r) if r.success() => return Ok(true),
-                    // Rejected, or the agent would not sign: try the next one.
-                    Ok(_) | Err(_) => continue,
-                }
-            }
-            Ok(false)
-        }
-        SshAuth::KeyboardInteractive => {
-            let mut reply = handle
-                .authenticate_keyboard_interactive_start(user, None::<String>)
-                .await?;
-            loop {
-                match reply {
-                    KeyboardInteractiveAuthResponse::Success => return Ok(true),
-                    KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
-                    KeyboardInteractiveAuthResponse::InfoRequest {
-                        name,
-                        instructions,
-                        prompts,
-                    } => {
-                        let asked: Vec<(String, bool)> =
-                            prompts.into_iter().map(|p| (p.prompt, p.echo)).collect();
-                        let n = asked.len();
-                        let answers = if n == 0 {
-                            Some(Vec::new())
-                        } else {
-                            prompter
-                                .keyboard_interactive(name, instructions, asked)
-                                .await
-                        };
-                        let Some(answers) = answers.filter(|a| a.len() == n) else {
-                            return Ok(false);
-                        };
-                        let responses = answers.iter().map(|s| s.expose().to_owned()).collect();
-                        reply = handle
-                            .authenticate_keyboard_interactive_respond(responses)
-                            .await?;
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Answers every non-echo keyboard-interactive prompt with `pw`, for at most
-/// [`KBD_PASSWORD_ROUNDS`] rounds (rounds without prompts count).
-async fn password_via_keyboard_interactive(
-    handle: &mut client::Handle<ClientHandler>,
-    user: &str,
-    pw: &Secret,
-) -> Result<bool, SshError> {
-    let mut reply = handle
-        .authenticate_keyboard_interactive_start(user, None::<String>)
-        .await?;
-    for _ in 0..KBD_PASSWORD_ROUNDS {
-        match reply {
-            KeyboardInteractiveAuthResponse::Success => return Ok(true),
-            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
-            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                let responses = prompts
-                    .iter()
-                    .filter(|p| !p.echo)
-                    .map(|_| pw.expose().to_owned())
-                    .collect::<Vec<_>>();
-                if responses.len() != prompts.len() {
-                    // An echoed prompt is not a password prompt.
-                    return Ok(false);
-                }
-                reply = handle
-                    .authenticate_keyboard_interactive_respond(responses)
-                    .await?;
-            }
-        }
-    }
-    Ok(matches!(reply, KeyboardInteractiveAuthResponse::Success))
 }
 
 /// Moves data between the russh channel and the session handle until the

@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Split panes on the page: where each pane of a [`Workbench`] layout goes,
+//! in percent of the sessions area. The layout itself (tabs per pane,
+//! splitting, closing) is the apps' own (`opnterm_core::tabs`).
+//!
+//! On a narrow screen (`one`) the page draws only the focused pane, over the
+//! whole area, and its strip lists every tab; the layout stays as it is, so
+//! a wider window shows the splits again.
+
+use opnterm_core::tabs::{Layout, PaneId, SplitDir, TabId, Workbench};
+
+/// A pane's place, in percent of the area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const FULL: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 100.0,
+        h: 100.0,
+    };
+
+    /// A key for the page (equal rects, equal keys).
+    pub fn key(&self) -> [u32; 4] {
+        [self.x, self.y, self.w, self.h].map(|v| (v * 100.0).round() as u32)
+    }
+}
+
+/// Every pane with its place, first (top-left) first.
+pub fn rects(layout: &Layout) -> Vec<(PaneId, Rect)> {
+    let mut out = Vec::new();
+    place(layout, Rect::FULL, &mut out);
+    out
+}
+
+fn place(l: &Layout, r: Rect, out: &mut Vec<(PaneId, Rect)>) {
+    match l {
+        Layout::Pane { id, .. } => out.push((*id, r)),
+        Layout::Split { dir, ratio, a, b } => {
+            let ratio = ratio.clamp(0.1, 0.9);
+            let (ra, rb) = match dir {
+                SplitDir::Horizontal => {
+                    let wa = r.w * ratio;
+                    (
+                        Rect { w: wa, ..r },
+                        Rect {
+                            x: r.x + wa,
+                            w: r.w - wa,
+                            ..r
+                        },
+                    )
+                }
+                SplitDir::Vertical => {
+                    let ha = r.h * ratio;
+                    (
+                        Rect { h: ha, ..r },
+                        Rect {
+                            y: r.y + ha,
+                            h: r.h - ha,
+                            ..r
+                        },
+                    )
+                }
+            };
+            place(a, ra, out);
+            place(b, rb, out);
+        }
+    }
+}
+
+/// The panes the page draws, with their places.
+pub fn shown_rects(wb: &Workbench, one: bool) -> Vec<(PaneId, Rect)> {
+    if one {
+        vec![(wb.focused(), Rect::FULL)]
+    } else {
+        rects(wb.layout())
+    }
+}
+
+/// The tabs of `pane`'s strip and the one it shows: on a narrow screen,
+/// every tab (pane by pane) and the focused pane's.
+pub fn pane_tabs(wb: &Workbench, pane: PaneId, one: bool) -> (Vec<TabId>, Option<TabId>) {
+    let own = |p: PaneId| wb.pane(p).map(|(t, a)| (t.to_vec(), a)).unwrap_or_default();
+    if !one {
+        return own(pane);
+    }
+    let all = rects(wb.layout())
+        .into_iter()
+        .flat_map(|(p, _)| own(p).0)
+        .collect();
+    (all, own(wb.focused()).1)
+}
+
+/// Whether `tab` is drawn: it is the one its pane shows, and on a narrow
+/// screen its pane is the focused one.
+pub fn is_shown(wb: &Workbench, tab: TabId, one: bool) -> bool {
+    wb.pane_of(tab).is_some_and(|p| {
+        (!one || p == wb.focused()) && wb.pane(p).is_some_and(|(_, active)| active == Some(tab))
+    })
+}
+
+/// Where `tab` is drawn: its pane's place.
+pub fn rect_of(wb: &Workbench, tab: TabId, one: bool) -> Option<Rect> {
+    let pane = wb.pane_of(tab)?;
+    shown_rects(wb, one)
+        .into_iter()
+        .find(|(p, _)| *p == pane)
+        .map(|(_, r)| r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_core::ids::HostId;
+    use opnterm_core::tabs::TabKind;
+
+    #[test]
+    fn splits_share_the_area() {
+        let mut wb = Workbench::new();
+        let h = TabKind::Host(HostId(uuid::Uuid::from_u128(1)));
+        let a = wb.open(h, "a".into());
+        let p1 = wb.pane_of(a).unwrap();
+        assert_eq!(rects(wb.layout()), vec![(p1, Rect::FULL)]);
+        let (p2, b) = wb
+            .split_with(p1, SplitDir::Horizontal, h, "b".into())
+            .unwrap();
+        let (p3, c) = wb
+            .split_with(p2, SplitDir::Vertical, h, "c".into())
+            .unwrap();
+        let r = rects(wb.layout());
+        assert_eq!(r.len(), 3);
+        assert_eq!(
+            r[0],
+            (
+                p1,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 50.0,
+                    h: 100.0
+                }
+            )
+        );
+        assert_eq!(
+            r[1],
+            (
+                p2,
+                Rect {
+                    x: 50.0,
+                    y: 0.0,
+                    w: 50.0,
+                    h: 50.0
+                }
+            )
+        );
+        assert_eq!(
+            r[2],
+            (
+                p3,
+                Rect {
+                    x: 50.0,
+                    y: 50.0,
+                    w: 50.0,
+                    h: 50.0
+                }
+            )
+        );
+        assert_eq!(rect_of(&wb, c, false), Some(r[2].1));
+        assert!(is_shown(&wb, a, false) && is_shown(&wb, b, false) && is_shown(&wb, c, false));
+        // A narrow screen: only the focused pane (the last one opened), over
+        // everything, with every tab in its strip.
+        assert_eq!(shown_rects(&wb, true), vec![(p3, Rect::FULL)]);
+        assert_eq!(rect_of(&wb, c, true), Some(Rect::FULL));
+        assert_eq!(rect_of(&wb, a, true), None);
+        assert!(is_shown(&wb, c, true) && !is_shown(&wb, a, true));
+        assert_eq!(pane_tabs(&wb, p3, true), (vec![a, b, c], Some(c)));
+        // Showing another tab there brings its pane forward.
+        wb.activate(a);
+        assert_eq!(shown_rects(&wb, true), vec![(p1, Rect::FULL)]);
+        assert!(is_shown(&wb, a, true) && !is_shown(&wb, c, true));
+        // A second tab in the first pane hides the first.
+        wb.focus(p1);
+        let d = wb.open(h, "d".into());
+        assert!(!is_shown(&wb, a, false) && is_shown(&wb, d, false));
+        assert_eq!(pane_tabs(&wb, p1, false), (vec![a, d], Some(d)));
+        // Moving the last tab out of a pane removes it.
+        wb.move_tab(c, p1, usize::MAX);
+        assert_eq!(rects(wb.layout()).len(), 2);
+        assert_eq!(Rect::FULL.key(), [0, 0, 10000, 10000]);
+    }
+}

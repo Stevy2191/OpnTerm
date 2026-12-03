@@ -1,0 +1,82 @@
+[package]
+name = "opnterm-web-core"
+description = "OpnTerm web client engine: the shared crates wired to the browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# The shared crates without the app's SQLite store.
+opnterm-core = { path = "../opnterm-core", default-features = false }
+opnterm-proto = { path = "../opnterm-proto" }
+opnterm-sync = { path = "../opnterm-sync", default-features = false }
+opnterm-vault = { path = "../opnterm-vault" }
+# Signing in, algorithm policy and host key checks, shared with the apps.
+opnterm-ssh = { path = "../opnterm-ssh", default-features = false, features = ["ring", "sftp"] }
+# Output highlighting, as in the apps, with the small regex engine (build.rs
+# turns the built-in profiles and skins into data).
+opnterm-highlight = { path = "../opnterm-highlight", default-features = false, features = ["lite"] }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[build-dependencies]
+opnterm-highlight = { path = "../opnterm-highlight" }
+opnterm-skin = { path = "../opnterm-skin", default-features = false }
+
+[dev-dependencies]
+opnterm-skin = { path = "../opnterm-skin", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+opnterm-telnet = { path = "../opnterm-telnet", default-features = false }
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "des", "dsa"] }
+# ring's randomness in the browser.
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+tokio = { workspace = true, features = ["io-util", "sync"] }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "AbortSignal",
+    "BinaryType",
+    "Blob",
+    "BlobPropertyBag",
+    "Clipboard",
+    "CloseEvent",
+    "DomStringList",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "Headers",
+    "HtmlAnchorElement",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "Location",
+    "MessageEvent",
+    "Navigator",
+    "Performance",
+    "Request",
+    "RequestInit",
+    "RequestRedirect",
+    "Response",
+    "Url",
+    "WebSocket",
+    "Window",
+] }
+# Browser futures are not Send; the page has one thread, so wrapping them
+# is sound (send_wrapper panics if one ever moves to another thread).
+send_wrapper = { version = "0.6", features = ["futures"] }
+# Randomness comes from the browser (crypto.getRandomValues).
+getrandom = { version = "0.4", features = ["wasm_js"] }
+uuid = { workspace = true, features = ["js"] }

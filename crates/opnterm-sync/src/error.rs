@@ -43,6 +43,9 @@ pub enum SyncError {
         found: u16,
     },
     Vault(VaultError),
+    /// Nothing was handed to the server: its sessions key is not the one
+    /// this device pinned (or there is none to use).
+    SessionsKey(crate::pin::KeyProblem),
 }
 
 impl From<VaultError> for SyncError {
@@ -120,6 +123,7 @@ impl SyncError {
                 .into(),
             Self::WrongPassword => "That is not the current master password.".into(),
             Self::SignedOut => "You are signed out. Sign in again.".into(),
+            Self::SessionsKey(p) => p.user_message(),
             Self::TwoFactorAlreadyOff => "Two-factor is already off.".into(),
             Self::PasswordChangedElsewhere => "This account\u{2019}s password changed since \
                  this computer last saw it \u{2014} sign in again with the current master \
@@ -204,6 +208,25 @@ fn api_text(e: &ApiError) -> String {
              longer need, or ask the server\u{2019}s admin."
             .into(),
         ErrorCode::PayloadTooLarge => "This is too large for the server to store.".into(),
+        ErrorCode::RelayRefused => format!(
+            "The server does not connect to this host. {}",
+            server_text(&e.message)
+        ),
+        ErrorCode::RelayBusy => format!(
+            "Too many connections are open. Close one and try again. {}",
+            server_text(&e.message)
+        ),
+        ErrorCode::ServerSessionsOff => "Server sessions are not on for your account on this \
+             server. Ask its admin, or connect directly."
+            .into(),
+        ErrorCode::SessionsKeyChanged => "The server\u{2019}s sessions key changed. Check it in \
+             Settings before handing it anything."
+            .into(),
+        ErrorCode::ServerSessionsBusy => format!(
+            "You have as many sessions running on the server as it allows. End one in \
+             \u{201c}Running on the server\u{201d} first. {}",
+            server_text(&e.message)
+        ),
         ErrorCode::Unknown => format!(
             "The server refused the request. Updating OpnTerm may help. The server said: \
              \u{201c}{}\u{201d}",

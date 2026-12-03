@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What opening a host from the browser takes: where to connect, through
+//! which jump hosts, how to sign in to each, and the trusted host keys.
+//! Worked out from the decrypted vault with the same inheritance rules as
+//! the apps ([`opnterm_core::inherit`], [`opnterm_core::jump`]); the
+//! connection itself is in `session` (WebAssembly only).
+
+use crate::view::WorkspaceView;
+use opnterm_core::algorithms::AlgorithmPolicy;
+use opnterm_core::ids::HostId;
+use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential, folder_chain, resolve};
+use opnterm_core::jump::jump_chain;
+use opnterm_core::model::{CredentialKind, Host, Protocol, ServerSessions};
+use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::secret::Secret;
+use opnterm_proto::RelayProtocol;
+use opnterm_proto::server_sessions::{self as ss, Target};
+
+/// How to sign in to one SSH host.
+#[derive(Clone)]
+pub enum Login {
+    Password {
+        username: String,
+        password: Secret,
+    },
+    Key {
+        username: String,
+        pem: Secret,
+        passphrase: Option<Secret>,
+    },
+    /// Ask for a username and password when connecting (`username` is a
+    /// suggestion, from a credential whose secret is not saved).
+    Ask {
+        username: Option<String>,
+    },
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Login::Password { username, .. } => write!(f, "Password({username}, ***)"),
+            Login::Key { username, .. } => write!(f, "Key({username}, ***)"),
+            Login::Ask { username } => write!(f, "Ask({username:?})"),
+        }
+    }
+}
+
+/// One host on the way.
+#[derive(Clone, Debug)]
+pub struct Hop {
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub login: Login,
+    pub policy: AlgorithmPolicy,
+    /// 0: no keepalives.
+    pub keepalive_secs: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectPlan {
+    pub host: HostId,
+    pub protocol: RelayProtocol,
+    /// The host itself. For Telnet only `address` and `port` are used.
+    pub target: Hop,
+    /// SSH hosts to go through, first hop first. The relay only connects
+    /// to the first; the rest are reached through SSH channels, so they
+    /// stay end to end.
+    pub jumps: Vec<Hop>,
+    /// Trusted host keys of the workspace.
+    pub known_hosts: Vec<KnownHostEntry>,
+    /// "Start in tmux" (SSH): the tmux session this tab attaches to.
+    pub tmux_session: Option<String>,
+    /// Things the browser leaves out (shown to the user, not errors).
+    pub notes: Vec<String>,
+    /// Which highlighting profile the terminal uses.
+    pub device_profile: opnterm_core::model::DeviceProfile,
+    /// Whether the server runs this host's sessions (server sessions).
+    pub server_sessions: ServerSessions,
+    /// "Collect metrics" (level 2: the server collects them).
+    pub metrics: bool,
+}
+
+impl ConnectPlan {
+    /// The relay sees this one: the first jump host, or the host itself.
+    pub fn first_hop(&self) -> &Hop {
+        self.jumps.first().unwrap_or(&self.target)
+    }
+
+    /// What to run instead of the login shell.
+    pub fn command(&self) -> Option<String> {
+        self.tmux_session
+            .as_deref()
+            .map(opnterm_core::tmux::tmux_command)
+    }
+
+    /// The server sessions level this host asks for (level 2 only when
+    /// set so; the server may still fall back to level 1).
+    pub fn level(&self) -> ss::Level {
+        match self.server_sessions {
+            ServerSessions::Stored => ss::Level::Stored,
+            _ => ss::Level::PerSession,
+        }
+    }
+
+    /// Telnet straight from the relay: readable by the server.
+    pub fn unencrypted(&self) -> bool {
+        self.protocol == RelayProtocol::Telnet && self.jumps.is_empty()
+    }
+}
+
+/// Why a host can't be opened from the browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanError {
+    NoHost,
+    /// Serial, RDP, VNC: named.
+    Protocol(&'static str),
+    NoPort,
+    /// Signs in with the SSH agent (named host).
+    Agent(String),
+    /// Uses a proxy command (named host).
+    ProxyCommand(String),
+    /// Its saved credential was deleted (named host).
+    MissingCredential(String),
+    Jump(String),
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoHost => f.write_str("This host is no longer in the vault."),
+            Self::Protocol(p) => write!(
+                f,
+                "{p} connections can't be opened in the browser. Use the OpnTerm app."
+            ),
+            Self::NoPort => f.write_str("This host has no port."),
+            Self::Agent(h) => write!(
+                f,
+                "{h} signs in with an SSH agent, which a browser can't reach. Give it a saved \
+                 key or password, or use the OpnTerm app."
+            ),
+            Self::ProxyCommand(h) => write!(
+                f,
+                "{h} connects through a proxy command, which can't run in a browser. Use the \
+                 OpnTerm app, or a jump host instead."
+            ),
+            Self::MissingCredential(h) => write!(
+                f,
+                "The saved credential {h} signs in with was deleted. Choose another in the \
+                 OpnTerm app."
+            ),
+            Self::Jump(e) => write!(f, "Can't connect through a jump host: {e}."),
+        }
+    }
+}
+
+fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
+    let chain = folder_chain(&ws.folders, host.folder);
+    resolve(host, &chain, ws.workspace_ref(), &ws.credentials)
+}
+
+fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
+    Ok(match &eff.credential.value {
+        ResolvedCredential::MissingSaved(_) => {
+            return Err(PlanError::MissingCredential(host.name.clone()));
+        }
+        ResolvedCredential::AskEveryTime => Login::Ask { username: None },
+        ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) if c.kind.secret_missing() => {
+            Login::Ask {
+                username: (!c.username.is_empty()).then(|| c.username.clone()),
+            }
+        }
+        ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => match &c.kind {
+            CredentialKind::VaultPassword { password } => Login::Password {
+                username: c.username.clone(),
+                password: password.clone(),
+            },
+            CredentialKind::VaultKey {
+                private_key,
+                passphrase,
+            } => Login::Key {
+                username: c.username.clone(),
+                pem: private_key.clone(),
+                passphrase: passphrase.clone(),
+            },
+            CredentialKind::Agent { .. } => return Err(PlanError::Agent(host.name.clone())),
+            CredentialKind::AskEveryTime => Login::Ask { username: None },
+        },
+    })
+}
+
+/// `direct`: reached by the relay itself, so its proxy command would be
+/// used (through a jump host it is not, as in the apps).
+fn hop(ws: &WorkspaceView, host: &Host, ssh: bool, direct: bool) -> Result<Hop, PlanError> {
+    let eff = settings(ws, host);
+    if direct && eff.proxy_command.value.is_some() {
+        return Err(PlanError::ProxyCommand(host.name.clone()));
+    }
+    Ok(Hop {
+        name: host.name.clone(),
+        address: host.address.trim().to_string(),
+        port: host.effective_port().ok_or(PlanError::NoPort)?,
+        login: if ssh {
+            login(host, &eff)?
+        } else {
+            Login::Ask { username: None }
+        },
+        policy: eff.algorithms.value.clone(),
+        keepalive_secs: eff.keepalive_secs.value,
+    })
+}
+
+/// The plan for opening `id`. `open_sessions` are the tmux session names
+/// the page's other tabs use (a new tab gets its own).
+pub fn plan(
+    ws: &WorkspaceView,
+    id: HostId,
+    open_sessions: &[&str],
+) -> Result<ConnectPlan, PlanError> {
+    let host = ws.host(id).ok_or(PlanError::NoHost)?;
+    let protocol = match host.protocol {
+        Protocol::Ssh => RelayProtocol::Ssh,
+        Protocol::Telnet => RelayProtocol::Telnet,
+        Protocol::Serial => return Err(PlanError::Protocol("Serial")),
+        Protocol::Rdp => return Err(PlanError::Protocol("RDP")),
+        Protocol::Vnc => return Err(PlanError::Protocol("VNC")),
+    };
+    let ssh = protocol == RelayProtocol::Ssh;
+    let eff = settings(ws, host);
+    let chain = jump_chain(host, &ws.hosts, |h| settings(ws, h).jump_host.value)
+        .map_err(|e| PlanError::Jump(e.to_string()))?;
+    let mut jumps = Vec::new();
+    for (i, h) in chain.into_iter().enumerate() {
+        jumps.push(hop(ws, h, true, i == 0)?);
+    }
+    let target = hop(ws, host, ssh, jumps.is_empty())?;
+    let mut notes = Vec::new();
+    if ssh && !host.settings.forwards.is_empty() {
+        notes.push(
+            "Port forwards are not started in the browser (a web page can't open ports). \
+             Use the OpnTerm app for them."
+                .to_string(),
+        );
+    }
+    let tmux_session = (ssh && eff.tmux.value)
+        .then(|| opnterm_core::tmux::tmux_session_name(&host.name, open_sessions));
+    Ok(ConnectPlan {
+        host: id,
+        protocol,
+        target,
+        jumps,
+        known_hosts: ws.known_hosts.clone(),
+        tmux_session,
+        notes,
+        device_profile: eff.device_profile.value.clone(),
+        server_sessions: eff.server_sessions.value,
+        metrics: eff.metrics.value,
+    })
+}
+
+/// Whether `host` is set to keep its credential on the server (level 2),
+/// directly or from its folder or workspace.
+pub fn wants_kept(ws: &WorkspaceView, host: HostId) -> bool {
+    ws.host(host)
+        .is_some_and(|h| settings(ws, h).server_sessions.value == ServerSessions::Stored)
+}
+
+/// The trusted keys for one hop.
+fn keys_for(known: &[KnownHostEntry], hop: &Hop) -> Vec<ss::KnownKey> {
+    let mine: Vec<KnownHostEntry> = known
+        .iter()
+        .filter(|k| k.port == hop.port && k.host.eq_ignore_ascii_case(&hop.address))
+        .cloned()
+        .collect();
+    opnterm_sync::server_run::known_keys(&mine)
+}
+
+fn sealed_hop(
+    hop: &Hop,
+    protocol: ss::Protocol,
+    known: &[KnownHostEntry],
+    jump: Option<Target>,
+) -> Result<Target, String> {
+    let (username, secret) = match (&hop.login, protocol) {
+        (_, ss::Protocol::Telnet) => (String::new(), ss::Secret::None),
+        (Login::Password { username, password }, _) => (
+            username.clone(),
+            ss::Secret::Password {
+                password: zeroize::Zeroizing::new(password.expose().to_string()),
+            },
+        ),
+        (
+            Login::Key {
+                username,
+                pem,
+                passphrase,
+            },
+            _,
+        ) => (
+            username.clone(),
+            ss::Secret::Key {
+                private_key: zeroize::Zeroizing::new(pem.expose().to_string()),
+                passphrase: passphrase
+                    .as_ref()
+                    .map(|p| zeroize::Zeroizing::new(p.expose().to_string())),
+            },
+        ),
+        (Login::Ask { .. }, _) => {
+            return Err(format!(
+                "{} asks for its login when connecting, which the server can\u{2019}t do",
+                hop.name
+            ));
+        }
+    };
+    Ok(Target {
+        protocol,
+        address: hop.address.clone(),
+        port: hop.port,
+        username,
+        secret,
+        known_hosts: keys_for(known, hop),
+        jump: jump.map(Box::new),
+        algorithms: opnterm_sync::server_run::algorithm_names(&hop.policy),
+    })
+}
+
+impl ConnectPlan {
+    /// What the server needs to connect to this host by itself (server
+    /// sessions), or why it can't: a login asked for when connecting
+    /// can't be handed over. Only this host and its jump hosts are in it.
+    pub fn server_target(&self) -> Result<Target, String> {
+        let mut jump = None;
+        for h in &self.jumps {
+            jump = Some(sealed_hop(h, ss::Protocol::Ssh, &self.known_hosts, jump)?);
+        }
+        let protocol = match self.protocol {
+            RelayProtocol::Telnet => ss::Protocol::Telnet,
+            _ => ss::Protocol::Ssh,
+        };
+        sealed_hop(&self.target, protocol, &self.known_hosts, jump)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_core::forward::PortForward;
+    use opnterm_core::ids::{CredentialId, WorkspaceId};
+    use opnterm_core::model::{
+        Credential, CredentialChoice, HostSettings, Inheritable, Workspace, WorkspaceKind,
+    };
+    use opnterm_core::order::OrderKey;
+
+    fn ws() -> WorkspaceView {
+        WorkspaceView {
+            workspace: Some(Workspace {
+                id: WorkspaceId::new(),
+                name: "W".into(),
+                kind: WorkspaceKind::Server {
+                    url: "https://x".into(),
+                },
+                defaults: HostSettings::default(),
+            }),
+            ..WorkspaceView::default()
+        }
+    }
+
+    fn add_host(w: &mut WorkspaceView, name: &str, protocol: Protocol) -> HostId {
+        let h = Host {
+            id: HostId::new(),
+            workspace: w.id(),
+            folder: None,
+            name: name.into(),
+            protocol,
+            address: format!(" {name}.lan "),
+            port: None,
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        };
+        let id = h.id;
+        w.hosts.push(h);
+        id
+    }
+
+    fn host_mut(w: &mut WorkspaceView, id: HostId) -> &mut Host {
+        w.hosts.iter_mut().find(|h| h.id == id).unwrap()
+    }
+
+    fn own(w: &WorkspaceView, kind: CredentialKind) -> CredentialChoice {
+        CredentialChoice::Own(Box::new(Credential {
+            id: CredentialId::new(),
+            workspace: w.id(),
+            name: "c".into(),
+            username: "admin".into(),
+            domain: None,
+            kind,
+        }))
+    }
+
+    #[test]
+    fn ssh_with_a_saved_password() {
+        let mut w = ws();
+        let h = add_host(&mut w, "router", Protocol::Ssh);
+        let c = own(
+            &w,
+            CredentialKind::VaultPassword {
+                password: Secret::from("pw"),
+            },
+        );
+        host_mut(&mut w, h).settings.credential = c;
+        let p = plan(&w, h, &[]).unwrap();
+        assert_eq!(p.protocol, RelayProtocol::Ssh);
+        assert_eq!(
+            (p.target.address.as_str(), p.target.port),
+            ("router.lan", 22)
+        );
+        assert!(
+            matches!(&p.target.login, Login::Password { username, password }
+            if username == "admin" && password.expose() == "pw")
+        );
+        assert_eq!(p.target.keepalive_secs, 30);
+        assert!(p.jumps.is_empty() && p.notes.is_empty() && p.command().is_none());
+        assert!(!p.unencrypted());
+        assert_eq!(p.first_hop().name, "router");
+        // The password never shows in debug output.
+        assert!(!format!("{p:?}").contains("\"pw\""));
+    }
+
+    #[test]
+    fn asks_when_nothing_is_saved() {
+        let mut w = ws();
+        let h = add_host(&mut w, "a", Protocol::Ssh);
+        let p = plan(&w, h, &[]).unwrap();
+        assert!(matches!(p.target.login, Login::Ask { username: None }));
+        // A credential whose password was stripped suggests its username.
+        let c = own(
+            &w,
+            CredentialKind::VaultPassword {
+                password: Secret::from(""),
+            },
+        );
+        host_mut(&mut w, h).settings.credential = c;
+        let p = plan(&w, h, &[]).unwrap();
+        assert!(matches!(&p.target.login, Login::Ask { username: Some(u) } if u == "admin"));
+    }
+
+    #[test]
+    fn what_the_browser_cannot_do() {
+        let mut w = ws();
+        let agent = add_host(&mut w, "agent", Protocol::Ssh);
+        let c = own(
+            &w,
+            CredentialKind::Agent {
+                socket: None,
+                key_hint: None,
+            },
+        );
+        host_mut(&mut w, agent).settings.credential = c;
+        assert_eq!(
+            plan(&w, agent, &[]).unwrap_err(),
+            PlanError::Agent("agent".into())
+        );
+
+        let proxied = add_host(&mut w, "proxied", Protocol::Ssh);
+        host_mut(&mut w, proxied).settings.proxy_command =
+            Inheritable::Value(Some("nc %h %p".into()));
+        assert_eq!(
+            plan(&w, proxied, &[]).unwrap_err(),
+            PlanError::ProxyCommand("proxied".into())
+        );
+
+        let serial = add_host(&mut w, "console", Protocol::Serial);
+        assert_eq!(
+            plan(&w, serial, &[]).unwrap_err(),
+            PlanError::Protocol("Serial")
+        );
+        let rdp = add_host(&mut w, "desk", Protocol::Rdp);
+        assert!(plan(&w, rdp, &[]).unwrap_err().to_string().contains("RDP"));
+
+        let missing = add_host(&mut w, "gone", Protocol::Ssh);
+        host_mut(&mut w, missing).settings.credential =
+            CredentialChoice::Saved(CredentialId::new());
+        assert_eq!(
+            plan(&w, missing, &[]).unwrap_err(),
+            PlanError::MissingCredential("gone".into())
+        );
+        assert_eq!(plan(&w, HostId::new(), &[]).unwrap_err(), PlanError::NoHost);
+
+        // Forwards are left out, with a note.
+        let fwd = add_host(&mut w, "fwd", Protocol::Ssh);
+        host_mut(&mut w, fwd)
+            .settings
+            .forwards
+            .push(PortForward::local(8080, "localhost", 80));
+        assert_eq!(plan(&w, fwd, &[]).unwrap().notes.len(), 1);
+    }
+
+    #[test]
+    fn jump_hosts_and_telnet() {
+        let mut w = ws();
+        let bastion = add_host(&mut w, "bastion", Protocol::Ssh);
+        let edge = add_host(&mut w, "edge", Protocol::Ssh);
+        let switch = add_host(&mut w, "switch", Protocol::Telnet);
+        host_mut(&mut w, edge).settings.jump_host = Inheritable::Value(Some(bastion));
+        host_mut(&mut w, switch).settings.jump_host = Inheritable::Value(Some(edge));
+        // The target's proxy command is not used through a jump host.
+        host_mut(&mut w, switch).settings.proxy_command =
+            Inheritable::Value(Some("nc %h %p".into()));
+        let p = plan(&w, switch, &[]).unwrap();
+        let names: Vec<_> = p.jumps.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["bastion", "edge"]);
+        assert_eq!(p.first_hop().name, "bastion");
+        assert_eq!((p.protocol, p.target.port), (RelayProtocol::Telnet, 23));
+        // Telnet inside SSH channels: the relay only sees SSH.
+        assert!(!p.unencrypted());
+
+        let direct = add_host(&mut w, "plain", Protocol::Telnet);
+        assert!(plan(&w, direct, &[]).unwrap().unencrypted());
+
+        // A jump host that is not SSH.
+        let bad = add_host(&mut w, "bad", Protocol::Ssh);
+        host_mut(&mut w, bad).settings.jump_host = Inheritable::Value(Some(direct));
+        assert!(matches!(
+            plan(&w, bad, &[]).unwrap_err(),
+            PlanError::Jump(_)
+        ));
+    }
+
+    #[test]
+    fn what_the_server_gets_for_server_sessions() {
+        let mut w = ws();
+        let pw = |w: &WorkspaceView| {
+            own(
+                w,
+                CredentialKind::VaultPassword {
+                    password: Secret::from("pw"),
+                },
+            )
+        };
+        let bastion = add_host(&mut w, "bastion", Protocol::Ssh);
+        let switch = add_host(&mut w, "switch", Protocol::Telnet);
+        let other = add_host(&mut w, "other", Protocol::Ssh);
+        host_mut(&mut w, bastion).settings.credential = pw(&w);
+        host_mut(&mut w, switch).settings.jump_host = Inheritable::Value(Some(bastion));
+        host_mut(&mut w, switch).settings.server_sessions =
+            Inheritable::Value(ServerSessions::PerSession);
+        for (name, port) in [
+            ("bastion.lan", 22),
+            ("other.lan", 22),
+            ("bastion.lan", 2200),
+        ] {
+            w.known_hosts.push(KnownHostEntry {
+                host: name.into(),
+                port,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint_sha256: format!("SHA256:{name}{port}"),
+            });
+        }
+        let p = plan(&w, switch, &[]).unwrap();
+        assert_eq!(p.server_sessions, ServerSessions::PerSession);
+        let t = p.server_target().unwrap();
+        // The host, with the jump host it goes through: nothing else.
+        assert_eq!(
+            (t.protocol, t.address.as_str(), t.port),
+            (ss::Protocol::Telnet, "switch.lan", 23)
+        );
+        assert!(matches!(t.secret, ss::Secret::None));
+        let j = t.jump.as_deref().unwrap();
+        assert_eq!(
+            (j.address.as_str(), j.username.as_str()),
+            ("bastion.lan", "admin")
+        );
+        assert!(
+            matches!(&j.secret, ss::Secret::Password { password } if password.as_str() == "pw")
+        );
+        // Only the keys for that hop.
+        assert_eq!(j.known_hosts.len(), 1);
+        assert_eq!(j.known_hosts[0].fingerprint_sha256, "SHA256:bastion.lan22");
+        assert!(j.jump.is_none());
+        assert!(j.algorithms.contains(&"Ed25519".to_string()));
+        // Off by default; a login asked for when connecting can't be handed over.
+        let p = plan(&w, other, &[]).unwrap();
+        assert_eq!(p.server_sessions, ServerSessions::Off);
+        assert!(
+            p.server_target()
+                .unwrap_err()
+                .contains("asks for its login")
+        );
+    }
+
+    #[test]
+    fn tmux_gets_its_own_session_per_tab() {
+        let mut w = ws();
+        let h = add_host(&mut w, "Web Server", Protocol::Ssh);
+        host_mut(&mut w, h).settings.tmux = Inheritable::Value(true);
+        let p = plan(&w, h, &[]).unwrap();
+        assert_eq!(p.tmux_session.as_deref(), Some("opnterm-web-server"));
+        assert!(p.command().unwrap().contains("opnterm-web-server"));
+        let p = plan(&w, h, &["opnterm-web-server"]).unwrap();
+        assert_eq!(p.tmux_session.as_deref(), Some("opnterm-web-server-2"));
+    }
+}

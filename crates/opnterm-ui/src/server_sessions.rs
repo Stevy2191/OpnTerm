@@ -61,6 +61,28 @@ pub struct ServerSessions {
 
 impl Global for ServerSessions {}
 
+/// A session on the server to open a tab attached to ("Attach" in
+/// Settings), taken by the app on [`crate::AttachServerSession`].
+#[derive(Default)]
+pub struct AttachRequest(Option<(WorkspaceId, opnterm_core::ids::HostId, uuid::Uuid)>);
+
+impl Global for AttachRequest {}
+
+impl AttachRequest {
+    pub fn set(
+        ws: WorkspaceId,
+        host: opnterm_core::ids::HostId,
+        session: uuid::Uuid,
+        cx: &mut App,
+    ) {
+        cx.default_global::<AttachRequest>().0 = Some((ws, host, session));
+    }
+
+    pub fn take(cx: &mut App) -> Option<(WorkspaceId, opnterm_core::ids::HostId, uuid::Uuid)> {
+        cx.default_global::<AttachRequest>().0.take()
+    }
+}
+
 /// The account of a server workspace.
 pub fn account_of(data: &Entity<AppData>, ws: WorkspaceId, cx: &App) -> Option<AccountId> {
     data.read(cx).account_of(ws)

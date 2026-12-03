@@ -324,9 +324,33 @@ pub fn apply_sign_in_again(
     if !data.is_unlocked(ws) {
         data.unlock_with(ws, vault).map_err(text)?;
     }
-    data.save_server_session(ws, record).map_err(text)?;
+    // Signing in again never replaces a pinned sessions key: a swapped key
+    // must be trusted by hand (see `pin_sessions_key`).
+    let mut record = record.clone();
+    if let Some(pinned) = data
+        .server_session(ws)
+        .ok()
+        .flatten()
+        .and_then(|r| r.sessions_key)
+    {
+        record.sessions_key = Some(pinned);
+    }
+    data.save_server_session(ws, &record).map_err(text)?;
     data.set_server_status(ws, ServerStatus::SignedIn);
     Ok(())
+}
+
+/// Pins the server's sessions key for the workspace's account: the first
+/// time this device sees it, or when the person trusts a new key after
+/// comparing fingerprints.
+pub fn pin_sessions_key(data: &mut AppData, ws: WorkspaceId, key: [u8; 32]) -> Result<(), String> {
+    let text = |e: crate::appdata::DataError| format!("The key could not be saved: {e}");
+    let mut record = data
+        .server_session(ws)
+        .map_err(text)?
+        .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
+    record.sessions_key = Some(key);
+    data.save_server_session(ws, &record).map_err(text)
 }
 
 /// A row of the admin's user list.
@@ -344,6 +368,64 @@ pub struct AdminUserRow {
     /// The button: its label and the `disabled` value it sets. `None` for
     /// yourself (the server refuses that too).
     pub action: Option<(&'static str, bool)>,
+    /// The server-sessions button: its label and the `allowed` value it
+    /// sets (shown only while the server offers a level).
+    pub sessions_action: (&'static str, bool),
+}
+
+pub use opnterm_sync::pin::{SessionsKeyView, sessions_key_view};
+
+/// A row of "Running on the server".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningRow {
+    /// The host's name, or where the server connected when this vault
+    /// doesn't have the host.
+    pub name: String,
+    /// "vim · started 5 min ago · 1 device attached"
+    pub details: String,
+    /// A terminal of a host in this vault: it can be attached to.
+    pub can_attach: bool,
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 days ago".
+pub fn ago_text(now: i64, then: i64) -> String {
+    let s = (now - then).max(0);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        _ => {
+            let d = s / 86_400;
+            format!("{d} day{} ago", if d == 1 { "" } else { "s" })
+        }
+    }
+}
+
+/// The row for `r`; `name`: the host's name in this vault, if it is there.
+pub fn running_row(
+    r: &opnterm_proto::server_sessions::Running,
+    name: Option<&str>,
+    now: i64,
+) -> RunningRow {
+    use opnterm_proto::server_sessions::Kind;
+    let what = match (r.kind, r.title.as_deref().map(str::trim)) {
+        (Kind::Files, _) => "Files".to_string(),
+        (_, Some(t)) if !t.is_empty() => t.to_string(),
+        _ => "Terminal".to_string(),
+    };
+    let viewers = match r.viewers {
+        0 => "nobody attached".to_string(),
+        1 => "1 device attached".to_string(),
+        n => format!("{n} devices attached"),
+    };
+    RunningRow {
+        name: name.map_or_else(|| format!("{}:{}", r.address, r.port), str::to_string),
+        details: format!(
+            "{what} \u{b7} started {} \u{b7} {viewers}",
+            ago_text(now, r.started)
+        ),
+        can_attach: r.kind == Kind::Terminal && name.is_some(),
+    }
 }
 
 fn date_text(unix: i64) -> String {
@@ -370,6 +452,9 @@ pub fn admin_rows(users: &[AdminUser], me: Uuid) -> Vec<AdminUserRow> {
             if u.disabled {
                 details.push("disabled");
             }
+            if u.server_sessions {
+                details.push("server sessions allowed");
+            }
             AdminUserRow {
                 id: u.id,
                 email: clean_text(&u.email),
@@ -382,6 +467,11 @@ pub fn admin_rows(users: &[AdminUser], me: Uuid) -> Vec<AdminUserRow> {
                 } else {
                     ("Disable", true)
                 }),
+                sessions_action: if u.server_sessions {
+                    ("Stop server sessions", false)
+                } else {
+                    ("Allow server sessions", true)
+                },
             }
         })
         .collect()

@@ -18,6 +18,7 @@ pub mod forwards_dialog;
 pub mod gauges;
 pub mod highlight_editor;
 pub mod host_editor;
+pub mod level2_dialogs;
 pub mod metrics_page;
 pub mod modal;
 pub mod offload;
@@ -111,6 +112,9 @@ gpui::actions!(
         FocusHostSearch,
         /// Quit OpnTerm.
         Quit,
+        /// Open a tab attached to the session on the server that
+        /// [`server_sessions::AttachRequest`] holds.
+        AttachServerSession,
         /// Lock every vault now.
         LockVault,
         /// Import hosts from an `.opnterm` file.

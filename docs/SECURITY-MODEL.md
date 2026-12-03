@@ -56,3 +56,130 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   reveal who has an account.
 - Use the server over `https://`. OpnTerm warns before using plain `http://` on a
   local network and refuses it for public addresses.
+
+## The web client
+
+The web client (see [Web client](SERVER.md#web-client)) keeps the same rules as the
+apps, with the limits of a page served by the server:
+
+- **Encryption happens in the tab.** The master password, the vault keys and the SSH
+  keys exist only in the browser tab's memory. Items are decrypted in the tab, SSH
+  sessions are encrypted from the tab to the host, and host keys are checked in the
+  tab. The browser's storage holds only encrypted copies of the vault's items and of
+  changes not yet sent, and signing out clears them.
+- **The server delivers the code.** This is the weakness of every web app: a hacked
+  or dishonest server could send a page that reads the master password as it is
+  typed. The apps don't have this weakness. Releases sign the list of the page's
+  files, and `deploy/check-web.sh` compares what a server sends with that list (see
+  [Checking the page your server serves](SERVER.md#checking-the-page-your-server-serves)),
+  but a server can send a different page to someone else. The page has no service
+  worker, so a page the server once sent can't stay in the browser after the server
+  is fixed. If you don't need the web client, leave it off: it is off by default.
+- **Strict page rules.** The page's Content Security Policy allows only scripts and
+  styles from the server itself, no inline scripts, and connections only back to the
+  server, so a script injected through, say, a host name can't run or send anything
+  elsewhere.
+- **The server sees where you connect.** The server opens the TCP connections for the
+  browser, so it sees the address, port, time and amount of traffic of each session,
+  and an admin can read that log. It does not see what an SSH session carries. Telnet
+  is not encrypted, so a Telnet session through the server can be read by it; the page
+  warns first, and Telnet through an SSH jump host is encrypted up to the jump host.
+- **Passkeys** (optional) let a browser unlock without the master password. Setting
+  one up asks for the master password, then seals the vault keys with a key that
+  only the passkey can produce (the WebAuthn PRF extension), and stores the sealed
+  keys in that browser. Unlocking needs the passkey itself (a fingerprint, face or
+  PIN on the device, or a security key); a copy of the browser's storage without the
+  passkey opens nothing. The server never sees the sealed keys or the passkey's
+  output. A passkey is tied to the server's address and to one browser. It does not
+  protect against a hacked server (which could ask the passkey for its key, as it
+  could read a typed password), and anyone who can unlock your device's passkeys can
+  unlock the vault in that browser. Changing the master password turns it off; signing
+  out removes it.
+- **Locking** forgets the keys and hides the terminals; open sessions stay connected
+  until the tab closes or you sign out. Closing the tab ends every session.
+- **Not yet reviewed by an outside party.** The web client is a preview until it has
+  had an external security review.
+
+## Server sessions
+
+Server sessions are optional, off unless the server's admin turns them on, allows
+your account, and you choose them for a host or a folder. Everything above still
+holds for every other host. The apps never need the server to connect: with the
+server unreachable they unlock, edit and connect directly from their own copy.
+
+- **What the server gets.** For a host set to server sessions, the server gets what
+  it needs to connect: the address, the login (password or private key), the host
+  keys your workspace already trusts and any jump hosts. It opens the SSH connection
+  itself, so it sees everything the session shows and everything you type, as a
+  jump host would. Your master password and vault keys never leave your device, and
+  hosts left off are never sent.
+  - **Sessions on the server (level 1):** the credential is handed over each time a
+    session starts, kept only in the server's memory, and forgotten when the session
+    starts, after 5 minutes unused, on a restart, or when the admin takes the
+    permission away.
+  - **Credential kept on the server (level 2):** the server also keeps the
+    credential, sealed with its own key, so it can connect when none of your devices
+    is on: to run your tunnels, check the host for the Dashboard and run your
+    scheduled snippets. Someone who takes over the running server, or gets its
+    database and its sessions key together, can use those credentials. The
+    database alone (or a backup) holds them only sealed, and your scheduled
+    snippets and their output only encrypted, with keys derived from the sessions
+    key that is never in it. Forgetting a host, losing the permission, a disabled
+    account or the admin turning level 2 off deletes all of it.
+- **Tunnels the server runs** listen on the server's container network only,
+  unless the admin publishes one on a port of the server's host. A published
+  tunnel has no sign-in of its own: anyone who reaches that port reaches the
+  service behind it, as with `ssh -L` on a shared machine. The server only makes
+  local forwards to the address you give; no SOCKS proxy and no remote forwards.
+- **While a session runs.** The server holds the open connection and keeps the
+  terminal's screen and scrollback in its memory (never on disk) so you can attach
+  again from any of your devices. Only your account can see, attach to or end your
+  sessions. They end when the program in them exits, when you end them, after a
+  day nobody attaches, on a restart, and at once when the admin takes the
+  permission away or disables your account.
+- **Host keys stay your decision.** The server connects only to hosts whose key
+  your workspace already trusts. A key it hasn't seen trusted is checked by you on
+  your device first; a changed key is refused, as when you connect directly.
+- **Sealed to the server's own key.** The app seals each handoff to the server's
+  sessions key (X25519, HKDF-SHA256 and XChaCha20-Poly1305, bound to your account,
+  the host and the level), so a proxy or a copy of the traffic can't read it, and a
+  bundle for one account or host can't be replayed for another.
+- **Anything else connects directly.** A login asked for when connecting, an SSH
+  agent, a proxy command or port forwards stay on your device: such hosts connect
+  directly, and the tab says why. So does every host while the server can't be
+  reached.
+- **The key is pinned.** Your device remembers the server's sessions key the first
+  time it sees it and shows its fingerprint in **Settings > Workspaces**. If the
+  server shows another key later, the app hands it nothing and says so, with both
+  fingerprints. Only trust a new key after the admin confirms they changed it.
+- **Not in backups.** The sessions key lives in the server's `.env`, never in its
+  database or its backups, and the admin keeps a copy apart from them. A stolen
+  backup with its backup key still can't open kept credentials.
+- **Asked first, and marked.** Turning server sessions on for a host or a folder
+  asks first and says what the server gets. Opted-in hosts carry a **Server** badge.
+  Importing a file never turns them on.
+- **The web client.** The browser pins the key too, but a page sent by a hacked
+  server could skip that check (see [The web client](#the-web-client)).
+- **Not yet reviewed by an outside party.** Server sessions need an external security
+  review before they are used on servers other than the project's own.
+
+## If the server is taken over
+
+What someone gets who takes over an OpnTerm server, per setting of your hosts. A
+**copy** means the database or a backup (with the backup key) without the
+server's `.env`; **the running server** means they can run code on it, read its
+`.env` and its memory, and change what it sends. Each line adds to the ones
+above it.
+
+| | A copy of the database or a backup | The running server |
+|---|---|---|
+| **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times). With a backup and its backup key, also the server's secret key and so the two-factor secrets. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
+| **Hosts not set to server sessions** | Nothing about them beyond their encrypted items (and, for the web client, the relay log). | Nothing from the apps. Through the web client, the address, port, time and amount of traffic of each connection, and what a Telnet session carries. |
+| **Level 1 (server sessions)** | Nothing more: the credential, the session's screen and what is typed are never written (a test runs a session and checks every file). Only the log's metadata. | The credential of each host as a session starts, and everything those sessions show and everything typed in them. It can keep the credential and use it later, for as long as it stays valid on the host. |
+| **Level 2 (kept on the server)** | The kept hosts' address, port and protocol, their tunnels (where they go, which ports), their Dashboard samples (status, OS, uptime, load, memory, disks, containers) the names and timing of scheduled snippets, and when each run was, its exit status or why it failed. The credentials, the snippets' commands and their output only sealed: they open only with the sessions key, which is in `.env`, never in the database or backups. A copy of the whole disk with `.env` opens them all. | Every kept credential at any time, with none of your devices on: it can sign in to those hosts whenever it wants, run anything, and reach whatever their tunnels reach. |
+
+So: keep `.env` (the sessions key) apart from the database and its backups, use
+level 2 only for hosts where a credential on the server is acceptable (a dedicated
+user with only the rights the tunnels, checks and snippets need), and change a kept
+host's password or key if the server may have been taken over. Turning level 2 off
+deletes everything kept at once.

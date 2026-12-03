@@ -1,0 +1,15 @@
+{
+  "name": "OpnTerm",
+  "short_name": "OpnTerm",
+  "description": "SSH, Telnet and SFTP from your OpnTerm server, encrypted in the browser.",
+  "start_url": "./",
+  "scope": "./",
+  "id": "./",
+  "display": "standalone",
+  "background_color": "#1c2026",
+  "theme_color": "#1c2026",
+  "icons": [
+    { "src": "icons/opnterm-256.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "icons/opnterm-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

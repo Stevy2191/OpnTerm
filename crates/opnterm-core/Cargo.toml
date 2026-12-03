@@ -7,6 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The app's on-disk store (SQLite). Off for the web client, which keeps
+# only the data types, model and logic.
+default = ["sqlite"]
+sqlite = ["dep:rusqlite"]
+
 [dependencies]
 fractional_index = "2"
 serde.workspace = true
@@ -14,7 +20,7 @@ uuid.workspace = true
 zeroize.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
-rusqlite.workspace = true
+rusqlite = { workspace = true, optional = true }
 opnterm-vault = { path = "../opnterm-vault" }
 bytes.workspace = true
 tokio = { workspace = true, features = ["sync"] }

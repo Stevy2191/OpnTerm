@@ -26,7 +26,8 @@ pub const CPU_WINDOW_MS: i64 = 5 * 60 * 1000;
 pub const CPU_ANCHOR_MAX_AGE_MS: i64 = CPU_WINDOW_MS + 10 * 60 * 1000;
 
 /// One reason a host needs attention.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Attention {
     Down,
     CpuHigh,

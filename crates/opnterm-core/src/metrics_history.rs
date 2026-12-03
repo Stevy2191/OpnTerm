@@ -24,39 +24,7 @@ pub const KEEP_FOR_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const MINUTE_MS: i64 = 60 * 1000;
 pub const TEN_MINUTES_MS: i64 = 10 * 60 * 1000;
 
-/// Whole-host figures at one moment. Every figure is optional: a 60 s
-/// Dashboard probe has no network or disk throughput, and any source may
-/// be unreadable on a host.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
-pub struct HistoryPoint {
-    /// Unix time in milliseconds (a bucket's start for an average).
-    pub at_ms: i64,
-    /// Busy CPU share, 0–100.
-    pub cpu: Option<f32>,
-    pub mem_used_kib: Option<u64>,
-    pub mem_total_kib: Option<u64>,
-    /// Summed over the host's filesystems (as the Dashboard's disk total).
-    pub disk_used_kib: Option<u64>,
-    pub disk_total_kib: Option<u64>,
-    /// Network throughput in bytes per second.
-    pub net_in_bps: Option<u64>,
-    pub net_out_bps: Option<u64>,
-    /// Disk throughput in bytes per second.
-    pub disk_read_bps: Option<u64>,
-    pub disk_write_bps: Option<u64>,
-}
-
-impl HistoryPoint {
-    /// The point with any non-finite or out-of-range CPU figure removed,
-    /// so nothing that cannot be stored or drawn gets through.
-    pub fn sanitized(mut self) -> Self {
-        self.cpu = self
-            .cpu
-            .filter(|c| c.is_finite())
-            .map(|c| c.clamp(0.0, 100.0));
-        self
-    }
-}
+pub use crate::history_point::HistoryPoint;
 
 /// Which tier a point falls in at `now_ms`, by its bucket: a bucket moves
 /// to a coarser tier only once all of it is old enough, so it is averaged

@@ -367,7 +367,9 @@ async fn admin_calls() {
         s,
         AdminSettings {
             registration_open: false,
-            require_2fa: false
+            require_2fa: false,
+            web_client: None,
+            server_sessions: None,
         }
     );
     let s = admin_set_settings(
@@ -376,6 +378,8 @@ async fn admin_calls() {
         &AdminSettings {
             registration_open: false,
             require_2fa: true,
+            web_client: None,
+            server_sessions: None,
         },
     )
     .await
