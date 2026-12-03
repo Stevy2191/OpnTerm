@@ -50,16 +50,24 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 1d: web client always behind sign-in | Not started | |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
 | Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
-| Phase 3a: shared animation list (names, timings) | In progress (Stevy2191 / Claude, 2026-12-03) | |
-| Phase 3b: app Unlock animation setting and the five animations | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 3a: shared animation list (names, timings) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
+| Phase 3b: app Unlock animation setting and the five animations | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 3c: the same animations on the server's web page | Not started | |
-| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | In progress (Stevy2191 / Claude, 2026-12-03) | |
-| Phase 4b: Copper renamed Copper Circuit, using the new variants | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
+| Phase 4b: Copper renamed Copper Circuit, using the new variants | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 
 ### Changes to the plan
 
-None yet.
+- 2026-12-03 (Phases 3 and 4):
+  - Added `button = "connector"` (gold primary buttons, as in the mock-up).
+  - The gold active tab puts status lights and warnings on a small dark chip so they stay visible.
+  - Skins choose their unlock animation with a new `[variants] unlock` key. Older apps ignore the key, so Steampunk and Cursed keep `min_app_version` 0.1.8.
+  - Copper Circuit's `min_app_version` stays 0.3.0 until the next release. A test fails at the 0.3.1 bump until it is raised.
+  - Real blood was shortened from the mock-up's 4.0 s to 3.4 s.
+  - The animation also plays when unlocking from the sidebar after an auto-lock.
+  - The metrics page has no circuit traces yet.
+  - The reduced-motion check on macOS is compiled only in CI so far.
 
 ## Owner decisions (2026-12-03)
 
