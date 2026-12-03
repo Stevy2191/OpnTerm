@@ -55,11 +55,11 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 3c: the same animations on the server's web page | Not started | |
 | Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 4b: Copper renamed Copper Circuit, using the new variants | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
-| Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | Not started | |
+| Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | In progress (Stevy2191 / Claude, 2026-12-03) | |
 | Phase 5b: admin account at install (username + email, temporary password) | Not started | |
 | Phase 5c: sign-in by username or email | Not started | |
 | Phase 5d: first sign-in with the temporary password sets the master password, recovery key, optional two-factor | Not started | |
-| Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | Not started | |
+| Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | In progress, installer side only (Stevy2191 / Claude, 2026-12-03) | |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 
 ### Changes to the plan
