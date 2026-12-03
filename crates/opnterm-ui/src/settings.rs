@@ -266,16 +266,18 @@ enum Section {
     Appearance,
     Terminal,
     Dashboard,
+    Networks,
     Security,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [
+    const ALL: [Section; 7] = [
         Section::General,
         Section::Workspaces,
         Section::Appearance,
         Section::Terminal,
         Section::Dashboard,
+        Section::Networks,
         Section::Security,
     ];
 
@@ -286,6 +288,7 @@ impl Section {
             Section::Appearance => "Appearance & highlighting",
             Section::Terminal => "Terminal",
             Section::Dashboard => "Dashboard",
+            Section::Networks => "Networks",
             Section::Security => "Security",
         }
     }
@@ -393,6 +396,7 @@ pub struct SettingsView {
     focus: FocusHandle,
     highlight: Entity<HighlightEditor>,
     workspaces: Entity<crate::workspace_settings::WorkspacesPane>,
+    networks: Entity<crate::networks::NetworksPane>,
     /// The last skin import/export/delete result.
     skin_note: Option<String>,
 }
@@ -410,6 +414,8 @@ impl SettingsView {
         let fonts = font_lists(cx);
         let (d, m) = (data.clone(), modals.clone());
         let workspaces = cx.new(|cx| crate::workspace_settings::WorkspacesPane::new(d, m, cx));
+        let (d, m) = (data.clone(), modals.clone());
+        let networks = cx.new(|cx| crate::networks::NetworksPane::new(d, m, cx));
         SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
@@ -421,6 +427,7 @@ impl SettingsView {
             focus: cx.focus_handle(),
             highlight: cx.new(HighlightEditor::new),
             workspaces,
+            networks,
             skin_note: None,
         }
     }
@@ -1306,6 +1313,7 @@ impl Render for SettingsView {
             Section::Appearance => self.appearance(&s, cx, &theme),
             Section::Terminal => self.terminal(&s, cx, &theme),
             Section::Dashboard => self.dashboard(&s, cx, &theme),
+            Section::Networks => div().child(self.networks.clone()),
             Section::Security => self.security(&s, cx, &theme),
         };
         let title: SharedString = theme.strings.get("settings", false).to_string().into();

@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! WireGuard networks in the app: how a connection to a host gets its
-//! [`Dialer`].
+//! [`Dialer`], and Settings > Networks.
 
-use opnterm_connect::Dialer;
+use std::collections::HashSet;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, prelude::*, px,
+};
+use opnterm_connect::{Dialer, NetworkStatus, shared_manager};
+use opnterm_core::files::bytes_text;
+use opnterm_core::ids::{NetworkId, WorkspaceId};
+use opnterm_core::network::{Network, UseNetwork};
+use opnterm_state::account::ago_text;
+use opnterm_state::networks::{USE_CHOICES, delete_text, network_users};
 use opnterm_state::{AppData, ConnectPlan};
+
+use crate::dialogs::ConfirmDialog;
+use crate::modal::ModalLayer;
+use crate::offload::spawn_async;
+use crate::theme::Theme;
+use crate::widgets::{ButtonKind, button, caption, error_text, segment, segments};
 
 /// How `plan`'s first connection is made: directly, or through its
 /// network with this device's key (read from the vault now, never kept
@@ -18,5 +36,382 @@ pub fn dialer(data: &AppData, plan: &ConnectPlan) -> Dialer {
                 .flatten();
             Dialer::network(network.clone(), key)
         }
+    }
+}
+
+/// How often the section redraws, for the status and "last handshake".
+const REFRESH: Duration = Duration::from_secs(1);
+
+/// The colour of a network's status dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Up,
+    Busy,
+    Stopped,
+    Failed,
+}
+
+/// A network's status in words, and its dot. `now`: the time to count
+/// "last handshake" from.
+pub fn status_text(status: &NetworkStatus, now: SystemTime) -> (Tone, String) {
+    let secs = |t: SystemTime| {
+        t.duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    match status {
+        NetworkStatus::Stopped => (Tone::Stopped, "Stopped".into()),
+        NetworkStatus::Handshaking => (Tone::Busy, "Connecting\u{2026}".into()),
+        NetworkStatus::Up(stats) => {
+            let handshake = match stats.last_handshake {
+                Some(t) => format!("last handshake {}", ago_text(secs(now), secs(t))),
+                None => "no handshake yet".into(),
+            };
+            (
+                Tone::Up,
+                format!(
+                    "Up \u{b7} {handshake} \u{b7} {} in, {} out",
+                    bytes_text(stats.bytes_in),
+                    bytes_text(stats.bytes_out)
+                ),
+            )
+        }
+        NetworkStatus::Failed(why) => (Tone::Failed, format!("Failed: {why}")),
+    }
+}
+
+/// One network as the section lists it.
+struct Listed {
+    network: Network,
+    /// This device has a key for it.
+    has_key: bool,
+    /// "2 hosts and 1 folder", if anything names it.
+    used_by: Option<String>,
+}
+
+/// Settings > Networks: each unlocked workspace's networks, their status,
+/// and "Use this network".
+pub struct NetworksPane {
+    data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
+    error: Option<String>,
+    /// The networks this device has a key for. Read from the vault when the
+    /// data changes, not on every redraw.
+    keys: HashSet<NetworkId>,
+    _refresh: Task<()>,
+    _data: Subscription,
+}
+
+/// The networks of unlocked workspaces that this device has a key for.
+fn keys_of(d: &AppData) -> HashSet<NetworkId> {
+    d.workspaces()
+        .iter()
+        .flat_map(|w| {
+            d.networks(w.id)
+                .iter()
+                .filter(|n| matches!(d.network_key(w.id, n.id), Ok(Some(_))))
+                .map(|n| n.id)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+impl NetworksPane {
+    pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
+        let refresh = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        });
+        let keys = keys_of(data.read(cx));
+        let observed = cx.observe(&data, |this, data, cx| {
+            this.keys = keys_of(data.read(cx));
+            cx.notify();
+        });
+        NetworksPane {
+            data,
+            modals,
+            error: None,
+            keys,
+            _refresh: refresh,
+            _data: observed,
+        }
+    }
+
+    fn set_use(&mut self, mut network: Network, use_when: UseNetwork, cx: &mut Context<Self>) {
+        network.use_when = use_when;
+        self.error = self
+            .data
+            .update(cx, |d, cx| {
+                let r = d.save_network(&network);
+                cx.notify();
+                r
+            })
+            .err()
+            .map(|e| format!("Could not save: {e}"));
+        cx.notify();
+    }
+
+    fn stop(&mut self, id: NetworkId, cx: &mut Context<Self>) {
+        let _ = spawn_async(cx, async move { shared_manager().stop(id).await });
+        cx.notify();
+    }
+
+    fn confirm_delete(&mut self, ws: WorkspaceId, network: Network, cx: &mut Context<Self>) {
+        let (body, data) = {
+            let d = self.data.read(cx);
+            let defaults = d
+                .workspaces()
+                .iter()
+                .find(|w| w.id == ws)
+                .map(|w| &w.defaults.network);
+            let users = d
+                .snapshot(ws)
+                .map(|s| network_users(s, defaults, network.id))
+                .unwrap_or_default();
+            (delete_text(&network.name, users), self.data.clone())
+        };
+        let id = network.id;
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("Delete the network \u{201c}{}\u{201d}?", network.name),
+                body,
+                "Delete",
+                move |cx| {
+                    let _ = spawn_async(cx, async move { shared_manager().stop(id).await });
+                    data.update(cx, |d, cx| {
+                        let r = d.delete_network(ws, id);
+                        cx.notify();
+                        r
+                    })
+                    .map_err(|e| e.to_string())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn card(
+        &self,
+        i: usize,
+        ws: WorkspaceId,
+        listed: Listed,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let Listed {
+            network: n,
+            has_key,
+            used_by,
+        } = listed;
+        let n = &n;
+        let status = shared_manager().status(n.id).borrow().clone();
+        let (tone, text) = status_text(&status, SystemTime::now());
+        let color = match tone {
+            Tone::Up => theme.success,
+            Tone::Busy => theme.warning,
+            Tone::Stopped => theme.text_muted,
+            Tone::Failed => theme.danger,
+        };
+        let running = matches!(status, NetworkStatus::Up(_) | NetworkStatus::Handshaking);
+
+        let mut choices = segments(theme);
+        for (j, (choice, label, _)) in USE_CHOICES.into_iter().enumerate() {
+            let network = n.clone();
+            choices = choices.child(
+                segment(
+                    ("network-use", i * 2 + j),
+                    label,
+                    n.use_when == choice,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_use(network.clone(), choice, cx)),
+                ),
+            );
+        }
+        let explain = USE_CHOICES
+            .iter()
+            .find(|(c, _, _)| *c == n.use_when)
+            .map_or("", |(_, _, e)| e);
+
+        let mut actions = div().flex().gap(px(8.0));
+        if running {
+            let id = n.id;
+            actions = actions.child(
+                button(("network-stop", i), "Stop", ButtonKind::Secondary, theme)
+                    .h(px(28.0))
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop(id, cx))),
+            );
+        }
+        let network = n.clone();
+        actions = actions.child(
+            button(
+                ("network-delete", i),
+                "Delete\u{2026}",
+                ButtonKind::Secondary,
+                theme,
+            )
+            .h(px(28.0))
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.confirm_delete(ws, network.clone(), cx)),
+            ),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().size(px(9.0)).rounded_full().flex_shrink_0().bg(color))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(n.name.clone()),
+                    )
+                    .child(caption(n.peer.endpoint.clone(), theme))
+                    .child(div().flex_1())
+                    .child(actions),
+            )
+            .child(caption(text, theme).when(tone == Tone::Failed, |d| d.text_color(color)))
+            .children((!has_key).then(|| {
+                caption(
+                    "This device has no key for this network yet, so hosts set to it cannot \
+                     connect from here.",
+                    theme,
+                )
+                .text_color(theme.warning)
+            }))
+            .children(used_by.map(|u| caption(format!("Used by {u}."), theme)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(div().flex_shrink_0().child("Use this network"))
+                    .child(choices),
+            )
+            .child(caption(explain.to_string(), theme))
+    }
+}
+
+impl Render for NetworksPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        // What each workspace shows, read first: the cards need `cx`.
+        struct Shown {
+            id: WorkspaceId,
+            name: String,
+            locked: bool,
+            networks: Vec<Listed>,
+        }
+        let shown: Vec<Shown> = {
+            let d = self.data.read(cx);
+            d.workspaces()
+                .iter()
+                .map(|w| {
+                    let networks = d
+                        .networks(w.id)
+                        .iter()
+                        .map(|n| {
+                            let has_key = self.keys.contains(&n.id);
+                            let users = d
+                                .snapshot(w.id)
+                                .map(|s| network_users(s, Some(&w.defaults.network), n.id))
+                                .unwrap_or_default();
+                            Listed {
+                                network: n.clone(),
+                                has_key,
+                                used_by: users.text(),
+                            }
+                        })
+                        .collect();
+                    Shown {
+                        id: w.id,
+                        name: w.name.clone(),
+                        locked: !d.is_unlocked(w.id),
+                        networks,
+                    }
+                })
+                .collect()
+        };
+        let many = shown.len() > 1;
+        let mut out = div().flex().flex_col().child(caption(
+            "Reach hosts on your home or work network while away, through your own WireGuard \
+             router. Each device has its own key, which never leaves it.",
+            &theme,
+        ));
+        let mut i = 0;
+        for w in shown {
+            if many {
+                out = out.child(
+                    div()
+                        .pt(px(16.0))
+                        .pb(px(2.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(w.name.clone()),
+                );
+            }
+            if w.locked {
+                out = out.child(caption("Locked: unlock it to see its networks.", &theme));
+                continue;
+            }
+            if w.networks.is_empty() {
+                out = out.child(caption("No networks yet.", &theme).py(px(6.0)));
+            }
+            for listed in w.networks {
+                out = out.child(self.card(i, w.id, listed, cx, &theme));
+                i += 1;
+            }
+        }
+        out.children(
+            self.error
+                .clone()
+                .map(|e| error_text(e, &theme).pt(px(8.0))),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_connect::network::TunnelStats;
+
+    #[test]
+    fn status_in_words() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(
+            status_text(&NetworkStatus::Stopped, now),
+            (Tone::Stopped, "Stopped".into())
+        );
+        let up = NetworkStatus::Up(TunnelStats {
+            last_handshake: Some(now - Duration::from_secs(150)),
+            bytes_in: 2_500_000,
+            bytes_out: 900,
+        });
+        assert_eq!(
+            status_text(&up, now),
+            (
+                Tone::Up,
+                "Up \u{b7} last handshake 2 min ago \u{b7} 2.5 MB in, 900 bytes out".into()
+            )
+        );
+        assert_eq!(
+            status_text(&NetworkStatus::Failed("No handshake".into()), now).1,
+            "Failed: No handshake"
+        );
     }
 }

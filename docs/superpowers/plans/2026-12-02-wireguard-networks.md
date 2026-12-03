@@ -390,7 +390,11 @@ network-change event, which Task 6 adds for its path cache.
 
 ## Task 7: Settings → Networks (Mac and Linux app)
 
-- [ ] New `Section::Networks` between Dashboard and Security. It lists the workspace's
+Done in three steps, one commit each: (1) the section with the list, status, "Use this
+network" and delete; (2) adding networks and the "Add this device to your router" sheet;
+(3) Test, the Network pickers and the status bar item.
+
+- [x] New `Section::Networks` between Dashboard and Security. It lists the workspace's
   networks with a status dot (green up, grey stopped, red failed + reason) and last
   handshake.
 - [ ] **Add network:**
@@ -401,7 +405,7 @@ network-change event, which Task 6 adds for its path cache.
 - [ ] **Add this device to your router** sheet: this device's public key, its address,
   and a ready `[Peer]` block plus a QR code for routers whose app scans one. It shows
   automatically when a synced network has no key on this device yet.
-- [ ] **Use this network:** Only when away (default) / Always, with one line explaining
+- [x] **Use this network:** Only when away (default) / Always, with one line explaining
   each.
 - [ ] **Test**: starts the network, waits for a handshake and, if the user picks a host,
   opens a TCP connection to it. Shows each step's result.
