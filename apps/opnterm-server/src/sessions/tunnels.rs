@@ -481,7 +481,7 @@ pub async fn admin_publish(
     let config = state.tunnels.config.clone();
     let range = if req.published {
         config.published_ports.ok_or(AppError::bad_request(
-            "publishing is off: set OPNTERM_TUNNELS_PUBLISHED_PORTS and map those ports",
+            "publishing is off: on the server's host, run opnterm-server publish PORT",
         ))?
     } else {
         config.tunnel_ports
