@@ -131,6 +131,7 @@ fn roundtrip_every_type() {
         setup_needed: false,
         require_2fa: true,
         sessions_key: Some(b(32)),
+        browser_terminals: Some(true),
     });
     rt(PreloginRequest {
         email: "a@b.c".into(),
@@ -217,6 +218,8 @@ fn roundtrip_every_type() {
         require_2fa: true,
         web_client: None,
         server_sessions: None,
+        signin_animation: None,
+        update_check: None,
     });
     rt(AdminSettings {
         registration_open: true,
@@ -226,6 +229,8 @@ fn roundtrip_every_type() {
             per_session: true,
             stored: false,
         }),
+        signin_animation: None,
+        update_check: None,
     });
     // Older peers neither send nor expect the field.
     let old: AdminSettings =
@@ -345,4 +350,31 @@ fn unknown_error_code_parses() {
     assert_eq!(ErrorCode::Unknown.http_status(), 500);
     let e: ApiError = serde_json::from_value(json!({"code":"email_taken","message":"x"})).unwrap();
     assert_eq!(e.code, ErrorCode::EmailTaken);
+}
+
+#[test]
+fn animation_ids_and_preferences() {
+    for ok in [
+        DEFAULT_SIGNIN_ANIMATION,
+        "torn_open",
+        "off",
+        "a",
+        "live_wire2",
+    ] {
+        assert!(valid_animation_id(ok), "{ok}");
+    }
+    for bad in ["", "Molten", "1st", "_x", "a-b", "a b", &"x".repeat(33)] {
+        assert!(!valid_animation_id(bad), "{bad}");
+    }
+    rt(AccountPreferences {
+        signin_animation: Some("torn_open".into()),
+        server_signin_animation: Some(DEFAULT_SIGNIN_ANIMATION.into()),
+    });
+    // A PUT body: the server's default left out.
+    let p: AccountPreferences = serde_json::from_value(json!({"signin_animation": null})).unwrap();
+    assert_eq!(p, AccountPreferences::default());
+    // Older servers send neither of the new admin settings.
+    let s: AdminSettings =
+        serde_json::from_value(json!({"registration_open": true, "require_2fa": false})).unwrap();
+    assert_eq!((s.signin_animation, s.update_check), (None, None));
 }

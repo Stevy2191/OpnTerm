@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The browser client's files at `/app/`: off by default, served only with
-//! the admin's `web_client` setting on, with strict headers and safe paths.
+//! The browser client's files at `/app/`: the server's own web page, always
+//! served (first set-up happens there), with strict headers and safe paths.
+//! The admin's `web_client` setting is the "Browser terminals" switch: it
+//! no longer hides the page.
 mod common;
 
 use common::*;
@@ -46,7 +48,7 @@ fn set(s: &Server, a: &str, body: Value) -> Value {
 }
 
 #[test]
-fn web_client_is_served_only_when_switched_on() {
+fn web_page_is_served_whatever_the_switch_says() {
     let dir = tempfile::tempdir().unwrap();
     let web = tempfile::tempdir().unwrap();
     bundle(web.path());
@@ -54,12 +56,17 @@ fn web_client_is_served_only_when_switched_on() {
     let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_WEB_DIR", web_dir)]);
     let a = access(&reg);
 
-    // Off by default.
+    // Browser terminals are off by default; the page is there anyway.
     let (st, v) = s.get_auth(SETTINGS, &a);
     assert_eq!(st, 200);
     assert_eq!(v["web_client"], json!(false));
-    assert_eq!(get(&s, "/app/").status().as_u16(), 404);
-    assert_eq!(get(&s, "/app/main.js").status().as_u16(), 404);
+    assert_eq!(get(&s, "/app/").status().as_u16(), 200);
+    assert_eq!(get(&s, "/app/main.js").status().as_u16(), 200);
+
+    // The server's address leads to the page (relative, for path prefixes).
+    let r = get(&s, "/");
+    assert_eq!(r.status().as_u16(), 303);
+    assert_eq!(header(&r, "location"), "app/");
 
     let v = set(
         &s,
@@ -128,13 +135,13 @@ fn web_client_is_served_only_when_switched_on() {
     assert_eq!(v["web_client"], json!(true));
     assert_eq!(get(&s, "/app/").status().as_u16(), 200);
 
-    // Off again.
+    // Off again: still served.
     set(
         &s,
         &a,
         json!({"registration_open": true, "require_2fa": false, "web_client": false}),
     );
-    assert_eq!(get(&s, "/app/").status().as_u16(), 404);
+    assert_eq!(get(&s, "/app/").status().as_u16(), 200);
 
     // The settings need an admin.
     let r = client()
@@ -145,7 +152,7 @@ fn web_client_is_served_only_when_switched_on() {
 }
 
 #[test]
-fn no_files_means_no_web_client() {
+fn no_files_means_a_page_that_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin_env(
@@ -161,6 +168,29 @@ fn no_files_means_no_web_client() {
         json!({"registration_open": false, "require_2fa": false, "web_client": true}),
     );
     assert!(v.get("web_client").is_none(), "{v}");
-    assert_eq!(get(&s, "/app/").status().as_u16(), 404);
+    let r = get(&s, "/app/");
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(r.text().unwrap().contains("without its web page files"));
+    assert_eq!(get(&s, "/app/main.js").status().as_u16(), 404);
     assert_eq!(get(&s, "/app").status().as_u16(), 308);
+}
+
+/// The older setup and invite pages link to the web page, the token after
+/// `#` (never sent to the server).
+#[test]
+fn setup_page_links_to_the_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    let tok = s.setup_token.clone().expect("setup link printed");
+    let r = get(&s, &format!("/setup/{tok}"));
+    assert_eq!(r.status().as_u16(), 200);
+    let body = r.text().unwrap();
+    assert!(
+        body.contains(&format!("http://localhost/app/#setup={tok}")),
+        "{body}"
+    );
+    assert!(
+        body.contains(&format!("http://localhost/setup/{tok}")),
+        "{body}"
+    );
 }

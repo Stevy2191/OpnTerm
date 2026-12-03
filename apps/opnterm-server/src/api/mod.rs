@@ -2,12 +2,13 @@
 //! HTTP routing, the API version check, JSON and bearer-token extractors.
 
 mod account;
-mod admin;
+pub(crate) mod admin;
 mod auth;
 mod backup;
 mod info;
 mod sync;
 mod totp;
+pub(crate) mod update;
 
 use crate::{AppState, error::AppError, limit, pages, relay, sessions, web};
 use axum::extract::{
@@ -38,6 +39,10 @@ pub fn router(state: State) -> Router {
         .route(paths::LOGOUT, post(auth::logout))
         .route(paths::ACCOUNT_VAULT, get(account::vault))
         .route(paths::ACCOUNT_PASSWORD, post(account::change_password))
+        .route(
+            paths::ACCOUNT_PREFERENCES,
+            get(account::preferences).put(account::set_preferences),
+        )
         .route(paths::TOTP_SETUP, post(totp::setup))
         .route(paths::TOTP_CONFIRM, post(totp::confirm))
         .route(paths::TOTP_DISABLE, post(totp::disable))
@@ -48,6 +53,11 @@ pub fn router(state: State) -> Router {
         .route(paths::ADMIN_INVITES, post(admin::create_invite))
         .route(paths::ADMIN_USERS, get(admin::list_users))
         .route("/v1/admin/users/{id}/disable", post(admin::set_disabled))
+        .route(
+            "/v1/admin/users/{id}/reset-2fa",
+            post(admin::reset_two_factor),
+        )
+        .route(paths::ADMIN_UPDATE, get(update::status))
         .route(
             paths::ADMIN_BACKUP,
             get(backup::status).put(backup::set_settings),
@@ -126,6 +136,7 @@ pub fn router(state: State) -> Router {
         .route(paths::HEALTHZ, get(|| async { "ok" }))
         .route("/setup/{token}", get(pages::setup))
         .route("/invite/{token}", get(pages::invite))
+        .route("/", get(web::root))
         .route("/app", get(web::redirect))
         .route("/app/", get(web::index))
         .route("/app/{*path}", get(web::file))

@@ -178,6 +178,7 @@ fn duplicate_accounts_are_refused() {
         setup_needed: false,
         require_2fa: false,
         sessions_key: None,
+        browser_terminals: None,
     }));
     assert_eq!(f.submit_sign_in("ME@example.com", PW), None);
     assert_eq!(f.error.as_deref(), Some(ALREADY_ADDED));

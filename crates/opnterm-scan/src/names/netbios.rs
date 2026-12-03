@@ -106,7 +106,7 @@ pub fn parse_status(b: &[u8], id: Option<u16>) -> Option<NodeStatus> {
     let (&count, entries) = rdata.split_first()?;
     let mut st = NodeStatus::default();
     let mut server: Option<String> = None;
-    for e in entries.chunks_exact(18).take(count as usize) {
+    for e in entries.as_chunks::<18>().0.iter().take(count as usize) {
         let suffix = e[15];
         let nflags = u16::from_be_bytes([e[16], e[17]]);
         let Some(text) = name_text(&e[..15]) else {

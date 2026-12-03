@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tiny static pages for the setup and invite links. No JS, no external
-//! resources. They never say whether a token is valid: that is checked when
-//! the app registers.
+//! Tiny static pages: the setup and invite links in their older form
+//! (`/setup/<token>`, `/invite/<token>`, which apps before the server's web
+//! page take), and the page shown when the server has no web page files.
+//! No JS, no external resources. They never say whether a token is valid:
+//! that is checked when the account is created.
 
 use crate::api::State;
 use axum::extract::{Path, State as S};
@@ -34,6 +36,8 @@ fn page(public_url: &str, kind: &str, token: &str) -> Response {
     };
     let url = escape(public_url);
     let link = escape(&format!("{public_url}/{kind}/{token}"));
+    // The same token after `#`: the web page reads it there.
+    let web = escape(&format!("{public_url}/app/#{kind}={token}"));
     let body = format!(
         r#"<!doctype html>
 <html lang="en">
@@ -50,8 +54,10 @@ code {{ display: block; padding: .6rem .8rem; background: #f2f2f4; border-radius
 </head>
 <body>
 <h1>{title}</h1>
-<p>{intro} Accounts are created in the OpnTerm app, which derives your keys on your
-computer; this server never sees your master password.</p>
+<p>{intro} Your keys are made on your own device; this server never sees your
+master password.</p>
+<p><a href="{web}">Create the account in this browser</a></p>
+<p>Or in the OpnTerm app:</p>
 <ol>
 <li>Open OpnTerm and choose <b>Add workspace</b> &rarr; <b>Connect to a server</b>.</li>
 <li>Paste the server address:<code>{url}</code></li>
@@ -61,6 +67,38 @@ computer; this server never sees your master password.</p>
 </html>
 "#
     );
+    html(body)
+}
+
+/// `/app/` on a server started without the web page's files.
+pub fn no_web_files() -> Response {
+    html(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpnTerm server</title>
+<style>
+body { font: 16px/1.5 -apple-system, system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; color: #1d1d1f; background: #fff; }
+@media (prefers-color-scheme: dark) { body { color: #e8e8ea; background: #1c1c1e; } }
+</style>
+</head>
+<body>
+<h1>OpnTerm server</h1>
+<p>This server was started without its web page files, so it cannot be set up or
+managed in a browser. The server image includes them; a server built by hand
+needs <code>apps/opnterm-web/build.sh</code> and <code>OPNTERM_WEB_DIR</code> pointing at
+its output.</p>
+<p>The OpnTerm apps still connect to it as usual.</p>
+</body>
+</html>
+"#
+        .to_string(),
+    )
+}
+
+fn html(body: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),

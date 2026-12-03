@@ -112,6 +112,8 @@ async fn main() {
             require_2fa: false,
             web_client: Some(true),
             server_sessions: None,
+            signin_animation: None,
+            update_check: None,
         },
     )
     .await

@@ -24,6 +24,23 @@ pub fn status_text(state: &ServerState) -> String {
     }
 }
 
+impl ServerState {
+    /// Browser terminals are on (or the server predates the switch's new
+    /// meaning, when the page was only served with them on). Off while the
+    /// server is not known yet.
+    pub fn browser_terminals(&self) -> bool {
+        match self {
+            ServerState::Ready(info) => info.browser_terminals.unwrap_or(true),
+            _ => false,
+        }
+    }
+}
+
+/// Why Connect and Files are missing.
+pub const TERMINALS_OFF: &str = "Browser terminals are turned off on this server, so this page \
+     can't open sessions or files. You can still see and edit your hosts. An admin can turn \
+     them on.";
+
 /// Passwords and keys leave the clipboard again after a while.
 pub fn clears(what: CopyWhat) -> bool {
     matches!(what, CopyWhat::Password | CopyWhat::PrivateKey)
@@ -284,12 +301,34 @@ mod tests {
             setup_needed: false,
             require_2fa: false,
             sessions_key: None,
+            browser_terminals: None,
         };
         assert_eq!(
             status_text(&ServerState::Ready(info)),
             "Connected to OpnTerm server 0.3.0"
         );
         assert!(status_text(&ServerState::Failed("offline".into())).ends_with("offline"));
+    }
+
+    #[test]
+    fn browser_terminals_switch() {
+        let info = |t| {
+            ServerState::Ready(InfoResponse {
+                server_version: "0.3.0".into(),
+                api_version: 1,
+                registration_open: false,
+                setup_needed: false,
+                require_2fa: false,
+                sessions_key: None,
+                browser_terminals: t,
+            })
+        };
+        assert!(info(Some(true)).browser_terminals());
+        assert!(!info(Some(false)).browser_terminals());
+        // An older server served the page only with them on.
+        assert!(info(None).browser_terminals());
+        assert!(!ServerState::Checking.browser_terminals());
+        assert!(!ServerState::Failed("x".into()).browser_terminals());
     }
 
     #[test]

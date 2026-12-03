@@ -272,7 +272,7 @@ jobs:
         run: |
           deploy/install.sh --yes --url http://localhost:18740 --port 18740 --dir "$DIR" \
             --image opnterm-server:ci --no-pull 2>&1 | tee "$RUNNER_TEMP/install-1.log"
-          grep -E '^ *setup link: http://localhost:18740/setup/[A-Za-z0-9_-]{43}$' "$RUNNER_TEMP/install-1.log"
+          grep -E '^ *setup link: http://localhost:18740/#setup=[A-Za-z0-9_-]{43}$' "$RUNNER_TEMP/install-1.log"
           curl -fsS http://localhost:18740/healthz | grep -qx ok
           curl -fsS http://localhost:18740/v1/info | jq -e '.setup_needed == true'
           test "$(stat -c %a "$DIR/.env")" = 600
@@ -313,7 +313,7 @@ jobs:
           api() { curl -fsS -H 'OpnTerm-Api: 1' -H 'Content-Type: application/json' "$@"; }
           base=http://localhost:18740
           # The upgrade restarted the server, which replaced the setup token.
-          token=$(sed -n 's/^ *setup link: .*\/setup\///p' "$RUNNER_TEMP/install-2.log" | tail -n 1)
+          token=$(sed -n 's/^ *setup link: .*#setup=//p' "$RUNNER_TEMP/install-2.log" | tail -n 1)
           test -n "$token"
           # Random bytes stand in for the app's vault: the server stores them as is.
           b64() { head -c "$1" /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '='; }

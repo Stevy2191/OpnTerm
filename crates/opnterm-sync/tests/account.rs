@@ -370,6 +370,8 @@ async fn admin_calls() {
             require_2fa: false,
             web_client: None,
             server_sessions: None,
+            signin_animation: None,
+            update_check: None,
         }
     );
     let s = admin_set_settings(
@@ -380,6 +382,8 @@ async fn admin_calls() {
             require_2fa: true,
             web_client: None,
             server_sessions: None,
+            signin_animation: None,
+            update_check: None,
         },
     )
     .await

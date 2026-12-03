@@ -13,6 +13,11 @@ use opnterm_proto::{
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
+/// The admin's default sign-in animation (text).
+pub(crate) const ANIMATION_SETTING: &str = "signin_animation";
+/// Look for newer server releases (off by default).
+pub(crate) const UPDATE_CHECK_SETTING: &str = "update_check";
+
 /// How long an invite link stays valid.
 const INVITE_TTL: i64 = 7 * 24 * 60 * 60;
 
@@ -41,6 +46,8 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
             None
         },
         server_sessions: Some(crate::sessions::read_policy(c)?),
+        signin_animation: Some(super::account::default_animation(c)?),
+        update_check: Some(db::get_setting(c, UPDATE_CHECK_SETTING)?),
     })
 }
 
@@ -52,6 +59,13 @@ pub async fn put_settings(
     ApiJson(req): ApiJson<AdminSettings>,
 ) -> Result<Json<AdminSettings>, AppError> {
     let web = state.web_dir.is_some();
+    if req
+        .signin_animation
+        .as_deref()
+        .is_some_and(|a| !opnterm_proto::valid_animation_id(a))
+    {
+        return Err(AppError::bad_request("unknown sign-in animation"));
+    }
     if req
         .server_sessions
         .is_some_and(|p| p.stored && !p.per_session)
@@ -84,12 +98,21 @@ pub async fn put_settings(
                 changes.push((crate::sessions::PER_SESSION_SETTING, p.per_session));
                 changes.push((crate::sessions::STORED_SETTING, p.stored));
             }
-            for (k, v) in changes {
+            if let Some(u) = req.update_check {
+                changes.push((UPDATE_CHECK_SETTING, u));
+            }
+            let put = |k: &str, v: &str| {
                 tx.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![k, bool_str(v)],
-                )?;
+                    params![k, v],
+                )
+            };
+            for (k, v) in changes {
+                put(k, bool_str(v))?;
+            }
+            if let Some(a) = &req.signin_animation {
+                put(ANIMATION_SETTING, a)?;
             }
             let s = read_settings(&tx, web)?;
             tx.commit()?;
@@ -119,12 +142,14 @@ pub async fn put_settings(
     }
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
-         server_sessions={}/{}",
+         server_sessions={}/{} signin_animation={} update_check={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
         policy.per_session,
-        policy.stored
+        policy.stored,
+        s.signin_animation.as_deref().unwrap_or(""),
+        s.update_check.unwrap_or(false)
     );
     Ok(Json(s))
 }
@@ -247,6 +272,49 @@ pub async fn set_disabled(
         crate::sessions::stored::forget_user(&state, &id_for_handoffs).await?;
     }
     tracing::info!("account {}", if disabled { "disabled" } else { "enabled" });
+    Ok(Json(Empty {}))
+}
+
+/// `POST /v1/admin/users/{id}/reset-2fa`: for someone who lost their
+/// authenticator and recovery codes. Turns two-factor off, deletes the
+/// recovery codes and signs the account out everywhere; it then signs in
+/// with the master password alone (and sets two-factor up again when the
+/// server requires it). Not for the admin's own account, which has its own
+/// settings for that.
+pub async fn reset_two_factor(
+    S(state): S<State>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<Empty>, AppError> {
+    let id = uuid::Uuid::parse_str(&id)
+        .map_err(|_| AppError::code(ErrorCode::NotFound))?
+        .to_string();
+    if id == admin.uid {
+        return Err(AppError::bad_request(
+            "turn your own two-factor off in your account settings",
+        ));
+    }
+    state
+        .db
+        .call(move |c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let n = tx.execute(
+                "UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending = NULL,
+                     totp_last_step = NULL
+                 WHERE id = ?1",
+                [&id],
+            )?;
+            if n != 1 {
+                return Err(AppError::code(ErrorCode::NotFound));
+            }
+            tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", [&id])?;
+            revoke_sessions(&tx, &id, None)?;
+            tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&id])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    tracing::info!("two-factor reset by an admin; the account was signed out everywhere");
     Ok(Json(Empty {}))
 }
 

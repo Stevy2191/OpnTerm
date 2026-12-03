@@ -83,9 +83,9 @@ pub enum SignInStep<T> {
     Done(Box<WebAccount<T>>),
     /// Ask for a code from the authenticator app (or a recovery code).
     NeedsCode(PendingSignIn),
-    /// The server requires two-factor and the account has none yet. It is
-    /// set up in the desktop app for now.
-    NeedsTwoFactorSetup,
+    /// The server requires two-factor and the account has none yet: set it
+    /// up now ([`crate::join::start_required_two_factor`]).
+    NeedsTwoFactorSetup(PendingSignIn),
 }
 
 /// Signs in with email and master password (prelogin, one Argon2 run,
@@ -103,7 +103,7 @@ pub async fn start_sign_in<T: Transport>(
             SignInStep::Done(Box::new(WebAccount::new(account_client(), s, server_url)))
         }
         SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
-        SignInOutcome::TotpSetupRequired(_) => SignInStep::NeedsTwoFactorSetup,
+        SignInOutcome::TotpSetupRequired(p) => SignInStep::NeedsTwoFactorSetup(p),
     })
 }
 
@@ -125,7 +125,7 @@ pub async fn start_sign_in_with_keys<T: Transport>(
             SignInStep::Done(Box::new(WebAccount::new(account_client(), s, server_url)))
         }
         SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
-        SignInOutcome::TotpSetupRequired(_) => SignInStep::NeedsTwoFactorSetup,
+        SignInOutcome::TotpSetupRequired(p) => SignInStep::NeedsTwoFactorSetup(p),
     })
 }
 
@@ -154,7 +154,7 @@ pub struct WebAccount<T> {
 }
 
 impl<T: Transport> WebAccount<T> {
-    fn new(client: ServerClient<T>, s: SignedIn, server_url: &str) -> Self {
+    pub(crate) fn new(client: ServerClient<T>, s: SignedIn, server_url: &str) -> Self {
         let user = s.session.user.id;
         WebAccount {
             client,
@@ -352,6 +352,22 @@ impl<T: Transport> WebAccount<T> {
             Some((_, code)) => Err(format!("the server did not store it ({code:?})")),
             None => Ok(()),
         }
+    }
+
+    /// Starts two-factor set-up for this account: the master password is
+    /// checked in this tab first (one Argon2 run). Returns the secret and
+    /// the `otpauth://` link for the QR code.
+    pub async fn start_two_factor(
+        &self,
+        password: &str,
+    ) -> Result<opnterm_proto::TotpSetupResponse, SyncError> {
+        opnterm_sync::start_two_factor(&self.client, &self.shared, &self.header, password).await
+    }
+
+    /// Confirms two-factor set-up with a code from the authenticator app;
+    /// returns the one-time recovery codes (show them once).
+    pub async fn confirm_two_factor(&self, code: &str) -> Result<Vec<String>, SyncError> {
+        opnterm_sync::confirm_two_factor(&self.client, &self.shared, code).await
     }
 
     /// Ends the session on the server. The caller drops the account and its

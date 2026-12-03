@@ -56,6 +56,9 @@ impl UrlSecurity {
 
 /// A normalized server address: `scheme://host[:port][/prefix]` with no
 /// trailing slash, plus the token if a setup or invite link was pasted.
+/// Links come in two forms: `/setup/<token>` and `/invite/<token>`, and the
+/// server's web page links `/#setup=<token>` and `/#invite=<token>` (the
+/// part after `#` never reaches the server or a proxy's logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerAddress {
     pub base: String,
@@ -69,6 +72,19 @@ fn valid_token(t: &str) -> bool {
     (MIN_TOKEN..=MAX_TOKEN).contains(&t.len())
         && t.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `setup=<token>` or `invite=<token>` (a link's part after `#`).
+fn fragment_token(fragment: &str) -> Option<JoinToken> {
+    let (kind, t) = fragment.split_once('=')?;
+    if !valid_token(t) {
+        return None;
+    }
+    match kind {
+        "setup" => Some(JoinToken::Setup(t.to_string())),
+        "invite" => Some(JoinToken::Invite(t.to_string())),
+        _ => None,
+    }
 }
 
 impl ServerAddress {
@@ -106,6 +122,13 @@ impl ServerAddress {
                     path.truncate(i);
                     break;
                 }
+            }
+        }
+        if token.is_none() {
+            token = fragment_token(url.fragment().unwrap_or(""));
+            // The web page's own path is not part of the server's address.
+            if token.is_some() && path.ends_with("/app") {
+                path.truncate(path.len() - "/app".len());
             }
         }
         let host = match url.host() {
@@ -257,6 +280,25 @@ mod tests {
         let b = ServerAddress::parse(&format!("https://t.example.net/invite/{TOK}/")).unwrap();
         assert_eq!(b.base, "https://t.example.net");
         assert_eq!(b.token, Some(JoinToken::Invite(TOK.into())));
+    }
+
+    #[test]
+    fn web_page_links_carry_their_token_after_the_hash() {
+        let a = ServerAddress::parse(&format!("https://t.example.net/#setup={TOK}")).unwrap();
+        assert_eq!(a.base, "https://t.example.net");
+        assert_eq!(a.token, Some(JoinToken::Setup(TOK.into())));
+        let b =
+            ServerAddress::parse(&format!("https://t.example.net/sub/app/#invite={TOK}")).unwrap();
+        assert_eq!(b.base, "https://t.example.net/sub");
+        assert_eq!(b.token, Some(JoinToken::Invite(TOK.into())));
+        for other in ["#other=x", "#setup=short", "#setup", "#y"] {
+            let c = ServerAddress::parse(&format!("https://t.example.net/{other}")).unwrap();
+            assert_eq!(c.token, None, "{other}");
+        }
+        assert_eq!(
+            parse_join_token(&format!("https://x.example.net/#setup={TOK}"), false),
+            Ok(Some(JoinToken::Setup(TOK.into())))
+        );
     }
 
     #[test]

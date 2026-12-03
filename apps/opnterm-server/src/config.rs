@@ -37,6 +37,9 @@ pub struct Config {
     /// Debug builds only (`OPNTERM_TEST_SFTP_KEY`): an OpenSSH private key
     /// file the server uses for SFTP backups instead of its own key.
     pub test_sftp_key: Option<PathBuf>,
+    /// Debug builds only (`OPNTERM_TEST_RELEASES_URL`): where the update
+    /// check asks for the newest release instead of GitHub.
+    pub test_releases_url: Option<String>,
     /// The private sessions key for server sessions (`OPNTERM_SESSIONS_KEY`,
     /// or a file named by `OPNTERM_SESSIONS_KEY_FILE`). Kept apart from the
     /// database and never put in backups, so a stolen backup can't open what
@@ -161,6 +164,7 @@ impl Config {
             relay: RelayConfig::from_vars(&get)?,
             sessions: SessionsConfig::from_vars(&get)?,
             test_sftp_key: test_sftp_key(&get),
+            test_releases_url: test_releases_url(&get),
             sessions_key,
             sessions_key_previous,
         })
@@ -208,6 +212,16 @@ fn test_sftp_key(get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 
 #[cfg(not(debug_assertions))]
 fn test_sftp_key(_get: &impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(debug_assertions)]
+fn test_releases_url(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    get("OPNTERM_TEST_RELEASES_URL")
+}
+
+#[cfg(not(debug_assertions))]
+fn test_releases_url(_get: &impl Fn(&str) -> Option<String>) -> Option<String> {
     None
 }
 

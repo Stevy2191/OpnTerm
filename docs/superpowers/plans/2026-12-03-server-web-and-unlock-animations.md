@@ -44,10 +44,10 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Part | Status | Done (date · commit · who) |
 |---|---|---|
 | Plan written and approved by the owner | Done | 2026-12-03 · fa530bf · Stevy2191 (Claude) |
-| Phase 1a: first set-up on the server's web page | Not started | |
-| Phase 1b: sign-in page with animation and per-user choice | Not started | |
-| Phase 1c: admin area on the web page | Not started | |
-| Phase 1d: web client always behind sign-in | Not started | |
+| Phase 1a: first set-up on the server's web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
+| Phase 1b: sign-in page with animation and per-user choice | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
+| Phase 1c: admin area on the web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
+| Phase 1d: web client always behind sign-in | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
 | Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
 | Phase 3a: shared animation list (names, timings) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
@@ -91,6 +91,115 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
     interfaces. It asks no outside service, so behind a router it can only warn.
   - "In Docker on this machine" trusts the gateway of the server's Docker network. The
     installer reads it after `docker compose up --no-start`, before the first start.
+
+**2026-12-03 (AbyssalOath, Phase 1).** Questions raised before building Phase 1,
+answered by the owner (through AbyssalOath). Why: details the plan left open, found
+in the server and web client code.
+
+1. **Setup link.** The server prints `https://<server>/#setup=<token>`: the part after
+   `#` never reaches the server or a reverse proxy's logs. The `/setup/<token>` link
+   still works for apps that predate Phase 2 (printed on a second line).
+2. **The web client ships with every server.** First set-up needs its WebAssembly to
+   derive keys in the tab. A server started without the files shows a short page
+   saying so.
+3. **Two-factor at set-up** is offered with a Skip, and required only when "Require
+   two-factor" is on. The admin area reminds an admin who has none.
+4. **Older apps** can still create the first account with the setup link until
+   Phase 2.
+5. **Passkey** on the sign-in page is the existing per-browser passkey, not server
+   passkey accounts.
+6. **Each user's sign-in animation** is saved on their account (a small endpoint),
+   so it follows them to other browsers.
+7. **1b and 3c:** 1b builds the sign-in transition, the admin default and the
+   per-user choice, with a short placeholder transition per animation id. 3c
+   replaces the placeholders with the real Molten pour and Torn open drawings. The
+   server accepts any short animation id, so 3a's shared list decides the names.
+8. **The admin area also covers** the relay connection log, the server-sessions log,
+   allowing server sessions per user, and publishing tunnels (all things the app can
+   do today).
+9. **Reset two-factor** (new endpoint) also signs the user out everywhere and is
+   logged. No "delete user" or "make admin" in this plan.
+10. **Update notice** is opt-in (admin setting, off by default). Only then does the
+    server ask GitHub for the latest release.
+11. **Monitoring** has no separate switch: it is part of server sessions (level 2).
+12. **`web_client` becomes the "Browser terminals" switch** (the relay only). The page
+    is always served; with terminals off it still shows and edits hosts. Older apps
+    that change `web_client` still do the right thing.
+13. **One bundle at `/app/`.** `/` redirects to `/app/` (existing links, bookmarks and
+    the installed web app keep working). The web client was 1315 KiB gzipped after
+    1a, under its 1728 KiB budget; the budget is raised only if the admin area needs it.
+14. **First workspace.** An account created on the web page gets its first workspace
+    (named after the email, as the app names it), so hosts can be added at once. For
+    Phase 2: an app signing in to an account that already has workspaces should not
+    add an empty one of its own.
+
+**2026-12-03 (AbyssalOath, Phase 1b).** How 1b was built, for 3a and 3c:
+
+1. **Ids.** The web page uses `molten_pour` (the default, `DEFAULT_SIGNIN_ANIMATION`
+   in `opnterm-proto`), `torn_open` and `off`. The server accepts any id that
+   `valid_animation_id` allows and stores it, so 3a's shared list can add ids
+   without a server change; the page plays the default for an id it does not know.
+2. **Where the list lives for now:** `crates/opnterm-web-core/src/anim.rs` (names,
+   lengths, which one plays). 3a can replace it with the shared list.
+3. **Drawings:** short CSS placeholders in `apps/opnterm-web/static/style.css`
+   (`.anim-molten_pour`, `.anim-torn_open`). 3c replaces them, keeping the ids,
+   the `.signin-anim` overlay and its rules (a click or key ends it, nothing with
+   reduced motion, the vault already underneath).
+4. **Per-user choice:** a new "Account" dialog in the web page's header (sign-in
+   animation and two-factor). Kept on the account (`GET`/`PUT
+   /v1/account/preferences`, server migration 8), so it follows the person to every
+   browser. It plays after signing in and after unlocking.
+5. **Admin default:** `AdminSettings.signin_animation` on the server; the admin
+   area's control for it comes in 1c. `AdminSettings.update_check` was added at the
+   same time for 1c's update notice.
+
+**2026-12-03 (AbyssalOath, Phase 1c).** How 1c was built, for Phase 2b ("Manage
+server..." in the app) and the docs:
+
+1. **Where it is:** an "Admin" button in the web page's header, for admins only,
+   shows the admin area in place of the hosts (`apps/opnterm-web/src/admin.rs`).
+   Tabs: Users, Invites, Sign-in, Features, Backups, Logs, Tunnels, Server. It
+   reminds an admin who has no two-factor, with a "Set up two-factor" button.
+2. **Reset two-factor** is `POST /v1/admin/users/{id}/reset-2fa`: two-factor off,
+   recovery codes deleted, every session of the account ended (access tokens stop
+   working at once). Not for the admin's own account (400). Logged without the
+   account's address. Sessions running on the server are left alone: only a
+   disabled account loses them.
+3. **Invite links:** the page shows two links for each invite: the web page's
+   (`{public_url}/#invite=<token>`, made from the app's link the server returns)
+   and the app's (`/invite/<token>`, unchanged).
+4. **Update notice:** `GET /v1/admin/update` (`UpdateStatus` in `opnterm-proto`)
+   gives the server's version, and the newest release only while the admin's
+   `update_check` is on. The server asks GitHub only then, when an admin opens the
+   Server tab, at most once a day (once an hour after a failure), with a generic
+   User-Agent. The answer is kept in memory. This needed an HTTP client on the
+   server (`reqwest` with rustls, already in the workspace) and `semver`.
+   `OPNTERM_TEST_RELEASES_URL` (debug builds only) points tests at a stand-in.
+5. **Backups** need the admin's master password to save settings or make a key,
+   as in the app. It is checked in the tab and never sent.
+6. **Size:** the web client is 1430 KiB gzipped with the admin area, under its
+   1728 KiB budget.
+
+**2026-12-03 (AbyssalOath, Phase 1d).** How 1d was built:
+
+1. **The page is always served** (since 1a) and everything in it is behind
+   sign-in. `web_client` is now only the "Browser terminals" switch: it stops the
+   relay (tickets are refused with "browser terminals are turned off on this
+   server", and open connections end, as before).
+2. **The page knows the switch:** `GET /v1/info` has an optional
+   `browser_terminals` (on, and the server has the web page's files). `None` from an
+   older server counts as on, since such a server served the page only when it was
+   on. The page asks again on signing in and unlocking, and follows at once when
+   the admin changes it in the admin area.
+3. **When it is off,** the host details show a short note instead of Connect and
+   Files. Hosts can still be seen and edited. Opening a terminal or files by any
+   other path (split panes) is refused with the same note.
+4. **The app's admin switch** is now labelled "Browser terminals", with text that
+   is right for new and older servers. That is the only change to the app; Phase
+   2b replaces that page.
+5. **For 3c:** the ids main's shared list uses (`opnterm-skin`'s `UnlockStyle`,
+   snake_case) match the ids the web page and server already use. 3c can switch
+   `opnterm-web-core/src/anim.rs` to that list with no server change.
 
 ## Owner decisions (2026-12-03)
 
