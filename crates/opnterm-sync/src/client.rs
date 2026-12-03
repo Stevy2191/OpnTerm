@@ -459,6 +459,30 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    pub async fn admin_reset_two_factor(
+        &self,
+        access: &str,
+        user: uuid::Uuid,
+    ) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Post,
+                &paths::admin_user_reset_two_factor(user),
+                Some(serde_json::json!({})),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn admin_update_status(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::UpdateStatus, SyncError> {
+        self.call(Method::Get, paths::ADMIN_UPDATE, None, Some(access))
+            .await
+    }
+
     pub async fn admin_backup_status(&self, access: &str) -> Result<BackupStatus, SyncError> {
         self.call(Method::Get, paths::ADMIN_BACKUP, None, Some(access))
             .await

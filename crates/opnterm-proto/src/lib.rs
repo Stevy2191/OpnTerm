@@ -28,6 +28,9 @@ pub mod paths {
     pub const TOTP_DISABLE: &str = "/v1/account/totp/disable";
     /// `GET`/`PUT` the signed-in person's web page settings.
     pub const ACCOUNT_PREFERENCES: &str = "/v1/account/preferences";
+    /// `GET`: the server's version and, when the admin turned the check on,
+    /// the latest release ([`crate::UpdateStatus`]).
+    pub const ADMIN_UPDATE: &str = "/v1/admin/update";
     pub const ADMIN_SETTINGS: &str = "/v1/admin/settings";
     pub const ADMIN_INVITES: &str = "/v1/admin/invites";
     pub const ADMIN_USERS: &str = "/v1/admin/users";
@@ -142,6 +145,11 @@ pub mod paths {
 
     pub fn admin_user_disable(id: impl std::fmt::Display) -> String {
         format!("/v1/admin/users/{id}/disable")
+    }
+
+    /// `POST`: turns the account's two-factor off and signs it out everywhere.
+    pub fn admin_user_reset_two_factor(id: impl std::fmt::Display) -> String {
+        format!("/v1/admin/users/{id}/reset-2fa")
     }
 }
 
@@ -424,6 +432,31 @@ pub struct AdminUser {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminUsersResponse {
     pub users: Vec<AdminUser>,
+}
+
+/// `GET /v1/admin/update`: this server's version and the newest release.
+/// The server asks GitHub (at most once a day) only while the admin's
+/// `update_check` is on; otherwise `latest` is `None`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    pub current: String,
+    /// The admin's `update_check`.
+    pub check: bool,
+    /// The newest release's tag, as of `checked_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<String>,
+    /// Its release page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `latest` is newer than `current`.
+    #[serde(default)]
+    pub newer: bool,
+    /// Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<i64>,
+    /// Why the last check failed, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

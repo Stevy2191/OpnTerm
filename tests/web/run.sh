@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"

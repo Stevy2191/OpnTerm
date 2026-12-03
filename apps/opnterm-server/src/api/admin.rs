@@ -275,6 +275,49 @@ pub async fn set_disabled(
     Ok(Json(Empty {}))
 }
 
+/// `POST /v1/admin/users/{id}/reset-2fa`: for someone who lost their
+/// authenticator and recovery codes. Turns two-factor off, deletes the
+/// recovery codes and signs the account out everywhere; it then signs in
+/// with the master password alone (and sets two-factor up again when the
+/// server requires it). Not for the admin's own account, which has its own
+/// settings for that.
+pub async fn reset_two_factor(
+    S(state): S<State>,
+    AdminUser(admin): AdminUser,
+    Path(id): Path<String>,
+) -> Result<Json<Empty>, AppError> {
+    let id = uuid::Uuid::parse_str(&id)
+        .map_err(|_| AppError::code(ErrorCode::NotFound))?
+        .to_string();
+    if id == admin.uid {
+        return Err(AppError::bad_request(
+            "turn your own two-factor off in your account settings",
+        ));
+    }
+    state
+        .db
+        .call(move |c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let n = tx.execute(
+                "UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_pending = NULL,
+                     totp_last_step = NULL
+                 WHERE id = ?1",
+                [&id],
+            )?;
+            if n != 1 {
+                return Err(AppError::code(ErrorCode::NotFound));
+            }
+            tx.execute("DELETE FROM recovery_codes WHERE user_id = ?1", [&id])?;
+            revoke_sessions(&tx, &id, None)?;
+            tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&id])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    tracing::info!("two-factor reset by an admin; the account was signed out everywhere");
+    Ok(Json(Empty {}))
+}
+
 /// The newest relayed connections (web client), newest first: metadata only.
 pub async fn relay_log(
     S(state): S<State>,

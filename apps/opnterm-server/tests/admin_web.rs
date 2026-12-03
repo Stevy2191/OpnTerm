@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the admin area on the server's web page added: resetting someone's
+//! two-factor (which also signs them out everywhere) and the opt-in update
+//! notice. Both refuse anyone but an admin.
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+fn user(s: &Server, dir: &std::path::Path, email: &str) -> (Account, Value) {
+    set_setting(dir, "registration_open", "true");
+    let b = Account::new(email);
+    let (st, v) = s.post("/v1/register", &b.register_body(None, None));
+    assert_eq!(st, 200, "{v}");
+    set_setting(dir, "registration_open", "false");
+    (b, v)
+}
+
+#[test]
+fn admin_resets_two_factor_and_signs_the_account_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin(dir.path());
+    let a = access(&reg);
+    let admin_id = reg["user"]["id"].as_str().unwrap().to_string();
+    let (b, breg) = user(&s, dir.path(), "user@example.com");
+    let bt = access(&breg);
+    let id = breg["user"]["id"].as_str().unwrap().to_string();
+
+    // Two-factor on for the user.
+    let (st, setup) = s.post_auth(
+        "/v1/account/totp/setup",
+        &bt,
+        &json!({"current_auth_key": b64(&b.auth_key)}),
+    );
+    assert_eq!(st, 200, "{setup}");
+    let mut app = Authenticator::from_setup(&setup);
+    let (st, v) = s.post_auth(
+        "/v1/account/totp/confirm",
+        &bt,
+        &json!({"code": app.code()}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (_, v) = s.post("/v1/login", &b.login_body());
+    assert_eq!(v["status"], "totp_required", "{v}");
+    // Signing in again with a code gives a second session.
+    let (st, v) = s.post(
+        "/v1/login/totp",
+        &json!({"challenge": v["challenge"], "code": app.code()}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let bt2 = access(&v);
+
+    let path = |id: &str| format!("/v1/admin/users/{id}/reset-2fa");
+    // Not by the user, not for the admin's own account, not for nobody.
+    assert_eq!(s.post_auth(&path(&id), &bt, &json!({})).0, 403);
+    assert_eq!(s.post_auth(&path(&admin_id), &a, &json!({})).0, 400);
+    assert_eq!(
+        s.post_auth(&path(&uuid::Uuid::new_v4().to_string()), &a, &json!({}))
+            .0,
+        404
+    );
+    assert_eq!(s.post_auth(&path("nonsense"), &a, &json!({})).0, 404);
+
+    let (st, v) = s.post_auth(&path(&id), &a, &json!({}));
+    assert_eq!(st, 200, "{v}");
+    // Signed out everywhere.
+    for t in [&bt, &bt2] {
+        assert_eq!(s.get_auth("/v1/account/preferences", t).0, 401);
+    }
+    // Signs in with the password alone; the list shows two-factor off.
+    let (st, v) = s.post("/v1/login", &b.login_body());
+    assert_eq!(st, 200, "{v}");
+    assert!(v.get("access_token").is_some(), "{v}");
+    let (_, users) = s.get_auth("/v1/admin/users", &a);
+    let row = users["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["id"] == json!(id))
+        .unwrap()
+        .clone();
+    assert_eq!(row["totp_enabled"], json!(false));
+    // Logged, without the account's address.
+    let out = s.output().join("\n");
+    assert!(out.contains("two-factor reset by an admin"), "{out}");
+}
+
+/// Answers every request with `body` (a stand-in for GitHub).
+fn fake_github(body: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/releases/latest", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = c.read(&mut buf);
+            let _ = tx.send(());
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, rx)
+}
+
+#[test]
+fn update_notice_only_when_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, asked) = fake_github(
+        r#"{"tag_name":"v999.0.0","html_url":"https://github.com/stevy2191/opnterm/releases/tag/v999.0.0"}"#,
+    );
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_TEST_RELEASES_URL", &url)]);
+    let a = access(&reg);
+    let (_, breg) = user(&s, dir.path(), "user@example.com");
+
+    // Off by default: the version, and no call out.
+    let (st, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["current"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(v["check"], json!(false));
+    assert!(v.get("latest").is_none(), "{v}");
+    assert!(asked.try_recv().is_err(), "asked while the check was off");
+    assert_eq!(s.get_auth("/v1/admin/update", &access(&breg)).0, 403);
+
+    let (st, _) = s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "update_check": true}),
+    );
+    assert_eq!(st, 200);
+    let (st, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["latest"], json!("v999.0.0"));
+    assert_eq!(v["newer"], json!(true));
+    assert!(v["checked_at"].as_i64().is_some());
+    assert!(asked.try_recv().is_ok());
+    // Once a day: the second look uses the answer it has.
+    let (_, again) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(again["latest"], json!("v999.0.0"));
+    assert!(asked.try_recv().is_err(), "asked twice");
+}
+
+#[test]
+fn update_check_failure_is_reported_plainly() {
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing listens there.
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", free.local_addr().unwrap());
+    drop(free);
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_TEST_RELEASES_URL", &url)]);
+    let a = access(&reg);
+    s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "update_check": true}),
+    );
+    let (st, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["problem"], json!("the server could not reach GitHub"));
+    assert_eq!(v["newer"], json!(false));
+}

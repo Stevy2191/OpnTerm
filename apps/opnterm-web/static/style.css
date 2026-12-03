@@ -435,3 +435,25 @@ ul.codes { list-style: none; margin: 0 0 12px; padding: 10px 12px; border: 1px s
 @keyframes torn-left { 0%, 18% { transform: none; } 100% { transform: translateX(-60%) rotate(-4deg); } }
 @keyframes torn-right { 0%, 18% { transform: none; } 100% { transform: translateX(60%) rotate(4deg); } }
 @media (prefers-reduced-motion: reduce) { .signin-anim { display: none; } }
+
+/* The admin area (admins only). */
+.admin { display: flex; flex-direction: column; gap: 12px; }
+.admin-head { display: flex; align-items: center; gap: 8px; }
+.admin-head h1 { margin: 0; }
+.admin > p { margin: 0; }
+.admin-tabs { flex-wrap: wrap; }
+.admin-part { display: flex; flex-direction: column; gap: 12px; }
+.admin-part h3 { margin: 8px 0 0; font-size: 16px; }
+.admin-part p { margin: 0; }
+.setting .muted { margin: 2px 0 0 24px; }
+.banner.warn { color: var(--warn); border: 1px solid var(--warn); }
+.banner.ok { color: var(--ok); border: 1px solid var(--ok); }
+.banner.warn button { margin-left: 8px; }
+.row-fields { display: flex; gap: 12px; flex-wrap: wrap; }
+.row-fields label { flex: 1; min-width: 140px; }
+.users tr.off td { color: var(--muted); }
+.users .actions-cell { display: flex; gap: 6px; flex-wrap: wrap; }
+.users .actions-cell button, .admin-part td button { padding: 3px 9px; font-size: 12.5px; }
+.invite { display: flex; flex-direction: column; gap: 8px; }
+.backup-form { max-width: 640px; }
+button.secondary.current { background: var(--selected); }

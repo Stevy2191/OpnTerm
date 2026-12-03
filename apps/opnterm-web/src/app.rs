@@ -149,6 +149,8 @@ pub(crate) struct Ctx {
     /// The person's own settings and the server's defaults (once fetched).
     pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
     pub(crate) account_open: RwSignal<bool>,
+    /// The admin area shows in place of the hosts (admins only).
+    pub(crate) admin_open: RwSignal<bool>,
 }
 
 impl Ctx {
@@ -188,6 +190,7 @@ impl Ctx {
             anim_ticket: StoredValue::new(0),
             prefs: RwSignal::new(None),
             account_open: RwSignal::new(false),
+            admin_open: RwSignal::new(false),
         }
     }
 
@@ -260,6 +263,7 @@ impl Ctx {
         self.filter.set(String::new());
         self.expanded.set(HashSet::new());
         self.note.set(None);
+        self.admin_open.set(false);
     }
 
     /// Signed in: use the stored items, show the vault, then sync.
@@ -574,6 +578,11 @@ pub fn App() -> impl IntoView {
             .unwrap_or_default()
     };
     let in_vault = move || ctx.screen.get() == Screen::Vault;
+    let is_admin = move || {
+        ctx.rev.track();
+        ctx.account
+            .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
+    };
     let terminal_shown = move || in_vault() && terms.active.get().is_some();
     view! {
         <div class="page" class:wide=terminal_shown>
@@ -606,6 +615,16 @@ pub fn App() -> impl IntoView {
                         >
                             "Account"
                         </button>
+                        <Show when=is_admin>
+                            <button
+                                class="secondary"
+                                class:current=move || ctx.admin_open.get()
+                                title="Users, invites, backups and server features"
+                                on:click=move |_| ctx.admin_open.update(|o| *o = !*o)
+                            >
+                                "Admin"
+                            </button>
+                        </Show>
                         <button class="secondary" on:click=move |_| ctx.lock()>"Lock"</button>
                     </Show>
                     <button
@@ -629,6 +648,9 @@ pub fn App() -> impl IntoView {
                 Screen::Code => view! { <Code /> }.into_any(),
                 Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
                 Screen::Locked => view! { <Locked /> }.into_any(),
+                Screen::Vault if terms.active.get().is_none() && ctx.admin_open.get() && is_admin() => {
+                    view! { <crate::admin::AdminArea /> }.into_any()
+                }
                 Screen::Vault if terms.active.get().is_none() => view! { <Vault /> }.into_any(),
                 Screen::Vault => ().into_any(),
             }}

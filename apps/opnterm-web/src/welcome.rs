@@ -77,6 +77,7 @@ pub(crate) fn forget(ctx: Ctx) {
     ctx.prefs.set(None);
     ctx.anim.set(None);
     ctx.account_open.set(false);
+    ctx.admin_open.set(false);
 }
 
 /// A key ends the animation (and still does what it does).

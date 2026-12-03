@@ -46,7 +46,7 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Plan written and approved by the owner | Done | 2026-12-03 · fa530bf · Stevy2191 (Claude) |
 | Phase 1a: first set-up on the server's web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1b: sign-in page with animation and per-user choice | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
-| Phase 1c: admin area on the web page | Not started | |
+| Phase 1c: admin area on the web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1d: web client always behind sign-in | Not started | |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
 | Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
@@ -119,6 +119,33 @@ in the server and web client code.
 5. **Admin default:** `AdminSettings.signin_animation` on the server; the admin
    area's control for it comes in 1c. `AdminSettings.update_check` was added at the
    same time for 1c's update notice.
+
+**2026-12-03 (AbyssalOath, Phase 1c).** How 1c was built, for Phase 2b ("Manage
+server..." in the app) and the docs:
+
+1. **Where it is:** an "Admin" button in the web page's header, for admins only,
+   shows the admin area in place of the hosts (`apps/opnterm-web/src/admin.rs`).
+   Tabs: Users, Invites, Sign-in, Features, Backups, Logs, Tunnels, Server. It
+   reminds an admin who has no two-factor, with a "Set up two-factor" button.
+2. **Reset two-factor** is `POST /v1/admin/users/{id}/reset-2fa`: two-factor off,
+   recovery codes deleted, every session of the account ended (access tokens stop
+   working at once). Not for the admin's own account (400). Logged without the
+   account's address. Sessions running on the server are left alone: only a
+   disabled account loses them.
+3. **Invite links:** the page shows two links for each invite: the web page's
+   (`{public_url}/#invite=<token>`, made from the app's link the server returns)
+   and the app's (`/invite/<token>`, unchanged).
+4. **Update notice:** `GET /v1/admin/update` (`UpdateStatus` in `opnterm-proto`)
+   gives the server's version, and the newest release only while the admin's
+   `update_check` is on. The server asks GitHub only then, when an admin opens the
+   Server tab, at most once a day (once an hour after a failure), with a generic
+   User-Agent. The answer is kept in memory. This needed an HTTP client on the
+   server (`reqwest` with rustls, already in the workspace) and `semver`.
+   `OPNTERM_TEST_RELEASES_URL` (debug builds only) points tests at a stand-in.
+5. **Backups** need the admin's master password to save settings or make a key,
+   as in the app. It is checked in the tab and never sent.
+6. **Size:** the web client is 1430 KiB gzipped with the admin area, under its
+   1728 KiB budget.
 
 ## Owner decisions (2026-12-03)
 

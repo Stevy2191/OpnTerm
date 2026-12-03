@@ -51,6 +51,8 @@ pub(crate) struct AppState {
     pub monitor: sessions::monitor::Monitor,
     /// Scheduled snippets running now (level 2).
     pub runs: sessions::schedules::Runs,
+    /// The opt-in update check's last answer.
+    pub updates: api::update::Updates,
 }
 
 pub(crate) fn now() -> i64 {
@@ -116,6 +118,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         tunnels: sessions::tunnels::Tunnels::new(config.sessions.clone()),
         monitor: sessions::monitor::Monitor::default(),
         runs: sessions::schedules::Runs::default(),
+        updates: api::update::Updates::new(config.test_releases_url.clone()),
     });
     backups.spawn_scheduler();
     sessions::spawn_sweeper(state.clone());

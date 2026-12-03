@@ -587,6 +587,27 @@ pub async fn admin_set_disabled<T: Transport>(
     )
 }
 
+/// Turns another account's two-factor off and signs it out everywhere (for
+/// someone who lost their authenticator and recovery codes).
+pub async fn admin_reset_two_factor<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    user: uuid::Uuid,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_reset_two_factor(access.expose(), user).await)
+}
+
+/// The server's version and, when the admin turned the check on, the
+/// newest release.
+pub async fn admin_update_status<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::UpdateStatus, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_update_status(access.expose()).await)
+}
+
 /// Server backups: status, last run and the backups kept (admins only).
 pub async fn admin_backup_status<T: Transport>(
     client: &ServerClient<T>,

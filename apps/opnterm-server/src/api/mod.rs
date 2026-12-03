@@ -8,6 +8,7 @@ mod backup;
 mod info;
 mod sync;
 mod totp;
+pub(crate) mod update;
 
 use crate::{AppState, error::AppError, limit, pages, relay, sessions, web};
 use axum::extract::{
@@ -52,6 +53,11 @@ pub fn router(state: State) -> Router {
         .route(paths::ADMIN_INVITES, post(admin::create_invite))
         .route(paths::ADMIN_USERS, get(admin::list_users))
         .route("/v1/admin/users/{id}/disable", post(admin::set_disabled))
+        .route(
+            "/v1/admin/users/{id}/reset-2fa",
+            post(admin::reset_two_factor),
+        )
+        .route(paths::ADMIN_UPDATE, get(update::status))
         .route(
             paths::ADMIN_BACKUP,
             get(backup::status).put(backup::set_settings),
