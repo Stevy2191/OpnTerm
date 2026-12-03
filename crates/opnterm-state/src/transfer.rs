@@ -82,12 +82,17 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// "3 hosts, 1 folder, 2 credentials".
 pub fn preview_counts(p: &ImportPreview) -> String {
-    [
+    let mut parts = vec![
         plural(p.hosts, "host", "hosts"),
         plural(p.folders, "folder", "folders"),
         plural(p.credentials, "credential", "credentials"),
-    ]
-    .join(", ")
+    ];
+    // WireGuard networks: only new ones, and only when there are any.
+    let networks = p.networks.saturating_sub(p.network_duplicates);
+    if networks > 0 {
+        parts.push(plural(networks, "network", "networks"));
+    }
+    parts.join(", ")
 }
 
 /// Notes under the counts: conflicts, stripped secrets, skipped pins.

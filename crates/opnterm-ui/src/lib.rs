@@ -23,6 +23,8 @@ pub mod host_editor;
 pub mod level2_dialogs;
 pub mod metrics_page;
 pub mod modal;
+pub mod network_dialogs;
+pub mod networks;
 pub mod offload;
 pub mod panes;
 pub mod profiles;
@@ -152,6 +154,8 @@ gpui::actions!(
         ShowForwards,
         /// List the tunnels (forwards running without a tab).
         ShowTunnels,
+        /// Open Settings at Networks (the status bar's network item).
+        ShowNetworks,
         /// Copy the terminal selection.
         Copy,
         /// Paste into the terminal (asks first when it spans several lines).

@@ -198,6 +198,28 @@ fn status_bar_auth_labels() {
         24,
     );
     assert_eq!(line.connection, "Telnet via edge, bastion");
+    // A network used "Only when away" that was not needed.
+    let direct = ["direct".to_string(), "bastion".to_string()];
+    let line = status_line(
+        StatusSource::Remote {
+            protocol: Protocol::Ssh,
+            credential: &pw,
+            via: &direct[..1],
+        },
+        80,
+        24,
+    );
+    assert_eq!(line.connection, "SSH direct \u{b7} password");
+    let line = status_line(
+        StatusSource::Remote {
+            protocol: Protocol::Telnet,
+            credential: &pw,
+            via: &direct,
+        },
+        80,
+        24,
+    );
+    assert_eq!(line.connection, "Telnet direct via bastion");
     assert_eq!(
         status_line(StatusSource::Local, 80, 24).connection,
         "Local shell"

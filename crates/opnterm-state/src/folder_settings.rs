@@ -30,6 +30,7 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::JumpHost => set(&s.jump_host),
         InheritField::ProxyCommand => set(&s.proxy_command),
         InheritField::ServerSessions => set(&s.server_sessions),
+        InheritField::Network => set(&s.network),
     }
 }
 

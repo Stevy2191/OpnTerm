@@ -14,6 +14,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.HostInfo
 import uniffi.opnterm_mobile.HostInput
+import uniffi.opnterm_mobile.AddedNetwork
+import uniffi.opnterm_mobile.NetworkChoice
+import uniffi.opnterm_mobile.NetworkFormInput
+import uniffi.opnterm_mobile.NetworkInfo
+import uniffi.opnterm_mobile.TestStepInfo
 import uniffi.opnterm_mobile.SnippetInfo
 import uniffi.opnterm_mobile.SnippetInput
 
@@ -24,6 +29,7 @@ sealed interface Screen {
     data object Unlock : Screen
     data object Hosts : Screen
     data object Snippets : Screen
+    data object Networks : Screen
     data class Terminal(val sessionId: Long) : Screen
 }
 
@@ -43,6 +49,17 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private val _snippets = MutableStateFlow<List<SnippetInfo>>(emptyList())
     val snippets: StateFlow<List<SnippetInfo>> = _snippets.asStateFlow()
+
+    private val _networks = MutableStateFlow<List<NetworkInfo>>(emptyList())
+    val networks: StateFlow<List<NetworkInfo>> = _networks.asStateFlow()
+
+    /** The workspace's Network default. */
+    private val _workspaceNetwork = MutableStateFlow<NetworkChoice>(NetworkChoice.Direct)
+    val workspaceNetwork: StateFlow<NetworkChoice> = _workspaceNetwork.asStateFlow()
+
+    /** "Home (WG) ↓ 2.5 MB ↑ 900 bytes" while a network is up. */
+    private val _networksLine = MutableStateFlow<String?>(null)
+    val networksLine: StateFlow<String?> = _networksLine.asStateFlow()
 
     private val uiPrefs = app.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE)
 
@@ -71,6 +88,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _error.value = null
         _screen.value = screen
         if (screen == Screen.Hosts) reloadHosts()
+        if (screen == Screen.Networks) reloadNetworks()
     }
 
     fun clearError() {
@@ -158,6 +176,85 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun deleteSnippet(id: String) = run {
         withContext(Dispatchers.Default) { core.deleteSnippet(id) }
         _snippets.value = withContext(Dispatchers.Default) { core.snippets() }
+    }
+
+    /** Reads the networks and their status again (the screen does it each second). */
+    fun reloadNetworks() {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    _networks.value = core.networks()
+                    _workspaceNetwork.value = core.workspaceNetwork()
+                    _networksLine.value = core.networksLine()
+                }
+            } catch (_: Exception) {
+                // Locked meanwhile: the screen is left at once.
+            }
+        }
+    }
+
+    /** The status line only, for the host list. */
+    fun reloadNetworksLine() {
+        viewModelScope.launch {
+            _networksLine.value = withContext(Dispatchers.Default) { core.networksLine() }
+        }
+    }
+
+    private suspend fun networksNow() = withContext(Dispatchers.Default) {
+        _networks.value = core.networks()
+        _workspaceNetwork.value = core.workspaceNetwork()
+    }
+
+    /** Adds a network from a `.conf`'s text (a file or a QR code). */
+    fun importNetwork(name: String, text: String, done: (AddedNetwork) -> Unit) = run {
+        val added = withContext(Dispatchers.Default) { core.importNetwork(name, text) }
+        networksNow()
+        done(added)
+    }
+
+    fun createNetwork(name: String, form: NetworkFormInput, done: (AddedNetwork) -> Unit) = run {
+        val added = withContext(Dispatchers.Default) { core.createNetwork(name, form) }
+        networksNow()
+        done(added)
+    }
+
+    fun setNetworkUse(id: String, useWhen: String) = run {
+        withContext(Dispatchers.Default) { core.setNetworkUse(id, useWhen) }
+        networksNow()
+    }
+
+    fun deleteNetwork(id: String) = run {
+        withContext(Dispatchers.Default) { core.deleteNetwork(id) }
+        networksNow()
+    }
+
+    fun stopNetwork(id: String) = run {
+        withContext(Dispatchers.Default) { core.stopNetwork(id) }
+        networksNow()
+    }
+
+    fun setWorkspaceNetwork(choice: NetworkChoice) = run {
+        withContext(Dispatchers.Default) { core.setWorkspaceNetwork(choice) }
+        networksNow()
+    }
+
+    fun saveDevice(id: String, address: String, done: () -> Unit) = run {
+        withContext(Dispatchers.Default) { core.saveDevice(id, address) }
+        networksNow()
+        done()
+    }
+
+    /** Tests a network (and a connection to `hostId` through it). */
+    fun testNetwork(id: String, hostId: String?, done: (List<TestStepInfo>) -> Unit) {
+        viewModelScope.launch {
+            val steps = try {
+                withContext(Dispatchers.IO) { core.testNetwork(id, hostId) }
+            } catch (e: Exception) {
+                listOf(TestStepInfo("Test", false, e.message ?: e.toString()))
+            }
+            done(steps)
+            reloadNetworks()
+        }
     }
 
     /**

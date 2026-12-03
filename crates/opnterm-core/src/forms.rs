@@ -213,6 +213,7 @@ pub fn inherited_hint(
         InheritField::JumpHost => e.jump_host.source,
         InheritField::ProxyCommand => e.proxy_command.source,
         InheritField::ServerSessions => e.server_sessions.source,
+        InheritField::Network => e.network.source,
     };
     source_label(&source, folders)
 }

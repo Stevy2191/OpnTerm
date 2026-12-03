@@ -1,0 +1,26 @@
+# Fuzzing the `.conf` parser with cargo-fuzz (nightly). Not a workspace
+# member and not run in CI; see README.md.
+[package]
+name = "opnterm-wg-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+opnterm-wg = { path = ".." }
+opnterm-core = { path = "../../opnterm-core", default-features = false }
+
+[[bin]]
+name = "conf_parse"
+path = "fuzz_targets/conf_parse.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so the main one is left alone.
+[workspace]

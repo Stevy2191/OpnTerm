@@ -54,6 +54,8 @@ pub struct WorkspaceSnapshot {
     pub credentials: Vec<Credential>,
     pub known_hosts: Vec<KnownHostEntry>,
     pub snippets: Vec<Snippet>,
+    /// WireGuard networks (never their device-local keys).
+    pub networks: Vec<crate::network::Network>,
 }
 
 #[cfg(feature = "sqlite")]
@@ -299,6 +301,7 @@ impl WorkspaceRepo<'_> {
             credentials: self.credentials()?,
             known_hosts: self.known_hosts()?,
             snippets: self.snippets()?,
+            networks: self.networks()?,
         })
     }
 }

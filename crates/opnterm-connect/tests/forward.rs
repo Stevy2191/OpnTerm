@@ -148,11 +148,13 @@ fn target(forwards: Vec<PortForward>) -> Target {
             jump_host: v(None),
             proxy_command: v(None),
             server_sessions: v(opnterm_core::model::ServerSessions::Off),
+            network: v(None),
         },
         known_hosts: Vec::new(),
         command: None,
         forwards,
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 

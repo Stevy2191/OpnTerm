@@ -97,12 +97,19 @@ impl CredentialPrompter for NeverPrompt {
 /// - no SSH algorithm in common → [`ProbeError::NoCommonAlgorithm`] (legacy
 ///   SSH support may help);
 /// - the proxy command cannot be used or start → [`ProbeError::ProxyCommand`];
+/// - a WireGuard network whose endpoint or host did not answer →
+///   [`ProbeError::Unreachable`]; one this device has no key for, or a
+///   network setting that cannot work → [`ProbeError::Failed`];
 /// - anything else → [`ProbeError::Failed`].
 ///
-/// A failure at a jump host counts the same way.
+/// A failure at a jump host counts the same way, and so does the network's
+/// failure when a host used "Only when away" got through neither way.
 pub fn probe_error(e: &ConnectError) -> ProbeError {
     match e {
         ConnectError::Jump { error, .. } => probe_error(error),
+        // "Only when away" and neither way got through: the network's
+        // answer counts, as the way that should work anywhere.
+        ConnectError::Paths { network, .. } => probe_error(network),
         ConnectError::Cancelled
         | ConnectError::MissingSavedCredential
         | ConnectError::CommandNotApproved
@@ -116,6 +123,10 @@ pub fn probe_error(e: &ConnectError) -> ProbeError {
         ConnectError::Ssh(SshError::NoCommonAlgorithm(_)) => ProbeError::NoCommonAlgorithm,
         ConnectError::ProxyCommand(_) => ProbeError::ProxyCommand,
         ConnectError::NotAvailableYet(_) => ProbeError::Failed,
+        // The network's endpoint or the host did not answer: unreachable,
+        // like a direct host. No key on this device, or a setting: failed.
+        ConnectError::Network { .. } if crate::worth_retrying(e) => ProbeError::Unreachable,
+        ConnectError::Network { .. } => ProbeError::Failed,
     }
 }
 

@@ -25,6 +25,7 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
                 HostsScreen(state)
             }
             Screen.Snippets -> SnippetsScreen(state)
+            Screen.Networks -> NetworksScreen(state)
             is Screen.Terminal -> {
                 val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
                 val open = sessions.find { it.id == screen.sessionId }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use opnterm_mobile::{Core, HostInput, Prompt, Screen, Session, SessionListener};
+use opnterm_mobile::{Core, HostInput, NetworkChoice, Prompt, Screen, Session, SessionListener};
 
 #[derive(Debug)]
 enum Event {
@@ -115,6 +115,7 @@ fn host(core: &Core, password: Option<&str>) -> String {
         protocol: "ssh".into(),
         username: "opnterm".into(),
         password: password.map(str::to_string),
+        network: NetworkChoice::Inherit,
     })
     .unwrap()
 }

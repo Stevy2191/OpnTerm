@@ -16,6 +16,7 @@ use opnterm_core::inherit::InheritField;
 use opnterm_core::model::{
     CredentialChoice, Folder, Inheritable, Protocol, ServerSessions, WorkspaceKind,
 };
+use opnterm_state::networks::{network_choices, network_label};
 use opnterm_state::{
     AppData, ProxyMode, apply_to_own, apply_to_own_label, device_choices_in, device_label_in,
     inherit_summary, jump_preview, parse_proxy_command, subtree, summary_header, summary_lines,
@@ -532,6 +533,43 @@ impl Render for FolderPanel {
             &theme,
         );
 
+        // A WireGuard network for every host inside.
+        let network_value = match &d.network {
+            Inheritable::Inherit => "Inherit".to_string(),
+            Inheritable::Value(id) => network_label(*id, &snap.networks),
+        };
+        let mut network_items = vec![DropdownItem::new(
+            "Inherit",
+            d.network == Inheritable::Inherit,
+            cx.listener(|this, _, _, cx| {
+                this.folder.defaults.network = Inheritable::Inherit;
+                this.set_dropdown(None, cx);
+            }),
+        )];
+        for (label, id) in network_choices(&snap.networks) {
+            network_items.push(DropdownItem::new(
+                label,
+                d.network == Inheritable::Value(id),
+                cx.listener(move |this, _, _, cx| {
+                    this.folder.defaults.network = Inheritable::Value(id);
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
+        let weak = cx.weak_entity();
+        let network_dd = dropdown(
+            "folder-network",
+            network_value,
+            self.open_dropdown == Some("network"),
+            true,
+            network_items,
+            cx.listener(|this, _, _, cx| this.set_dropdown(Some("network"), cx)),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            &theme,
+        );
+
         // A proxy command for every host inside.
         let mut proxy_modes = segments(&theme);
         for (j, (label, mode)) in [
@@ -631,6 +669,13 @@ impl Render for FolderPanel {
             .child(Self::row("Connect through", jump_dd, &theme).child(caption(
                 "A jump host the hosts inside connect through, unless they set their \
                      own. A jump host in this folder connects directly itself.",
+                &theme,
+            )))
+            .child(Self::row("Network", network_dd, &theme).child(caption(
+                "A WireGuard network (Settings, Networks) the hosts inside are reached \
+                 through, unless they set their own. With a jump host, it carries the \
+                 connection to the jump host; a proxy command or server sessions do not use \
+                 it.",
                 &theme,
             )))
             .child(proxy)

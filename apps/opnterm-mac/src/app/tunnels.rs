@@ -167,7 +167,11 @@ impl Shell {
         if plan.host.protocol != Protocol::Ssh || forwards.is_empty() {
             return Fetched::Gone("the host has no SSH port forwards any more".into());
         }
-        Fetched::Target(Box::new(with_forwards(target(&plan, None), forwards)))
+        let dialer = opnterm_ui::networks::dialer(data, &plan);
+        Fetched::Target(Box::new(with_forwards(
+            target(&plan, None, dialer),
+            forwards,
+        )))
     }
 
     /// Runs the host's forwards as a tunnel ("Start tunnels").
@@ -221,7 +225,8 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let first = with_forwards(target(&plan, None), forwards);
+        let dialer = opnterm_ui::networks::dialer(self.data.read(cx), &plan);
+        let first = with_forwards(target(&plan, None, dialer), forwards);
         let source = Arc::new(WindowTargets {
             requests: self.tunnels.requests.clone(),
             workspace,

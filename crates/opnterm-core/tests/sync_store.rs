@@ -261,7 +261,8 @@ fn is_synced_allowlist_exact() {
             "known_host",
             "workspace_defaults",
             "snippet",
-            "workspace_info"
+            "workspace_info",
+            "network"
         ]
     );
     for k in RecordKind::ALL {

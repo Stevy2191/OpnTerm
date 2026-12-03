@@ -325,6 +325,7 @@ mod tests {
         lab.defaults.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(10))));
         lab.defaults.tmux = Inheritable::Value(true);
         WorkspaceView {
+            networks: Vec::new(),
             workspace: Some(Workspace {
                 id,
                 name: "Home".into(),

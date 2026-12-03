@@ -120,6 +120,7 @@ fn settings(credential: ResolvedCredential) -> EffectiveSettings {
         jump_host: v(None),
         proxy_command: v(None),
         server_sessions: v(opnterm_core::model::ServerSessions::Off),
+        network: v(None),
     }
 }
 
@@ -160,6 +161,7 @@ fn target(to: Host, credential: ResolvedCredential, jumps: Vec<JumpHop>) -> Targ
         command: None,
         forwards: Vec::new(),
         jumps: Ok(jumps),
+        dialer: Default::default(),
     }
 }
 
@@ -276,6 +278,7 @@ async fn errors_name_the_jump_host() {
         command: None,
         forwards: Vec::new(),
         jumps: Err(JumpError::TooMany),
+        dialer: Default::default(),
     };
     let e = open(&t, SIZE, Recording::new()).await.err().unwrap();
     assert!(

@@ -1236,6 +1236,44 @@ impl AppData {
         self.snapshot(ws).map_or(&[], |s| s.snippets.as_slice())
     }
 
+    /// The workspace's networks, by name (empty while locked).
+    pub fn networks(&self, ws: WorkspaceId) -> &[opnterm_core::network::Network] {
+        self.snapshot(ws).map_or(&[], |s| s.networks.as_slice())
+    }
+
+    pub fn save_network(&mut self, n: &opnterm_core::network::Network) -> Result<(), DataError> {
+        self.write(n.workspace, |r| r.save_network(n))
+    }
+
+    /// Deletes the network and this device's key for it. Hosts set to it
+    /// read as set to "None" (with a note) until changed.
+    pub fn delete_network(
+        &mut self,
+        ws: WorkspaceId,
+        id: opnterm_core::ids::NetworkId,
+    ) -> Result<(), DataError> {
+        self.write(ws, |r| r.delete_network(id))
+    }
+
+    /// Saves this device's key for a network (never synced or exported).
+    pub fn save_network_key(
+        &mut self,
+        ws: WorkspaceId,
+        key: &opnterm_core::network::NetworkKey,
+    ) -> Result<(), DataError> {
+        self.write(ws, |r| r.save_network_key(key))
+    }
+
+    /// This device's key for `network`, if it has made or imported one.
+    /// Read from the vault each time; it is never in the snapshot.
+    pub fn network_key(
+        &self,
+        ws: WorkspaceId,
+        network: opnterm_core::ids::NetworkId,
+    ) -> Result<Option<opnterm_core::network::NetworkKey>, DataError> {
+        Ok(self.repo(ws)?.network_key(network)?)
+    }
+
     pub fn save_known_host(
         &mut self,
         ws: WorkspaceId,

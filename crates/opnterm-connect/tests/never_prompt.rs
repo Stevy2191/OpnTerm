@@ -144,6 +144,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         jump_host: v(None),
         proxy_command: v(None),
         server_sessions: v(opnterm_core::model::ServerSessions::Off),
+        network: v(None),
     }
 }
 
@@ -168,6 +169,7 @@ fn target(port: u16, c: ResolvedCredential, known_hosts: Vec<KnownHostEntry>) ->
         command: None,
         forwards: Vec::new(),
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 

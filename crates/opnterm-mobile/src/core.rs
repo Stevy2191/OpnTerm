@@ -2,14 +2,16 @@
 //! The app's data: one database, its Local workspace and vault, and hosts.
 //! Server workspaces arrive with sync (Android step D).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use opnterm_connect::Target;
-use opnterm_core::ids::{CredentialId, HostId, WorkspaceId};
+use opnterm_core::ids::{CredentialId, HostId, NetworkId, WorkspaceId};
 use opnterm_core::model::{
     Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol, WorkspaceKind,
 };
+use opnterm_core::network::NetworkKey;
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
@@ -18,6 +20,7 @@ use opnterm_vault::{KdfParams, RecoveryKey};
 use uuid::Uuid;
 
 use crate::error::MobileError;
+use crate::networks::{NetworkChoice, host_choice, setting_of};
 use crate::session::{Session, SessionListener};
 
 /// The database file inside the app's private data folder.
@@ -39,6 +42,8 @@ pub struct HostInfo {
     pub username: Option<String>,
     /// Phones can open SSH and Telnet hosts.
     pub can_connect: bool,
+    /// The host's own Network setting.
+    pub network: NetworkChoice,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
@@ -54,12 +59,17 @@ pub struct HostInput {
     pub username: String,
     /// `None` keeps the saved password when editing; `Some("")` removes it.
     pub password: Option<String>,
+    /// Reach the host through a WireGuard network, or inherit.
+    pub network: NetworkChoice,
 }
 
 #[derive(uniffi::Object)]
 pub struct Core {
     data: Mutex<AppData>,
     pub(crate) runtime: tokio::runtime::Runtime,
+    /// Keys made for "Add this device to your router" and not saved yet,
+    /// so the public key shown stays the same until the user saves.
+    pending_keys: Mutex<HashMap<NetworkId, NetworkKey>>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -91,6 +101,10 @@ impl Core {
         // A panic while holding the lock leaves the data intact (every write
         // is one transaction), so a poisoned lock is still usable.
         self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn pending_keys(&self) -> MutexGuard<'_, HashMap<NetworkId, NetworkKey>> {
+        self.pending_keys.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The Local workspace (the only one on a phone until sync).
@@ -141,6 +155,7 @@ impl Core {
         Ok(Arc::new(Self {
             data: Mutex::new(data),
             runtime,
+            pending_keys: Mutex::default(),
         }))
     }
 
@@ -247,6 +262,7 @@ impl Core {
                     _ => None,
                 },
                 can_connect: matches!(h.protocol, Protocol::Ssh | Protocol::Telnet),
+                network: host_choice(h),
             })
             .collect();
         list.sort_by(|a, b| {
@@ -299,6 +315,10 @@ impl Core {
         host.address = address;
         host.protocol = protocol;
         host.port = input.port.filter(|p| Some(*p) != protocol.default_port());
+        // An unchanged setting is kept even when its network was deleted.
+        if host_choice(&host) != input.network || existing.is_none() {
+            host.settings.network = setting_of(&input.network, &snap.networks)?;
+        }
         if protocol == Protocol::Ssh {
             let old_password = match &host.settings.credential {
                 CredentialChoice::Own(c) => match &c.kind {
@@ -367,6 +387,14 @@ impl Core {
                 )));
             }
             let plan = connect_plan(host, snap, ws);
+            // Through the host's network with this device's key, if set.
+            let dialer = match plan.network() {
+                None => opnterm_connect::Dialer::Direct,
+                Some(n) => opnterm_connect::Dialer::network(
+                    n.clone(),
+                    data.network_key(ws_id, n.id).ok().flatten(),
+                ),
+            };
             (
                 Target::Remote {
                     host: plan.host.clone(),
@@ -375,6 +403,7 @@ impl Core {
                     command: None,
                     forwards: Vec::new(),
                     jumps: plan.jumps.clone(),
+                    dialer,
                 },
                 plan.username_hint.clone(),
                 plan.scrollback,
@@ -412,6 +441,7 @@ mod tests {
             protocol: "ssh".into(),
             username: "admin".into(),
             password: Some("pw".into()),
+            network: NetworkChoice::Inherit,
         }
     }
 

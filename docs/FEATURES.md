@@ -237,6 +237,64 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 RDP, VNC and Serial show up in the host editor as "Coming in a later release".
 
+## Networks
+
+Reach the hosts at home or at work from anywhere, through the WireGuard server you
+already run on that network (OPNsense, pfSense, UniFi, MikroTik, GL.iNet, a `wg-easy`
+container, a Linux box with `wg-quick`). WireGuard runs inside OpnTerm itself: no
+system VPN, no admin rights, nothing else to install, and only OpnTerm's own
+connections go through the tunnel. Your browser, other apps and DNS are not affected,
+and two networks with the same addresses (Home and Work both on 192.168.1.0/24) work
+side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side.
+
+- **Add a network** in Settings > Networks (on Android: ⋮ > Networks). **Import .conf**
+  takes the file your router gives you, or its text pasted in; on Android you can also
+  scan the router's QR code with the camera. OpnTerm shows the endpoint, what the
+  network reaches and any lines it does not use (`PostUp`, `Table` and the like are
+  listed, never run) before you add it. **Create new** takes the router's address and
+  port, its public key, this device's address in the tunnel, what the network reaches
+  and, optionally, its DNS servers.
+- **Keys stay on the device.** A private key in an imported file is used on this
+  device only. Without one, OpnTerm makes a key for this device and shows **Add this
+  device to your router**: the device's public key, its address and the `[Peer]` block
+  to paste on the router, with a Copy button and a QR code for router apps that scan.
+  Networks sync to your other devices in a server workspace, but keys never do: the
+  first time another device opens Settings > Networks it makes its own key and asks
+  for the address the router gives it (each device needs its own).
+- **Choose a network per host or folder**: host editor > Advanced > Network, or a
+  folder's settings, and inherited like other settings. The workspace default is at
+  the top of Settings > Networks. The editor says what the setting does for that host.
+  With a jump host, the network carries the connection to the first jump host. A proxy
+  command makes the connection itself, and with server sessions on, the server
+  connects by itself, so the network is not used then (the editor says so).
+- **Use this network: Only when away** (the default) tries the host directly first and
+  goes through the network only when that fails, so at home nothing goes through
+  WireGuard and away it happens by itself. The direct try counts only for SSH hosts
+  whose host key is already saved, and only when the machine that answers has that
+  key, checked before anything is signed in to. So a different machine at the same
+  address on someone else's network is never used and never sees a password. Hosts
+  never connected to, and Telnet hosts, always go through the network. The result is
+  remembered until the computer's network changes. **Always** sends every connection
+  through the network.
+- **On demand:** a network starts with the first connection that needs it and stops
+  after 5 minutes with nothing open through it. After a Wi-Fi change or waking from
+  sleep it handshakes again by itself. Host names are looked up through the network's
+  DNS servers when it has them, so `nas.lan` never goes to the local network's
+  resolver.
+- **Status:** each network shows whether it is up, its last handshake and its traffic,
+  with Stop. **Test** checks this device's key, the handshake with the router and, if
+  you pick one, a connection to a host through the network, and says which step
+  failed (for example "No handshake ... check that this device's public key is on the
+  router"). The status bar shows the networks that are up and their traffic ("Home
+  (WG) ↓ 2.5 MB ↑ 900 bytes"; click it for Settings > Networks; on Android it is at the
+  top of the host list), and the connection
+  line says how a tab connected ("SSH via Home (WireGuard)" or "SSH direct").
+- **Delete** a network and the hosts set to it connect directly until you choose
+  another; this device's key is deleted, so remove its peer from your router too.
+- SSH, Telnet, files, tmux, port forwards, tunnels and the Dashboard's checks all go
+  through the network. The OpnTerm server is never on the WireGuard path: it only
+  syncs the network's settings, end-to-end encrypted.
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |

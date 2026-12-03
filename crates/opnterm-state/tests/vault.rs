@@ -294,6 +294,8 @@ fn import_summary_counts_skipped() {
     let p = opnterm_core::export::ImportPreview {
         snippets: 0,
         snippet_duplicates: 0,
+        networks: 0,
+        network_duplicates: 0,
         folders: 1,
         hosts: 3,
         credentials: 0,
@@ -324,6 +326,17 @@ fn import_summary_counts_skipped() {
     // Host keys are not trusted unless the user asks.
     assert!(!ImportFlow::default().trust_host_keys);
     assert_eq!(policy_label(ConflictPolicy::KeepBoth), "Keep both");
+
+    // Networks show only when the file adds some.
+    let nets = opnterm_core::export::ImportPreview {
+        networks: 3,
+        network_duplicates: 1,
+        ..p.clone()
+    };
+    assert_eq!(
+        import_summary(&nets, ConflictPolicy::KeepBoth),
+        "Imported 3 hosts, 1 folder, 0 credentials, 2 networks."
+    );
 }
 
 #[test]

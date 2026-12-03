@@ -24,6 +24,7 @@ opnterm-state = { path = "../opnterm-state" }
 opnterm-term = { path = "../opnterm-term" }
 opnterm-connect = { path = "../opnterm-connect" }
 opnterm-ssh = { path = "../opnterm-ssh" }
+opnterm-wg = { path = "../opnterm-wg" }
 uniffi = { version = "0.33", features = ["cli"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 futures = "0.3"

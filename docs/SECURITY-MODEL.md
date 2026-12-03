@@ -31,6 +31,41 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   changed host key.
 - Touch ID unlock is not in 1a; it arrives with the first signed release.
 
+## WireGuard networks
+
+- **Where keys live.** Each device's WireGuard private key, its preshared key and its
+  tunnel address are kept in that device's encrypted vault, like a password. They are
+  never written to disk as plain text or to logs, and are wiped from memory when no
+  longer used. A key in an imported `.conf` is used on that device only.
+- **Keys never leave the device.** They are not synced, not in `.opnterm` exports and
+  not in `.opnbackup` backups. Exports, backups and sync carry a network's settings
+  (the endpoint, the router's public key, what it reaches, addresses, DNS), never a
+  key. A restored or second device makes its own key and is added to the router as its
+  own peer; one key used on two devices at once would make the router switch between
+  them.
+- **What the server sees: nothing.** In a server workspace a network's settings sync
+  end-to-end encrypted like every other record, so the server stores them but cannot
+  read them. WireGuard traffic goes straight from the app to your own router; the
+  server is not on that path and never gets a key.
+- **Only OpnTerm's traffic uses the tunnel.** WireGuard runs inside the app with a UDP
+  socket of its own: no system VPN, no network settings changed, no admin rights. The
+  rest of the computer or phone, its browser and its DNS are not affected. Host names
+  for a network with DNS servers are looked up through the tunnel, never with the
+  local network's resolver, and an address outside what the network reaches is
+  refused before anything is sent.
+- **No new cryptography.** The WireGuard protocol comes from `gotatun`, Mullvad's
+  maintained fork of Cloudflare's `boringtun`, audited in February 2026. OpnTerm only
+  moves packets between it, the socket and the TCP/IP stack.
+- **Only when away, safely.** With "Only when away" an SSH host is tried directly
+  first, and that try counts only when the machine that answers has the host key
+  already saved for the host, checked before any password or key is offered. A
+  different machine at the same address on someone else's network is never signed in
+  to, and the connection quietly goes through the network instead. Hosts with no saved
+  key and Telnet hosts always go through the network, so the first trust is made on
+  the trusted path.
+- **Lines in a `.conf` that could run commands** (`PostUp`, `PreDown` and the like) are
+  listed as not used and never run.
+
 ## Server workspaces
 
 - **One password, two keys.** On your computer the master password goes through

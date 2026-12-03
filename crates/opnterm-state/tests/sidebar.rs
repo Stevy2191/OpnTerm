@@ -322,6 +322,7 @@ fn host_rows_show_user_at_address() {
         credentials: vec![cred],
         known_hosts: Vec::new(),
         snippets: Vec::new(),
+        networks: Vec::new(),
     };
     let lines: Vec<String> = snap
         .hosts

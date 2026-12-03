@@ -120,6 +120,7 @@ Needs a recent stable Rust and, on Linux, a few development packages. See
 | [docs/FEATURES.md](docs/FEATURES.md) | Every feature, keyboard shortcuts, Bitwarden agent, import and export |
 | [docs/INSTALLING.md](docs/INSTALLING.md) | Installing on Mac, Linux and Android, updating, verifying downloads |
 | [docs/SERVER.md](docs/SERVER.md) | Hosting a server: install, Cloudflare Tunnel, backups, sync |
+| [docs/WIREGUARD.md](docs/WIREGUARD.md) | Setting up a WireGuard network on OPNsense, pfSense or `wg-easy` to reach your hosts from anywhere |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | How the vault and server workspaces protect your secrets |
 | [docs/CUSTOMIZING.md](docs/CUSTOMIZING.md) | Writing highlighting profiles and making skins |
 | [docs/BUILDING.md](docs/BUILDING.md) | Building from source, running the tests, contributing |

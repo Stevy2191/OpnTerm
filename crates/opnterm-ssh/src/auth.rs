@@ -17,6 +17,7 @@ use crate::known_hosts::HostKeyStatus;
 /// Keyboard-interactive rounds tried when falling back from password auth.
 const KBD_PASSWORD_ROUNDS: usize = 3;
 
+#[derive(Clone)]
 pub enum SshAuth {
     Password(Secret),
     Key {

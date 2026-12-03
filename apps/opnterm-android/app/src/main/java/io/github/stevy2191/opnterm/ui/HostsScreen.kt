@@ -71,6 +71,10 @@ import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.session.SessionStatus
 import uniffi.opnterm_mobile.HostInfo
 import uniffi.opnterm_mobile.HostInput
+import uniffi.opnterm_mobile.NetworkChoice
+import uniffi.opnterm_mobile.NetworkPick
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -87,7 +91,15 @@ fun HostsScreen(state: AppState) {
     var choosingAutoLock by remember { mutableStateOf(false) }
     val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
     val update by state.updater.state.collectAsStateWithLifecycle()
+    val networksLine by state.networksLine.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
+    // The networks that are up, and their traffic, as on the desktop's status bar.
+    LaunchedEffect(Unit) {
+        while (true) {
+            state.reloadNetworksLine()
+            kotlinx.coroutines.delay(2000)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -106,6 +118,10 @@ fun HostsScreen(state: AppState) {
                             DropdownMenuItem(text = { Text("Snippets") }, onClick = {
                                 overflow = false
                                 state.go(Screen.Snippets)
+                            })
+                            DropdownMenuItem(text = { Text("Networks") }, onClick = {
+                                overflow = false
+                                state.go(Screen.Networks)
                             })
                             DropdownMenuItem(text = { Text("Lock now") }, onClick = {
                                 overflow = false
@@ -155,6 +171,24 @@ fun HostsScreen(state: AppState) {
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
             item { UpdateBanner(state, update) }
+            networksLine?.let { line ->
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { state.go(Screen.Networks) }.padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(Connected)
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
             if (open.isNotEmpty()) {
                 item { Section("Open sessions") }
                 items(open, key = { "s${it.id}" }) { s ->
@@ -250,6 +284,7 @@ fun HostsScreen(state: AppState) {
 
     if (adding || editing != null) {
         HostEditor(
+            state = state,
             host = editing,
             onDismiss = { adding = false; editing = null },
             onSave = { input -> state.saveHost(input) { adding = false; editing = null } },
@@ -343,13 +378,24 @@ private fun defaultPort(protocol: String) = when (protocol) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HostEditor(host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInput) -> Unit) {
+private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInput) -> Unit) {
     var name by rememberSaveable { mutableStateOf(host?.name ?: "") }
     var address by rememberSaveable { mutableStateOf(host?.address ?: "") }
     var protocol by rememberSaveable { mutableStateOf(host?.protocol?.takeIf { it == "telnet" } ?: "ssh") }
     var port by rememberSaveable { mutableStateOf(host?.port?.toString() ?: "") }
     var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
+    var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
+    var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
+    var outcome by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        picks = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkChoices(host?.id) } }
+            .getOrDefault(emptyList())
+    }
+    LaunchedEffect(network) {
+        outcome = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkOutcome(host?.id, network) } }
+            .getOrDefault("")
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (host == null) "New host" else "Edit host") },
@@ -385,6 +431,18 @@ private fun HostEditor(host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInpu
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                // Once the workspace has a network (or the host names one that was deleted):
+                // a phone's editor stays short until then.
+                if (picks.size > 2 || network is NetworkChoice.Through) {
+                    Text("Network", style = MaterialTheme.typography.labelMedium)
+                    Picker(
+                        picks.firstOrNull { it.choice == network }?.label ?: "a deleted network",
+                        picks.map { it.label to it.choice },
+                    ) { network = it }
+                    if (outcome.isNotEmpty()) {
+                        Text(outcome, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         },
         confirmButton = {
@@ -400,6 +458,7 @@ private fun HostEditor(host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInpu
                             protocol = protocol,
                             username = username,
                             password = if (host == null) password else password.ifEmpty { null },
+                            network = network,
                         ),
                     )
                 },

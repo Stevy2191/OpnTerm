@@ -188,6 +188,11 @@ pub enum RecordKind {
     SyncConflict,
     /// A workspace's synced name; deleting it deletes the workspace.
     WorkspaceInfo,
+    /// A WireGuard network (`crate::network::Network`).
+    Network,
+    /// This device's own key for a network. Device-local like
+    /// `ServerSession`.
+    NetworkKey,
 }
 
 impl RecordKind {
@@ -202,11 +207,13 @@ impl RecordKind {
             Self::ServerSession => "server_session",
             Self::SyncConflict => "sync_conflict",
             Self::WorkspaceInfo => "workspace_info",
+            Self::Network => "network",
+            Self::NetworkKey => "network_key",
         }
     }
 
     /// Every kind, so tests can check each one is classified on purpose.
-    pub const ALL: [RecordKind; 9] = [
+    pub const ALL: [RecordKind; 11] = [
         Self::Folder,
         Self::Host,
         Self::Credential,
@@ -216,6 +223,8 @@ impl RecordKind {
         Self::ServerSession,
         Self::SyncConflict,
         Self::WorkspaceInfo,
+        Self::Network,
+        Self::NetworkKey,
     ];
 
     pub fn parse(s: &str) -> Option<RecordKind> {
@@ -231,8 +240,9 @@ impl RecordKind {
             | Self::KnownHost
             | Self::WorkspaceDefaults
             | Self::Snippet
-            | Self::WorkspaceInfo => true,
-            Self::ServerSession | Self::SyncConflict => false,
+            | Self::WorkspaceInfo
+            | Self::Network => true,
+            Self::ServerSession | Self::SyncConflict | Self::NetworkKey => false,
         }
     }
 }

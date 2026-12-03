@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use opnterm_connect::{ConnectError, Target};
+use opnterm_connect::{ConnectError, Dialer, Target};
 use opnterm_core::forward::PortForward;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::model::{CredentialKind, Host, Protocol};
@@ -19,8 +19,9 @@ use zeroize::Zeroizing;
 
 /// The target for `plan`. `tmux_session`: start inside this tmux session
 /// (attach or create) instead of the login shell; SSH only. Starts no port
-/// forwards: a terminal tab sets them with [`with_forwards`].
-pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>) -> Target {
+/// forwards: a terminal tab sets them with [`with_forwards`]. `dialer`
+/// makes the first connection (see `opnterm_ui::networks::dialer`).
+pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>, dialer: Dialer) -> Target {
     let command = match (plan.host.protocol, tmux_session) {
         (opnterm_core::model::Protocol::Ssh, Some(s)) => Some(opnterm_state::tmux_command(s)),
         _ => None,
@@ -32,6 +33,7 @@ pub fn target(plan: &ConnectPlan, tmux_session: Option<&str>) -> Target {
         command,
         forwards: Vec::new(),
         jumps: plan.jumps.clone(),
+        dialer,
     }
 }
 
@@ -337,6 +339,9 @@ pub fn mismatch_of(e: &ConnectError) -> Option<(String, String)> {
         ConnectError::Ssh(SshError::HostKeyMismatch { expected, got }) => {
             Some((expected.clone(), got.clone()))
         }
+        // "Only when away": the network is the trusted way, so a changed
+        // key there is reported (a different key on the direct way is not).
+        ConnectError::Paths { network, .. } => mismatch_of(network),
         _ => None,
     }
 }
@@ -404,7 +409,7 @@ mod tests {
             ..Default::default()
         };
         let plan = connect_plan(&h, &snap, &w);
-        match target(&plan, Some("opnterm-x")) {
+        match target(&plan, Some("opnterm-x"), Dialer::Direct) {
             Target::Remote {
                 host,
                 settings,
@@ -412,7 +417,9 @@ mod tests {
                 command,
                 forwards,
                 jumps,
+                dialer,
             } => {
+                assert!(dialer.network_name().is_none());
                 assert!(forwards.is_empty());
                 assert_eq!(jumps, Ok(Vec::new()));
                 let command = command.unwrap();
@@ -582,6 +589,21 @@ mod tests {
             Some(("A".into(), "B".into()))
         );
         assert_eq!(mismatch_of(&ConnectError::Cancelled), None);
+        // A network's failure says which network.
+        let e = ConnectError::Network {
+            network: "Home".into(),
+            error: opnterm_connect::NetworkError::Wg(
+                opnterm_connect::network::WgError::NoHandshake {
+                    endpoint: "home.example.com:51820".into(),
+                    secs: 10,
+                },
+            ),
+        };
+        assert_eq!(
+            error_text(&e),
+            "could not connect: Home (WireGuard): no handshake with home.example.com:51820 \
+             after 10 s: check the endpoint and that this device's public key is on the router"
+        );
     }
 
     #[test]
