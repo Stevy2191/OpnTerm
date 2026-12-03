@@ -615,8 +615,20 @@ thread_local! {
 /// Connects tab `id` (again, for Reconnect) with `p`.
 fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
     let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) else {
-        terms.with_term(id, |t| t.warn("The vault is busy. Try again in a moment."));
-        terms.set_state(id, TabState::Closed("busy".into()));
+        // A sync has the account (after an edit, say): connect once it is
+        // back, as other actions wait for it.
+        leptos::task::spawn_local(async move {
+            match ctx.take_when_free().await {
+                Some(a) => {
+                    ctx.put_back(a);
+                    connect(ctx, terms, id, p);
+                }
+                None => {
+                    terms.with_term(id, |t| t.warn("The vault is busy. Try again in a moment."));
+                    terms.set_state(id, TabState::Closed("busy".into()));
+                }
+            }
+        });
         return;
     };
     let workspace = terms

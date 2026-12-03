@@ -18,7 +18,7 @@ pub const PACKET_LEN: usize = 102;
 /// The magic packet that wakes the card with address `mac`.
 pub fn magic_packet(mac: MacAddr) -> [u8; PACKET_LEN] {
     let mut p = [0xffu8; PACKET_LEN];
-    for chunk in p[6..].chunks_exact_mut(6) {
+    for chunk in p[6..].as_chunks_mut::<6>().0 {
         chunk.copy_from_slice(&mac.0);
     }
     p
