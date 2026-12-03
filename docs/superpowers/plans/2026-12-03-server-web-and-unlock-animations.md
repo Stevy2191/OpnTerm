@@ -55,6 +55,11 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 3c: the same animations on the server's web page | Not started | |
 | Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 4b: Copper renamed Copper Circuit, using the new variants | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
+| Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | Not started | |
+| Phase 5b: admin account at install (username + email, temporary password) | Not started | |
+| Phase 5c: sign-in by username or email | Not started | |
+| Phase 5d: first sign-in with the temporary password sets the master password, recovery key, optional two-factor | Not started | |
+| Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | Not started | |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 
 ### Changes to the plan
@@ -114,6 +119,40 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
   - other developers' files are touched as little as possible. The server and
     web client are mostly the coworker's code, so that work is coordinated with
     them.
+
+### Owner decisions for Phase 5 (2026-12-03)
+
+1. **No tunnel ports at install.**
+   - Publishing a tunnel on a port of the server machine is done when you set up
+     the tunnel on the web page.
+   - The page shows the one command to run on the server, for example
+     `opnterm-server publish 5432`, because Docker can't add a host port from
+     inside the container.
+   - Docker's isolation stays as it is.
+2. **Questions depend on the answers.** The installer asks "How will people reach
+   this server?" and follows up per answer:
+   - **My own reverse proxy** (Nginx Proxy Manager, Traefik, …): the public address
+     and the proxy's address, for trusted proxies.
+   - **Set up HTTPS for me (Caddy):** the domain, with a DNS check.
+   - **Only on my local network:** nothing more.
+
+   There is no Cloudflare-specific option; a tunnel counts as "my own proxy". Then
+   a summary to confirm before anything is written.
+3. **Admin account during install:** ask for a username and an email; at the end,
+   print a random temporary password.
+4. **Sign-in by username or email.**
+5. **Keep the current encryption design.** Vault keys are made only on the user's
+   device or in their browser tab, never on the server; the owner chose this over
+   a fully server-side design. So the temporary password only gets the admin
+   through the first sign-in:
+   - On that first sign-in the vault is created on their device from the master
+     password they choose.
+   - They save the recovery key and may set up two-factor.
+   - The temporary password expires once used, or after 24 hours.
+   - Re-running the installer can issue a new one.
+
+   Account recovery (3.4) stays planned, as the safe way to get back into an
+   account.
 
 ## Phases
 
@@ -221,12 +260,81 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
   - screenshots of Copper Circuit, and of the other skins to show they are
     unchanged.
 
+### Phase 5: the install script (`deploy/install.sh`)
+
+**Coordination.** The installer's admin account replaces Phase 1a's set-up link
+for new installs. Phase 1a is on branch `AO_server-web`, so 5b–5d build on it
+once it is on main: the server and web parts are coordinated with its author. 5a
+and 5e's installer side can start now. The set-up link stays for older apps until
+Phase 2.
+
+**5a. Questions that follow the answers**
+- First question: how will people reach the server? (my own proxy / Caddy / local
+  network only).
+- **Own proxy:** the public `https://` address and the proxy's IP, written as
+  `OPNTERM_TRUSTED_PROXIES`.
+- **Caddy:** the domain, a check that its DNS points at this machine, and ports 80
+  and 443 free.
+- **Local:** this machine's address and a free port.
+- The install folder and port keep sensible defaults and are asked only with
+  `--advanced`.
+- No tunnel-port question.
+- A summary ("This will: …") to confirm before anything is written. `--yes` and
+  flags still work for scripts.
+- Upgrades and restores keep working and say clearly what is kept.
+
+**5b. Admin account at install**
+- Ask for a username (letters, digits, `.`, `_`, `-`) and an email.
+- The installer runs a server command in the container (`opnterm-server
+  create-admin --username … --email …`). It creates a pending admin account with
+  a random temporary password, about 20 characters from an unambiguous alphabet.
+- **What is stored:** only a slow hash of the temporary password. No vault and no
+  keys are made on the server.
+- **Who sees it:** the password is printed once at the end and never logged.
+- **A second run:** re-running the installer, or `opnterm-server
+  reset-admin-password`, issues a new one while the account is still pending.
+
+**5c. Username or email**
+- Accounts get a unique username; sign-in accepts either.
+- Existing accounts get a username from their email's local part, made unique.
+  They can change it on the web page.
+- Rate limits and the "unknown account" answers apply to both, so the sign-in
+  page doesn't reveal which usernames exist.
+
+**5d. First sign-in with the temporary password**
+- In the browser or the app, the temporary password is accepted only for this
+  step. Then:
+  1. Choose the master password. The vault is created on the device or in the tab.
+  2. Save the recovery key.
+  3. Optionally set up two-factor (required if "Require two-factor" is on).
+- The pending account then becomes a normal one and the temporary password stops
+  working.
+- **Expiry:** 24 hours, shown in the installer's output.
+
+**5e. Publishing tunnel ports**
+- The installer stops asking.
+- When a tunnel is set to listen on a port of the server machine, the web page
+  shows the command to run on the server to publish it, and its status
+  (published or not yet).
+- Unpublishing works the same way.
+
+**Tests**
+- A non-interactive install for each of the three answers, in the installer test
+  suite.
+- `create-admin`, then a temporary-password sign-in, then setting the master
+  password, then a normal sign-in.
+- An expired or used temporary password is refused.
+- Sign-in works with username and with email, and an unknown name gives the same
+  answer as a wrong password.
+- An upgrade keeps the data, `.env` and the admin.
+
 ## Build order
 
 1. **Phase 3 (app part) and Phase 4:** app only, independent of the server.
 2. **Phase 1:** server and web, coordinated with the coworker.
 3. **Phase 2:** app linking, after Phase 1 is on main.
 4. **Phase 3 (web part):** with Phase 1.
+5. **Phase 5:** 5a and the installer side of 5e now; 5b–5d after Phase 1a is on main (coordinated with its author).
 
 Each phase gets a review, fixes, the three checks and a push to main. Release
 when the owner asks.
