@@ -466,17 +466,26 @@ lints and runs the emulator test.
 
 ## Task 9: Docs
 
-- [ ] `docs/ROADMAP.md` Phase 4: item 2 becomes "WireGuard networks in the apps, to any
+- [x] `docs/ROADMAP.md` Phase 4: item 2 becomes "WireGuard networks in the apps, to any
   WireGuard endpoint the user runs (done in X.Y.Z)". Add a line that the server does not
   run WireGuard and is reached through Cloudflare Tunnel or a reverse proxy. Items 1, 3
   and 4 (connector, relay, hole-punching) stay.
-- [ ] Design doc §6.7: replace "Built-in WireGuard: the server runs a userspace WireGuard
+- [x] Design doc §6.7: replace "Built-in WireGuard: the server runs a userspace WireGuard
   endpoint ..." with this plan's design and the owner decision of 2026-12-02.
-- [ ] `docs/FEATURES.md`: Networks section. `docs/SECURITY-MODEL.md`: where keys live,
+- [x] `docs/FEATURES.md`: Networks section. `docs/SECURITY-MODEL.md`: where keys live,
   that they never sync, what the server sees (nothing), and that only OpnTerm's traffic
   uses the tunnel.
-- [ ] A short guide in `docs/` for setting up the endpoint on OPNsense, pfSense and with
+- [x] A short guide in `docs/` for setting up the endpoint on OPNsense, pfSense and with
   `wg-easy`, using only the public key the app shows.
+
+**Done 2026-12-03:** ROADMAP Phase 4 (item 2 marked done "in the next release": set the
+version when it ships), the Android row and the status column; design doc §6.7; a
+Networks section in FEATURES; a WireGuard section in SECURITY-MODEL (keys are not in
+exports or backups either, since they are never in the snapshot); `docs/WIREGUARD.md`
+for OPNsense, pfSense, `wg-easy` and any `wg-quick` server, linked from the README.
+`wg-easy` makes its clients' keys itself, so its steps import the client's `.conf`
+instead of adding the device's public key, and the guide says that `wg-easy` keeps that
+key.
 
 ## Not in this plan
 

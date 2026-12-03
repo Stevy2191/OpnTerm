@@ -504,11 +504,36 @@ defaults → app defaults.
   - Each workspace, folder or host chooses its route: Direct, a Gateway (through a
     Cloudflare Tunnel), or WireGuard; different workspaces may use different gateways
     (e.g. Home through the home server, Work through a gateway at work).
-  - **Built-in WireGuard:** the server runs a userspace WireGuard endpoint on one UDP
-    port (no extra container capabilities); the app connects with a userspace
-    WireGuard client and TCP/IP stack, so no system VPN or admin rights are needed
-    and only OpnTerm's connections use it. Per-device peer keys are exchanged over
-    the authenticated API. Use a well-reviewed implementation (e.g. `boringtun`).
+  - **WireGuard networks (owner decision 2026-12-02, replaces "the server runs a
+    WireGuard endpoint"):** the apps connect to the user's own WireGuard endpoint (the
+    router, a `wg-easy` container); the server does not run WireGuard and stays a sync
+    and web server behind Cloudflare Tunnel or a reverse proxy. Built in plan
+    `docs/superpowers/plans/2026-12-02-wireguard-networks.md`:
+    - `opnterm-wg` runs WireGuard inside the app process: one UDP socket per network,
+      `gotatun` (Mullvad's maintained, audited fork of `boringtun`) for the protocol and
+      `smoltcp` for TCP/IP. It hands out async byte streams, so SSH, Telnet, SFTP,
+      forwards and the Dashboard work unchanged. No TUN device, system VPN or admin
+      rights; only OpnTerm's connections use the tunnel, chosen per connection (two
+      networks with the same addresses work side by side).
+    - Settings > Networks per workspace. A network (endpoint, the router's public key,
+      allowed IPs, addresses, DNS, MTU, "Use this network") is a synced record,
+      end-to-end encrypted like every other. Each device's private key, preshared key
+      and tunnel address are a device-local record in the vault: never synced,
+      exported or backed up. A device without a key makes one and shows "Add this
+      device to your router" (`[Peer]` block and QR code).
+    - Host and folder setting "Network" (inherited workspace > folder > host). With a
+      jump host it carries the first hop; a proxy command or server sessions mean it
+      is not used.
+    - "Use this network: Only when away" (default) tries the host directly first: SSH
+      only, and only when the host key matches the saved one, checked before sign-in.
+      With no saved key, and for Telnet, the network is used. The direct try gets a
+      1.5 s head start, and the result is kept until the computer's network changes.
+      "Always" uses the network every time.
+    - Networks start on demand, stop after 5 idle minutes, handshake again after a
+      network change or wake, and look names up through the network's DNS servers when
+      it has them (otherwise the computer's own resolver).
+    - Sync skips record kinds it does not know (in its own release, before network
+      records), so older apps keep syncing when network records appear.
 
 ### 6.8 Terminal (opnterm-term)
 - **Emulation:** `alacritty_terminal` for VT parsing and the grid. Rendering is a
