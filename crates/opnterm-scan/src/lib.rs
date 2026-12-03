@@ -28,6 +28,7 @@ mod icmp;
 pub mod mac;
 pub mod names;
 pub mod neigh;
+pub mod netinfo;
 pub mod oui;
 pub mod targets;
 pub mod wol;

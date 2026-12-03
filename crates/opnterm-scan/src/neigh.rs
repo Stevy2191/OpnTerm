@@ -359,7 +359,7 @@ const RUN_MAX_OUTPUT: u64 = 1 << 20;
     not(any(target_os = "macos", target_os = "linux", target_os = "android")),
     allow(dead_code)
 )]
-fn run(programs: &[&str], args: &[&str]) -> Option<String> {
+pub(crate) fn run(programs: &[&str], args: &[&str]) -> Option<String> {
     programs.iter().find_map(|p| run_one(p, args, RUN_DEADLINE))
 }
 
