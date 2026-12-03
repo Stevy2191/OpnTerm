@@ -11,6 +11,8 @@
 //! - [`cache`]: the encrypted items, kept between visits.
 //! - [`view`]: the decrypted vault as the page shows it.
 //! - [`lock`]: when the page locks itself.
+//! - [`metrics`]: the Dashboard and host Metrics page, from the server's
+//!   monitoring.
 //! - [`passkey`]: unlocking and signing in with a passkey, in this browser.
 //! - [`look`]: skins and output highlighting.
 //! - [`panes`]: where split panes go on the page.
@@ -39,6 +41,7 @@ pub mod filetree;
 pub mod keys;
 pub mod lock;
 pub mod look;
+pub mod metrics;
 pub mod panes;
 pub mod passkey;
 #[cfg(target_arch = "wasm32")]

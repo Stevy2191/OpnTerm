@@ -1,0 +1,732 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The web client's Dashboard and host Metrics page, from what the
+//! server's monitoring serves (level 2): `GET /v1/metrics` (each host's
+//! latest sample and what needs attention) and `GET /v1/metrics/{host}`
+//! (up to 30 days of samples). A browser cannot check hosts itself, so
+//! only hosts the server monitors (credential kept on the server, Collect
+//! metrics on) have figures; the others are counted as not checked.
+//!
+//! Pure: no I/O, no clock (the caller passes the time in milliseconds).
+
+use std::collections::HashMap;
+
+use opnterm_core::ids::HostId;
+pub use opnterm_metrics::DockerState;
+pub use opnterm_metrics::api::ServerMetrics;
+use opnterm_metrics::{
+    Attention, ContainerState, HistoryPoint, HostSample, HostStatus, MetricsIssue,
+};
+
+use crate::view::WorkspaceView;
+
+/// A sample older than this is shown as last known: the server checks
+/// every minute, so it has stopped checking the host (or is behind).
+pub const STALE_AFTER_MS: i64 = 5 * 60_000;
+
+/// What a row's status column says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Online,
+    Down,
+    SignIn,
+    HostKeyChanged,
+    /// Answers, but gives no metrics (a switch, a refused command).
+    StatusOnly,
+    Unknown,
+}
+
+impl Badge {
+    pub fn text(self) -> &'static str {
+        match self {
+            Badge::Online => "Online",
+            Badge::Down => "Down",
+            Badge::SignIn => "Sign in needed",
+            Badge::HostKeyChanged => "Host key changed",
+            Badge::StatusOnly => "Status only",
+            Badge::Unknown => "Unknown",
+        }
+    }
+
+    /// The CSS class of its colour: ok, warn or err.
+    pub fn tone(self) -> &'static str {
+        match self {
+            Badge::Online => "ok",
+            Badge::Down | Badge::HostKeyChanged => "err",
+            Badge::SignIn | Badge::StatusOnly | Badge::Unknown => "warn",
+        }
+    }
+
+    fn of(s: &HostSample) -> Badge {
+        match s.status {
+            HostStatus::Up if s.issue.is_some() => Badge::StatusOnly,
+            HostStatus::Up => Badge::Online,
+            HostStatus::Down => Badge::Down,
+            HostStatus::NeedsSignIn => Badge::SignIn,
+            HostStatus::HostKeyChanged => Badge::HostKeyChanged,
+            HostStatus::NotSupported => Badge::StatusOnly,
+            HostStatus::Unknown => Badge::Unknown,
+        }
+    }
+
+    /// Sort rank: down first, then what needs attention, then the rest.
+    fn rank(self, attention: bool) -> u8 {
+        match self {
+            Badge::Down => 0,
+            Badge::HostKeyChanged => 1,
+            _ if attention => 2,
+            Badge::SignIn => 3,
+            Badge::Unknown => 4,
+            Badge::StatusOnly => 5,
+            Badge::Online => 6,
+        }
+    }
+}
+
+/// One host of the Dashboard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub host: HostId,
+    pub name: String,
+    pub address: String,
+    pub badge: Badge,
+    pub cpu: Option<f32>,
+    /// Memory in percent, floored.
+    pub mem: Option<u8>,
+    /// All filesystems together, in percent.
+    pub disk: Option<u8>,
+    /// The fullest mount and its percent.
+    pub fullest: Option<(String, u8)>,
+    /// Healthy and total containers.
+    pub docker: Option<(usize, usize)>,
+    pub uptime_secs: Option<u64>,
+    pub load: Option<[f32; 3]>,
+    pub os: Option<String>,
+    /// When the shown sample was taken.
+    pub at_ms: i64,
+    /// Older than [`STALE_AFTER_MS`].
+    pub stale: bool,
+    pub attention: Vec<String>,
+    /// Since when it has needed attention.
+    pub alert_since_ms: Option<i64>,
+    /// Why there are no metrics although the host answers.
+    pub issue: Option<&'static str>,
+    /// The latest sample, for the host's Metrics page.
+    pub sample: HostSample,
+}
+
+/// The Dashboard of one workspace.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dashboard {
+    /// The hosts the server checks, down and needing attention first.
+    pub rows: Vec<Row>,
+    /// Rows whose host answers.
+    pub online: usize,
+    /// Rows that need attention.
+    pub attention: usize,
+    /// Hosts of the workspace the server does not check.
+    pub not_checked: usize,
+    /// The newest sample shown.
+    pub last_ms: Option<i64>,
+}
+
+fn percent(used: u64, total: u64) -> Option<u8> {
+    (total > 0).then(|| (used as u128 * 100 / total as u128).min(100) as u8)
+}
+
+/// The Dashboard of `ws` from the server's metrics, at `now_ms`; only
+/// rows whose name or address contains `filter` (any case).
+pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i64) -> Dashboard {
+    let by_host: HashMap<HostId, _> = m.hosts.iter().map(|h| (h.latest.host, h)).collect();
+    let needle = filter.trim().to_lowercase();
+    let mut d = Dashboard::default();
+    for h in &ws.hosts {
+        let Some(hm) = by_host.get(&h.id) else {
+            d.not_checked += 1;
+            continue;
+        };
+        let address = match h.port {
+            Some(p) if Some(p) != h.protocol.default_port() => format!("{}:{p}", h.address),
+            _ => h.address.clone(),
+        };
+        if !needle.is_empty()
+            && !h.name.to_lowercase().contains(&needle)
+            && !address.to_lowercase().contains(&needle)
+        {
+            continue;
+        }
+        let row = row(h.id, h.name.clone(), address, hm, now_ms);
+        if row.badge != Badge::Down && row.badge != Badge::Unknown {
+            d.online += 1;
+        }
+        if !row.attention.is_empty() {
+            d.attention += 1;
+        }
+        d.last_ms = d.last_ms.max(Some(row.at_ms));
+        d.rows.push(row);
+    }
+    d.rows.sort_by(|a, b| {
+        a.badge
+            .rank(!a.attention.is_empty())
+            .cmp(&b.badge.rank(!b.attention.is_empty()))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    d
+}
+
+fn row(
+    host: HostId,
+    name: String,
+    address: String,
+    hm: &opnterm_metrics::api::HostMetrics,
+    now_ms: i64,
+) -> Row {
+    let s = &hm.latest;
+    let p = s.probe.as_ref();
+    let mem = p
+        .and_then(|p| p.mem)
+        .and_then(|m| percent(m.used_kib, m.total_kib));
+    let disk = p.and_then(|p| {
+        let (used, total) = p.disks.iter().fold((0u64, 0u64), |(u, t), d| {
+            (u.saturating_add(d.used_kib), t.saturating_add(d.total_kib))
+        });
+        percent(used, total)
+    });
+    let fullest = p.and_then(|p| {
+        p.disks
+            .iter()
+            .filter_map(|d| {
+                Some((
+                    d.mount.clone(),
+                    percent(d.used_kib, d.total_kib)?,
+                    d.total_kib,
+                ))
+            })
+            .max_by_key(|(_, pct, total)| (*pct, *total))
+            .map(|(m, pct, _)| (m, pct))
+    });
+    let docker = p.and_then(|p| match &p.docker {
+        opnterm_metrics::DockerState::Containers(cs) if !cs.is_empty() => Some((
+            cs.iter()
+                .filter(|c| matches!(c.state, ContainerState::Running | ContainerState::Healthy))
+                .count(),
+            cs.len(),
+        )),
+        _ => None,
+    });
+    let attention = hm
+        .attention
+        .iter()
+        .map(|a| attention_text(a, p.and_then(|p| p.cpu_percent), mem))
+        .collect();
+    Row {
+        host,
+        name,
+        address,
+        badge: Badge::of(s),
+        cpu: p.and_then(|p| p.cpu_percent),
+        mem,
+        disk,
+        fullest,
+        docker,
+        uptime_secs: p.and_then(|p| p.uptime_secs),
+        load: p.and_then(|p| p.load),
+        os: p.and_then(|p| p.os.clone()),
+        at_ms: s.at_ms,
+        stale: now_ms - s.at_ms > STALE_AFTER_MS,
+        attention,
+        alert_since_ms: hm.alert_since_ms,
+        issue: s.issue.map(issue_text),
+        sample: s.clone(),
+    }
+}
+
+/// One reason to look, in plain words (as the apps' Dashboard says it).
+pub fn attention_text(a: &Attention, cpu: Option<f32>, mem: Option<u8>) -> String {
+    match a {
+        Attention::Down => "Down".into(),
+        Attention::CpuHigh => format!("CPU {:.0} % for 5 min", cpu.map_or(90.0, f32::floor)),
+        Attention::MemHigh => match mem {
+            Some(p) => format!("Memory {p} %"),
+            None => "Memory high".into(),
+        },
+        Attention::DiskHigh { mount, percent, .. } => format!("Disk {mount} {percent} %"),
+        Attention::Container { name, state } => {
+            let what = match state {
+                ContainerState::Unhealthy => "unhealthy".to_string(),
+                ContainerState::Restarting => "restarting".to_string(),
+                ContainerState::Exited(code) => format!("exited ({code})"),
+                _ => "not running".to_string(),
+            };
+            format!("Container {name} {what}")
+        }
+        Attention::NeedsSignIn => "Sign in needed".into(),
+        Attention::HostKeyChanged => "Host key changed".into(),
+    }
+}
+
+/// Why a host gives no metrics, in plain words.
+pub fn issue_text(issue: MetricsIssue) -> &'static str {
+    match issue {
+        MetricsIssue::NoUnixShell => {
+            "Status only: this device's SSH opens a command-line interface, not a Unix shell (common on switches and routers)."
+        }
+        MetricsIssue::CommandRefused => {
+            "Status only: the device refused to run a command over SSH."
+        }
+        MetricsIssue::TimedOut => {
+            "Status only: signing in worked, but the metrics command did not finish in time."
+        }
+        MetricsIssue::NoCommonAlgorithm => {
+            "Status only: no SSH algorithm in common with this device (legacy SSH support may help)."
+        }
+        MetricsIssue::ProxyCommand => "No metrics: the proxy command cannot be used.",
+        MetricsIssue::BrokenRoute => "No metrics: the jump hosts cannot be worked out.",
+        MetricsIssue::Other => "Status only: the metrics check failed.",
+    }
+}
+
+/// A container's state, in plain words.
+pub fn container_text(state: ContainerState) -> String {
+    match state {
+        ContainerState::Running => "running".into(),
+        ContainerState::Healthy => "healthy".into(),
+        ContainerState::Unhealthy => "unhealthy".into(),
+        ContainerState::Restarting => "restarting".into(),
+        ContainerState::Exited(code) => format!("exited ({code})"),
+        ContainerState::Paused => "paused".into(),
+        ContainerState::Other => "not running".into(),
+    }
+}
+
+/// What the page says when the server has no figures for a host.
+pub const NOT_CHECKED_TEXT: &str = "The server does not check this host. In the desktop app, \
+    keep its credential on the server (server sessions) with Collect metrics on, and its \
+    status and metrics show here.";
+
+/// "just now", "3 min ago", "2 h ago", "yesterday", "5 days ago".
+pub fn age_text(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86_400 => format!("{} h ago", s / 3600),
+        86_400..172_800 => "yesterday".into(),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+/// "3 d 4 h", "5 h 12 min", "12 min".
+pub fn uptime_text(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else {
+        format!("{m} min")
+    }
+}
+
+/// KiB as GiB (or TiB from 1024 GiB), one decimal.
+pub fn size_text(kib: u64) -> String {
+    let gib = kib as f64 / (1024.0 * 1024.0);
+    if gib >= 1024.0 {
+        format!("{:.1} TiB", gib / 1024.0)
+    } else {
+        format!("{gib:.1} GiB")
+    }
+}
+
+/// "42 %", or "—" when unknown.
+pub fn percent_text(p: Option<f64>) -> String {
+    p.map_or_else(|| "\u{2014}".into(), |p| format!("{:.0} %", p.floor()))
+}
+
+// --- History ----------------------------------------------------------------
+
+/// Buckets in every graph.
+pub const BUCKETS: usize = 120;
+
+/// A graph's time range (the server keeps 30 days).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Span {
+    #[default]
+    Hour,
+    SixHours,
+    Day,
+    Week,
+    Month,
+}
+
+impl Span {
+    pub const ALL: [Span; 5] = [
+        Span::Hour,
+        Span::SixHours,
+        Span::Day,
+        Span::Week,
+        Span::Month,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Span::Hour => "1H",
+            Span::SixHours => "6H",
+            Span::Day => "24H",
+            Span::Week => "7D",
+            Span::Month => "30D",
+        }
+    }
+
+    pub fn span_ms(self) -> i64 {
+        const H: i64 = 3_600_000;
+        match self {
+            Span::Hour => H,
+            Span::SixHours => 6 * H,
+            Span::Day => 24 * H,
+            Span::Week => 7 * 24 * H,
+            Span::Month => 30 * 24 * H,
+        }
+    }
+
+    pub fn bucket_ms(self) -> i64 {
+        self.span_ms() / BUCKETS as i64
+    }
+
+    /// Where its last bucket ends at `now_ms` (the next bucket boundary),
+    /// so buckets do not shift between refreshes.
+    pub fn end_ms(self, now_ms: i64) -> i64 {
+        let b = self.bucket_ms();
+        now_ms.div_euclid(b).saturating_add(1).saturating_mul(b)
+    }
+
+    pub fn start_ms(self, now_ms: i64) -> i64 {
+        self.end_ms(now_ms).saturating_sub(self.span_ms())
+    }
+
+    /// The longest hole still drawn as a line, in buckets: the server
+    /// checks every minute for a day, then keeps one sample per 15 min.
+    pub fn bridge_buckets(self) -> usize {
+        let bridge = match self {
+            Span::Hour | Span::SixHours | Span::Day => 150_000,
+            Span::Week | Span::Month => 40 * 60_000,
+        }
+        .max(2 * self.bucket_ms());
+        (bridge / self.bucket_ms()) as usize
+    }
+}
+
+/// A figure of the graphs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Figure {
+    Cpu,
+    Mem,
+    Disk,
+}
+
+impl Figure {
+    /// The figure of `p` in percent.
+    pub fn of(self, p: &HistoryPoint) -> Option<f64> {
+        let pct = |u: Option<u64>, t: Option<u64>| {
+            let (u, t) = (u?, t?);
+            (t > 0).then(|| (u as f64 / t as f64 * 100.0).clamp(0.0, 100.0))
+        };
+        match self {
+            Figure::Cpu => p.cpu.map(f64::from).filter(|c| c.is_finite()),
+            Figure::Mem => pct(p.mem_used_kib, p.mem_total_kib),
+            Figure::Disk => pct(p.disk_used_kib, p.disk_total_kib),
+        }
+    }
+}
+
+/// The history points of the server's samples whose probe found metrics.
+pub fn points(samples: &[HostSample]) -> Vec<HistoryPoint> {
+    samples
+        .iter()
+        .filter_map(|s| {
+            s.probe
+                .as_ref()
+                .filter(|p| p.found_anything())
+                .map(|p| p.history_point(s.at_ms))
+        })
+        .collect()
+}
+
+/// The mean of `figure` per bucket of `span` at `now_ms`.
+pub fn buckets(
+    points: &[HistoryPoint],
+    figure: Figure,
+    span: Span,
+    now_ms: i64,
+) -> Vec<Option<f64>> {
+    let (start, b) = (span.start_ms(now_ms), span.bucket_ms());
+    let mut sums = vec![(0f64, 0u32); BUCKETS];
+    for p in points {
+        if p.at_ms < start {
+            continue;
+        }
+        let i = ((p.at_ms - start) / b) as usize;
+        if let (Some(slot), Some(v)) = (sums.get_mut(i), figure.of(p)) {
+            slot.0 += v;
+            slot.1 += 1;
+        }
+    }
+    sums.into_iter()
+        .map(|(s, n)| (n > 0).then(|| s / n as f64))
+        .collect()
+}
+
+/// The lines of a graph `width` × `height` (0 % at the bottom, 100 % at
+/// the top) as SVG `points` lists: one per run of buckets with values,
+/// joined across holes of at most `bridge` buckets.
+pub fn lines(values: &[Option<f64>], bridge: usize, width: f64, height: f64) -> Vec<String> {
+    let n = values.len().max(2) - 1;
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut last: Option<usize> = None;
+    for (i, v) in values.iter().enumerate() {
+        let Some(v) = v else { continue };
+        if last.is_some_and(|l| i - l > bridge) && !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+        }
+        let x = i as f64 / n as f64 * width;
+        let y = height - v.clamp(0.0, 100.0) / 100.0 * height;
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(&format!("{x:.1},{y:.1}"));
+        last = Some(i);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// One host's samples for its Metrics page, in memory only: fetched in
+/// full for the range shown, then only what is new.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    /// Covered from this time.
+    from: Option<i64>,
+    points: Vec<HistoryPoint>,
+    /// The newest sample's time: the next fetch asks for what came after.
+    last_ms: Option<i64>,
+}
+
+impl History {
+    pub fn points(&self) -> &[HistoryPoint] {
+        &self.points
+    }
+
+    /// The `since` to fetch for a graph from `from_ms`: all of it when
+    /// that is before what is held, else what is new.
+    pub fn since(&self, from_ms: i64) -> i64 {
+        match (self.from, self.last_ms) {
+            (Some(f), Some(l)) if f <= from_ms => l.saturating_add(1),
+            (Some(f), None) if f <= from_ms => f,
+            _ => from_ms,
+        }
+    }
+
+    /// Takes the samples of a fetch from `since`: they replace what is
+    /// held when it starts before it, else are added.
+    pub fn add(&mut self, since: i64, samples: &[HostSample]) {
+        let last = samples.iter().map(|s| s.at_ms).max();
+        let new = points(samples);
+        if self.from.is_none_or(|f| since < f) {
+            self.from = Some(since);
+            self.points = new;
+            self.last_ms = last;
+        } else {
+            let newest = self.points.last().map_or(i64::MIN, |p| p.at_ms);
+            self.points
+                .extend(new.into_iter().filter(|p| p.at_ms > newest));
+            self.last_ms = self.last_ms.max(last);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opnterm_core::ids::WorkspaceId;
+    use opnterm_core::model::{Host, Protocol, Workspace, WorkspaceKind};
+    use opnterm_metrics::api::HostMetrics;
+    use opnterm_metrics::{Disk, Mem, ProbeResult, SampleSource};
+    use uuid::Uuid;
+
+    fn host(n: u128, name: &str) -> Host {
+        Host {
+            id: HostId(Uuid::from_u128(n)),
+            workspace: WorkspaceId(Uuid::nil()),
+            folder: None,
+            name: name.into(),
+            protocol: Protocol::Ssh,
+            address: format!("{name}.lan"),
+            port: None,
+            order_key: opnterm_core::order::OrderKey("a".into()),
+            settings: Default::default(),
+        }
+    }
+
+    fn sample(n: u128, at: i64, status: HostStatus, probe: Option<ProbeResult>) -> HostSample {
+        HostSample {
+            host: HostId(Uuid::from_u128(n)),
+            at_ms: at,
+            source: SampleSource::Server,
+            status,
+            rtt_ms: None,
+            probe,
+            refused: false,
+            issue: None,
+        }
+    }
+
+    fn probe(cpu: f32) -> ProbeResult {
+        ProbeResult {
+            cpu_percent: Some(cpu),
+            mem: Some(Mem {
+                total_kib: 1000,
+                used_kib: 925,
+                swap_total_kib: 0,
+                swap_used_kib: 0,
+            }),
+            disks: vec![
+                Disk {
+                    mount: "/".into(),
+                    total_kib: 100,
+                    used_kib: 50,
+                },
+                Disk {
+                    mount: "/data".into(),
+                    total_kib: 300,
+                    used_kib: 270,
+                },
+            ],
+            ..ProbeResult::default()
+        }
+    }
+
+    fn ws(hosts: Vec<Host>) -> WorkspaceView {
+        WorkspaceView {
+            workspace: Some(Workspace {
+                id: WorkspaceId(Uuid::nil()),
+                name: "W".into(),
+                kind: WorkspaceKind::Local,
+                defaults: Default::default(),
+            }),
+            hosts,
+            ..WorkspaceView::default()
+        }
+    }
+
+    #[test]
+    fn dashboard_rows_counts_and_order() {
+        let now = 10_000_000;
+        let w = ws(vec![
+            host(1, "web"),
+            host(2, "db"),
+            host(3, "nas"),
+            host(4, "printer"),
+        ]);
+        let m = ServerMetrics {
+            hosts: vec![
+                HostMetrics {
+                    latest: sample(1, now - 30_000, HostStatus::Up, Some(probe(5.0))),
+                    attention: vec![],
+                    alert_since_ms: None,
+                },
+                HostMetrics {
+                    latest: sample(2, now - 30_000, HostStatus::Up, Some(probe(5.0))),
+                    attention: vec![Attention::MemHigh],
+                    alert_since_ms: Some(now - 60_000),
+                },
+                HostMetrics {
+                    latest: sample(3, now - STALE_AFTER_MS - 1, HostStatus::Down, None),
+                    attention: vec![Attention::Down],
+                    alert_since_ms: None,
+                },
+                // Another workspace's host: not shown.
+                HostMetrics {
+                    latest: sample(9, now, HostStatus::Up, None),
+                    attention: vec![],
+                    alert_since_ms: None,
+                },
+            ],
+        };
+        let d = dashboard(&w, &m, "", now);
+        let names: Vec<&str> = d.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["nas", "db", "web"]);
+        assert_eq!((d.online, d.attention, d.not_checked), (2, 2, 1));
+        assert!(d.rows[0].stale);
+        let db = &d.rows[1];
+        assert_eq!(db.attention, ["Memory 92 %"]);
+        assert_eq!((db.mem, db.disk), (Some(92), Some(80)));
+        assert_eq!(db.fullest, Some(("/data".into(), 90)));
+        assert_eq!(db.address, "db.lan");
+        // The filter matches names and addresses.
+        assert_eq!(dashboard(&w, &m, "WEB.l", now).rows.len(), 1);
+    }
+
+    #[test]
+    fn texts() {
+        assert_eq!(age_text(30_000), "just now");
+        assert_eq!(age_text(5 * 60_000), "5 min ago");
+        assert_eq!(uptime_text(3 * 86_400 + 4 * 3600), "3 d 4 h");
+        assert_eq!(size_text(8 * 1024 * 1024), "8.0 GiB");
+        assert_eq!(percent_text(Some(42.9)), "42 %");
+        assert_eq!(percent_text(None), "\u{2014}");
+        assert_eq!(
+            attention_text(&Attention::CpuHigh, Some(97.6), None),
+            "CPU 97 % for 5 min"
+        );
+    }
+
+    #[test]
+    fn graphs_bucket_and_break_at_holes() {
+        let span = Span::Hour;
+        let now = 100 * span.bucket_ms() + 1;
+        let start = span.start_ms(now);
+        let p = |at: i64, cpu: f32| HistoryPoint {
+            at_ms: at,
+            cpu: Some(cpu),
+            ..HistoryPoint::default()
+        };
+        let pts = [
+            p(start - 1, 99.0), // before the range
+            p(start, 10.0),
+            p(start + 1, 30.0),
+            p(start + 60 * span.bucket_ms(), 50.0),
+        ];
+        let b = buckets(&pts, Figure::Cpu, span, now);
+        assert_eq!(b.len(), BUCKETS);
+        assert_eq!(b[0], Some(20.0));
+        assert_eq!(b[60], Some(50.0));
+        assert_eq!(b.iter().flatten().count(), 2);
+        // 60 buckets apart: two lines; close together: one.
+        assert_eq!(lines(&b, span.bridge_buckets(), 119.0, 100.0).len(), 2);
+        let near = [Some(0.0), None, Some(100.0)];
+        assert_eq!(lines(&near, 5, 2.0, 100.0), ["0.0,100.0 2.0,0.0"]);
+    }
+
+    #[test]
+    fn history_fetches_full_then_new() {
+        let mut h = History::default();
+        assert_eq!(h.since(1_000), 1_000);
+        h.add(1_000, &[sample(1, 2_000, HostStatus::Up, Some(probe(1.0)))]);
+        assert_eq!(h.since(1_000), 2_001);
+        h.add(
+            2_001,
+            &[
+                sample(1, 3_000, HostStatus::Down, None),
+                sample(1, 4_000, HostStatus::Up, Some(probe(2.0))),
+            ],
+        );
+        assert_eq!(h.points().len(), 2, "a down sample gives no point");
+        assert_eq!(h.since(1_500), 4_001);
+        // A longer range: everything again, replacing.
+        assert_eq!(h.since(500), 500);
+        h.add(500, &[sample(1, 600, HostStatus::Up, Some(probe(3.0)))]);
+        assert_eq!(h.points().len(), 1);
+    }
+}
