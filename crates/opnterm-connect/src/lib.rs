@@ -27,9 +27,13 @@ use opnterm_ssh::forward::{ForwardStream, Forwards};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
 
+pub mod network;
 pub mod never_prompt;
 pub mod proxy;
 pub mod tunnel;
+pub use network::{
+    Dialer, NetworkError, NetworkManager, NetworkStatus, shared_manager, tcp_check_via,
+};
 pub use never_prompt::{
     NeverPrompt, detail_output, exec_error, probe_error, probe_output, run_detail, run_probe,
 };
@@ -60,6 +64,9 @@ pub enum Target {
         /// The hosts to connect through, first hop first (empty: directly),
         /// or why they cannot be worked out (the connection then fails).
         jumps: Result<Vec<JumpHop>, JumpError>,
+        /// How the first connection (to the host, or to its first jump
+        /// host) is made. A proxy command for that connection wins.
+        dialer: Dialer,
     },
 }
 
@@ -145,6 +152,11 @@ pub enum ConnectError {
     CommandNotApproved,
     /// The proxy command cannot be used or could not start (why).
     ProxyCommand(String),
+    /// The WireGuard network (named) did not get the connection through.
+    Network {
+        network: String,
+        error: NetworkError,
+    },
 }
 
 impl std::fmt::Display for ConnectError {
@@ -160,6 +172,9 @@ impl std::fmt::Display for ConnectError {
                 f.write_str("the proxy command was not approved on this computer")
             }
             ConnectError::ProxyCommand(e) => write!(f, "proxy command: {e}"),
+            ConnectError::Network { network, error } => {
+                write!(f, "{network} (WireGuard): {error}")
+            }
         }
     }
 }
@@ -179,6 +194,20 @@ pub fn worth_retrying(e: &ConnectError) -> bool {
     match e {
         ConnectError::Jump { error, .. } => worth_retrying(error),
         ConnectError::Io(_) | ConnectError::Ssh(SshError::Io(_) | SshError::Disconnected) => true,
+        // The endpoint or the host may come back; a missing key, a setting
+        // or an address outside the network will not fix itself.
+        ConnectError::Network {
+            error: NetworkError::Wg(e),
+            ..
+        } => matches!(
+            e,
+            opnterm_wg::WgError::NoHandshake { .. }
+                | opnterm_wg::WgError::Endpoint { .. }
+                | opnterm_wg::WgError::Socket(_)
+                | opnterm_wg::WgError::Refused(_)
+                | opnterm_wg::WgError::TimedOut(_)
+                | opnterm_wg::WgError::Stopped(_)
+        ),
         _ => false,
     }
 }
@@ -202,12 +231,19 @@ pub async fn open(
             command,
             forwards,
             jumps,
+            dialer,
         } => match host.protocol {
             Protocol::Ssh => {
                 let jumps = jumps_of(jumps)?;
-                let (client, new_known_host, password) =
-                    connect_ssh_keep_password(host, settings, known_hosts, jumps, prompter.clone())
-                        .await?;
+                let (client, new_known_host, password) = connect_ssh_keep_password(
+                    host,
+                    settings,
+                    known_hosts,
+                    jumps,
+                    dialer,
+                    prompter.clone(),
+                )
+                .await?;
                 let sudo_password = password.filter(|_| settings.sudo_autofill.value);
                 // Shared: forwarded connections open channels on it too.
                 let client = Arc::new(client);
@@ -239,7 +275,8 @@ pub async fn open(
             Protocol::Telnet => {
                 let jumps = jumps_of(jumps)?;
                 let session =
-                    connect_telnet(host, settings, size, known_hosts, jumps, prompter).await?;
+                    connect_telnet(host, settings, size, known_hosts, jumps, dialer, prompter)
+                        .await?;
                 Ok(Opened {
                     session,
                     new_known_host: None,
@@ -294,6 +331,7 @@ pub async fn open_client(
         settings,
         known_hosts,
         jumps,
+        dialer,
         ..
     } = target
     else {
@@ -302,7 +340,7 @@ pub async fn open_client(
     if host.protocol != Protocol::Ssh {
         return Err(ConnectError::Io("this needs an SSH host".into()));
     }
-    connect_ssh(host, settings, known_hosts, jumps, prompter).await
+    connect_ssh(host, settings, known_hosts, jumps, dialer, prompter).await
 }
 
 /// Signs in to an SSH host like [`open`] does (saved credential, agent or
@@ -317,6 +355,7 @@ pub async fn open_sftp(
         settings,
         known_hosts,
         jumps,
+        dialer,
         ..
     } = target
     else {
@@ -328,7 +367,7 @@ pub async fn open_sftp(
         ));
     }
     let (client, new_known_host) =
-        connect_ssh(host, settings, known_hosts, jumps, prompter).await?;
+        connect_ssh(host, settings, known_hosts, jumps, dialer, prompter).await?;
     let sftp = Sftp::open(client)
         .await
         .map_err(|e| ConnectError::Io(e.to_string()))?;
@@ -347,10 +386,12 @@ pub async fn test_connection(
             settings,
             known_hosts,
             jumps,
+            dialer,
             ..
         } => match host.protocol {
             Protocol::Ssh => {
-                let (client, _) = connect_ssh(host, settings, known_hosts, jumps, prompter).await?;
+                let (client, _) =
+                    connect_ssh(host, settings, known_hosts, jumps, dialer, prompter).await?;
                 client.close().await;
                 Ok(())
             }
@@ -367,6 +408,7 @@ pub async fn test_connection(
                     size,
                     known_hosts,
                     jumps_of(jumps)?,
+                    dialer,
                     prompter,
                 )
                 .await?;
@@ -399,6 +441,7 @@ async fn connect_telnet(
     size: TermSize,
     known_hosts: &[KnownHostEntry],
     jumps: &[JumpHop],
+    dialer: &Dialer,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<SessionHandle, ConnectError> {
     let port = host
@@ -412,6 +455,9 @@ async fn connect_telnet(
         return Ok(opnterm_telnet::start(stream, size).await);
     }
     if jumps.is_empty() {
+        if let Some(stream) = dialer.dial(&host.address, port).await? {
+            return Ok(opnterm_telnet::start(stream, size).await);
+        }
         return tokio::time::timeout(
             CONNECT_TIMEOUT,
             opnterm_telnet::connect_tcp(&host.address, port, size),
@@ -422,16 +468,18 @@ async fn connect_telnet(
     }
     // Through jump hosts: Telnet runs over a channel from the last one,
     // which (with the hops before it) stays open while the session does.
-    let hops = connect_hops(jumps, known_hosts, &prompter).await?;
+    let hops = connect_hops(jumps, known_hosts, dialer, &prompter).await?;
     let stream = channel_to(&hops, jumps, &host.address, port).await?;
     let session = opnterm_telnet::start(stream, size).await;
     Ok(relay(session, hops, None))
 }
 
 /// Signs in to each jump host in turn, each through the one before it.
+/// The first one is reached with `dialer`.
 async fn connect_hops(
     jumps: &[JumpHop],
     known_hosts: &[KnownHostEntry],
+    dialer: &Dialer,
     prompter: &Arc<dyn CredentialPrompter>,
 ) -> Result<Vec<Arc<SshClient>>, ConnectError> {
     let mut hops: Vec<Arc<SshClient>> = Vec::new();
@@ -449,9 +497,16 @@ async fn connect_hops(
                 channel_to(&hops, &jumps[..i], &hop.host.address, port_of(&hop.host)?).await?,
             )),
         };
-        let (client, _, _) = sign_in(&hop.host, &hop.settings, known_hosts, stream, hop_prompter)
-            .await
-            .map_err(at)?;
+        let (client, _, _) = sign_in(
+            &hop.host,
+            &hop.settings,
+            known_hosts,
+            stream,
+            dialer,
+            hop_prompter,
+        )
+        .await
+        .map_err(at)?;
         // Each hop keeps the ones before it open.
         hops.push(Arc::new(client.through(hops.clone())));
     }
@@ -494,10 +549,18 @@ async fn connect_ssh(
     settings: &EffectiveSettings,
     known_hosts: &[KnownHostEntry],
     jumps: &Result<Vec<JumpHop>, JumpError>,
+    dialer: &Dialer,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SshClient, Option<KnownHostEntry>), ConnectError> {
-    let (client, known, _) =
-        connect_ssh_keep_password(host, settings, known_hosts, jumps_of(jumps)?, prompter).await?;
+    let (client, known, _) = connect_ssh_keep_password(
+        host,
+        settings,
+        known_hosts,
+        jumps_of(jumps)?,
+        dialer,
+        prompter,
+    )
+    .await?;
     Ok((client, known))
 }
 
@@ -508,15 +571,23 @@ async fn connect_ssh_keep_password(
     settings: &EffectiveSettings,
     known_hosts: &[KnownHostEntry],
     jumps: &[JumpHop],
+    dialer: &Dialer,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SshClient, Option<KnownHostEntry>, Option<Secret>), ConnectError> {
     if jumps.is_empty() {
-        return sign_in(host, settings, known_hosts, None, prompter).await;
+        return sign_in(host, settings, known_hosts, None, dialer, prompter).await;
     }
-    let hops = connect_hops(jumps, known_hosts, &prompter).await?;
+    let hops = connect_hops(jumps, known_hosts, dialer, &prompter).await?;
     let stream = channel_to(&hops, jumps, &host.address, port_of(host)?).await?;
-    let (client, known, password) =
-        sign_in(host, settings, known_hosts, Some(boxed(stream)), prompter).await?;
+    let (client, known, password) = sign_in(
+        host,
+        settings,
+        known_hosts,
+        Some(boxed(stream)),
+        dialer,
+        prompter,
+    )
+    .await?;
     Ok((client.through(hops), known, password))
 }
 
@@ -551,12 +622,14 @@ fn start_proxy(
 }
 
 /// Signs in to one SSH host, over `stream` (a channel from a jump host),
-/// through its proxy command, or over a new TCP connection.
+/// through its proxy command, or over a new connection made by `dialer`
+/// (directly or through a WireGuard network).
 async fn sign_in(
     host: &Host,
     settings: &EffectiveSettings,
     known_hosts: &[KnownHostEntry],
     stream: Option<ForwardStream>,
+    dialer: &Dialer,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SshClient, Option<KnownHostEntry>, Option<Secret>), ConnectError> {
     let port = port_of(host)?;
@@ -575,7 +648,18 @@ async fn sign_in(
             let (s, errors) = start_proxy(&c, host, port, Some(&username))?;
             (Some(Box::new(s) as ForwardStream), Some(errors))
         }
-        None => (stream, None),
+        // A channel from a jump host, else the network's connection (none
+        // for a direct dialer: SSH then connects over TCP itself).
+        None => match stream {
+            Some(s) => (Some(s), None),
+            None => (
+                dialer
+                    .dial(&host.address, port)
+                    .await?
+                    .map(|s| Box::new(s) as ForwardStream),
+                None,
+            ),
+        },
     };
     let password = match &auth {
         SshAuth::Password(p) => Some(p.clone()),

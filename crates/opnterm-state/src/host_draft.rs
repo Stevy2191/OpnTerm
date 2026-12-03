@@ -11,6 +11,7 @@ use opnterm_core::inherit::{
 };
 use opnterm_core::jump::{JumpError, JumpHop, jump_chain};
 use opnterm_core::model::{CredentialChoice, Host, Inheritable, Workspace};
+use opnterm_core::network::{Network, NetworkRoute, network_route};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
 
@@ -162,6 +163,17 @@ pub fn inherited_credential_card(
     }
 }
 
+/// The WireGuard network a host's setting points at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetworkPlan {
+    /// No network: the host is reached directly.
+    Direct,
+    /// The setting names a network that was deleted: the host is reached
+    /// directly, and the app says why ([`NetworkRoute::DELETED_NOTICE`]).
+    Deleted,
+    Through(Network),
+}
+
 /// Everything needed to open (or test) a connection to a host.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnectPlan {
@@ -182,26 +194,48 @@ pub struct ConnectPlan {
     pub metrics: bool,
     /// The hosts to connect through, first hop first, or why not.
     pub jumps: Result<Vec<JumpHop>, JumpError>,
+    /// The WireGuard network the first connection is set to go through.
+    /// This device's key for it is not here: it is read when connecting.
+    pub network: NetworkPlan,
 }
 
 impl ConnectPlan {
-    /// The jump hosts' names, first hop first ("SSH via bastion"), after
-    /// "proxy command" when the first connection runs through one.
+    /// How the first connection is made, then the jump hosts' names, first
+    /// hop first ("SSH via Home (WireGuard), bastion"): "proxy command" when
+    /// it runs through one, else the network's name when it goes through one.
     pub fn via(&self) -> Vec<String> {
         let hops: Vec<&JumpHop> = self
             .jumps
             .as_ref()
             .map(|j| j.iter().collect())
             .unwrap_or_default();
-        let first_command = match hops.first() {
-            Some(h) => h.settings.proxy_command.value.is_some(),
-            None => self.settings.proxy_command.value.is_some(),
+        let first = match self.first_hop_command() {
+            true => Some("proxy command".to_string()),
+            false => self.network().map(|n| format!("{} (WireGuard)", n.name)),
         };
-        first_command
-            .then(|| "proxy command".to_string())
+        first
             .into_iter()
             .chain(hops.iter().map(|h| h.host.name.clone()))
             .collect()
+    }
+
+    /// Whether the first connection (to the host, or to its first jump
+    /// host) runs a proxy command.
+    fn first_hop_command(&self) -> bool {
+        match self.jumps.as_ref().ok().and_then(|j| j.first()) {
+            Some(h) => h.settings.proxy_command.value.is_some(),
+            None => self.settings.proxy_command.value.is_some(),
+        }
+    }
+
+    /// The network the first connection goes through: the host's network,
+    /// unless a proxy command makes that connection (the command wins).
+    /// With jump hosts, it carries the connection to the first one.
+    pub fn network(&self) -> Option<&Network> {
+        match &self.network {
+            NetworkPlan::Through(n) if !self.first_hop_command() => Some(n),
+            _ => None,
+        }
     }
 }
 
@@ -254,6 +288,11 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         sudo_autofill: settings.sudo_autofill.value,
         metrics: settings.metrics.value,
         jumps: jump_hops(host, snap, ws),
+        network: match network_route(settings.network.value, &snap.networks) {
+            NetworkRoute::None => NetworkPlan::Direct,
+            NetworkRoute::Deleted(_) => NetworkPlan::Deleted,
+            NetworkRoute::Through(n) => NetworkPlan::Through(n.clone()),
+        },
         settings,
     }
 }

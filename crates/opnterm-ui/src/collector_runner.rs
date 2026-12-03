@@ -80,7 +80,8 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp, BorrowAppContext, Entity, Global};
 use opnterm_connect::{
-    Client, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe,
+    Client, Dialer, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe,
+    tcp_check_via,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
@@ -147,6 +148,9 @@ struct Watched {
     /// The jump hosts cannot be worked out (deleted, not SSH, a loop).
     broken_route: bool,
     protocol: Protocol,
+    /// The first connection goes through a WireGuard network: the up/down
+    /// check goes through it too.
+    network: bool,
 }
 
 /// The SSH connections kept between probes, shared with the probes.
@@ -517,6 +521,7 @@ impl CollectorRunner {
                     routed: routed(&plan),
                     broken_route: plan.jumps.is_err(),
                     protocol: h.protocol,
+                    network: plan.network().is_some(),
                 };
                 if self
                     .hosts
@@ -957,6 +962,16 @@ fn token(plan: &ConnectPlan, generation: u64, keyed: &RandomState) -> u64 {
             k.fingerprint_sha256.hash(&mut h);
         }
     }
+    // The network the first connection goes through, as it is set (not
+    // its name).
+    match plan.network() {
+        None => 0u8.hash(&mut h),
+        Some(n) => {
+            1u8.hash(&mut h);
+            n.id.0.hash(&mut h);
+            format!("{:?} {:?} {:?} {}", n.addresses, n.dns, n.peer, n.mtu).hash(&mut h);
+        }
+    }
     h.finish()
 }
 
@@ -1018,9 +1033,9 @@ fn hash_credential(c: &Credential, h: &mut impl Hasher) {
 }
 
 /// The target a terminal tab would open for `plan` (as the app's
-/// `connect::target(plan, None)`): same host, settings, trusted keys and
-/// jump hosts; no command, no port forwards.
-fn target(plan: &ConnectPlan) -> Target {
+/// `connect::target(plan, None)`): same host, settings, trusted keys, jump
+/// hosts and network; no command, no port forwards.
+fn target(plan: &ConnectPlan, dialer: Dialer) -> Target {
     Target::Remote {
         host: plan.host.clone(),
         settings: plan.settings.clone(),
@@ -1028,7 +1043,29 @@ fn target(plan: &ConnectPlan) -> Target {
         command: None,
         forwards: Vec::new(),
         jumps: plan.jumps.clone(),
+        dialer,
     }
+}
+
+/// `host`'s plan and dialer, from the data it is watched with.
+fn plan_of(
+    data: &Entity<AppData>,
+    w: &Watched,
+    host: HostId,
+    cx: &App,
+) -> Option<(ConnectPlan, Dialer)> {
+    let d = data.read(cx);
+    let plan = d
+        .workspace(w.workspace)
+        .zip(d.snapshot(w.workspace))
+        .and_then(|(ws, snap)| {
+            snap.hosts
+                .iter()
+                .find(|h| h.id == host)
+                .map(|h| connect_plan(h, snap, ws))
+        })?;
+    let dialer = crate::networks::dialer(d, &plan);
+    Some((plan, dialer))
 }
 
 /// Closes `client`, giving up after [`CLOSE_TIMEOUT`].
@@ -1175,22 +1212,14 @@ fn start_detail(data: &Entity<AppData>, host: HostId, cx: &mut App) {
             .cloned()
             .map(|w| (w, r.kept.clone(), r.prompter()))
     };
-    let plan = found.as_ref().and_then(|(w, _, _)| {
-        let d = data.read(cx);
-        d.workspace(w.workspace)
-            .zip(d.snapshot(w.workspace))
-            .and_then(|(ws, snap)| {
-                snap.hosts
-                    .iter()
-                    .find(|h| h.id == host)
-                    .map(|h| connect_plan(h, snap, ws))
-            })
-    });
-    let (Some((w, kept, prompter)), Some(plan)) = (found, plan) else {
+    let plan = found
+        .as_ref()
+        .and_then(|(w, _, _)| plan_of(data, w, host, cx));
+    let (Some((w, kept, prompter)), Some((plan, dialer))) = (found, plan) else {
         cx.update_global::<CollectorRunner, _>(|r, _| r.detail.sched.done(host, false, now_ms()));
         return;
     };
-    let target = target(&plan);
+    let target = target(&plan, dialer);
     let rx = spawn_async(cx, detail(host, w.token, w.routed, target, kept, prompter));
     let data = data.clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -1288,6 +1317,11 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
         fail_now(job, cx);
         return;
     };
+    // Behind a network, the up/down check goes through it.
+    let via = match w.network {
+        true => plan_of(data, &w, host, cx).map(|(_, d)| d),
+        false => None,
+    };
     let rx = match job {
         Job::Status(_) if w.routed || w.protocol == Protocol::Ssh => {
             let mut stale = Vec::new();
@@ -1300,29 +1334,18 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
                 } else if routed {
                     Outcome::Unchecked
                 } else {
-                    tcp_status(&p).await
+                    tcp_status(&p, via.as_ref()).await
                 }
             })
         }
-        Job::Status(_) => spawn_async(cx, async move { tcp_status(&p).await }),
+        Job::Status(_) => spawn_async(cx, async move { tcp_status(&p, via.as_ref()).await }),
         Job::Metrics(_) if w.broken_route => spawn_async(cx, async { Outcome::BrokenRoute }),
         Job::Metrics(_) => {
-            let plan = {
-                let d = data.read(cx);
-                d.workspace(w.workspace)
-                    .zip(d.snapshot(w.workspace))
-                    .and_then(|(ws, snap)| {
-                        snap.hosts
-                            .iter()
-                            .find(|h| h.id == host)
-                            .map(|h| connect_plan(h, snap, ws))
-                    })
-            };
-            let Some(plan) = plan else {
+            let Some((plan, dialer)) = plan_of(data, &w, host, cx) else {
                 fail_now(job, cx);
                 return;
             };
-            let target = target(&plan);
+            let target = target(&plan, dialer);
             spawn_async(cx, probe(host, w.token, w.routed, target, kept, prompter))
         }
     };
@@ -1338,9 +1361,15 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
     .detach();
 }
 
-/// The bare TCP up/down check.
-async fn tcp_status(p: &Polled) -> Outcome {
-    match tcp_check(&p.address, p.port, STATUS_TIMEOUT).await {
+/// The bare TCP up/down check, through the host's network when `via` is
+/// one. A network this device has no key for yet cannot say: unchecked.
+async fn tcp_status(p: &Polled, via: Option<&Dialer>) -> Outcome {
+    let checked = match via {
+        Some(Dialer::Network { key: None, .. }) => return Outcome::Unchecked,
+        Some(d) => tcp_check_via(d, &p.address, p.port, STATUS_TIMEOUT).await,
+        None => tcp_check(&p.address, p.port, STATUS_TIMEOUT).await,
+    };
+    match checked {
         Ok(took) => Outcome::Reached(Some(took.as_millis().min(u32::MAX as u128) as u32)),
         Err(e) => Outcome::Down(e == CheckError::Refused),
     }
@@ -2124,6 +2153,7 @@ mod tests {
             routed: false,
             broken_route: false,
             protocol: Protocol::Ssh,
+            network: false,
         }
     }
 
@@ -2298,6 +2328,35 @@ mod tests {
             assert_ne!(tok(&ws, &snap, &keyed), new_password);
             let plan = connect_plan(&snap.hosts[0], &snap, &ws);
             assert_ne!(token(&plan, 1, &keyed), token(&plan, 2, &keyed));
+
+            // Through a network: different, and again when the network's
+            // endpoint changes, but not when it is only renamed.
+            let direct = tok(&ws, &snap, &keyed);
+            let mut home = opnterm_core::network::Network {
+                id: opnterm_core::ids::NetworkId::new(),
+                workspace: ws.id,
+                name: "Home".into(),
+                addresses: vec!["10.99.0.2/32".parse().unwrap()],
+                dns: Vec::new(),
+                mtu: 1420,
+                peer: opnterm_core::network::Peer {
+                    public_key: "x".into(),
+                    endpoint: "home.example:51820".into(),
+                    allowed_ips: vec!["10.0.0.0/24".parse().unwrap()],
+                    persistent_keepalive: None,
+                },
+                use_when: Default::default(),
+            };
+            snap.networks = vec![home.clone()];
+            snap.hosts[0].settings.network = opnterm_core::model::Inheritable::Value(Some(home.id));
+            let through = tok(&ws, &snap, &keyed);
+            assert_ne!(through, direct);
+            home.name = "House".into();
+            snap.networks = vec![home.clone()];
+            assert_eq!(tok(&ws, &snap, &keyed), through);
+            home.peer.endpoint = "other.example:51820".into();
+            snap.networks = vec![home];
+            assert_ne!(tok(&ws, &snap, &keyed), through);
         }
 
         #[test]

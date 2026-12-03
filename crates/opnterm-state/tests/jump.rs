@@ -150,3 +150,61 @@ fn a_proxy_command_shows_where_it_is_used() {
     snap.hosts[1].settings.proxy_command = Inheritable::Value(None);
     assert_eq!(plan_of("switch", &w, &snap).via(), ["bastion"]);
 }
+
+fn home_network(w: &Workspace) -> opnterm_core::network::Network {
+    opnterm_core::network::Network {
+        id: NetworkId::new(),
+        workspace: w.id,
+        name: "Home".into(),
+        addresses: vec!["10.99.0.2/32".parse().unwrap()],
+        dns: Vec::new(),
+        mtu: 1420,
+        peer: opnterm_core::network::Peer {
+            public_key: "x".into(),
+            endpoint: "home.example:51820".into(),
+            allowed_ips: vec!["10.99.0.0/24".parse().unwrap()],
+            persistent_keepalive: None,
+        },
+        use_when: Default::default(),
+    }
+}
+
+#[test]
+fn a_network_carries_the_first_connection() {
+    let (w, mut snap) = network();
+    let home = home_network(&w);
+    snap.networks.push(home.clone());
+    // Set on the folder: the bastion goes through it, and the switch behind
+    // the bastion reaches the bastion through it.
+    snap.folders[0].defaults.network = Inheritable::Value(Some(home.id));
+    let bastion = plan_of("bastion", &w, &snap);
+    assert_eq!(bastion.network, NetworkPlan::Through(home.clone()));
+    assert_eq!(bastion.network(), Some(&home));
+    assert_eq!(bastion.via(), ["Home (WireGuard)"]);
+    assert_eq!(
+        plan_of("switch", &w, &snap).via(),
+        ["Home (WireGuard)", "bastion"]
+    );
+    // The edge host is outside the folder.
+    assert_eq!(plan_of("edge", &w, &snap).network, NetworkPlan::Direct);
+    assert!(plan_of("edge", &w, &snap).via().is_empty());
+
+    // A proxy command for the first connection wins: the network is not used.
+    snap.hosts[1].settings.proxy_command = Inheritable::Value(Some("nc %h %p".into()));
+    let bastion = plan_of("bastion", &w, &snap);
+    assert_eq!(bastion.network(), None);
+    assert_eq!(bastion.via(), ["proxy command"]);
+    assert_eq!(plan_of("switch", &w, &snap).network(), None);
+}
+
+#[test]
+fn a_deleted_network_connects_directly() {
+    let (w, mut snap) = network();
+    let home = home_network(&w);
+    // Set, but the network itself is gone (deleted on another device).
+    snap.hosts[2].settings.network = Inheritable::Value(Some(home.id));
+    let edge = plan_of("edge", &w, &snap);
+    assert_eq!(edge.network, NetworkPlan::Deleted);
+    assert_eq!(edge.network(), None);
+    assert!(edge.via().is_empty());
+}

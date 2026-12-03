@@ -13,6 +13,7 @@ opnterm-term = { path = "../opnterm-term" }
 opnterm-ssh = { path = "../opnterm-ssh" }
 opnterm-metrics = { path = "../opnterm-metrics" }
 opnterm-telnet = { path = "../opnterm-telnet" }
+opnterm-wg = { path = "../opnterm-wg" }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["net", "rt", "sync", "time", "process", "io-util"] }
 

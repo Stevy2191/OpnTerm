@@ -1236,6 +1236,16 @@ impl AppData {
         self.snapshot(ws).map_or(&[], |s| s.snippets.as_slice())
     }
 
+    /// This device's key for `network`, if it has made or imported one.
+    /// Read from the vault each time; it is never in the snapshot.
+    pub fn network_key(
+        &self,
+        ws: WorkspaceId,
+        network: opnterm_core::ids::NetworkId,
+    ) -> Result<Option<opnterm_core::network::NetworkKey>, DataError> {
+        Ok(self.repo(ws)?.network_key(network)?)
+    }
+
     pub fn save_known_host(
         &mut self,
         ws: WorkspaceId,

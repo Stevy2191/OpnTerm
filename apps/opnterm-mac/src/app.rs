@@ -354,7 +354,11 @@ impl Connector for AppConnector {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let target = target(&plan, None);
+        let target = target(
+            &plan,
+            None,
+            opnterm_ui::networks::dialer(self.data.read(cx), &plan),
+        );
         let data = self.data.clone();
         let workspace = plan.host.workspace;
         cx.global::<Runtime>()
@@ -1893,7 +1897,11 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let target = target(&plan, None);
+        let target = target(
+            &plan,
+            None,
+            opnterm_ui::networks::dialer(self.data.read(cx), &plan),
+        );
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -2102,7 +2110,11 @@ impl Shell {
         } else {
             Ok(None)
         };
-        let target = target(&plan, None);
+        let target = target(
+            &plan,
+            None,
+            opnterm_ui::networks::dialer(self.data.read(cx), &plan),
+        );
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -2229,7 +2241,11 @@ impl Shell {
         }
         let server = self.server_route(tab, &plan, session.as_deref(), !configured.is_empty(), cx);
         let forwards = forwards_to_start(configured, owner.is_some() || in_tunnel);
-        let target = with_forwards(target(&plan, session.as_deref()), forwards);
+        let dialer = opnterm_ui::networks::dialer(self.data.read(cx), &plan);
+        let target = with_forwards(target(&plan, session.as_deref(), dialer), forwards);
+        // The network it was set to use was deleted: it connects directly,
+        // and the tab says why.
+        let network_deleted = matches!(plan.network, opnterm_state::NetworkPlan::Deleted);
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -2259,6 +2275,12 @@ impl Shell {
                         if let Some(why) = note {
                             o.session =
                                 with_note(o.session, opnterm_sync::server_run::fallback_note(&why));
+                        }
+                        if network_deleted {
+                            o.session = with_note(
+                                o.session,
+                                opnterm_core::network::NetworkRoute::DELETED_NOTICE.to_string(),
+                            );
                         }
                         o
                     });

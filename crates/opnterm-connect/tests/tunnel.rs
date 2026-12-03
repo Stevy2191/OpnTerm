@@ -157,6 +157,7 @@ fn target(
         command: None,
         forwards,
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 

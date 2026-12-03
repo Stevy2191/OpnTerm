@@ -306,16 +306,36 @@ a fork, or a fix sent upstream). One-way transfers are not affected.
 
 ## Task 5: Connecting through a network
 
-- [ ] `opnterm-connect`: a `Dialer` enum (`Direct`, `Network(Arc<NetworkManager>,
+- [x] `opnterm-connect`: a `Dialer` enum (`Direct`, `Network(Arc<NetworkManager>,
   NetworkId)`) chosen from the resolved `network` setting. It replaces the bare
   `TcpStream::connect` for the first hop in `connect_ssh`, `connect_telnet`,
   `test_connection` and the Dashboard status check. Jump-host channels and proxy
   commands are unchanged (decision 4).
-- [ ] Error messages name the network: "Home (WireGuard): no handshake ...".
-- [ ] The metrics collector and tunnels (`tunnel.rs`) use the same path, so a host behind
+- [x] Error messages name the network: "Home (WireGuard): no handshake ...".
+- [x] The metrics collector and tunnels (`tunnel.rs`) use the same path, so a host behind
   a network shows on the Dashboard while away.
-- [ ] Test `ssh_through_network` (an `sshd` fixture behind the in-process peer: shell,
+- [x] Test `ssh_through_network` (an `sshd` fixture behind the in-process peer: shell,
   SFTP, a local port forward), `jump_host_through_network`, `proxy_command_wins`.
+
+**Done 2026-12-03.** `ConnectPlan.network` (`NetworkPlan`: Direct / Deleted / Through) is
+resolved from the snapshot; `ConnectPlan::network()` is the network actually used (none
+when a proxy command makes the first connection), and `via()` starts with "Home
+(WireGuard)". This device's key is read from the vault when a target is built
+(`AppData::network_key`, `opnterm_ui::networks::dialer`), never kept in the plan or the
+snapshot. `Target::Remote.dialer` makes the first connection in `sign_in` (the host, or
+the first jump host) and for Telnet; one `NetworkManager` per process
+(`opnterm_connect::shared_manager`). Failures read "Home (WireGuard): no handshake with
+...". No key on this device fails at once with a pointer to Settings, Networks, and is
+not retried. A host whose network was deleted connects directly and its tab shows
+`NetworkRoute::DELETED_NOTICE`. The Dashboard's up/down check dials through the network
+(`tcp_check_via`), shows "unchecked" while this device has no key, and the collector's
+connection token changes with the network's settings (not its name). While the
+Dashboard watches a host behind a network, its checks keep that network running (no
+idle stop): that is what makes the host show while away. Tests `ssh_through_network`
+(shell, SFTP, a local forward), `jump_host_through_network`, `proxy_command_wins`, plus
+`telnet_through_network`, `errors_name_the_network`, and plan tests in
+`opnterm-state/tests/jump.rs`. `network_changed()` is not called yet: the app has no
+network-change event, which Task 6 adds for its path cache.
 
 ## Task 6: "Only when away"
 

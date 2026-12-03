@@ -367,6 +367,14 @@ impl Core {
                 )));
             }
             let plan = connect_plan(host, snap, ws);
+            // Through the host's network with this device's key, if set.
+            let dialer = match plan.network() {
+                None => opnterm_connect::Dialer::Direct,
+                Some(n) => opnterm_connect::Dialer::network(
+                    n.clone(),
+                    data.network_key(ws_id, n.id).ok().flatten(),
+                ),
+            };
             (
                 Target::Remote {
                     host: plan.host.clone(),
@@ -375,6 +383,7 @@ impl Core {
                     command: None,
                     forwards: Vec::new(),
                     jumps: plan.jumps.clone(),
+                    dialer,
                 },
                 plan.username_hint.clone(),
                 plan.scrollback,

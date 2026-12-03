@@ -129,6 +129,7 @@ fn target(protocol: Protocol, address: &str, port: u16, command: &str) -> Target
         command: None,
         forwards: Vec::new(),
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 

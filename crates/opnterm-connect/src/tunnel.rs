@@ -330,6 +330,7 @@ async fn connect(
         known_hosts,
         forwards,
         jumps,
+        dialer,
         ..
     } = target
     else {
@@ -338,7 +339,8 @@ async fn connect(
     if host.protocol != Protocol::Ssh {
         return Err(ConnectError::NotAvailableYet(host.protocol));
     }
-    let (client, _) = connect_ssh(host, settings, known_hosts, jumps, prompter.clone()).await?;
+    let (client, _) =
+        connect_ssh(host, settings, known_hosts, jumps, dialer, prompter.clone()).await?;
     let client = Arc::new(client);
     let refused = crate::refused_forwards(host, forwards, &*prompter).await;
     let running = Forwards::start_except(client.clone(), forwards, &refused).await;
@@ -388,6 +390,10 @@ fn failure(e: &ConnectError, attended: bool) -> Outcome {
         ConnectError::Ssh(SshError::Io(e)) | ConnectError::Io(e) => {
             Outcome::Retry(format!("could not connect: {e}"))
         }
+        // The endpoint may answer later; a missing key or a setting will
+        // not change by itself.
+        ConnectError::Network { .. } if crate::worth_retrying(e) => Outcome::Retry(e.to_string()),
+        ConnectError::Network { .. } => Outcome::GiveUp(e.to_string()),
     }
 }
 

@@ -141,6 +141,7 @@ fn remote(h: Host, c: ResolvedCredential) -> Target {
         command: None,
         forwards: Vec::new(),
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 
@@ -322,6 +323,7 @@ async fn changed_host_key_is_mismatch() {
         command: None,
         forwards: Vec::new(),
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     };
     let p = FakePrompter::new(None);
     let e = open(&t, SIZE, p.clone()).await.err().unwrap();

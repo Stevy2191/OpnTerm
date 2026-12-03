@@ -154,6 +154,7 @@ fn target(forwards: Vec<PortForward>) -> Target {
         command: None,
         forwards,
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 

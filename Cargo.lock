@@ -5289,6 +5289,7 @@ dependencies = [
  "opnterm-state",
  "opnterm-telnet",
  "opnterm-term",
+ "opnterm-wg",
  "tempfile",
  "tokio",
 ]

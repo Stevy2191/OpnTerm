@@ -169,6 +169,7 @@ fn target(port: u16, c: ResolvedCredential, known_hosts: Vec<KnownHostEntry>) ->
         command: None,
         forwards: Vec::new(),
         jumps: Ok(Vec::new()),
+        dialer: Default::default(),
     }
 }
 
