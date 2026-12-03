@@ -5374,6 +5374,7 @@ dependencies = [
  "opnterm-state",
  "opnterm-term",
  "opnterm-vault",
+ "opnterm-wg",
  "sha2 0.11.3",
  "tempfile",
  "tokio",

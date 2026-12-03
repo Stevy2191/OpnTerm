@@ -8,6 +8,7 @@
 
 mod core;
 mod error;
+mod networks;
 mod screen;
 mod session;
 mod snippets;
@@ -15,6 +16,11 @@ mod update;
 
 pub use crate::core::{Core, HostInfo, HostInput};
 pub use error::MobileError;
+pub use networks::{
+    AddedNetwork, ConfPreview, DeviceSheet, NetworkChoice, NetworkFormInput, NetworkHost,
+    NetworkInfo, NetworkPick, NetworkTone, QrCode, TestStepInfo, UseChoice, network_use_choices,
+    preview_network_conf,
+};
 pub use screen::{Run, Screen, ScreenRow};
 pub use session::{KeyCode, Prompt, PromptField, Session, SessionListener};
 pub use snippets::{SnippetInfo, SnippetInput};

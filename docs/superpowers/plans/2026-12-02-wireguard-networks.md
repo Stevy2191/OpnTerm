@@ -441,11 +441,28 @@ key if the device has one, and the device's addresses as single hosts.
 
 ## Task 8: Android
 
-- [ ] `opnterm-mobile` exposes the network list, import, key creation, status and the
+- [x] `opnterm-mobile` exposes the network list, import, key creation, status and the
   "Add this device" data. The Kotlin side adds a Networks screen and the host setting,
   matching the Mac layout. No `VpnService`: the same user-space path runs in the app
   process.
-- [ ] Import a `.conf` from a QR code (camera) as well as from a file.
+- [x] Import a `.conf` from a QR code (camera) as well as from a file.
+
+**Done 2026-12-03:** `crates/opnterm-mobile/src/networks.rs` exports the list with
+status, `preview_network_conf`, `import_network`, `create_network`, "Use this network",
+delete and stop, `device_sheet` / `save_device` (a key made for a network synced from
+another device is kept in `Core` until saved, so its public key does not change while
+the address is typed), `test_network`, the workspace default, and the host editor's
+choices and outcome. `HostInfo` and `HostInput` carry a `NetworkChoice` (Inherit, Direct,
+Through); an unchanged setting is kept even when its network was deleted. Status words
+are a copy of the desktop's `status_text` (that one lives in `opnterm-ui`). The Kotlin
+side adds `NetworksScreen.kt` (from the host list's menu), the Network picker in the
+host editor (shown once the workspace has a network), and a status line on the host list
+while a network is up. The camera scan uses `zxing-android-embedded` 4.3.0 (Apache-2.0,
+no Play services) and the `CAMERA` permission with the camera feature optional; files
+come through the system file picker; pasting the text works too. Network changes are
+picked up by the existing interface watcher in `opnterm-connect`, which also runs on
+Android. Not built here (no Android SDK on this machine): the CI `android` job builds,
+lints and runs the emulator test.
 
 ## Task 9: Docs
 
