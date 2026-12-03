@@ -10,7 +10,8 @@
 //! - **Ports**: many devices drop ping, so a device also counts as found
 //!   when one of the probed ports accepts a connection, or refuses it
 //!   (a refusal means something answered at that address).
-//! - **Names** come from reverse DNS.
+//! - **Names** are asked of the devices found, all at once: Bonjour,
+//!   NetBIOS, UPnP, SNMP (when turned on) and reverse DNS ([`names`]).
 //! - **MAC addresses** come from the system's neighbour table, read after
 //!   the sweep (its packets fill the table), for devices on a directly
 //!   attached subnet; the **manufacturer** from the built-in IEEE registry.
@@ -20,6 +21,7 @@
 
 mod icmp;
 pub mod mac;
+pub mod names;
 pub mod neigh;
 pub mod oui;
 pub mod targets;
@@ -43,6 +45,7 @@ const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
 };
 
 pub use mac::{MacAddr, Vendor, vendor_of};
+pub use names::{NameSource, UpnpInfo, best_name};
 pub use neigh::{Neighbour, attach_neighbours};
 pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
 
@@ -172,6 +175,20 @@ pub struct ScanOptions {
     pub ping_interval: Duration,
     /// Whether to look up names.
     pub resolve_names: bool,
+    /// Ask SNMP devices for their names, with this community string. Off
+    /// (`None`) unless the user turns it on for a scan.
+    pub snmp: Option<Community>,
+}
+
+/// An SNMP community string. It works like a password, so it is never
+/// printed in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Community(pub String);
+
+impl std::fmt::Debug for Community {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Community(\u{2026})")
+    }
 }
 
 impl Default for ScanOptions {
@@ -183,6 +200,7 @@ impl Default for ScanOptions {
             concurrency: 128,
             ping_interval: Duration::from_millis(2),
             resolve_names: true,
+            snmp: None,
         }
     }
 }
@@ -191,8 +209,19 @@ impl Default for ScanOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub addr: Ipv4Addr,
-    /// From reverse DNS.
-    pub name: Option<String>,
+    /// Every name found, with where it came from, grouped by source in
+    /// [`NameSource`] order. [`Device::best_name`] picks the one to show.
+    pub names: Vec<(NameSource, String)>,
+    /// mDNS service types it advertises (`_airplay._tcp`), sorted.
+    pub services: Vec<String>,
+    /// What its UPnP description says (model, manufacturer).
+    pub upnp: Option<UpnpInfo>,
+    /// Its Bonjour host names (`nas`, from `nas.local`), cleaned.
+    pub mdns_hosts: Vec<String>,
+    /// Its NetBIOS workgroup.
+    pub workgroup: Option<String>,
+    /// Its SNMP `sysDescr`.
+    pub sys_descr: Option<String>,
     /// It answered ping.
     pub ping: bool,
     /// Probed ports that accepted a connection, ascending.
@@ -206,13 +235,60 @@ pub struct Device {
     pub arp_only: bool,
 }
 
+impl Device {
+    /// A device at `addr` about which nothing is known yet.
+    pub fn new(addr: Ipv4Addr) -> Device {
+        Device {
+            addr,
+            names: Vec::new(),
+            services: Vec::new(),
+            upnp: None,
+            mdns_hosts: Vec::new(),
+            workgroup: None,
+            sys_descr: None,
+            ping: false,
+            open_ports: Vec::new(),
+            mac: None,
+            vendor: None,
+            arp_only: false,
+        }
+    }
+
+    /// The name to show, from the best source.
+    pub fn best_name(&self) -> Option<&str> {
+        best_name(&self.names)
+    }
+
+    /// Its host names, for matching saved hosts: the reverse DNS name,
+    /// then the Bonjour host names (`nas.local`). Names a device picks for
+    /// itself (Bonjour instances, UPnP, NetBIOS) are not host names.
+    pub fn host_names(&self) -> Vec<String> {
+        self.dns_name()
+            .map(str::to_string)
+            .into_iter()
+            .chain(self.mdns_hosts.iter().map(|h| format!("{h}.local")))
+            .collect()
+    }
+
+    /// Its reverse DNS name.
+    pub fn dns_name(&self) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(s, _)| *s == NameSource::Dns)
+            .map(|(_, n)| n.as_str())
+    }
+}
+
 /// What a running scan reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScanEvent {
     /// `done` of `total` addresses checked.
     Progress { done: usize, total: usize },
-    /// Looking up the names of the devices found.
-    Resolving,
+    /// The sweep is done: the devices found, by address. Their names are
+    /// being looked up; each change comes as [`ScanEvent::Updated`].
+    Found { devices: Vec<Device> },
+    /// A device found earlier, with a new name or other detail.
+    Updated(Box<Device>),
     /// The scan finished: the devices found, by address.
     Finished {
         devices: Vec<Device>,
@@ -283,13 +359,9 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     let mut devices: Vec<Device> = answered
         .into_iter()
         .map(|(addr, open_ports)| Device {
-            addr,
-            name: None,
             ping: pinged.contains(&addr),
             open_ports,
-            mac: None,
-            vendor: None,
-            arp_only: false,
+            ..Device::new(addr)
         })
         .collect();
     // The sweep made the system ask for each address's MAC (ARP), so the
@@ -313,8 +385,22 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     .await;
     attach_neighbours(&mut devices, before.as_deref(), &table, &scanned, &ifaces);
     if opts.resolve_names && !devices.is_empty() {
-        let _ = events.send(ScanEvent::Resolving).await;
-        resolve_names(&mut devices).await;
+        let _ = events
+            .send(ScanEvent::Found {
+                devices: devices.clone(),
+            })
+            .await;
+        let plan = names::Plan {
+            addrs: devices.iter().map(|d| d.addr).collect(),
+            // Multicast stays on the scanned subnet's own link.
+            multicast_if: scanned
+                .first()
+                .and_then(|a| ifaces.iter().find(|i| i.network.contains(*a)))
+                .map(|i| i.addr),
+            dns: true,
+            snmp: opts.snmp.as_ref().map(|c| c.0.clone()),
+        };
+        look_up_names(&mut devices, plan, &events).await;
     }
     let _ = events
         .send(ScanEvent::Finished {
@@ -395,27 +481,29 @@ pub async fn probe_port(addr: SocketAddr, timeout: Duration) -> PortState {
     }
 }
 
-/// Reverse DNS for each device, a few at a time, each limited to 2 s.
-async fn resolve_names(devices: &mut [Device]) {
-    let sem = Arc::new(Semaphore::new(16));
-    let mut set = JoinSet::new();
-    for (i, d) in devices.iter().enumerate() {
-        let (addr, sem) = (d.addr, sem.clone());
-        set.spawn(async move {
-            let _permit = sem.acquire_owned().await.ok();
-            let lookup = tokio::task::spawn_blocking(move || {
-                dns_lookup::lookup_addr(&IpAddr::V4(addr)).ok()
-            });
-            let name = tokio::time::timeout(Duration::from_secs(2), lookup)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .filter(|n| n.parse::<IpAddr>().is_err());
-            (i, name.map(|n| n.trim_end_matches('.').to_string()))
-        });
-    }
-    while let Some(Ok((i, name))) = set.join_next().await {
-        devices[i].name = name;
-    }
+/// Asks for the devices' names and applies each finding as it comes in,
+/// reporting the changed device.
+async fn look_up_names(
+    devices: &mut [Device],
+    plan: names::Plan,
+    events: &mpsc::Sender<ScanEvent>,
+) {
+    let (tx, mut rx) = mpsc::channel(256);
+    let index: std::collections::HashMap<Ipv4Addr, usize> = devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.addr, i))
+        .collect();
+    let apply = async {
+        while let Some((addr, finding)) = rx.recv().await {
+            if let Some(&i) = index.get(&addr)
+                && names::apply(&mut devices[i], finding)
+            {
+                let _ = events
+                    .send(ScanEvent::Updated(Box::new(devices[i].clone())))
+                    .await;
+            }
+        }
+    };
+    tokio::join!(names::lookup(plan, tx), apply);
 }

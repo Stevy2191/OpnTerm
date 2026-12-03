@@ -381,15 +381,17 @@ impl Connector for AppConnector {
 struct AppScanner;
 
 impl NetworkScanner for AppScanner {
-    fn start(&self, targets: Vec<Ipv4Addr>, cx: &mut App, mut on_event: ScanEvents) -> ScanHandle {
+    fn start(
+        &self,
+        targets: Vec<Ipv4Addr>,
+        opts: opnterm_scan::ScanOptions,
+        cx: &mut App,
+        mut on_event: ScanEvents,
+    ) -> ScanHandle {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let (fwd, events) = async_channel::unbounded();
         let rt = cx.global::<Runtime>();
-        let job = rt.spawn(opnterm_scan::scan(
-            targets,
-            opnterm_scan::ScanOptions::default(),
-            tx,
-        ));
+        let job = rt.spawn(opnterm_scan::scan(targets, opts, tx));
         // tokio channel -> main thread. Both loops end once the scan task
         // ends (finished or aborted), which closes the channels.
         rt.spawn(async move {

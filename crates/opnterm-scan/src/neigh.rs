@@ -527,13 +527,10 @@ pub fn attach_neighbours(
             continue;
         }
         devices.push(Device {
-            addr,
-            name: None,
-            ping: false,
-            open_ports: Vec::new(),
             mac: Some(mac),
             vendor: vendor_of(mac),
             arp_only: true,
+            ..Device::new(addr)
         });
     }
     devices.sort_by_key(|d| d.addr);

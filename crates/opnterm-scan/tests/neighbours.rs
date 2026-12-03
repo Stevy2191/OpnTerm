@@ -348,13 +348,9 @@ fn oui_built_in_registry() {
 
 fn device(addr: &str, ping: bool, ports: &[u16]) -> Device {
     Device {
-        addr: v4(addr),
-        name: None,
         ping,
         open_ports: ports.to_vec(),
-        mac: None,
-        vendor: None,
-        arp_only: false,
+        ..Device::new(v4(addr))
     }
 }
 

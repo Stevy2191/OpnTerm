@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Scan network": pick a subnet (from this Mac's interfaces or typed),
 //! see whether it is reachable, scan it, tick the devices to add and add
-//! them as hosts in the chosen folder. The app installs a
+//! them as hosts in the chosen folder. Devices are listed when the sweep
+//! ends and their names fill in as they arrive. The app installs a
 //! [`NetworkScanner`] that runs the scan on its async runtime; rows, names
 //! and texts live in `opnterm-state` (`scan_import`).
 
@@ -15,11 +16,14 @@ use gpui::{
 };
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::model::Protocol;
+use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
-use opnterm_scan::{Interface, ScanEvent, Targets, interfaces, reach};
+use opnterm_scan::{
+    Community, Device, Interface, ScanEvent, ScanOptions, Targets, interfaces, reach,
+};
 use opnterm_state::{
     AppData, FoundDevice, ScanRow, add_label, added_text, answered_text, found_text,
-    hosts_from_rows, scan_rows,
+    hosts_from_rows, maybe_saved_text, names_text, scan_rows, update_row,
 };
 
 use crate::dialogs::Dismissed;
@@ -52,7 +56,13 @@ impl Drop for ScanHandle {
 
 /// Runs scans on the app's async runtime (the UI crate has none).
 pub trait NetworkScanner {
-    fn start(&self, targets: Vec<Ipv4Addr>, cx: &mut App, on_event: ScanEvents) -> ScanHandle;
+    fn start(
+        &self,
+        targets: Vec<Ipv4Addr>,
+        opts: ScanOptions,
+        cx: &mut App,
+        on_event: ScanEvents,
+    ) -> ScanHandle;
 }
 
 /// The installed [`NetworkScanner`], as a GPUI global.
@@ -64,11 +74,7 @@ impl Global for ScannerHandle {}
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
     Setup,
-    Scanning {
-        done: usize,
-        total: usize,
-        resolving: bool,
-    },
+    Scanning { done: usize, total: usize },
     Results,
     Done(String),
 }
@@ -80,8 +86,15 @@ pub struct ScanDialog {
     target_name: String,
     interfaces: Vec<Interface>,
     subnet: Entity<TextField>,
+    /// Ask SNMP devices for their names, for this scan only.
+    snmp: bool,
+    community: Entity<TextField>,
     step: Step,
     rows: Vec<ScanRow>,
+    /// Names are still being looked up for the listed devices.
+    naming: bool,
+    /// Counts scans, so events still queued from a stopped one are ignored.
+    scan_id: u64,
     /// Notes about how the scan ran (no ping, refusals ignored).
     notes: Vec<String>,
     error: Option<String>,
@@ -121,7 +134,13 @@ impl ScanDialog {
                 .mono()
                 .placeholder("192.168.1.0/24 or 10.0.9.10-50")
         });
+        let community = cx.new(|cx| TextField::new("", cx).mono().masked().placeholder("public"));
         let subs = vec![
+            cx.subscribe(&community, |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Submit => this.start(cx),
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => {}
+            }),
             cx.subscribe(&subnet, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.start(cx),
                 TextFieldEvent::Cancel => cx.emit(Dismissed),
@@ -138,8 +157,12 @@ impl ScanDialog {
             target_name,
             interfaces,
             subnet,
+            snmp: false,
+            community,
             step: Step::Setup,
             rows: Vec::new(),
+            naming: false,
+            scan_id: 0,
             notes: Vec::new(),
             error: None,
             running: None,
@@ -170,18 +193,35 @@ impl ScanDialog {
             return;
         };
         let total = addrs.len();
-        self.error = None;
-        self.step = Step::Scanning {
-            done: 0,
-            total,
-            resolving: false,
+        let community = self.community.read(cx).text().trim().to_string();
+        let opts = ScanOptions {
+            snmp: self.snmp.then(|| {
+                Community(if community.is_empty() {
+                    "public".into()
+                } else {
+                    community
+                })
+            }),
+            ..ScanOptions::default()
         };
+        self.error = None;
+        self.rows.clear();
+        self.notes.clear();
+        self.naming = false;
+        self.step = Step::Scanning { done: 0, total };
+        self.scan_id += 1;
+        let id = self.scan_id;
         let this = cx.weak_entity();
         let handle = scanner.0.start(
             addrs,
+            opts,
             cx,
             Box::new(move |ev, cx| {
-                let _ = this.update(cx, |d: &mut ScanDialog, cx| d.on_event(ev, cx));
+                let _ = this.update(cx, |d: &mut ScanDialog, cx| {
+                    if d.scan_id == id {
+                        d.on_event(ev, cx)
+                    }
+                });
             }),
         );
         self.running = Some(handle);
@@ -189,23 +229,36 @@ impl ScanDialog {
     }
 
     fn on_event(&mut self, ev: ScanEvent, cx: &mut Context<Self>) {
-        let Step::Scanning { total, .. } = self.step else {
-            return;
-        };
+        // Events count while scanning, and while names fill in the list.
+        match self.step {
+            Step::Scanning { .. } => {}
+            Step::Results if self.running.is_some() => {}
+            _ => return,
+        }
         match ev {
             ScanEvent::Progress { done, total } => {
-                self.step = Step::Scanning {
-                    done,
-                    total,
-                    resolving: false,
-                };
+                if matches!(self.step, Step::Scanning { .. }) {
+                    self.step = Step::Scanning { done, total };
+                }
             }
-            ScanEvent::Resolving => {
-                self.step = Step::Scanning {
-                    done: total,
-                    total,
-                    resolving: true,
-                };
+            ScanEvent::Found { devices } => {
+                let data = self.data.clone();
+                // Matched against nothing when the workspace was locked.
+                let empty = WorkspaceSnapshot::default();
+                let snap = data.read(cx).snapshot(self.workspace).unwrap_or(&empty);
+                self.rows = scan_rows(devices.into_iter().map(found_device).collect(), snap);
+                self.naming = true;
+                self.step = Step::Results;
+            }
+            ScanEvent::Updated(device) => {
+                let data = self.data.clone();
+                // Matched against nothing when the workspace was locked.
+                let empty = WorkspaceSnapshot::default();
+                let snap = data.read(cx).snapshot(self.workspace).unwrap_or(&empty);
+                let device = found_device(*device);
+                if let Some(row) = self.rows.iter_mut().find(|r| r.device.addr == device.addr) {
+                    update_row(row, device, snap);
+                }
             }
             ScanEvent::Finished {
                 devices,
@@ -213,25 +266,21 @@ impl ScanDialog {
                 refusals_ignored,
             } => {
                 self.running = None;
-                let snap = self
-                    .data
-                    .read(cx)
-                    .snapshot(self.workspace)
-                    .cloned()
-                    .unwrap_or_default();
-                let found = devices
-                    .into_iter()
-                    .map(|d| FoundDevice {
-                        addr: d.addr,
-                        name: d.name,
-                        ping: d.ping,
-                        open_ports: d.open_ports,
-                        mac: d.mac.map(|m| m.to_string()),
-                        vendor: d.vendor.map(|v| v.to_string()),
-                        arp_only: d.arp_only,
-                    })
-                    .collect();
-                self.rows = scan_rows(found, &snap);
+                self.naming = false;
+                let data = self.data.clone();
+                // Matched against nothing when the workspace was locked.
+                let empty = WorkspaceSnapshot::default();
+                let snap = data.read(cx).snapshot(self.workspace).unwrap_or(&empty);
+                if self.rows.is_empty() {
+                    self.rows = scan_rows(devices.into_iter().map(found_device).collect(), snap);
+                } else {
+                    for d in devices {
+                        let d = found_device(d);
+                        if let Some(row) = self.rows.iter_mut().find(|r| r.device.addr == d.addr) {
+                            update_row(row, d, snap);
+                        }
+                    }
+                }
                 self.notes.clear();
                 if !ping_available {
                     self.notes.push(
@@ -256,6 +305,7 @@ impl ScanDialog {
 
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.running = None;
+        self.naming = false;
         self.step = Step::Setup;
         cx.notify();
     }
@@ -277,7 +327,12 @@ impl ScanDialog {
             r
         });
         match r {
-            Ok(()) => self.step = Step::Done(added_text(hosts.len(), &self.target_name)),
+            Ok(()) => {
+                // Names still coming in are not waited for.
+                self.running = None;
+                self.naming = false;
+                self.step = Step::Done(added_text(hosts.len(), &self.target_name));
+            }
             Err(e) => self.error = Some(format!("Could not save the hosts: {e}")),
         }
         cx.notify();
@@ -325,6 +380,33 @@ impl ScanDialog {
             ));
         }
         body = body.child(field("Subnet or range", self.subnet.clone(), theme));
+        body = body.child(
+            checkbox(
+                "scan-snmp",
+                self.snmp,
+                true,
+                div().child("Also ask SNMP devices (switches, printers) for their names"),
+                theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.snmp = !this.snmp;
+                cx.notify();
+            })),
+        );
+        if self.snmp {
+            body = body
+                .child(field(
+                    "SNMP community (for this scan only)",
+                    self.community.clone(),
+                    theme,
+                ))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme.text_muted)
+                        .child("SNMP v2c sends the community in clear text to each device found."),
+                );
+        }
         // What would be scanned, and whether it can be reached.
         match self.targets(cx) {
             Ok(t) => {
@@ -350,23 +432,13 @@ impl ScanDialog {
         body
     }
 
-    fn render_scanning(
-        &self,
-        done: usize,
-        total: usize,
-        resolving: bool,
-        theme: &Theme,
-    ) -> gpui::Div {
+    fn render_scanning(&self, done: usize, total: usize, theme: &Theme) -> gpui::Div {
         let frac = if total == 0 {
             1.0
         } else {
             done as f32 / total as f32
         };
-        let text = if resolving {
-            "Looking up names\u{2026}".to_string()
-        } else {
-            format!("Checked {done} of {total} addresses\u{2026}")
-        };
+        let text = format!("Checked {done} of {total} addresses\u{2026}");
         div()
             .flex()
             .flex_col()
@@ -401,6 +473,13 @@ impl ScanDialog {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(found_text(&self.rows)),
                 )
+                .when(self.naming, |d| {
+                    d.child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .child("Looking up names\u{2026}"),
+                    )
+                })
                 .when(!self.rows.is_empty(), |d| {
                     let link = |id: &'static str, label: &'static str| {
                         div()
@@ -469,6 +548,15 @@ impl ScanDialog {
                                     row.device.name.clone().unwrap_or_else(|| "\u{2014}".into()),
                                 ),
                         )
+                        .children(names_text(&row.device).map(|t| {
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(11.5))
+                                .text_color(theme.text_muted)
+                                .child(t)
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -490,14 +578,16 @@ impl ScanDialog {
                                                 .unwrap_or_else(|| "\u{2014}".into()),
                                         ),
                                 )
-                                .children(row.device.vendor.clone().map(|v| {
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(format!("\u{b7} {v}"))
-                                })),
+                                .children(row.device.vendor.iter().chain(&row.device.model).map(
+                                    |v| {
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(format!("\u{b7} {v}"))
+                                    },
+                                )),
                         ),
                 );
             let protocol = {
@@ -542,6 +632,7 @@ impl ScanDialog {
                             .clone()
                             .map(|name| pill(format!("saved as {name}"), theme.text_muted, theme)),
                     )
+                    .children(maybe_saved_text(row).map(|t| pill(t, theme.text_muted, theme)))
                     .child(protocol),
             );
         }
@@ -557,11 +648,7 @@ impl Render for ScanDialog {
         let step = self.step.clone();
         let content = match &step {
             Step::Setup => self.render_setup(&theme, cx),
-            Step::Scanning {
-                done,
-                total,
-                resolving,
-            } => self.render_scanning(*done, *total, *resolving, &theme),
+            Step::Scanning { done, total } => self.render_scanning(*done, *total, &theme),
             Step::Results => self.render_results(&theme, cx),
             Step::Done(text) => div().text_color(theme.success).child(text.clone()),
         };
@@ -650,5 +737,25 @@ impl Render for ScanDialog {
                 .child(body)
                 .child(footer),
         )
+    }
+}
+
+/// The dialog's view of a device the scanner found.
+fn found_device(d: Device) -> FoundDevice {
+    FoundDevice {
+        addr: d.addr,
+        name: d.best_name().map(str::to_string),
+        model: d.upnp.as_ref().and_then(|u| u.model()),
+        host_names: d.host_names(),
+        names: d
+            .names
+            .into_iter()
+            .map(|(source, name)| (source.label().to_string(), name))
+            .collect(),
+        ping: d.ping,
+        open_ports: d.open_ports,
+        mac: d.mac.map(|m| m.to_string()),
+        vendor: d.vendor.map(|v| v.to_string()),
+        arp_only: d.arp_only,
     }
 }
