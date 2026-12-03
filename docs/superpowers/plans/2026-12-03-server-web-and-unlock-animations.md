@@ -47,7 +47,7 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 1a: first set-up on the server's web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1b: sign-in page with animation and per-user choice | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1c: admin area on the web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
-| Phase 1d: web client always behind sign-in | Not started | |
+| Phase 1d: web client always behind sign-in | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
 | Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
 | Phase 3a: shared animation list (names, timings) | In progress (Stevy2191 / Claude, 2026-12-03) | |
@@ -146,6 +146,27 @@ server..." in the app) and the docs:
    as in the app. It is checked in the tab and never sent.
 6. **Size:** the web client is 1430 KiB gzipped with the admin area, under its
    1728 KiB budget.
+
+**2026-12-03 (AbyssalOath, Phase 1d).** How 1d was built:
+
+1. **The page is always served** (since 1a) and everything in it is behind
+   sign-in. `web_client` is now only the "Browser terminals" switch: it stops the
+   relay (tickets are refused with "browser terminals are turned off on this
+   server", and open connections end, as before).
+2. **The page knows the switch:** `GET /v1/info` has an optional
+   `browser_terminals` (on, and the server has the web page's files). `None` from an
+   older server counts as on, since such a server served the page only when it was
+   on. The page asks again on signing in and unlocking, and follows at once when
+   the admin changes it in the admin area.
+3. **When it is off,** the host details show a short note instead of Connect and
+   Files. Hosts can still be seen and edited. Opening a terminal or files by any
+   other path (split panes) is refused with the same note.
+4. **The app's admin switch** is now labelled "Browser terminals", with text that
+   is right for new and older servers. That is the only change to the app; Phase
+   2b replaces that page.
+5. **For 3c:** the ids main's shared list uses (`opnterm-skin`'s `UnlockStyle`,
+   snake_case) match the ids the web page and server already use. 3c can switch
+   `opnterm-web-core/src/anim.rs` to that list with no server change.
 
 ## Owner decisions (2026-12-03)
 

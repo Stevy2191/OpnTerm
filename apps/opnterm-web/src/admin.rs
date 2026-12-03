@@ -115,7 +115,17 @@ impl Admin {
         let settings = self.settings;
         self.act_or(
             move |sh| async move { sync::admin_set_settings(&client(), &sh, &s).await },
-            move |s| settings.set(Some(s)),
+            move |s: AdminSettings| {
+                // The page's own Connect and Files follow at once.
+                if let Some(on) = s.web_client {
+                    self.ctx.server.update(|st| {
+                        if let crate::text::ServerState::Ready(info) = st {
+                            info.browser_terminals = Some(on);
+                        }
+                    });
+                }
+                settings.set(Some(s));
+            },
             // A checkbox already shows the change: show the saved state.
             move || settings.update(|_| {}),
         );

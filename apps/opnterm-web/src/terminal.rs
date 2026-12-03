@@ -551,6 +551,10 @@ impl Ask for PageAsk {
 
 /// Opens `host` of `workspace` in a new tab, where `place` says.
 pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
+    if !ctx.server.get_untracked().browser_terminals() {
+        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+        return;
+    }
     let taken: Vec<String> = terms
         .tabs
         .get_untracked()

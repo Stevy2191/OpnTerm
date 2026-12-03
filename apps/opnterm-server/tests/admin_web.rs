@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the admin area on the server's web page added: resetting someone's
 //! two-factor (which also signs them out everywhere) and the opt-in update
-//! notice. Both refuse anyone but an admin.
+//! notice (both refuse anyone but an admin), and the "Browser terminals"
+//! switch, which stops only the relay.
 mod common;
 
 use common::*;
@@ -162,4 +163,83 @@ fn update_check_failure_is_reported_plainly() {
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["problem"], json!("the server could not reach GitHub"));
     assert_eq!(v["newer"], json!(false));
+}
+
+/// "Browser terminals" (`web_client`) only stops the relay: the web page
+/// is served either way, `/v1/info` says which, and a ticket is refused in
+/// plain words while it is off.
+#[test]
+fn browser_terminals_switch_only_stops_the_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(
+        web.path().join("index.html"),
+        "<!doctype html><title>t</title>",
+    )
+    .unwrap();
+    let (s, _admin, reg) = with_admin_env(
+        dir.path(),
+        &[("OPNTERM_WEB_DIR", web.path().to_str().unwrap())],
+    );
+    let a = access(&reg);
+    let set = |on: bool| {
+        let (st, v) = s.put_auth(
+            "/v1/admin/settings",
+            &a,
+            &json!({"registration_open": false, "require_2fa": false, "web_client": on}),
+        );
+        assert_eq!(st, 200, "{v}");
+    };
+    let ticket = || {
+        s.post_auth(
+            "/v1/relay/ticket",
+            &a,
+            &json!({"host": "127.0.0.1", "port": 22, "protocol": "ssh"}),
+        )
+    };
+    let page = || {
+        reqwest::blocking::get(format!("{}/app/", s.base))
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+
+    // Off by default: the page is there, terminals are not.
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["browser_terminals"], json!(false));
+    assert_eq!(page(), 200);
+    let (st, v) = ticket();
+    assert_eq!(st, 403, "{v}");
+    assert!(
+        v.to_string().contains("browser terminals are turned off"),
+        "{v}"
+    );
+
+    set(true);
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["browser_terminals"], json!(true));
+    // Past the switch (the relay may still refuse this address itself).
+    let (_, v) = ticket();
+    assert!(!v.to_string().contains("turned off"), "{v}");
+
+    set(false);
+    assert_eq!(s.get("/v1/info").1["browser_terminals"], json!(false));
+    assert_eq!(page(), 200);
+}
+
+/// Without the web page's files there are no browser terminals to offer.
+#[test]
+fn no_browser_terminals_without_the_web_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("no-web-files");
+    let (s, _admin, reg) = with_admin_env(
+        dir.path(),
+        &[("OPNTERM_WEB_DIR", missing.to_str().unwrap())],
+    );
+    s.put_auth(
+        "/v1/admin/settings",
+        &access(&reg),
+        &json!({"registration_open": false, "require_2fa": false, "web_client": true}),
+    );
+    assert_eq!(s.get("/v1/info").1["browser_terminals"], json!(false));
 }

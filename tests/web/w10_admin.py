@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The admin area on the server's web page (phase 1c): only an admin sees
+"""The admin area on the server's web page (phases 1c and 1d): only an admin sees
 it; it reminds an admin without two-factor; an invite link made there
 (token after `#`) creates an account on the page; the admin disables that
 account and resets nothing it does not have; registration and the default
-sign-in animation are saved; browser terminals, a backup key (checked
+sign-in animation are saved; turning browser terminals off takes Connect
+and Files away but keeps the hosts; a backup key (checked
 against the master password in the tab), the logs, tunnels and the
 server's version all show."""
 import json
@@ -161,5 +162,36 @@ with Browser(1200, 900) as b:
     b.click(".admin-head button", "Back to hosts")
     b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts again")
     print("10 kept after reloading; back to the hosts")
+
+    # Browser terminals off: hosts still show and open, Connect and Files go.
+    CONNECT = "[...document.querySelectorAll('.details .actions button')].some(x => x.innerText == 'Connect')"
+    PICK = "[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == 'modern').click()"
+    b.js(PICK)
+    b.wait(CONNECT, "Connect with terminals on")
+    b.click("header button", "Admin")
+    tab(b, "Features")
+    toggle(b, "#browser-terminals")
+    assert not checked(b, "#browser-terminals")
+    b.click(".admin-head button", "Back to hosts")
+    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts")
+    b.js(PICK)
+    b.wait("!!document.querySelector('.terminals-off')", "the note that terminals are off")
+    assert not b.js(CONNECT), "Connect while terminals are off"
+    assert "Edit" in b.js("document.querySelector('.details .actions').innerText")
+    b.shot("w10-7-terminals-off.png")
+    # Another browser (a fresh page) sees it too.
+    b.call("Page.reload")
+    b.wait("document.querySelector('#server-status')?.innerText.includes('Connected')", "the page again")
+    b.sign_in()
+    b.js(PICK)
+    b.wait("!!document.querySelector('.terminals-off')", "the note after signing in again")
+    b.click("header button", "Admin")
+    tab(b, "Features")
+    toggle(b, "#browser-terminals")
+    b.click(".admin-head button", "Back to hosts")
+    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts")
+    b.js(PICK)
+    b.wait(CONNECT, "Connect again")
+    print("11 browser terminals off: no Connect or Files, hosts still shown; on again")
     b.assert_clean("admin")
 print("w10_admin passed")

@@ -1558,11 +1558,12 @@ impl WorkspacesPane {
             if let Some(web) = s.web_client {
                 let url = self.url(ws, cx).unwrap_or_default();
                 g = g.child(row(
-                    "Web client",
+                    "Browser terminals",
                     Some(format!(
-                        "Lets people use OpnTerm in a browser at {}/app/. Encryption still \
-                         happens on their device; the server never sees passwords or keys, \
-                         but it connects to their hosts for them and logs which ones.",
+                        "Lets people open sessions and files on this server's web page \
+                         ({}/app/). Encryption still happens in their browser; the server \
+                         never sees passwords or keys, but it connects to their hosts for them \
+                         and logs which ones. On older servers this also turns the page off.",
                         url.trim_end_matches('/')
                     )),
                     switch("adm-web", web, !loading, theme).when(!loading, |b| {

@@ -38,6 +38,22 @@ use wasm_bindgen::prelude::Closure;
 
 pub(crate) type Account = Box<WebAccount<FetchTransport>>;
 
+/// Asks the server about itself again (on opening the page, signing in and
+/// unlocking): an admin may have turned browser terminals on or off. A
+/// failure after the first answer keeps that answer.
+pub(crate) fn recheck_server(ctx: Ctx) {
+    let server = ctx.server;
+    leptos::task::spawn_local(async move {
+        match check_server(&client()).await {
+            Ok(info) => server.set(ServerState::Ready(info)),
+            Err(e) if !matches!(server.get_untracked(), ServerState::Ready(_)) => {
+                server.set(ServerState::Failed(e.user_message()))
+            }
+            Err(_) => {}
+        }
+    });
+}
+
 pub(crate) fn client() -> ServerClient<FetchTransport> {
     ServerClient::new(FetchTransport::same_origin())
 }
@@ -563,13 +579,7 @@ pub fn App() -> impl IntoView {
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
     crate::join::watch_server(ctx);
-    let server = ctx.server;
-    leptos::task::spawn_local(async move {
-        server.set(match check_server(&client()).await {
-            Ok(info) => ServerState::Ready(info),
-            Err(e) => ServerState::Failed(e.user_message()),
-        });
-    });
+    recheck_server(ctx);
     let signed_in = move || matches!(ctx.screen.get(), Screen::Locked | Screen::Vault);
     let email = move || {
         ctx.rev.track();
@@ -1182,6 +1192,7 @@ fn HostDetails(id: HostId) -> impl IntoView {
                     <dd>{value}</dd>
                 }
             };
+            let terminals = ctx.server.get().browser_terminals();
             let name = d.name.clone();
             let delete = move |_| {
                 let Some(ws) = ctx.workspace_id() else { return };
@@ -1205,15 +1216,18 @@ fn HostDetails(id: HostId) -> impl IntoView {
                     {d.jump_host.clone().map(|j| field("Through", j))}
                     {(!d.host_keys.is_empty()).then(|| field("Host key", d.host_keys.join("\n")))}
                 </dl>
+                {(!terminals).then(|| view! {
+                    <p class="muted small terminals-off">{crate::text::TERMINALS_OFF}</p>
+                })}
                 <div class="actions">
-                    {d.connectable.then(|| view! {
+                    {(d.connectable && terminals).then(|| view! {
                         <button on:click=move |_| {
                             if let Some(ws) = ctx.workspace_id() {
                                 open_host(ctx, ctx.terms, ws, id, Place::Here);
                             }
                         }>"Connect"</button>
                     })}
-                    {d.has_files.then(|| view! {
+                    {(d.has_files && terminals).then(|| view! {
                         <button class="secondary" on:click=move |_| {
                             if let Some(ws) = ctx.workspace_id() {
                                 crate::files::open_files(ctx, ctx.terms, ws, id, Place::Here);

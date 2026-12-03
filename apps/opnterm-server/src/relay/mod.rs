@@ -282,7 +282,7 @@ pub async fn ticket(
     if state.web_dir.is_none() || !state.db.call(|c| db::get_setting(c, "web_client")).await? {
         return Err(AppError::Api(
             ErrorCode::RelayRefused,
-            "the web client is turned off on this server",
+            "browser terminals are turned off on this server",
         ));
     }
     let host = clean_host(&req.host)

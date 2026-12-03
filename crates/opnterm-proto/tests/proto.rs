@@ -131,6 +131,7 @@ fn roundtrip_every_type() {
         setup_needed: false,
         require_2fa: true,
         sessions_key: Some(b(32)),
+        browser_terminals: Some(true),
     });
     rt(PreloginRequest {
         email: "a@b.c".into(),

@@ -56,6 +56,7 @@ fn play_chosen(ctx: Ctx) {
 /// Signed in: fetch the person's settings (one small request), then play.
 /// If they can't be fetched, the server's usual default plays.
 pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
+    crate::app::recheck_server(ctx);
     leptos::task::spawn_local(async move {
         if let Ok(p) = account_preferences(&client(), &shared).await {
             ctx.prefs.set(Some(p));
@@ -69,6 +70,7 @@ pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
 
 /// Unlocked: the settings are known from signing in.
 pub(crate) fn after_unlock(ctx: Ctx) {
+    crate::app::recheck_server(ctx);
     play_chosen(ctx);
 }
 

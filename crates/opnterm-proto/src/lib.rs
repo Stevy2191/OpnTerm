@@ -214,6 +214,13 @@ pub struct InfoResponse {
     /// sessions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions_key: Option<B64>,
+    /// Browser terminals are on: the web page may open SSH, Telnet and file
+    /// sessions through the server's relay (the admin's `web_client`).
+    /// When off, the page still signs in and shows and edits hosts. `None`
+    /// from a server that predates the setting's new meaning: there the
+    /// page was only served while it was on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_terminals: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
