@@ -91,6 +91,18 @@ fn without_a_key_server_sessions_cannot_be_turned_on() {
         v["server_sessions"],
         json!({"per_session": false, "stored": false})
     );
+    // What the apps and the web page poll answers with empty lists, not
+    // errors.
+    for path in [
+        "/v1/server-sessions/stored",
+        "/v1/server-sessions/tunnels",
+        "/v1/server-sessions/schedules",
+    ] {
+        let (st, v) = s.get_auth(path, &a);
+        assert_eq!(st, 200, "{path}: {v}");
+    }
+    let (_, v) = s.get_auth("/v1/server-sessions/schedules", &a);
+    assert_eq!(v, json!({"schedules": []}));
 }
 
 #[test]

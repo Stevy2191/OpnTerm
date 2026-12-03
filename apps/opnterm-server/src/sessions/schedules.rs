@@ -217,7 +217,14 @@ async fn one(state: &State, uid: &str, id: Uuid) -> Result<Scheduled, AppError> 
 
 /// `GET /v1/server-sessions/schedules`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScheduleList>, AppError> {
-    let key = the_key(&state)?;
+    // Without a sessions key there is nothing that could run, and the
+    // other lists answer with what they hold too: an empty list, not an
+    // error the apps (and the web page's console) would show.
+    let Ok(key) = the_key(&state) else {
+        return Ok(Json(ScheduleList {
+            schedules: Vec::new(),
+        }));
+    };
     let uid = user.uid.clone();
     let rows = state
         .db
