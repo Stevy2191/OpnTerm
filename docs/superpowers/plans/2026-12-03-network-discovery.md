@@ -37,8 +37,8 @@ It builds on what exists:
 |---|---|---|---|
 | 1. MAC address and manufacturer | #25 | Done | 2026-12-03 · ea9bedf · Stevy2191 (Claude) |
 | 2. Device names: Bonjour, NetBIOS, UPnP, SNMP | #26 | Done | 2026-12-03 · 71beda3 · Stevy2191 (Claude) |
-| 3. Full discovery view: table, details, actions, export, Wake-on-LAN | #28 | In progress (Stevy2191 / Claude, 2026-12-03) | |
-| 4. Device type and OS | #27 | Not started | |
+| 3. Full discovery view: table, details, actions, export, Wake-on-LAN | #28 | Done | 2026-12-03 · 0f2f264 · Stevy2191 (Claude) |
+| 4. Device type and OS | #27 | In progress (Stevy2191 / Claude, 2026-12-03) | |
 | 5. Remember networks and devices: new, gone, changed | #29 | Not started | |
 | 6. Watch a network and alert | #30 | Not started | |
 | 7. Discovery on the server (opt-in, admin-only) | — | Not started | |
