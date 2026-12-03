@@ -57,6 +57,30 @@ class EndToEndTest {
     private fun waitFor(timeoutMs: Long = 30_000, what: () -> Boolean) = rule.waitUntil(timeoutMs) { what() }
 
     /**
+     * Taps the button `text` until the text field `label` shows. A tap can be
+     * lost on a CI emulator (a system dialog such as "System UI isn't
+     * responding" covering the app for a moment). It is tapped again only
+     * while it is the only node with that text: once the dialog is opening
+     * (its title may match too), the test just waits for the field.
+     */
+    private fun tapUntilField(text: String, label: String) {
+        val shown = { rule.onAllNodes(hasSetTextAction() and hasText(label)).fetchSemanticsNodes().isNotEmpty() }
+        repeat(5) {
+            if (shown()) return
+            if (rule.onAllNodes(hasText(text)).fetchSemanticsNodes().size == 1) {
+                rule.onNodeWithText(text).performClick()
+            }
+            try {
+                waitFor(5_000) { shown() }
+                return
+            } catch (_: androidx.compose.ui.test.ComposeTimeoutException) {
+                // Not open yet: tap again.
+            }
+        }
+        waitFor { shown() }
+    }
+
+    /**
      * Fills the text field labelled `label`, once it is on screen. A dialog
      * that was just opened may not show its fields yet on a slow emulator,
      * and typing through the keyboard connection can fail while it starts,
@@ -72,6 +96,16 @@ class EndToEndTest {
 
     @Test
     fun createVaultAddHostConnectAndRunACommand() {
+        try {
+            steps()
+        } catch (e: Throwable) {
+            // What was on screen, for the CI artifact.
+            runCatching { shot("failure") }
+            throw e
+        }
+    }
+
+    private fun steps() {
         // Vault
         enter("Master password", "correct horse battery")
         enter("Repeat it", "correct horse battery")
@@ -84,7 +118,7 @@ class EndToEndTest {
         // An empty vault shows the first-host screen with its New host button.
         waitForText("Add your first host")
         shot("0-empty")
-        rule.onNodeWithText("New host").performClick()
+        tapUntilField("New host", "Name")
         enter("Name", "fixture")
         enter("Address", "10.0.2.2")
         enter("Port", "2222")
@@ -115,7 +149,7 @@ class EndToEndTest {
         // A snippet with a placeholder, sent from the snippets sheet.
         rule.onNodeWithContentDescription("Snippets").performClick()
         waitForText("New")
-        rule.onNodeWithText("New").performClick()
+        tapUntilField("New", "Name")
         enter("Name", "Say")
         enter("Commands", "echo snippet-{word}")
         rule.onNodeWithText("Save").performClick()
