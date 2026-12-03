@@ -129,6 +129,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         jump_host: v(None),
         proxy_command: v(None),
         server_sessions: v(opnterm_core::model::ServerSessions::Off),
+        network: v(None),
     }
 }
 

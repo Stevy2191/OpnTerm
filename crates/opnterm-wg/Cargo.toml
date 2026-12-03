@@ -12,3 +12,7 @@ publish = false
 # default features: they bring aws-lc-rs, and the device and TUN code are
 # not wanted. `ring` is already in the workspace through rustls.
 gotatun = { version = "0.10.3", default-features = false, features = ["ring"] }
+opnterm-core = { path = "../opnterm-core", default-features = false }
+base64 = "0.22"
+getrandom = "0.3"
+zeroize.workspace = true

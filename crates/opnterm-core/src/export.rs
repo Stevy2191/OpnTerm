@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `.opnterm` import/export. See `docs/export-format.md`.
-use crate::ids::{CredentialId, FolderId, HostId, SnippetId};
+use crate::ids::{CredentialId, FolderId, HostId, NetworkId, SnippetId};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable, Snippet,
 };
+use crate::network::Network;
 use crate::order::OrderKey;
 use crate::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
 use crate::secret::Secret;
@@ -42,6 +43,10 @@ pub struct ExportBundle {
     /// Added in 0.2.0; files from older versions have none.
     #[serde(default)]
     pub snippets: Vec<Snippet>,
+    /// WireGuard networks, never with a device's key (those are not in the
+    /// snapshot at all). Files from before networks have none.
+    #[serde(default)]
+    pub networks: Vec<Network>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +114,13 @@ fn strip_credential(c: &mut Credential, needs: &mut Vec<CredentialId>) {
 fn strip_settings(s: &mut HostSettings, needs: &mut Vec<CredentialId>) {
     if let CredentialChoice::Own(c) = &mut s.credential {
         strip_credential(c, needs);
+    }
+}
+
+fn network_ref(s: &HostSettings) -> Option<NetworkId> {
+    match s.network {
+        Inheritable::Value(id) => id,
+        Inheritable::Inherit => None,
     }
 }
 
@@ -224,6 +236,23 @@ pub fn export_bundle(
             .collect()
     };
 
+    // Part of a workspace: the networks its folders and hosts use.
+    let networks: Vec<Network> = if whole {
+        snapshot.networks.clone()
+    } else {
+        let wanted: HashSet<NetworkId> = folders
+            .iter()
+            .filter_map(|f| network_ref(&f.defaults))
+            .chain(hosts.iter().filter_map(|h| network_ref(&h.settings)))
+            .collect();
+        snapshot
+            .networks
+            .iter()
+            .filter(|n| wanted.contains(&n.id))
+            .cloned()
+            .collect()
+    };
+
     let known_hosts: Vec<KnownHostEntry> = if whole {
         snapshot.known_hosts.clone()
     } else {
@@ -263,6 +292,7 @@ pub fn export_bundle(
         } else {
             Vec::new()
         },
+        networks,
     }
 }
 
@@ -329,6 +359,10 @@ pub struct ImportPreview {
     pub snippets: usize,
     /// Snippets with the same name and body as an existing one (skipped).
     pub snippet_duplicates: usize,
+    pub networks: usize,
+    /// Networks already here (same endpoint, key and addresses): hosts
+    /// from the file use the existing one.
+    pub network_duplicates: usize,
 }
 
 fn same_pin_key(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
@@ -391,7 +425,21 @@ pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> Im
             .iter()
             .filter(|s| existing.snippets.iter().any(|e| same_snippet(e, s)))
             .count(),
+        networks: bundle.networks.len(),
+        network_duplicates: bundle
+            .networks
+            .iter()
+            .filter(|n| existing.networks.iter().any(|e| same_network(e, n)))
+            .count(),
     }
+}
+
+/// The same WireGuard network: the same endpoint and peer key, and the
+/// same addresses for this side.
+fn same_network(a: &Network, b: &Network) -> bool {
+    a.peer.public_key == b.peer.public_key
+        && a.peer.endpoint.to_lowercase() == b.peer.endpoint.to_lowercase()
+        && a.addresses == b.addresses
 }
 
 fn same_snippet(a: &Snippet, b: &Snippet) -> bool {
@@ -418,6 +466,7 @@ pub fn apply_import(
 pub struct ImportMaps {
     pub credentials: HashMap<CredentialId, CredentialId>,
     pub hosts: HashMap<HostId, HostId>,
+    pub networks: HashMap<NetworkId, NetworkId>,
 }
 
 impl ImportMaps {
@@ -429,6 +478,12 @@ impl ImportMaps {
         s.start_tunnels = false;
         if let Inheritable::Value(Some(id)) = s.jump_host {
             s.jump_host = match self.hosts.get(&id) {
+                Some(n) => Inheritable::Value(Some(*n)),
+                None => Inheritable::Inherit,
+            };
+        }
+        if let Inheritable::Value(Some(id)) = s.network {
+            s.network = match self.networks.get(&id) {
                 Some(n) => Inheritable::Value(Some(*n)),
                 None => Inheritable::Inherit,
             };
@@ -494,6 +549,20 @@ pub fn apply_import_mapped(
         .iter()
         .map(|f| (f.id, FolderId::new()))
         .collect();
+    // A network already here is used as it is; the rest are added.
+    let network_map: HashMap<NetworkId, NetworkId> = bundle
+        .networks
+        .iter()
+        .map(|n| {
+            let id = existing
+                .networks
+                .iter()
+                .find(|e| same_network(e, n))
+                .map_or_else(NetworkId::new, |e| e.id);
+            (n.id, id)
+        })
+        .collect();
+    let existing_networks: HashSet<NetworkId> = existing.networks.iter().map(|n| n.id).collect();
 
     let fix_credential = |s: &mut HostSettings| match &mut s.credential {
         CredentialChoice::Saved(id) => {
@@ -519,14 +588,36 @@ pub fn apply_import_mapped(
             };
         }
     };
+    // Likewise a network.
+    let fix_network = |s: &mut HostSettings| {
+        if let Inheritable::Value(Some(id)) = s.network {
+            s.network = match network_map.get(&id) {
+                Some(n) => Inheritable::Value(Some(*n)),
+                None if existing_networks.contains(&id) => Inheritable::Value(Some(id)),
+                None => Inheritable::Inherit,
+            };
+        }
+    };
     let fix_settings = |s: &mut HostSettings| {
         // Importing never starts forwards, and never lets the server
         // connect to a host: that is turned on by hand, after a question.
         s.start_tunnels = false;
         s.server_sessions = Inheritable::Inherit;
         fix_jump(s);
+        fix_network(s);
         fix_credential(s)
     };
+
+    for n in &bundle.networks {
+        let id = network_map[&n.id];
+        if existing_networks.contains(&id) {
+            continue;
+        }
+        let mut n = n.clone();
+        n.id = id;
+        n.workspace = ws;
+        repo.save_network(&n)?;
+    }
 
     // Existing children of the target folder: new top-level items go after them.
     let mut last_folder_key: Option<OrderKey> = existing
@@ -657,6 +748,7 @@ pub fn apply_import_mapped(
         ImportMaps {
             credentials: cred_map,
             hosts: host_map,
+            networks: network_map,
         },
     ))
 }

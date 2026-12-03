@@ -23,6 +23,7 @@ pub mod metrics_history;
 #[cfg(feature = "sqlite")]
 pub mod metrics_store;
 pub mod model;
+pub mod network;
 pub mod order;
 pub mod proxy;
 pub mod repo;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::algorithms::AlgorithmPolicy;
 use crate::forward::{ForwardKind, PortForward};
-use crate::ids::{CredentialId, FolderId, HostId, WorkspaceId};
+use crate::ids::{CredentialId, FolderId, HostId, NetworkId, WorkspaceId};
 use crate::order::OrderKey;
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
@@ -266,6 +266,13 @@ pub struct HostSettings {
     /// resets it to inherit, so a file never turns it on. Added with server
     /// sessions; older records inherit, and the app default is off.
     pub server_sessions: Inheritable<ServerSessions>,
+    /// Reach the host through a WireGuard network of the workspace
+    /// (`crate::network`). `Value(None)` is none. Folders pass it down.
+    /// With a jump host it carries the connection to the first jump host;
+    /// a proxy command or "Through server" leaves it unused. Added with
+    /// WireGuard networks; older records inherit, and the app default is
+    /// none.
+    pub network: Inheritable<Option<NetworkId>>,
 }
 
 /// How [`HostSettings`] is stored and exported. Remote forwards live in a
@@ -301,6 +308,8 @@ pub struct HostSettingsRecord {
     pub proxy_command: Inheritable<Option<String>>,
     #[serde(default = "inherit")]
     pub server_sessions: Inheritable<ServerSessions>,
+    #[serde(default = "inherit")]
+    pub network: Inheritable<Option<NetworkId>>,
 }
 
 /// A remote forward as stored (`ssh -R server_port:host:port`).
@@ -337,6 +346,7 @@ impl From<HostSettingsRecord> for HostSettings {
             jump_host: r.jump_host,
             proxy_command: r.proxy_command,
             server_sessions: r.server_sessions,
+            network: r.network,
         }
     }
 }
@@ -374,6 +384,7 @@ impl From<HostSettings> for HostSettingsRecord {
             jump_host: s.jump_host,
             proxy_command: s.proxy_command,
             server_sessions: s.server_sessions,
+            network: s.network,
         }
     }
 }
@@ -401,6 +412,7 @@ impl Default for HostSettings {
             jump_host: Inheritable::Inherit,
             proxy_command: Inheritable::Inherit,
             server_sessions: Inheritable::Inherit,
+            network: Inheritable::Inherit,
         }
     }
 }
@@ -434,6 +446,7 @@ impl HostSettings {
             jump_host: Inheritable::Value(None),
             proxy_command: Inheritable::Value(None),
             server_sessions: Inheritable::Value(ServerSessions::Off),
+            network: Inheritable::Value(None),
         }
     }
 }
@@ -547,6 +560,7 @@ mod tests {
         // Every field is written, empty or not.
         assert_eq!(obj["remote_forwards"], serde_json::json!([]));
         for key in [
+            "network",
             "proxy_command",
             "jump_host",
             "forwards",

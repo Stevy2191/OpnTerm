@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings inheritance: host -> folders (nearest first) -> workspace -> app defaults.
 use crate::algorithms::AlgorithmPolicy;
-use crate::ids::{CredentialId, FolderId, HostId};
+use crate::ids::{CredentialId, FolderId, HostId, NetworkId};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
     Inheritable, Route, ServerSessions, Workspace,
@@ -49,6 +49,9 @@ pub struct EffectiveSettings {
     pub proxy_command: Sourced<Option<String>>,
     /// Whether the server may connect to the host by itself.
     pub server_sessions: Sourced<ServerSessions>,
+    /// The WireGuard network to reach the host through, if any (see
+    /// [`crate::network::network_route`]).
+    pub network: Sourced<Option<NetworkId>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +70,7 @@ pub enum InheritField {
     JumpHost,
     ProxyCommand,
     ServerSessions,
+    Network,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -156,6 +160,7 @@ pub fn resolve(
         jump_host: pick(&layers, |s| &s.jump_host),
         proxy_command: pick(&layers, |s| &s.proxy_command),
         server_sessions: pick(&layers, |s| &s.server_sessions),
+        network: pick(&layers, |s| &s.network),
     }
 }
 
@@ -188,5 +193,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::JumpHost => s.jump_host = Inheritable::Inherit,
         InheritField::ProxyCommand => s.proxy_command = Inheritable::Inherit,
         InheritField::ServerSessions => s.server_sessions = Inheritable::Inherit,
+        InheritField::Network => s.network = Inheritable::Inherit,
     }
 }

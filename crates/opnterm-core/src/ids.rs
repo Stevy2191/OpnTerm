@@ -21,7 +21,14 @@ macro_rules! id_type {
     )*};
 }
 
-id_type!(WorkspaceId, FolderId, HostId, CredentialId, SnippetId);
+id_type!(
+    WorkspaceId,
+    FolderId,
+    HostId,
+    CredentialId,
+    SnippetId,
+    NetworkId
+);
 
 /// A server account on this device (= the server's user id).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

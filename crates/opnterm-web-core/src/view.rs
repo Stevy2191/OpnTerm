@@ -10,6 +10,7 @@ use opnterm_core::model::{
     Credential, CredentialKind, Folder, Host, HostSettings, Protocol, Snippet, SortMode, Workspace,
     WorkspaceKind,
 };
+use opnterm_core::network::Network;
 use opnterm_core::order::{NodeRef, natural_cmp, sorted_children};
 use opnterm_core::repo::{KnownHostEntry, WorkspaceInfo, WorkspaceSnapshot};
 use opnterm_core::store::RecordKind;
@@ -29,6 +30,10 @@ pub struct WorkspaceView {
     pub credentials: Vec<Credential>,
     pub known_hosts: Vec<KnownHostEntry>,
     pub snippets: Vec<Snippet>,
+    /// WireGuard networks. The web client does not use them (the server
+    /// makes its sessions), but keeps them for the host settings that
+    /// point at them.
+    pub networks: Vec<Network>,
 }
 
 impl WorkspaceView {
@@ -67,6 +72,7 @@ impl WorkspaceView {
             credentials: self.credentials.clone(),
             known_hosts: self.known_hosts.clone(),
             snippets: self.snippets.clone(),
+            networks: self.networks.clone(),
         }
     }
 }
@@ -95,6 +101,7 @@ struct Parts {
     credentials: Vec<Credential>,
     known_hosts: Vec<KnownHostEntry>,
     snippets: Vec<Snippet>,
+    networks: Vec<Network>,
     live: usize,
 }
 
@@ -150,8 +157,11 @@ impl VaultView {
                 RecordKind::Credential => p.credentials.extend(parse(payload, u)),
                 RecordKind::KnownHost => p.known_hosts.extend(parse(payload, u)),
                 RecordKind::Snippet => p.snippets.extend(parse(payload, u)),
+                RecordKind::Network => p.networks.extend(parse(payload, u)),
                 // These never sync.
-                RecordKind::ServerSession | RecordKind::SyncConflict => continue,
+                RecordKind::ServerSession | RecordKind::SyncConflict | RecordKind::NetworkKey => {
+                    continue;
+                }
             }
             p.live += 1;
         }
@@ -175,11 +185,15 @@ impl VaultView {
                 credentials: p.credentials,
                 known_hosts: p.known_hosts,
                 snippets: p.snippets,
+                networks: p.networks,
             };
             v.folders.retain(|f| f.workspace == ws);
             v.hosts.retain(|h| h.workspace == ws);
             v.credentials.retain(|c| c.workspace == ws);
             v.snippets.retain(|c| c.workspace == ws);
+            v.networks.retain(|n| n.workspace == ws);
+            v.networks
+                .sort_by(|a, b| natural_cmp(&a.name, &b.name).then(a.id.0.cmp(&b.id.0)));
             v.snippets
                 .sort_by(|a, b| a.order_key.cmp(&b.order_key).then(a.id.0.cmp(&b.id.0)));
             v.credentials

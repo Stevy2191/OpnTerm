@@ -204,6 +204,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::JumpHost,
         InheritField::ProxyCommand,
         InheritField::ServerSessions,
+        InheritField::Network,
     ] {
         clear_override(&mut h, field);
     }

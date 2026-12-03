@@ -67,6 +67,7 @@ fn sample(ws: WorkspaceId, secret: &str) -> WorkspaceSnapshot {
     let mut h10 = host(ws, 10, None, "top", "10.0.0.10");
     h10.settings.credential = CredentialChoice::Own(Box::new(cred(ws, 21, secret)));
     WorkspaceSnapshot {
+        networks: Vec::new(),
         snippets: Vec::new(),
         folders: vec![folder(ws, 1, None, "F1"), folder(ws, 2, Some(1), "F2")],
         hosts: vec![h10, host(ws, 11, Some(1), "mid", "10.0.0.11"), h12],
@@ -262,6 +263,7 @@ fn bundle_with_conflict(ws: WorkspaceId) -> ExportBundle {
     let mut a = host(ws, 1, None, "SW01", "10.1.1.1");
     a.port = Some(2222);
     ExportBundle {
+        networks: Vec::new(),
         snippets: Vec::new(),
         format: 1,
         app_version: "t".into(),

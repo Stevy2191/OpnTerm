@@ -49,13 +49,22 @@ impl Merged {
 /// Fields taken whole even though they are objects (`path`: the keys from
 /// the payload's top).
 fn atomic_path(kind: &str, path: &[String]) -> bool {
-    const SETTINGS: [&str; 4] = ["credential", "jump_host", "forwards", "remote_forwards"];
+    const SETTINGS: [&str; 5] = [
+        "credential",
+        "jump_host",
+        "forwards",
+        "remote_forwards",
+        "network",
+    ];
     let settings_field = |rest: &[String]| rest.len() == 1 && SETTINGS.contains(&rest[0].as_str());
     match kind {
         "credential" => path.len() == 1 && path[0] == "kind",
         "host" => path.len() == 2 && path[0] == "settings" && settings_field(&path[1..]),
         "folder" => path.len() == 2 && path[0] == "defaults" && settings_field(&path[1..]),
         "workspace_defaults" => settings_field(path),
+        // A peer's key, endpoint and allowed addresses belong together: two
+        // devices' edits are never mixed into a peer neither of them set.
+        "network" => path.len() == 1 && path[0] == "peer",
         _ => false,
     }
 }
@@ -382,6 +391,43 @@ mod tests {
     }
 
     #[test]
+    fn network_peer_is_atomic() {
+        let peer = |key: &str, endpoint: &str| json!({"public_key": key, "endpoint": endpoint});
+        let b = env(
+            "network",
+            1,
+            json!({"name": "Home", "peer": peer("k1", "a:1")}),
+        );
+        // One device moved the endpoint, the other set up a new peer.
+        let l = env(
+            "network",
+            2,
+            json!({"name": "Home", "peer": peer("k1", "b:1")}),
+        );
+        let r = env(
+            "network",
+            3,
+            json!({"name": "Home", "peer": peer("k2", "c:1")}),
+        );
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clash { .. }));
+        // One side's peer whole, never "k2" with "b:1".
+        assert_eq!(payload(&m)["peer"], peer("k2", "c:1"));
+        // The name still merges on its own.
+        let l = env(
+            "network",
+            2,
+            json!({"name": "House", "peer": peer("k1", "a:1")}),
+        );
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(
+            payload(&m),
+            &json!({"name": "House", "peer": peer("k2", "c:1")})
+        );
+    }
+
+    #[test]
     fn settings_credential_and_forwards_are_atomic() {
         for (kind, wrap) in [("host", "settings"), ("folder", "defaults")] {
             let p = |v: Value| json!({ wrap: {"forwards": {"o": v}} });
@@ -404,6 +450,13 @@ mod tests {
             let m = merge(Some(&b), &l, &r);
             assert!(matches!(m, Merged::Clash { .. }), "{kind}");
             assert_eq!(payload(&m)[wrap]["jump_host"], json!({"a": 1, "b": 2}));
+            let p = |v: Value| json!({ wrap: {"network": v} });
+            let b = env(kind, 1, p(json!({"a": 1, "b": 1})));
+            let l = env(kind, 2, p(json!({"a": 2, "b": 1})));
+            let r = env(kind, 3, p(json!({"a": 1, "b": 2})));
+            let m = merge(Some(&b), &l, &r);
+            assert!(matches!(m, Merged::Clash { .. }), "{kind}");
+            assert_eq!(payload(&m)[wrap]["network"], json!({"a": 1, "b": 2}));
         }
         let b = env(
             "workspace_defaults",

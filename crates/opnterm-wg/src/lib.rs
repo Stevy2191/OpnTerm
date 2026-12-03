@@ -28,5 +28,8 @@
 //! `x25519-dalek` 2): see the reason there. Remove the ignore once
 //! `gotatun` moves to `x25519-dalek` 3.
 
+pub mod config;
+pub mod keys;
+
 /// Curve25519 keys, for making each device's own WireGuard key.
 pub use gotatun::x25519;

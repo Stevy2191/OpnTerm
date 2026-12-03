@@ -195,7 +195,7 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
 
 ## Task 3: Network records
 
-- [ ] `opnterm-core/src/network.rs`:
+- [x] `opnterm-core/src/network.rs`:
   - `Network { id, workspace, name, addresses: Vec<IpNet>, dns: Vec<IpAddr>, mtu: u16
     (default 1420), peer: Peer }`
   - `Peer { public_key, endpoint (host:port), allowed_ips: Vec<IpNet>,
@@ -203,20 +203,34 @@ with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239)
   - A device-local `NetworkKey { network, private_key: Secret, preshared_key:
     Option<Secret> }`. This version supports one peer (the usual "road warrior" setup);
     the type allows more later.
-- [ ] `RecordKind::Network` (synced, in exports without keys) and
+- [x] `RecordKind::Network` (synced, in exports without keys) and
   `RecordKind::NetworkKey` (device-local like `ServerSession`: never in the snapshot,
   exports or sync).
-- [ ] `HostSettings.network: Inheritable<Option<NetworkId>>`, serde default `Inherit`,
+- [x] `HostSettings.network: Inheritable<Option<NetworkId>>`, serde default `Inherit`,
   resolved by `inherit.rs` like `jump_host`. Deleting a network turns hosts that pointed
   at it into "None" with a notice, like a deleted jump host.
-- [ ] `opnterm-wg/src/config.rs`: parse and write `wg-quick` `.conf` files (`[Interface]`
+- [x] `opnterm-wg/src/config.rs`: parse and write `wg-quick` `.conf` files (`[Interface]`
   PrivateKey, Address, DNS, MTU; one `[Peer]` with PublicKey, PresharedKey, Endpoint,
   AllowedIPs, PersistentKeepalive). Unknown keys (`PostUp`, `Table`, `FwMark`, ...) are
   reported as "ignored" and never run. Fixtures from OPNsense, pfSense, UniFi, MikroTik,
   wg-easy, GL.iNet and `wg genkey`-made configs.
-- [ ] Tests: `conf_round_trip`, `post_up_ignored_never_run`, `key_is_device_local` (a
+- [x] Tests: `conf_round_trip`, `post_up_ignored_never_run`, `key_is_device_local` (a
   synced network on a second store has no key until one is made),
   `old_record_inherits_network`.
+
+**Done 2026-12-03:** as planned, with these additions:
+- `Network` also has `use_when` (Only when away / Always, decision 5), so Task 6 needs no
+  record change.
+- A network's `peer` merges as a whole in sync, so two devices' edits never mix one
+  peer's key with another's endpoint.
+- A deleted network is not written into the hosts. They read it as
+  `NetworkRoute::Deleted`, treated as None with a notice, on every device. This is
+  the same way a deleted jump host shows up when connecting.
+- Exports and backups carry networks (never keys). On import, a network already in the
+  workspace (same peer key, endpoint and addresses) is reused.
+- `opnterm-wg/src/keys.rs` makes keys like `wg genkey` (checked against `wg pubkey`).
+- The `.conf` fixtures are written in each tool's layout with throwaway keys, not
+  exported from real devices (see `tests/fixtures/README.md`).
 
 ## Task 4: `opnterm-wg` data path
 

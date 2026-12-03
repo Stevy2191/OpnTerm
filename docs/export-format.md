@@ -37,7 +37,9 @@ A file whose format is greater than the version this build supports is refused w
   "hosts":       [ Host ],
   "credentials": [ Credential ],
   "known_hosts": [ { "host": "...", "port": 22, "algorithm": "ssh-ed25519", "fingerprint_sha256": "..." } ],
-  "needs_secret": [ "<credential uuid>" ]
+  "needs_secret": [ "<credential uuid>" ],
+  "snippets":    [ Snippet ],
+  "networks":    [ Network ]
 }
 ```
 
@@ -50,9 +52,15 @@ skips them. `proxy_command` is the host's or folder's proxy command. Whether a p
 forward or a local forward that allows other computers may run is decided on each computer (it
 asks first) and is never part of a file.
 
+`networks` (added with WireGuard networks; older files have none) uses the serde representation of
+`Network` in `crates/opnterm-core/src/network.rs`. It never holds a private or preshared key, even in
+an export or backup with secrets: each device makes its own key for a network, and keys are not part
+of the workspace snapshot at all. `HostSettings.network` is a network id (or `null` for none).
+
 Selection: an empty selection exports the whole workspace. Selecting a folder includes all descendant
 folders and hosts. Items whose parent is not exported become top-level. Credentials are included when
-referenced via `Saved` by exported items; known hosts when their host matches an exported host address.
+referenced via `Saved` by exported items; known hosts when their host matches an exported host address;
+networks when an exported folder or host is set to use them.
 
 ## Import rules
 
@@ -65,6 +73,9 @@ referenced via `Saved` by exported items; known hosts when their host matches an
   `Skip` ignores it; `Replace` overwrites the existing host's content, keeping its id, folder and position;
   `KeepBoth` imports it as `<name> (imported)`.
 - Known hosts are imported as-is; the repository de-duplicates them.
+- A network with the same peer public key, endpoint and addresses as one already in the workspace is
+  not added again: settings that pointed at it use the existing one. Other networks get fresh ids.
+  A `network` setting naming a network that is neither in the file nor already there becomes `Inherit`.
 
 ## `.opnbackup` app backup format (version 1.0)
 
