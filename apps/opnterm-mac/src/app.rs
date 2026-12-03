@@ -517,6 +517,8 @@ struct Shell {
     /// Host and Files tabs that are connected (closing one logs
     /// "disconnected" for the Dashboard).
     connected_tabs: HashSet<TabId>,
+    /// The unlock animation while it plays (above everything).
+    unlock_overlay: Option<Entity<opnterm_ui::UnlockOverlay>>,
 }
 
 /// Dragged by the sidebar's edge to resize it.
@@ -573,6 +575,24 @@ impl Shell {
             }
         });
         let snippets = cx.new(|cx| SnippetsPanel::new(data.clone(), modals.clone(), cx));
+        // Any key skips the unlock animation and goes no further: this runs
+        // before key bindings, so no shortcut acts under the overlay. With
+        // no overlay it does nothing.
+        let skip_shell = cx.entity().downgrade();
+        let skip_on_key = cx.intercept_keystrokes(move |_, _, cx| {
+            let Some(shell) = skip_shell.upgrade() else {
+                return;
+            };
+            let Some(overlay) = shell.read(cx).unlock_overlay.clone() else {
+                return;
+            };
+            shell.update(cx, |s, cx| {
+                s.unlock_overlay = None;
+                cx.notify();
+            });
+            overlay.update(cx, |o, cx| o.skip(cx));
+            cx.stop_propagation();
+        });
         let subs = vec![
             cx.subscribe(&snippets, |this: &mut Shell, _, ev: &SnippetsEvent, cx| {
                 this.snippets_event(ev, cx)
@@ -607,6 +627,7 @@ impl Shell {
                 this.data_changed(cx);
                 cx.notify();
             }),
+            skip_on_key,
         ];
         let tunnels = Tunnels::new(cx);
         opnterm_ui::collector_runner::CollectorRunner::set_approvals(
@@ -725,6 +746,7 @@ impl Shell {
             forwards_dialog: None,
             tunnels,
             connected_tabs: HashSet::new(),
+            unlock_overlay: None,
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -776,7 +798,35 @@ impl Shell {
         }
         let data = self.data.clone();
         let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
+        // Unlocked (not cancelled): the unlock animation plays over the
+        // Dashboard, which is already there; the vault work is done.
+        opnterm_ui::unlock_anim::prefetch_reduce_motion();
+        cx.subscribe(
+            &view,
+            move |this: &mut Shell, _, _: &opnterm_ui::Dismissed, cx| {
+                if this.data.read(cx).is_unlocked(ws) {
+                    this.play_unlock_animation(cx);
+                }
+            },
+        )
+        .detach();
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn play_unlock_animation(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = opnterm_ui::UnlockOverlay::start(&self.data, cx) else {
+            return;
+        };
+        cx.subscribe(
+            &view,
+            |this: &mut Shell, _, _: &opnterm_ui::UnlockOverlayDone, cx| {
+                this.unlock_overlay = None;
+                cx.notify();
+            },
+        )
+        .detach();
+        self.unlock_overlay = Some(view);
+        cx.notify();
     }
 
     /// Restore from a backup (menu, Settings, or first run). Whenever the
@@ -893,6 +943,7 @@ impl Shell {
             }
         });
         self.modals.update(cx, |m, cx| m.close_all(cx));
+        self.unlock_overlay = None;
         cx.notify();
     }
 
@@ -2785,8 +2836,9 @@ impl Render for Shell {
                         )
                         .when(snippets_open, |d| d.child(self.snippets.clone())),
                 )
-                .children(opnterm_ui::chrome::drips(&theme))
-                .child(self.modals.clone());
+                .children(opnterm_ui::chrome::frame_overlay(&theme))
+                .child(self.modals.clone())
+                .children(self.unlock_overlay.clone());
         opnterm_ui::chrome::window_frame(root, &theme)
     }
 }

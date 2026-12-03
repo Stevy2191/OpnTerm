@@ -57,6 +57,8 @@ title = "nameplate"
 status_dot = "bulb"
 terminal_frame = "porthole"
 card = "index_card"
+# The unlock animation on "Match skin" (older apps ignore this key).
+unlock = "pressure_release"
 
 [highlight]
 interface = "#e2c47a"

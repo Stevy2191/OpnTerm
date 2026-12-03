@@ -1183,13 +1183,13 @@ impl SidebarView {
                             })),
                     )
                     // A folder reads as a folder, not a host: a folder icon
-                    // and its name in the accent colour (as the Dashboard's
-                    // and Metrics' group headings).
-                    .child(folder_glyph(theme.accent).flex_shrink_0())
+                    // and its name in the accent colour, or gold (as the
+                    // Dashboard's group headings).
+                    .child(folder_glyph(crate::chrome::folder_color(theme)).flex_shrink_0())
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.accent)
+                            .text_color(crate::chrome::folder_color(theme))
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -2001,6 +2001,7 @@ impl Render for SidebarView {
             );
 
         let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -2008,6 +2009,8 @@ impl Render for SidebarView {
             .bg(theme.bg_sidebar)
             .border_r_1()
             .border_color(theme.border)
+            // A circuit board's traces, behind the rows (Copper Circuit).
+            .children(crate::chrome::board(&theme, crate::chrome::SIDEBAR_TRACES))
             .child(
                 div()
                     .px(px(12.0))

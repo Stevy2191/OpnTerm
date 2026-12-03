@@ -5289,6 +5289,7 @@ dependencies = [
  "opnterm-ssh",
  "opnterm-state",
  "opnterm-sync",
+ "opnterm-sysevents",
  "opnterm-term",
  "opnterm-vault",
  "serde_json",

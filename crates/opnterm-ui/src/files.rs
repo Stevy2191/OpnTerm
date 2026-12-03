@@ -1776,7 +1776,7 @@ impl FilesView {
                     .gap(px(6.0))
                     .flex_shrink_0()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(div().size(px(7.0)).rounded_full().bg(dot))
+                    .child(crate::chrome::status_dot(dot, 7.0, theme))
                     .child(SharedString::from(self.host_name.clone())),
             )
             .when(!self.show_mac, |d| {

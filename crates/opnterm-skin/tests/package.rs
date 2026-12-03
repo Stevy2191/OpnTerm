@@ -172,6 +172,7 @@ fn too_new_skin_rejected() {
         "min_app_version = \"0.1.8\"",
         "min_app_version = \"99.0.0\"",
     );
+    assert!(skin.contains("min_app_version = \"99.0.0\""));
     let bytes = zip_of(&[("skin.toml", skin.as_bytes())]);
     assert!(matches!(
         refused(&bytes),

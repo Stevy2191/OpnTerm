@@ -41,6 +41,7 @@ fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
         TabShape::Rect => d.rounded_t(theme.radius),
         TabShape::Arched => d.rounded_t(px(16.0)),
         TabShape::Tag => d.rounded_t(px(9.0)),
+        TabShape::Connector => d.rounded_t(px(3.0)),
     }
 }
 
@@ -66,7 +67,30 @@ fn tab_element(
         .border_r_1()
         .whitespace_nowrap();
     el = shape(el, theme.tab_shape, theme);
-    el = if active {
+    // A connector tab's active finger is gold, with dark ink on it.
+    let gold_finger = active && theme.tab_shape == TabShape::Connector;
+    let ink = |c: Hsla| if gold_finger { theme.accent_text } else { c };
+    // A dark chip under a coloured mark on the gold finger.
+    let on_chip = |mark: Div| {
+        div()
+            .flex_shrink_0()
+            .px(px(1.5))
+            .py(px(1.5))
+            .rounded(px(2.0))
+            .bg(theme.accent_text)
+            .child(mark)
+    };
+    el = if gold_finger {
+        let (gold, gold_dark, _) = crate::chrome::gold(theme);
+        el.bg(gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(gold, 0.0),
+            gpui::linear_color_stop(gold_dark, 1.0),
+        ))
+        .border_color(gold)
+        .text_color(theme.accent_text)
+        .font_weight(FontWeight::BOLD)
+    } else if active {
         // The active tab merges into the content below: its background covers
         // the strip's bottom line (see `TabStrip::render`).
         el.bg(theme.bg)
@@ -88,20 +112,24 @@ fn tab_element(
                 .flex_shrink_0()
                 .font_family(theme.mono_font.clone())
                 .text_size(px(11.0))
-                .text_color(theme.text_muted)
+                .text_color(ink(theme.text_muted))
                 .child(">_"),
         ),
         TabKind::Dashboard => el.child(
             div()
                 .flex_shrink_0()
                 .text_size(px(11.0))
-                .text_color(theme.accent)
+                .text_color(ink(theme.accent))
                 .child("\u{25a6}"),
         ),
-        TabKind::Metrics(_) => el.child(crate::sidebar::metrics_glyph(theme.accent)),
-        TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => el.child(
-            crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme),
-        ),
+        TabKind::Metrics(_) => el.child(crate::sidebar::metrics_glyph(ink(theme.accent))),
+        TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => {
+            let dot =
+                crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme);
+            // On gold the status light sits on a dark chip, so a yellow
+            // "connecting" light still shows.
+            el.child(if gold_finger { on_chip(dot) } else { dot })
+        }
     };
     el = el.child(
         div()
@@ -119,29 +147,27 @@ fn tab_element(
                 div()
                     .flex_shrink_0()
                     .text_size(px(11.0))
-                    .text_color(theme.accent)
+                    .text_color(ink(theme.accent))
                     .child("\u{21c4}"),
             );
         }
         ForwardMark::Warning | ForwardMark::Failed => {
-            el = el.child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .text_color(theme.warning)
-                    .child("\u{26a0}"),
-            );
+            let warn = div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(theme.warning)
+                .child("\u{26a0}");
+            el = el.child(if gold_finger { on_chip(warn) } else { warn });
         }
     }
     // An alert fired while the tab was in the background.
     if attention {
-        el = el.child(
-            div()
-                .flex_shrink_0()
-                .size(px(7.0))
-                .rounded_full()
-                .bg(theme.warning),
-        );
+        let mark = div()
+            .flex_shrink_0()
+            .size(px(7.0))
+            .rounded_full()
+            .bg(theme.warning);
+        el = el.child(if gold_finger { on_chip(mark) } else { mark });
     }
     let badge = match tab.kind {
         TabKind::Files(_) => Some("FILES"),
@@ -154,7 +180,7 @@ fn tab_element(
                 .flex_shrink_0()
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
+                .text_color(ink(theme.text_muted))
                 .child(badge),
         );
     }
@@ -170,8 +196,8 @@ fn tab_element(
             .size(px(14.0))
             .rounded(px(3.0))
             .text_size(px(12.0))
-            .text_color(theme.text_muted)
-            .hover(|s| s.text_color(theme.text))
+            .text_color(ink(theme.text_muted))
+            .hover(|s| s.text_color(ink(theme.text)))
             .child("\u{00d7}")
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();

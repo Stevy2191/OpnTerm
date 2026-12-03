@@ -40,7 +40,7 @@ fn slim_bar(line: Option<&StatusLine>, theme: &Theme, meter: impl FnOnce() -> Di
         .h(px(STATUS_BAR_HEIGHT))
         .px(px(14.0))
         .border_t_1()
-        .border_color(theme.border)
+        .border_color(crate::chrome::rule(theme))
         .bg(theme.bg_titlebar)
         .text_color(theme.text_muted)
         .text_size(px(11.5));

@@ -18,7 +18,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   terminal offers the password the host signs in with. Press Enter to fill it, or Esc
   (or just start typing) to enter it yourself. Off by default; works inside tmux too.
 - Six built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
-  iron, copper and patina, Classic (the original cyan look), Copper,
+  iron, copper and patina, Classic (the original cyan look), Copper Circuit (gold
+  traces, solder-pad lights and connector tabs on copper brown, an ammeter for traffic),
   Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
   Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
   Skins can be shared as `.opnskin` files (see [Customizing](CUSTOMIZING.md#make-a-skin))

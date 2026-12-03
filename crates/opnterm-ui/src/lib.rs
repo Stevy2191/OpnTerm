@@ -43,6 +43,7 @@ pub mod titlebar;
 pub mod tmux_view;
 pub mod transfer;
 pub mod tunnels_dialog;
+pub mod unlock_anim;
 pub mod vault_dialogs;
 pub mod widgets;
 pub mod workspace_settings;
@@ -83,6 +84,7 @@ pub use titlebar::TitleBar;
 pub use tmux_view::{RemoteTmux, RunDone, TmuxEvent, TmuxView};
 pub use transfer::{ExportDialog, ImportDialog};
 pub use tunnels_dialog::{TunnelsDialog, TunnelsEvent};
+pub use unlock_anim::{UnlockOverlay, UnlockOverlayDone};
 pub use vault_dialogs::{
     ChangePasswordDialog, ConnectInstead, RestoreInstead, SetupDialog, UnlockDialog,
 };
