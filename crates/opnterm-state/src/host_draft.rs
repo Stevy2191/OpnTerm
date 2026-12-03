@@ -10,8 +10,8 @@ use opnterm_core::inherit::{
     EffectiveSettings, ResolvedCredential, Source, folder_chain, resolve, source_label,
 };
 use opnterm_core::jump::{JumpError, JumpHop, jump_chain};
-use opnterm_core::model::{CredentialChoice, Host, Inheritable, Workspace};
-use opnterm_core::network::{Network, NetworkRoute, network_route};
+use opnterm_core::model::{CredentialChoice, Host, Inheritable, Protocol, Workspace};
+use opnterm_core::network::{Network, NetworkRoute, UseNetwork, network_route};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
 
@@ -202,8 +202,46 @@ pub struct ConnectPlan {
 impl ConnectPlan {
     /// How the first connection is made, then the jump hosts' names, first
     /// hop first ("SSH via Home (WireGuard), bastion"): "proxy command" when
-    /// it runs through one, else the network's name when it goes through one.
+    /// it runs through one, else the network's name when it goes through one
+    /// ("Home (WireGuard) when away" when it may connect directly).
     pub fn via(&self) -> Vec<String> {
+        let network = self.network().map(|n| match self.may_go_direct() {
+            true => format!("{} (WireGuard) when away", n.name),
+            false => format!("{} (WireGuard)", n.name),
+        });
+        self.via_with(network)
+    }
+
+    /// The first entry of [`via_used`](Self::via_used) when a network set
+    /// to "Only when away" was not needed.
+    pub const DIRECT: &str = "direct";
+
+    /// [`via`](Self::via) once connected: the network when the first
+    /// connection went through it (`through_network`, from
+    /// `Opened::network`), [`DIRECT`](Self::DIRECT) when it was set but not
+    /// needed.
+    pub fn via_used(&self, through_network: bool) -> Vec<String> {
+        let network = self.network().map(|n| match through_network {
+            true => format!("{} (WireGuard)", n.name),
+            false => Self::DIRECT.to_string(),
+        });
+        self.via_with(network)
+    }
+
+    /// Whether the first connection may be made directly although a network
+    /// is set: "Only when away", and SSH (whose host key tells the right
+    /// machine apart). Telnet always goes through the network.
+    fn may_go_direct(&self) -> bool {
+        let ssh = match self.jumps.as_ref().ok().and_then(|j| j.first()) {
+            Some(_) => true,
+            None => self.host.protocol == Protocol::Ssh,
+        };
+        ssh && self
+            .network()
+            .is_some_and(|n| n.use_when == UseNetwork::OnlyWhenAway)
+    }
+
+    fn via_with(&self, network: Option<String>) -> Vec<String> {
         let hops: Vec<&JumpHop> = self
             .jumps
             .as_ref()
@@ -211,7 +249,7 @@ impl ConnectPlan {
             .unwrap_or_default();
         let first = match self.first_hop_command() {
             true => Some("proxy command".to_string()),
-            false => self.network().map(|n| format!("{} (WireGuard)", n.name)),
+            false => network,
         };
         first
             .into_iter()

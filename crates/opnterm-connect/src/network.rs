@@ -7,7 +7,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use opnterm_core::network::{Network, NetworkKey};
+use opnterm_core::network::{Network, NetworkKey, UseNetwork};
 use opnterm_metrics::status::CheckError;
 pub use opnterm_wg::{NetworkManager, NetworkStatus, TunnelStats, WgError, WgStream};
 
@@ -129,6 +129,11 @@ impl Dialer {
 /// connection through it, closed at once. Like
 /// [`opnterm_metrics::status::tcp_check`], it returns how long the
 /// connection took.
+///
+/// With a network used "Only when away", the host is up if either way
+/// reaches it: directly first (for [`HEAD_START`](crate::HEAD_START), so at
+/// home the network is not started), then through the network. There is no
+/// host key here, so a direct answer only says something answers there.
 pub async fn tcp_check_via(
     dialer: &Dialer,
     address: &str,
@@ -136,6 +141,15 @@ pub async fn tcp_check_via(
     timeout: Duration,
 ) -> Result<Duration, CheckError> {
     let start = Instant::now();
+    if let Dialer::Network { network, .. } = dialer
+        && network.use_when == UseNetwork::OnlyWhenAway
+    {
+        let head = crate::HEAD_START.min(timeout);
+        if let Ok(took) = opnterm_metrics::status::tcp_check(address, port, head).await {
+            return Ok(took);
+        }
+    }
+    let timeout = timeout.saturating_sub(start.elapsed());
     let dialed = tokio::time::timeout(timeout, dialer.dial(address, port)).await;
     match dialed {
         Err(_) => Err(CheckError::TimedOut),

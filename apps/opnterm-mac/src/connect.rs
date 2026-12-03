@@ -339,6 +339,9 @@ pub fn mismatch_of(e: &ConnectError) -> Option<(String, String)> {
         ConnectError::Ssh(SshError::HostKeyMismatch { expected, got }) => {
             Some((expected.clone(), got.clone()))
         }
+        // "Only when away": the network is the trusted way, so a changed
+        // key there is reported (a different key on the direct way is not).
+        ConnectError::Paths { network, .. } => mismatch_of(network),
         _ => None,
     }
 }

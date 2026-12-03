@@ -180,11 +180,23 @@ fn a_network_carries_the_first_connection() {
     let bastion = plan_of("bastion", &w, &snap);
     assert_eq!(bastion.network, NetworkPlan::Through(home.clone()));
     assert_eq!(bastion.network(), Some(&home));
-    assert_eq!(bastion.via(), ["Home (WireGuard)"]);
-    assert_eq!(
-        plan_of("switch", &w, &snap).via(),
-        ["Home (WireGuard)", "bastion"]
-    );
+    // "Only when away" (the default): it may connect directly.
+    assert_eq!(bastion.via(), ["Home (WireGuard) when away"]);
+    assert_eq!(bastion.via_used(true), ["Home (WireGuard)"]);
+    assert_eq!(bastion.via_used(false), [ConnectPlan::DIRECT]);
+    let switch = plan_of("switch", &w, &snap);
+    assert_eq!(switch.via(), ["Home (WireGuard) when away", "bastion"]);
+    assert_eq!(switch.via_used(false), [ConnectPlan::DIRECT, "bastion"]);
+    // Telnet has no host key to tell the right machine apart: always the
+    // network.
+    snap.hosts[2].protocol = Protocol::Telnet;
+    snap.hosts[2].settings.network = Inheritable::Value(Some(home.id));
+    assert_eq!(plan_of("edge", &w, &snap).via(), ["Home (WireGuard)"]);
+    snap.hosts[2].protocol = Protocol::Ssh;
+    snap.hosts[2].settings.network = Inheritable::Value(None);
+    // "Always": no direct try.
+    snap.networks[0].use_when = opnterm_core::network::UseNetwork::Always;
+    assert_eq!(plan_of("bastion", &w, &snap).via(), ["Home (WireGuard)"]);
     // The edge host is outside the folder.
     assert_eq!(plan_of("edge", &w, &snap).network, NetworkPlan::Direct);
     assert!(plan_of("edge", &w, &snap).via().is_empty());

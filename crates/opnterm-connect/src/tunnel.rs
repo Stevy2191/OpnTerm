@@ -358,6 +358,12 @@ fn failure(e: &ConnectError, attended: bool) -> Outcome {
             Outcome::GiveUp(r) => Outcome::GiveUp(format!("{r} (at {host})")),
             Outcome::Stopped => Outcome::Stopped,
         },
+        // Neither way got through: the network decides, the words name both.
+        ConnectError::Paths { direct, network } => match failure(network, attended) {
+            Outcome::Retry(r) => Outcome::Retry(format!("directly: {direct}; {r}")),
+            Outcome::GiveUp(r) => Outcome::GiveUp(format!("directly: {direct}; {r}")),
+            Outcome::Stopped => Outcome::Stopped,
+        },
         ConnectError::Ssh(SshError::HostKeyMismatch { .. }) => give_up(
             "the host key changed, which may be an attack; open a terminal to the host to check it",
         ),

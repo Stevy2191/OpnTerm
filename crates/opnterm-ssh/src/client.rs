@@ -67,7 +67,7 @@ const SHELL_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often [`SshClient::closed`] checks the connection.
 const CLOSED_POLL: Duration = Duration::from_millis(250);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SshConnectOptions {
     pub host: String,
     pub port: u16,
@@ -77,6 +77,19 @@ pub struct SshConnectOptions {
     /// 0 disables keepalives.
     pub keepalive_secs: u32,
     pub known_hosts: Vec<KnownHostEntry>,
+}
+
+/// How [`SshClient::handshake`] treats a host key that is not the saved one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyCheck {
+    /// An unknown key is shown to the user to trust or not; a changed one
+    /// fails with [`SshError::HostKeyMismatch`].
+    Ask,
+    /// Only a saved key is accepted, and the user is never asked: an unknown
+    /// key fails with [`SshError::HostKeyRejected`]. For trying a host's
+    /// address on a network that may not be the host's own, where another
+    /// machine may answer.
+    SavedOnly,
 }
 
 /// Decision taken in `check_server_key`, read back by `connect`.
@@ -119,6 +132,7 @@ struct ClientHandler {
     known_hosts: Vec<KnownHostEntry>,
     prompter: Arc<dyn Prompter>,
     shared: Arc<Shared>,
+    key_check: KeyCheck,
 }
 
 impl client::Handler for ClientHandler {
@@ -154,7 +168,9 @@ impl client::Handler for ClientHandler {
                     algorithm: algorithm.clone(),
                     fingerprint_sha256: fingerprint.clone(),
                 };
-                if self.prompter.confirm_host_key(status.clone()).await {
+                if self.key_check == KeyCheck::Ask
+                    && self.prompter.confirm_host_key(status.clone()).await
+                {
                     HostKeyDecision::NewlyTrusted(entry)
                 } else {
                     HostKeyDecision::Rejected
@@ -225,6 +241,55 @@ pub struct SshClient {
     via: Vec<Arc<SshClient>>,
 }
 
+/// A connection whose host key passed the check, not signed in yet: nothing
+/// about the user (name, password, key) has been sent. Dropping it closes
+/// the connection.
+pub struct Handshake {
+    handle: client::Handle<ClientHandler>,
+    shared: Arc<Shared>,
+    newly_trusted: Option<KnownHostEntry>,
+    username: String,
+    auth: SshAuth,
+    prompter: Arc<dyn Prompter>,
+}
+
+impl std::fmt::Debug for Handshake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handshake").finish_non_exhaustive()
+    }
+}
+
+impl Handshake {
+    /// Signs in. On success also returns the host key entry the user just
+    /// trusted, if any, for the caller to save.
+    pub async fn sign_in(self) -> Result<(SshClient, Option<KnownHostEntry>), SshError> {
+        let Handshake {
+            mut handle,
+            shared,
+            newly_trusted,
+            username,
+            auth,
+            prompter,
+        } = self;
+        let authed = authenticate(&mut handle, &username, auth, &*prompter).await;
+        match authed {
+            Ok(true) => Ok((
+                SshClient {
+                    handle,
+                    shared,
+                    via: Vec::new(),
+                },
+                newly_trusted,
+            )),
+            Ok(false) => {
+                let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+                Err(SshError::AuthFailed)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
 impl SshClient {
     /// Runs the SSH handshake and authentication over `stream`. On success
     /// also returns the host key entry the user just trusted, if any, for
@@ -234,6 +299,21 @@ impl SshClient {
         opts: SshConnectOptions,
         prompter: Arc<dyn Prompter>,
     ) -> Result<(SshClient, Option<KnownHostEntry>), SshError> {
+        Self::handshake(stream, opts, prompter, KeyCheck::Ask)
+            .await?
+            .sign_in()
+            .await
+    }
+
+    /// Runs the SSH handshake over `stream`, up to and including the host
+    /// key check (see [`KeyCheck`]), and stops there: [`Handshake::sign_in`]
+    /// continues.
+    pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        stream: S,
+        opts: SshConnectOptions,
+        prompter: Arc<dyn Prompter>,
+        key_check: KeyCheck,
+    ) -> Result<Handshake, SshError> {
         let mut preferred = to_preferred(&opts.policy);
         prefer_trusted_key_types(
             &mut preferred,
@@ -254,11 +334,12 @@ impl SshClient {
             known_hosts: opts.known_hosts,
             prompter: prompter.clone(),
             shared: shared.clone(),
+            key_check,
         };
 
         let connected = client::connect_stream(Arc::new(config), stream, handler).await;
         let decision = lock(&shared.host_key).clone();
-        let mut handle = match (connected, decision) {
+        let handle = match (connected, decision) {
             (_, Some(HostKeyDecision::Mismatch { expected, got })) => {
                 return Err(SshError::HostKeyMismatch { expected, got });
             }
@@ -273,23 +354,14 @@ impl SshClient {
         if let Some(e) = &newly_trusted {
             prompter.host_key_verified(e);
         }
-
-        let authed = authenticate(&mut handle, &opts.username, opts.auth, &*prompter).await;
-        match authed {
-            Ok(true) => Ok((
-                SshClient {
-                    handle,
-                    shared,
-                    via: Vec::new(),
-                },
-                newly_trusted,
-            )),
-            Ok(false) => {
-                let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
-                Err(SshError::AuthFailed)
-            }
-            Err(e) => Err(e),
-        }
+        Ok(Handshake {
+            handle,
+            shared,
+            newly_trusted,
+            username: opts.username,
+            auth: opts.auth,
+            prompter,
+        })
     }
 
     /// Opens a TCP connection to `opts.host:opts.port` and calls [`Self::connect`].

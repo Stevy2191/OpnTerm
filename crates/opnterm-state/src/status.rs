@@ -84,6 +84,17 @@ pub enum StatusSource<'a> {
 pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine {
     let via = |protocol: Protocol, through: &[String]| match through {
         [] => protocol_label(protocol).to_string(),
+        // A network used "Only when away" that was not needed.
+        [first] if first == crate::host_draft::ConnectPlan::DIRECT => {
+            format!("{} direct", protocol_label(protocol))
+        }
+        [first, hops @ ..] if first == crate::host_draft::ConnectPlan::DIRECT => {
+            format!(
+                "{} direct via {}",
+                protocol_label(protocol),
+                hops.join(", ")
+            )
+        }
         hops => format!("{} via {}", protocol_label(protocol), hops.join(", ")),
     };
     let connection = match source {

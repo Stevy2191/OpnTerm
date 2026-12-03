@@ -102,10 +102,14 @@ impl CredentialPrompter for NeverPrompt {
 ///   network setting that cannot work → [`ProbeError::Failed`];
 /// - anything else → [`ProbeError::Failed`].
 ///
-/// A failure at a jump host counts the same way.
+/// A failure at a jump host counts the same way, and so does the network's
+/// failure when a host used "Only when away" got through neither way.
 pub fn probe_error(e: &ConnectError) -> ProbeError {
     match e {
         ConnectError::Jump { error, .. } => probe_error(error),
+        // "Only when away" and neither way got through: the network's
+        // answer counts, as the way that should work anywhere.
+        ConnectError::Paths { network, .. } => probe_error(network),
         ConnectError::Cancelled
         | ConnectError::MissingSavedCredential
         | ConnectError::CommandNotApproved

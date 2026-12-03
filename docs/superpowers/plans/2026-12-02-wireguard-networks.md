@@ -339,28 +339,54 @@ network-change event, which Task 6 adds for its path cache.
 
 ## Task 6: "Only when away"
 
-- [ ] `Network.use_when: UseWhen` (`Away` default, `Always`), synced with the network,
+- [x] `Network.use_when: UseWhen` (`Away` default, `Always`), synced with the network,
   serde default `Away`.
-- [ ] `opnterm-connect`: for SSH with `Away` and a saved host key, the first hop is
+- [x] `opnterm-connect`: for SSH with `Away` and a saved host key, the first hop is
   attempted directly; after 1.5 s without a TCP connection the network path starts as
   well. Each path runs the SSH handshake up to the host key check. The first one whose
   key matches the saved key continues to sign-in; the other is dropped. A mismatch on the
   direct path is never reported as a changed key (it is logged without the key or
   address). If both fail, the error names both ("directly: timed out; Home (WireGuard):
   no handshake ...").
-- [ ] No saved host key, or Telnet: the network path only.
-- [ ] A per-host "last path" cache (direct / network), cleared when the computer's
+- [x] No saved host key, or Telnet: the network path only.
+- [x] A per-host "last path" cache (direct / network), cleared when the computer's
   network changes (local interface addresses or default route change, or wake). With a
   cached path the race is skipped; a failure on the cached path falls back to the race
   once.
-- [ ] The Dashboard status check (TCP only, no host key) reports a host up if either
+- [x] The Dashboard status check (TCP only, no host key) reports a host up if either
   path reaches it, and the metrics collector uses the same rule as terminals.
-- [ ] The tab and the status bar show which path a session uses ("direct" or "Home
+- [x] The tab and the status bar show which path a session uses ("direct" or "Home
   (WG)").
-- [ ] Tests: `away_direct_on_lan` (the direct path wins and the network is never
+- [x] Tests: `away_direct_on_lan` (the direct path wins and the network is never
   started), `away_falls_back_to_network`, `away_wrong_key_uses_network` (no credential
   sent to the wrong machine, no warning), `away_no_saved_key_uses_network`,
   `away_telnet_uses_network`, `cache_cleared_on_network_change`, `always_skips_direct`.
+
+**Done 2026-12-03:** as planned, with these notes:
+- `use_when` was added with the record in Task 3 (`UseNetwork::OnlyWhenAway` /
+  `Always`), so this task only uses it.
+- `opnterm-ssh` splits the connection at the host key check: `SshClient::handshake`
+  returns a `Handshake` that signs in later. `KeyCheck::SavedOnly` (the direct try)
+  refuses any key but the saved one without asking or reporting a change;
+  `KeyCheck::Ask` (the network) works as before.
+- The race and the cache are in `opnterm-connect/src/away.rs`. The direct try gets the
+  1.5 s head start; with a TCP connection it gets up to 5 s to show its key before the
+  network starts too, and 10 s at most. A cached way that fails falls back to the race
+  once; a changed key on a cached network way is reported, not raced.
+- The computer's network is read every 3 s (interface addresses, and the source
+  addresses of the IPv4 and IPv6 default routes, found without sending anything); a
+  change or a wake clears the cache and makes running networks re-handshake.
+- Nothing is logged: the desktop crates have no logging. A key mismatch on the direct
+  try shows only when both ways fail, as "directly: another machine answered (not the
+  saved host key)", without the key or the address.
+- `Opened.network` names the network the first connection went through. Before
+  connecting, the status bar reads "SSH via Home (WireGuard) when away"; once connected,
+  "SSH via Home (WireGuard)" or "SSH direct".
+- The Dashboard check tries directly for the head start, then through the network.
+- Tests in `opnterm-connect/tests/away.rs` use this computer's own address on both
+  ways: the in-process peer takes it as its address in the network, so the two ways can
+  lead to different servers (2222 and 2223 have different host keys). Also
+  `status_check_takes_either_way` and `both_ways_failing_names_both`.
 
 ## Task 7: Settings → Networks (Mac and Linux app)
 

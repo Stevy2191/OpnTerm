@@ -2193,17 +2193,7 @@ impl Shell {
             }
         };
         if let Some(ht) = self.host_tabs.get_mut(&tab) {
-            let via = plan.via();
-            let line = status_line(
-                StatusSource::Remote {
-                    protocol: plan.host.protocol,
-                    credential: &plan.settings.credential.value,
-                    via: &via,
-                },
-                0,
-                0,
-            );
-            ht.connection = Some(line.connection);
+            ht.connection = Some(connection_line(&plan, &plan.via()));
         }
         let session = self.tmux_session(tab, &plan);
         let prompter = Arc::new(GpuiPrompter::new(
@@ -2264,6 +2254,7 @@ impl Shell {
                                     new_known_host: None,
                                     sudo_password: None,
                                     forwards: None,
+                                    network: None,
                                 };
                                 return (Ok(opened), Some(id));
                             }
@@ -2445,6 +2436,12 @@ impl Shell {
             }
         };
         Rc::make_mut(&mut self.content).messages.remove(&tab);
+        // The way it actually went: "Only when away" may have connected
+        // directly.
+        if let Some(ht) = self.host_tabs.get_mut(&tab) {
+            let via = plan.via_used(opened.network.is_some());
+            ht.connection = Some(connection_line(&plan, &via));
+        }
         if let Some(watch) = opened.forwards.clone() {
             self.watch_forwards(tab, plan.host.id, watch, cx);
         }
@@ -3007,4 +3004,19 @@ fn update_banner(
                     })),
             )
         })
+}
+
+/// The status bar's connection text for a remote tab going `via` the hops
+/// named.
+fn connection_line(plan: &ConnectPlan, via: &[String]) -> String {
+    status_line(
+        StatusSource::Remote {
+            protocol: plan.host.protocol,
+            credential: &plan.settings.credential.value,
+            via,
+        },
+        0,
+        0,
+    )
+    .connection
 }
