@@ -55,11 +55,11 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 3c: the same animations on the server's web page | Not started | |
 | Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 4b: Copper renamed Copper Circuit, using the new variants | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
-| Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | In progress (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | Done | 2026-12-03 · 3c6fff3 · Stevy2191 (Claude) |
 | Phase 5b: admin account at install (username + email, temporary password) | Not started | |
 | Phase 5c: sign-in by username or email | Not started | |
 | Phase 5d: first sign-in with the temporary password sets the master password, recovery key, optional two-factor | Not started | |
-| Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | In progress, installer side only (Stevy2191 / Claude, 2026-12-03) | |
+| Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | Installer side done (`opnterm-server publish`); web page part not started | 2026-12-03 · 3c6fff3 · Stevy2191 (Claude) (installer side) |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 
 ### Changes to the plan
@@ -73,6 +73,24 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
   - The animation also plays when unlocking from the sidebar after an auto-lock.
   - The metrics page has no circuit traces yet.
   - The reduced-motion check on macOS is compiled only in CI so far.
+- 2026-12-03 (Phase 5a and the installer side of 5e):
+  - The command is `opnterm-server`, written next to `compose.yml` and linked as
+    `/usr/local/bin/opnterm-server`. Not `opnterm`, which the desktop app's Linux
+    packages install as `/usr/bin/opnterm`. It has `publish`, `unpublish`, `ports`,
+    `status` and `upgrade`.
+  - The server takes one range of published ports and picks a free port from it
+    itself. So `publish` widens that one range (the ports between are mapped too),
+    and `unpublish` takes ports off its ends only, or `all`. For the web page to show
+    "run `opnterm-server publish 5432`" for a port the admin chose, the server would
+    have to let the admin choose the port (5e, web part).
+  - New installer options: `--advanced` (asks the folder and the port),
+    `--reconfigure` (asks the questions again on an existing install),
+    `--trusted-proxies LIST|docker|private`, and `--proxy local` (the same as `http`).
+    `--publish-ports` is still accepted but never asked.
+  - The DNS check for Caddy compares the domain's addresses with this machine's own
+    interfaces. It asks no outside service, so behind a router it can only warn.
+  - "In Docker on this machine" trusts the gateway of the server's Docker network. The
+    installer reads it after `docker compose up --no-start`, before the first start.
 
 ## Owner decisions (2026-12-03)
 
