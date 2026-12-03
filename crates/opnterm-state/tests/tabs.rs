@@ -220,6 +220,24 @@ fn one_dashboard_per_window() {
 }
 
 #[test]
+fn one_discovery_tab_per_window() {
+    let mut w = Workbench::new();
+    let (d, new) = w.open_discovery();
+    assert!(new);
+    assert_eq!(w.tab(d).unwrap().title, "Discovery");
+    let l = w.open(TabKind::Local, "l".into());
+    assert_eq!(w.active_tab(), Some(l));
+    // Opening it again shows the same tab.
+    assert_eq!(w.open_discovery(), (d, false));
+    assert_eq!(w.active_tab(), Some(d));
+    assert_eq!(w.tabs().filter(|t| t.kind == TabKind::Discovery).count(), 1);
+    w.close(d);
+    let (again, new) = w.open_discovery();
+    assert!(new);
+    assert_ne!(again, d);
+}
+
+#[test]
 fn one_metrics_tab_per_host_per_window() {
     let mut w = Workbench::new();
     let (h1, h2) = (HostId::new(), HostId::new());

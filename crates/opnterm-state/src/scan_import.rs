@@ -15,11 +15,27 @@ use crate::library::next_order_key;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundDevice {
     pub addr: Ipv4Addr,
-    /// From reverse DNS.
+    /// The best of its names (Bonjour, UPnP, NetBIOS, SNMP, DNS), shown as
+    /// the row's title and used as the new host's name.
     pub name: Option<String>,
+    /// Every name found: (source, name), such as ("Bonjour", "Sean's
+    /// iPhone") or ("DNS", "nas.lan").
+    pub names: Vec<(String, String)>,
+    /// The model from its UPnP description.
+    pub model: Option<String>,
+    /// Its host names: the reverse DNS name and the Bonjour host name
+    /// (`nas.local`). Only these are matched against saved hosts'
+    /// addresses; names a device picks for itself are not.
+    pub host_names: Vec<String>,
     pub ping: bool,
     /// Ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
+    /// `a4:83:e7:01:02:03`, for a device on a directly attached subnet.
+    pub mac: Option<String>,
+    /// The manufacturer, or "Private address" for a randomised MAC.
+    pub vendor: Option<String>,
+    /// Found only in the neighbour table: it answered ARP, nothing else.
+    pub arp_only: bool,
 }
 
 /// One row of the results list.
@@ -29,12 +45,16 @@ pub struct ScanRow {
     pub protocol: Protocol,
     /// The name of a saved host with this address, if any.
     pub existing: Option<String>,
+    /// The name of a saved host whose address is one of this device's host
+    /// names: it may be that host ("may be saved as …"), but the row stays
+    /// ticked, since two devices can share a name.
+    pub maybe_saved: Option<String>,
     /// Ticked for import. New devices start ticked, saved ones unticked.
     pub selected: bool,
 }
 
 impl ScanRow {
-    /// The name the new host gets: the DNS name, else the address.
+    /// The name the new host gets: the best name found, else the address.
     pub fn host_name(&self) -> String {
         self.device
             .name
@@ -54,7 +74,8 @@ pub fn suggested_protocol(open_ports: &[u16]) -> Protocol {
     }
 }
 
-/// What answered, for the list: "SSH, Telnet, HTTPS", "Ping", "Answered".
+/// What answered, for the list: "SSH, Telnet, HTTPS", "Ping", "Answered",
+/// "ARP only".
 pub fn answered_text(d: &FoundDevice) -> String {
     let mut parts: Vec<String> = d
         .open_ports
@@ -73,6 +94,9 @@ pub fn answered_text(d: &FoundDevice) -> String {
         parts.push("ping".into());
     }
     if parts.is_empty() {
+        if d.arp_only {
+            return "ARP only".into();
+        }
         // It only refused a connection: something is there.
         return "Answered".into();
     }
@@ -83,29 +107,85 @@ pub fn answered_text(d: &FoundDevice) -> String {
     s
 }
 
+/// "names: Bonjour → Sean's iPhone, DNS → seans-iphone.lan", for the
+/// row's details; `None` when no name was found.
+pub fn names_text(d: &FoundDevice) -> Option<String> {
+    if d.names.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = d
+        .names
+        .iter()
+        .map(|(source, name)| format!("{source} \u{2192} {name}"))
+        .collect();
+    Some(format!("names: {}", list.join(", ")))
+}
+
+/// A host name without a trailing `.` or `.local`, for matching.
+fn bare(s: &str) -> &str {
+    let s = s.trim().trim_end_matches('.');
+    match s.len().checked_sub(6) {
+        Some(i) if s.is_char_boundary(i) && s[i..].eq_ignore_ascii_case(".local") => &s[..i],
+        _ => s,
+    }
+}
+
+/// The saved host with the device's address (`existing`), else one whose
+/// address is one of its host names (`maybe_saved`). An address match
+/// always wins over a name match.
+fn saved_host(device: &FoundDevice, snap: &WorkspaceSnapshot) -> (Option<String>, Option<String>) {
+    let addr = device.addr.to_string();
+    if let Some(h) = snap.hosts.iter().find(|h| h.address.trim() == addr) {
+        return (Some(h.name.clone()), None);
+    }
+    let maybe = snap
+        .hosts
+        .iter()
+        .find(|h| {
+            let a = bare(&h.address);
+            !a.is_empty()
+                && device
+                    .host_names
+                    .iter()
+                    .any(|n| bare(n).eq_ignore_ascii_case(a))
+        })
+        .map(|h| h.name.clone());
+    (None, maybe)
+}
+
+/// "may be saved as nas", for a row whose host name matches a saved host.
+pub fn maybe_saved_text(row: &ScanRow) -> Option<String> {
+    row.maybe_saved
+        .as_ref()
+        .map(|n| format!("may be saved as {n}"))
+}
+
+/// Updates a row with newer details of its device (names come in after
+/// the sweep). The user's choices stay, except that a row that turns out
+/// to be a saved host (same address) is unticked.
+pub fn update_row(row: &mut ScanRow, device: FoundDevice, snap: &WorkspaceSnapshot) {
+    let (existing, maybe_saved) = saved_host(&device, snap);
+    if row.existing.is_none() && existing.is_some() {
+        row.selected = false;
+    }
+    row.existing = existing;
+    row.maybe_saved = maybe_saved;
+    row.device = device;
+}
+
 /// Rows for `devices`, sorted by address, matched against the saved hosts
-/// of `snap` (same address, or same DNS name, ignoring case).
+/// of `snap`: same address (unticked), or an address that is one of its
+/// host names (a hint only).
 pub fn scan_rows(devices: Vec<FoundDevice>, snap: &WorkspaceSnapshot) -> Vec<ScanRow> {
     let mut rows: Vec<ScanRow> = devices
         .into_iter()
         .map(|device| {
-            let addr = device.addr.to_string();
-            let existing = snap
-                .hosts
-                .iter()
-                .find(|h| {
-                    let a = h.address.trim();
-                    a == addr
-                        || device
-                            .name
-                            .as_deref()
-                            .is_some_and(|n| a.eq_ignore_ascii_case(n))
-                })
-                .map(|h| h.name.clone());
+            let (existing, maybe_saved) = saved_host(&device, snap);
             ScanRow {
                 protocol: suggested_protocol(&device.open_ports),
                 selected: existing.is_none(),
                 existing,
+                maybe_saved,
                 device,
             }
         })

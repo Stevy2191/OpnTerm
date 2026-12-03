@@ -187,4 +187,55 @@ async fn scan_finds_a_local_listener() {
     assert_eq!(devices[0].addr, ip("127.0.0.1"));
     // Only the open port is listed; the closed one just refused.
     assert_eq!(devices[0].open_ports, vec![port]);
+    // It was reported as it answered, before the end.
+    assert!(
+        events.iter().any(|e| matches!(e,
+            ScanEvent::Answered(d) if d.addr == ip("127.0.0.1") && d.open_ports == vec![port])),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn refusals_are_not_streamed() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let opts = ScanOptions {
+        ports: vec![closed],
+        connect_timeout: Duration::from_millis(300),
+        ping_wait: Duration::from_millis(200),
+        resolve_names: false,
+        ..ScanOptions::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    scan(vec![ip("127.0.0.1")], opts, tx).await;
+    let mut events = Vec::new();
+    while let Some(e) = rx.recv().await {
+        events.push(e);
+    }
+    // Only refused (and no ping here or a ping reply): reported at the
+    // end, never as it came in, unless ping answered.
+    let pinged = matches!(events.last(), Some(ScanEvent::Finished { devices, .. })
+        if devices.iter().any(|d| d.ping));
+    if !pinged {
+        assert!(
+            !events.iter().any(|e| matches!(e, ScanEvent::Answered(_))),
+            "{events:?}"
+        );
+    }
+    let Some(ScanEvent::Finished { devices, .. }) = events.last() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(devices.len(), 1);
+}
+
+#[test]
+fn common_ports_preset() {
+    assert_eq!(opnterm_scan::COMMON_PORTS.len(), 100);
+    assert!(opnterm_scan::COMMON_PORTS.windows(2).all(|w| w[0] < w[1]));
+    for p in opnterm_scan::DEFAULT_PORTS {
+        assert!(opnterm_scan::COMMON_PORTS.contains(p), "{p}");
+    }
 }

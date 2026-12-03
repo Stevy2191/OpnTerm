@@ -51,6 +51,8 @@ title = "blackletter"
 status_dot = "candle"
 terminal_frame = "mirror"
 card = "slab"
+# The unlock animation on "Match skin" (older apps ignore this key).
+unlock = "real_blood"
 
 [highlight]
 interface = "#d8c08a"

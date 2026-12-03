@@ -286,3 +286,224 @@ fn readme_lists_every_status_bar_style() {
         assert!(docs.contains(key), "CUSTOMIZING.md: {key}");
     }
 }
+
+// The value written in `skin.toml` for each variant. The matches are
+// exhaustive, so a new variant does not compile until it is named here, and
+// `every_variant_value_parses_and_is_documented` then checks that it parses
+// and that the docs list it.
+fn tab_key(v: TabShape) -> &'static str {
+    match v {
+        TabShape::Rect => "rect",
+        TabShape::Arched => "arched",
+        TabShape::Tag => "tag",
+        TabShape::Connector => "connector",
+    }
+}
+fn button_key(v: ButtonStyle) -> &'static str {
+    match v {
+        ButtonStyle::Flat => "flat",
+        ButtonStyle::Pill => "pill",
+        ButtonStyle::Seal => "seal",
+        ButtonStyle::Connector => "connector",
+    }
+}
+fn section_header_key(v: SectionHeaderStyle) -> &'static str {
+    match v {
+        SectionHeaderStyle::Label => "label",
+        SectionHeaderStyle::Plaque => "plaque",
+        SectionHeaderStyle::Blackletter => "blackletter",
+    }
+}
+fn frame_key(v: FrameStyle) -> &'static str {
+    match v {
+        FrameStyle::None => "none",
+        FrameStyle::Brass => "brass",
+        FrameStyle::Drips => "drips",
+        FrameStyle::Circuit => "circuit",
+    }
+}
+fn title_key(v: TitleStyle) -> &'static str {
+    match v {
+        TitleStyle::Plain => "plain",
+        TitleStyle::Nameplate => "nameplate",
+        TitleStyle::Blackletter => "blackletter",
+        TitleStyle::Silkscreen => "silkscreen",
+    }
+}
+fn status_dot_key(v: DotStyle) -> &'static str {
+    match v {
+        DotStyle::Dot => "dot",
+        DotStyle::Bulb => "bulb",
+        DotStyle::Candle => "candle",
+        DotStyle::Pad => "pad",
+    }
+}
+fn terminal_frame_key(v: TerminalFrame) -> &'static str {
+    match v {
+        TerminalFrame::None => "none",
+        TerminalFrame::Porthole => "porthole",
+        TerminalFrame::Mirror => "mirror",
+        TerminalFrame::Component => "component",
+    }
+}
+fn card_key(v: CardStyle) -> &'static str {
+    match v {
+        CardStyle::Card => "card",
+        CardStyle::IndexCard => "index_card",
+        CardStyle::Slab => "slab",
+    }
+}
+
+/// Every slot with its values in the docs' order, read back through the
+/// parsed skin.
+type VariantSlot = (
+    &'static str,
+    Vec<&'static str>,
+    fn(&Variants) -> &'static str,
+);
+
+fn variant_slots() -> Vec<VariantSlot> {
+    vec![
+        ("tab", vec!["rect", "arched", "tag", "connector"], |v| {
+            tab_key(v.tab)
+        }),
+        ("button", vec!["flat", "pill", "seal", "connector"], |v| {
+            button_key(v.button)
+        }),
+        (
+            "section_header",
+            vec!["label", "plaque", "blackletter"],
+            |v| section_header_key(v.section_header),
+        ),
+        ("frame", vec!["none", "brass", "drips", "circuit"], |v| {
+            frame_key(v.frame)
+        }),
+        (
+            "title",
+            vec!["plain", "nameplate", "blackletter", "silkscreen"],
+            |v| title_key(v.title),
+        ),
+        ("status_dot", vec!["dot", "bulb", "candle", "pad"], |v| {
+            status_dot_key(v.status_dot)
+        }),
+        (
+            "terminal_frame",
+            vec!["none", "porthole", "mirror", "component"],
+            |v| terminal_frame_key(v.terminal_frame),
+        ),
+        ("card", vec!["card", "index_card", "slab"], |v| {
+            card_key(v.card)
+        }),
+    ]
+}
+
+#[test]
+fn every_variant_value_parses_and_is_documented() {
+    // Line breaks in the docs do not matter.
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let readme = flat(include_str!("../README.md"));
+    let docs = flat(include_str!("../../../docs/CUSTOMIZING.md"));
+    for (slot, values, read) in variant_slots() {
+        for value in &values {
+            let s = format!("{}\n[variants]\n{slot} = \"{value}\"\n", doc("0.1.0", GOOD));
+            let skin = parse_skin(&s, None)
+                .unwrap_or_else(|e| panic!("{slot} = {value}: {e}"))
+                .skin;
+            assert_eq!(read(&skin.variants), *value, "{slot}");
+        }
+        let readme_list = format!("`{slot}` ({})", values.join("|"));
+        assert!(readme.contains(&readme_list), "README: {readme_list}");
+        let docs_list = format!("`{slot}` ({})", values.join(", "));
+        assert!(docs.contains(&docs_list), "CUSTOMIZING.md: {docs_list}");
+    }
+    // Unknown values are still refused, as before.
+    for slot in [
+        "tab",
+        "frame",
+        "title",
+        "status_dot",
+        "terminal_frame",
+        "button",
+    ] {
+        let bad = format!("{}\n[variants]\n{slot} = \"lava\"\n", doc("0.1.0", GOOD));
+        assert!(parse_skin(&bad, None).is_err(), "{slot}");
+    }
+}
+
+#[test]
+fn copper_is_now_copper_circuit() {
+    let l = builtin(Builtin::Copper);
+    assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+    let s = l.skin;
+    // Same id, so existing settings keep it.
+    assert_eq!(Builtin::Copper.key(), "copper");
+    assert_eq!(s.manifest.name, "Copper Circuit");
+    assert_eq!(s.manifest.version, "2.0.0");
+    // Its copper-brown colours stay.
+    assert_eq!(s.tokens.colors["bg"], Rgba::parse("#1a1410").unwrap());
+    assert_eq!(s.tokens.colors["accent"], Rgba::parse("#e0925a").unwrap());
+    let fallback = Rgba::rgb(1, 2, 3);
+    assert_eq!(
+        s.color_or("gold", fallback),
+        Rgba::parse("#e8b85a").unwrap()
+    );
+    assert_eq!(
+        s.color_or("gold.dark", fallback),
+        Rgba::parse("#b8892e").unwrap()
+    );
+    assert_eq!(
+        s.color_or("trace", fallback),
+        Rgba::parse("#c9a24a").unwrap()
+    );
+    let v = s.variants;
+    assert_eq!(v.frame, FrameStyle::Circuit);
+    assert_eq!(v.tab, TabShape::Connector);
+    assert_eq!(v.button, ButtonStyle::Connector);
+    assert_eq!(v.title, TitleStyle::Silkscreen);
+    assert_eq!(v.status_dot, DotStyle::Pad);
+    assert_eq!(v.terminal_frame, TerminalFrame::Component);
+    assert_eq!(v.status_bar, StatusBarStyle::Current);
+    // Older apps, which do not know the circuit variants, refuse it cleanly.
+    let min = semver_tuple(&s.manifest.min_app_version);
+    assert!(min >= (0, 3, 0), "{}", s.manifest.min_app_version);
+}
+
+fn semver_tuple(v: &str) -> (u64, u64, u64) {
+    let mut it = v.split('.').map(|p| p.parse::<u64>().unwrap());
+    (it.next().unwrap(), it.next().unwrap(), it.next().unwrap())
+}
+
+/// Whether a skin uses a variant value that is new after 0.3.0 (the
+/// circuit set).
+fn uses_circuit_values(v: &Variants) -> bool {
+    v.frame == FrameStyle::Circuit
+        || v.tab == TabShape::Connector
+        || v.button == ButtonStyle::Connector
+        || v.status_dot == DotStyle::Pad
+        || v.terminal_frame == TerminalFrame::Component
+        || v.title == TitleStyle::Silkscreen
+}
+
+#[test]
+fn circuit_skins_ask_for_the_release_that_has_them() {
+    // 0.3.0 is released without the circuit values: it would refuse such a
+    // skin with an "unknown variant" error instead of "needs a newer
+    // OpnTerm". A built-in may not ask for more than the app's own version,
+    // so while the app is 0.3.0 the skins say 0.3.0; once the version is
+    // bumped, this fails until their `min_app_version` is raised too.
+    let app = semver_tuple(env!("CARGO_PKG_VERSION"));
+    if app <= (0, 3, 0) {
+        return;
+    }
+    for b in builtins() {
+        let s = builtin(*b).skin;
+        if uses_circuit_values(&s.variants) {
+            let min = semver_tuple(&s.manifest.min_app_version);
+            assert!(
+                min > (0, 3, 0),
+                "{b:?}: raise min_app_version to {} (the first release with the circuit variants)",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
+    }
+}

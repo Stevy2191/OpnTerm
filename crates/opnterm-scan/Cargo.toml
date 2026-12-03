@@ -8,13 +8,25 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros", "io-util"] }
 # Unprivileged ICMP (SOCK_DGRAM) echo sockets.
 socket2 = { version = "0.6", features = ["all"] }
 # This machine's network interfaces and their IPv4 subnets.
 if-addrs = "0.15"
 # Reverse DNS (getnameinfo) for the names of found devices.
 dns-lookup = "3"
+# Unpacks the built-in IEEE manufacturer table (data/oui.txt.gz).
+flate2 = "1"
+# Bonjour (mDNS) messages: built and parsed by a well-reviewed DNS library.
+hickory-proto = { version = "0.26", default-features = false, features = ["std", "mdns"] }
+# UPnP description XML; no entity expansion beyond the predefined five.
+quick-xml = "0.41"
+# HTTP heads of SSDP answers and UPnP description responses.
+httparse = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The routing sysctl that holds the neighbour (ARP/NDP) table.
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }

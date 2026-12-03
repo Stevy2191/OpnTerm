@@ -5,10 +5,10 @@
 //! ICMP message (and rewrites the identifier). Replies are therefore matched
 //! by their source address and type only.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
@@ -16,21 +16,23 @@ use tokio::net::UdpSocket;
 const ECHO_REQUEST: u8 = 8;
 const ECHO_REPLY: u8 = 0;
 
-/// Pings every address, adding those that reply to `replied`. Returns
-/// false when ping is not available here (the socket could not be made).
+/// Pings every address, adding those that reply to `replied` with the
+/// round-trip time of their first reply. Returns false when ping is not
+/// available here (the socket could not be made).
 pub async fn sweep(
     targets: Vec<Ipv4Addr>,
     interval: Duration,
     wait: Duration,
-    replied: Arc<Mutex<HashSet<Ipv4Addr>>>,
+    replied: Arc<Mutex<HashMap<Ipv4Addr, Duration>>>,
 ) -> bool {
     let Ok(sock) = socket() else {
         return false;
     };
     let sock = Arc::new(sock);
-    let wanted: HashSet<Ipv4Addr> = targets.iter().copied().collect();
+    // When each request went out, for the round-trip time.
+    let sent: Arc<Mutex<HashMap<Ipv4Addr, Instant>>> = Arc::default();
     let rx = {
-        let (sock, replied) = (sock.clone(), replied.clone());
+        let (sock, replied, sent) = (sock.clone(), replied.clone(), sent.clone());
         tokio::spawn(async move {
             let mut buf = [0u8; 1500];
             loop {
@@ -39,10 +41,15 @@ pub async fn sweep(
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     continue;
                 };
+                let now = Instant::now();
                 if let (IpAddr::V4(ip), Some(ECHO_REPLY)) = (from.ip(), icmp_type(&buf[..n]))
-                    && wanted.contains(&ip)
+                    && let Some(at) = sent.lock().unwrap_or_else(|e| e.into_inner()).get(&ip)
                 {
-                    replied.lock().unwrap_or_else(|e| e.into_inner()).insert(ip);
+                    replied
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(ip)
+                        .or_insert_with(|| now.saturating_duration_since(*at));
                 }
             }
         })
@@ -50,6 +57,9 @@ pub async fn sweep(
     let id = (std::process::id() & 0xffff) as u16;
     for (seq, addr) in targets.iter().enumerate() {
         let pkt = echo_request(id, seq as u16);
+        sent.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(*addr, Instant::now());
         // A send that fails (no route for this address) just gets no reply.
         let _ = sock.send_to(&pkt, SocketAddr::from((*addr, 0))).await;
         tokio::time::sleep(interval).await;
@@ -57,6 +67,34 @@ pub async fn sweep(
     tokio::time::sleep(wait).await;
     rx.abort();
     true
+}
+
+/// Pings `addr` once: the round-trip time, `Ok(None)` when no reply came
+/// within `timeout`, or an error when ping is not available here.
+pub async fn ping_once(
+    addr: Ipv4Addr,
+    seq: u16,
+    timeout: Duration,
+) -> std::io::Result<Option<Duration>> {
+    let sock = socket()?;
+    let id = (std::process::id() & 0xffff) as u16;
+    let start = Instant::now();
+    sock.send_to(&echo_request(id, seq), SocketAddr::from((addr, 0)))
+        .await?;
+    let wait = async {
+        let mut buf = [0u8; 1500];
+        loop {
+            let (n, from) = sock.recv_from(&mut buf).await?;
+            if from.ip() == IpAddr::V4(addr) && icmp_type(&buf[..n]) == Some(ECHO_REPLY) {
+                return Ok::<_, std::io::Error>(start.elapsed());
+            }
+        }
+    };
+    match tokio::time::timeout(timeout, wait).await {
+        Ok(Ok(rtt)) => Ok(Some(rtt)),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 fn socket() -> std::io::Result<UdpSocket> {

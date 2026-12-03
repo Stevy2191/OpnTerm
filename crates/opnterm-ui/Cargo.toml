@@ -19,6 +19,8 @@ opnterm-connect = { path = "../opnterm-connect" }
 opnterm-metrics = { path = "../opnterm-metrics" }
 opnterm-vault = { path = "../opnterm-vault" }
 opnterm-scan = { path = "../opnterm-scan" }
+# The system's reduced-motion setting (skips the unlock animation).
+opnterm-sysevents = { path = "../opnterm-sysevents" }
 async-channel.workspace = true
 tokio.workspace = true
 bytes.workspace = true

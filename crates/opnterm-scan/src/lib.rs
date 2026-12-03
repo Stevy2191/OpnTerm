@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 //! Finds devices on a subnet for "Scan network": this machine's interfaces,
 //! whether a subnet is reachable, and a sweep that pings every address and
 //! tries the ports OpnTerm can connect to.
@@ -10,15 +10,24 @@
 //! - **Ports**: many devices drop ping, so a device also counts as found
 //!   when one of the probed ports accepts a connection, or refuses it
 //!   (a refusal means something answered at that address).
-//! - **Names** come from reverse DNS.
+//! - **Names** are asked of the devices found, all at once: Bonjour,
+//!   NetBIOS, UPnP, SNMP (when turned on) and reverse DNS ([`names`]).
+//! - **MAC addresses** come from the system's neighbour table, read after
+//!   the sweep (its packets fill the table), for devices on a directly
+//!   attached subnet; the **manufacturer** from the built-in IEEE registry.
 //!
 //! Scans run only when the user starts one, on the addresses they chose,
 //! and nothing is sent anywhere else.
 
 mod icmp;
+pub mod mac;
+pub mod names;
+pub mod neigh;
+pub mod oui;
 pub mod targets;
+pub mod wol;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -36,11 +45,32 @@ const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
     "this computer"
 };
 
+pub use mac::{MacAddr, Vendor, vendor_of};
+pub use names::{NameSource, UpnpInfo, best_name};
+pub use neigh::{Neighbour, attach_neighbours};
 pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
 
 /// Ports probed by default: SSH, Telnet, and common management ports that
 /// show a device is there (web UI, RDP).
 pub const DEFAULT_PORTS: &[u16] = &[22, 23, 80, 443, 3389];
+
+/// The "Common 100" preset: the 100 TCP ports most often found open
+/// (after nmap's frequency table), ascending.
+pub const COMMON_PORTS: [u16; 100] = [
+    7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143,
+    144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646,
+    873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000,
+    2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190,
+    5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443,
+    8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157,
+];
+
+/// Pings `addr` once (unprivileged ICMP): the round-trip time, `Ok(None)`
+/// when no reply came within `timeout`, or an error when ping is not
+/// available here. `seq` tells successive pings apart.
+pub async fn ping(addr: Ipv4Addr, seq: u16, timeout: Duration) -> io::Result<Option<Duration>> {
+    icmp::ping_once(addr, seq, timeout).await
+}
 
 /// One IPv4 network interface of this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +194,20 @@ pub struct ScanOptions {
     pub ping_interval: Duration,
     /// Whether to look up names.
     pub resolve_names: bool,
+    /// Ask SNMP devices for their names, with this community string. Off
+    /// (`None`) unless the user turns it on for a scan.
+    pub snmp: Option<Community>,
+}
+
+/// An SNMP community string. It works like a password, so it is never
+/// printed in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Community(pub String);
+
+impl std::fmt::Debug for Community {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Community(\u{2026})")
+    }
 }
 
 impl Default for ScanOptions {
@@ -175,6 +219,7 @@ impl Default for ScanOptions {
             concurrency: 128,
             ping_interval: Duration::from_millis(2),
             resolve_names: true,
+            snmp: None,
         }
     }
 }
@@ -183,12 +228,77 @@ impl Default for ScanOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub addr: Ipv4Addr,
-    /// From reverse DNS.
-    pub name: Option<String>,
+    /// Every name found, with where it came from, grouped by source in
+    /// [`NameSource`] order. [`Device::best_name`] picks the one to show.
+    pub names: Vec<(NameSource, String)>,
+    /// mDNS service types it advertises (`_airplay._tcp`), sorted.
+    pub services: Vec<String>,
+    /// What its UPnP description says (model, manufacturer).
+    pub upnp: Option<UpnpInfo>,
+    /// Its Bonjour host names (`nas`, from `nas.local`), cleaned.
+    pub mdns_hosts: Vec<String>,
+    /// Its NetBIOS workgroup.
+    pub workgroup: Option<String>,
+    /// Its SNMP `sysDescr`.
+    pub sys_descr: Option<String>,
     /// It answered ping.
     pub ping: bool,
+    /// The round-trip time of its first ping reply.
+    pub rtt: Option<Duration>,
     /// Probed ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
+    /// From the neighbour table; only for a directly attached subnet.
+    pub mac: Option<MacAddr>,
+    /// From `mac`.
+    pub vendor: Option<Vendor>,
+    /// Found only through the neighbour table: it answered ARP but neither
+    /// ping nor a port.
+    pub arp_only: bool,
+}
+
+impl Device {
+    /// A device at `addr` about which nothing is known yet.
+    pub fn new(addr: Ipv4Addr) -> Device {
+        Device {
+            addr,
+            names: Vec::new(),
+            services: Vec::new(),
+            upnp: None,
+            mdns_hosts: Vec::new(),
+            workgroup: None,
+            sys_descr: None,
+            ping: false,
+            rtt: None,
+            open_ports: Vec::new(),
+            mac: None,
+            vendor: None,
+            arp_only: false,
+        }
+    }
+
+    /// The name to show, from the best source.
+    pub fn best_name(&self) -> Option<&str> {
+        best_name(&self.names)
+    }
+
+    /// Its host names, for matching saved hosts: the reverse DNS name,
+    /// then the Bonjour host names (`nas.local`). Names a device picks for
+    /// itself (Bonjour instances, UPnP, NetBIOS) are not host names.
+    pub fn host_names(&self) -> Vec<String> {
+        self.dns_name()
+            .map(str::to_string)
+            .into_iter()
+            .chain(self.mdns_hosts.iter().map(|h| format!("{h}.local")))
+            .collect()
+    }
+
+    /// Its reverse DNS name.
+    pub fn dns_name(&self) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(s, _)| *s == NameSource::Dns)
+            .map(|(_, n)| n.as_str())
+    }
 }
 
 /// What a running scan reports.
@@ -196,8 +306,16 @@ pub struct Device {
 pub enum ScanEvent {
     /// `done` of `total` addresses checked.
     Progress { done: usize, total: usize },
-    /// Looking up the names of the devices found.
-    Resolving,
+    /// During the sweep: a device has an open port or answered ping (or
+    /// now both). Only its address, ports and ping are known yet.
+    /// Addresses that only refused connections are not reported here;
+    /// [`ScanEvent::Found`] gives the full list.
+    Answered(Box<Device>),
+    /// The sweep is done: the devices found, by address. Their names are
+    /// being looked up; each change comes as [`ScanEvent::Updated`].
+    Found { devices: Vec<Device> },
+    /// A device found earlier, with a new name or other detail.
+    Updated(Box<Device>),
     /// The scan finished: the devices found, by address.
     Finished {
         devices: Vec<Device>,
@@ -214,8 +332,17 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     let total = targets.len();
     let _ = events.send(ScanEvent::Progress { done: 0, total }).await;
 
+    // Kept to add devices that answer only ARP, after the sweep.
+    let scanned = targets.clone();
+    // Where the neighbour table has no states (macOS), what it held before
+    // the sweep tells which entries the sweep confirmed.
+    let before = if neigh::SNAPSHOT_BEFORE {
+        tokio::task::spawn_blocking(neigh::read_table).await.ok()
+    } else {
+        None
+    };
     // Ping runs alongside the port probes.
-    let pinged: Arc<Mutex<HashSet<Ipv4Addr>>> = Arc::default();
+    let pinged: Arc<Mutex<HashMap<Ipv4Addr, Duration>>> = Arc::default();
     let ping = tokio::spawn(icmp::sweep(
         targets.clone(),
         opts.ping_interval,
@@ -230,13 +357,46 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         probes.spawn(probe_host(addr, ports, timeout, sem));
     }
     let mut answered: BTreeMap<Ipv4Addr, Vec<u16>> = BTreeMap::new();
+    // What has been reported as it came in, to report only changes.
+    let mut live: HashMap<Ipv4Addr, Device> = HashMap::new();
     let mut done: usize = 0;
     while let Some(r) = probes.join_next().await {
         done += 1;
+        let mut changed: Vec<Ipv4Addr> = Vec::new();
         if let Ok(p) = r
             && p.answered
         {
+            // Only an open port is reported now: an address that only
+            // refused may be a firewall answering for it, which only the
+            // end of the sweep can tell (it comes with `Found`).
+            if !p.open.is_empty() || live.contains_key(&p.addr) {
+                let d = live.entry(p.addr).or_insert_with(|| Device::new(p.addr));
+                d.open_ports = p.open.clone();
+                changed.push(p.addr);
+            }
             answered.insert(p.addr, p.open);
+        }
+        // Ping replies that came in meanwhile.
+        let replies: Vec<(Ipv4Addr, Duration)> = pinged
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(a, t)| (*a, *t))
+            .collect();
+        for (addr, rtt) in replies {
+            let d = live.entry(addr).or_insert_with(|| Device::new(addr));
+            if !d.ping {
+                d.ping = true;
+                d.rtt = Some(rtt);
+                changed.push(addr);
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for addr in changed {
+            if let Some(d) = live.get(&addr) {
+                let _ = events.send(ScanEvent::Answered(Box::new(d.clone()))).await;
+            }
         }
         if done.is_multiple_of(8) || done == total {
             let _ = events.try_send(ScanEvent::Progress { done, total });
@@ -246,28 +406,62 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     let pinged = std::mem::take(&mut *pinged.lock().unwrap_or_else(|e| e.into_inner()));
     let refusal_only = answered
         .iter()
-        .filter(|(a, open)| open.is_empty() && !pinged.contains(a))
+        .filter(|(a, open)| open.is_empty() && !pinged.contains_key(a))
         .count();
     let refusals_ignored = refusals_unreliable(refusal_only, total);
     if refusals_ignored {
-        answered.retain(|a, open| !open.is_empty() || pinged.contains(a));
+        answered.retain(|a, open| !open.is_empty() || pinged.contains_key(a));
     }
-    for addr in &pinged {
+    for addr in pinged.keys() {
         answered.entry(*addr).or_default();
     }
 
     let mut devices: Vec<Device> = answered
         .into_iter()
         .map(|(addr, open_ports)| Device {
-            addr,
-            name: None,
-            ping: pinged.contains(&addr),
+            ping: pinged.contains_key(&addr),
+            rtt: pinged.get(&addr).copied(),
             open_ports,
+            ..Device::new(addr)
         })
         .collect();
+    // The sweep made the system ask for each address's MAC (ARP), so the
+    // table now has entries for the devices that answered it.
+    let (table, ifaces) = tokio::task::spawn_blocking(|| {
+        oui::table();
+        (neigh::read_table(), interfaces())
+    })
+    .await
+    .unwrap_or_default();
+    // Linux may still be confirming some entries: give them a few seconds.
+    let target_set: HashSet<Ipv4Addr> = scanned.iter().copied().collect();
+    let known: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
+    let table = neigh::settle(
+        table,
+        neigh::read_table,
+        &target_set,
+        &known,
+        Duration::from_secs(6),
+    )
+    .await;
+    attach_neighbours(&mut devices, before.as_deref(), &table, &scanned, &ifaces);
     if opts.resolve_names && !devices.is_empty() {
-        let _ = events.send(ScanEvent::Resolving).await;
-        resolve_names(&mut devices).await;
+        let _ = events
+            .send(ScanEvent::Found {
+                devices: devices.clone(),
+            })
+            .await;
+        let plan = names::Plan {
+            addrs: devices.iter().map(|d| d.addr).collect(),
+            // Multicast stays on the scanned subnet's own link.
+            multicast_if: scanned
+                .first()
+                .and_then(|a| ifaces.iter().find(|i| i.network.contains(*a)))
+                .map(|i| i.addr),
+            dns: true,
+            snmp: opts.snmp.as_ref().map(|c| c.0.clone()),
+        };
+        look_up_names(&mut devices, plan, &events).await;
     }
     let _ = events
         .send(ScanEvent::Finished {
@@ -348,27 +542,29 @@ pub async fn probe_port(addr: SocketAddr, timeout: Duration) -> PortState {
     }
 }
 
-/// Reverse DNS for each device, a few at a time, each limited to 2 s.
-async fn resolve_names(devices: &mut [Device]) {
-    let sem = Arc::new(Semaphore::new(16));
-    let mut set = JoinSet::new();
-    for (i, d) in devices.iter().enumerate() {
-        let (addr, sem) = (d.addr, sem.clone());
-        set.spawn(async move {
-            let _permit = sem.acquire_owned().await.ok();
-            let lookup = tokio::task::spawn_blocking(move || {
-                dns_lookup::lookup_addr(&IpAddr::V4(addr)).ok()
-            });
-            let name = tokio::time::timeout(Duration::from_secs(2), lookup)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .filter(|n| n.parse::<IpAddr>().is_err());
-            (i, name.map(|n| n.trim_end_matches('.').to_string()))
-        });
-    }
-    while let Some(Ok((i, name))) = set.join_next().await {
-        devices[i].name = name;
-    }
+/// Asks for the devices' names and applies each finding as it comes in,
+/// reporting the changed device.
+async fn look_up_names(
+    devices: &mut [Device],
+    plan: names::Plan,
+    events: &mpsc::Sender<ScanEvent>,
+) {
+    let (tx, mut rx) = mpsc::channel(256);
+    let index: std::collections::HashMap<Ipv4Addr, usize> = devices
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (d.addr, i))
+        .collect();
+    let apply = async {
+        while let Some((addr, finding)) = rx.recv().await {
+            if let Some(&i) = index.get(&addr)
+                && names::apply(&mut devices[i], finding)
+            {
+                let _ = events
+                    .send(ScanEvent::Updated(Box::new(devices[i].clone())))
+                    .await;
+            }
+        }
+    };
+    tokio::join!(names::lookup(plan, tx), apply);
 }

@@ -18,7 +18,7 @@ use gpui::{
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::words::THIS_COMPUTER;
 use opnterm_skin::package::{SkinSource, install, read_package, write_package};
-use opnterm_skin::{Builtin, LoadedSkin, builtin, load_skin_dir};
+use opnterm_skin::{Builtin, LoadedSkin, UnlockAnimation, builtin, load_skin_dir};
 use opnterm_state::scrollbar::ScrollBarMode;
 use opnterm_state::{
     AppData, CheckStatus, Settings, SettingsFile, SkinChoice, StartScreen, check_status_text,
@@ -302,6 +302,7 @@ enum Menu {
     MetricsInterval,
     StatusParallel,
     MetricsParallel,
+    UnlockAnimation,
 }
 
 /// Settings > Dashboard choices (each within the collector's ranges).
@@ -309,6 +310,17 @@ const STATUS_INTERVALS: [u32; 6] = [10, 15, 30, 60, 120, 300];
 const METRICS_INTERVALS: [u32; 5] = [30, 60, 120, 300, 600];
 const STATUS_PARALLEL: [u8; 6] = [1, 4, 8, 16, 32, 64];
 const METRICS_PARALLEL: [u8; 5] = [1, 2, 4, 8, 16];
+
+/// "Match skin (Real blood)": what Match skin plays with this skin.
+fn unlock_animation_label(a: UnlockAnimation, skin: Option<opnterm_skin::UnlockStyle>) -> String {
+    match a {
+        UnlockAnimation::MatchSkin => {
+            let plays = a.resolve(skin).map_or("", |s| s.name());
+            format!("{} ({plays})", a.label())
+        }
+        _ => a.label().to_string(),
+    }
+}
 
 fn seconds_label(s: u32) -> String {
     if s >= 60 && s.is_multiple_of(60) {
@@ -1052,6 +1064,32 @@ impl SettingsView {
                     size_options(tokens.mono_size),
                     &s.terminal_size,
                     |s, v| s.terminal_size = v,
+                    cx,
+                    theme,
+                ),
+                theme,
+            ))
+            .child(Self::row(
+                "Unlock animation",
+                Some(
+                    "Plays when the vault unlocks; any click or key skips it. \
+                     Skipped when the system asks for reduced motion.",
+                ),
+                self.select(
+                    "unlock-animation",
+                    Menu::UnlockAnimation,
+                    unlock_animation_label(s.unlock_animation, skin_theme.skin.variants.unlock),
+                    UnlockAnimation::ALL
+                        .into_iter()
+                        .map(|a| {
+                            (
+                                unlock_animation_label(a, skin_theme.skin.variants.unlock),
+                                a,
+                            )
+                        })
+                        .collect(),
+                    &s.unlock_animation,
+                    |s, v| s.unlock_animation = v,
                     cx,
                     theme,
                 ),

@@ -19,48 +19,66 @@ curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/insta
 ```
 
 The script checks for Docker and Compose (and explains how to install them if they
-are missing; it never installs them itself), then asks:
+are missing; it never installs them itself), then asks **how people will reach this
+server** and only what that answer needs:
 
-- the install directory (default `/opt/opnterm`),
-- how people reach the server:
-  1. through your own reverse proxy or Cloudflare Tunnel, which does HTTPS (see
-     [Behind Cloudflare Tunnel](#behind-cloudflare-tunnel-or-another-reverse-proxy)),
-  2. Caddy set up here with automatic HTTPS: give a domain whose DNS points at this
-     machine, with ports 80 and 443 free and reachable. Caddy gets and renews a
-     Let's Encrypt certificate by itself; the server's own port is then published
-     on `127.0.0.1` only, so everything goes through Caddy,
-  3. plain HTTP on this network, for testing,
-- the public URL people will use, for example `https://opnterm.example.net` (with
-  Caddy, it is `https://` and the domain),
-- the port to publish on this machine (default 8740). If the port is taken, it says
-  what is using it, suggests the next free one and asks again,
-- the ports for tunnels an admin publishes (default none; see
-  [Server sessions](#server-sessions)).
+1. **Through my own reverse proxy** (Nginx Proxy Manager, Traefik, Cloudflare Tunnel,
+   …), which does HTTPS: the public `https://` address, and where the proxy connects
+   from (in Docker on this machine, an IP address you enter, or "don't know"), written
+   as `OPNTERM_TRUSTED_PROXIES` (see
+   [Behind your own reverse proxy](#behind-your-own-reverse-proxy)).
+   At the end it prints what to point the proxy at: `http://<this machine>:8740`,
+   with WebSockets on.
+2. **Set up HTTPS for me (Caddy):** the domain. It checks that the domain's DNS
+   points at this machine (only a warning when it can't tell, for example behind a
+   router) and that ports 80 and 443 are free. Caddy gets and renews a Let's Encrypt
+   certificate by itself; the server's own port is then published on `127.0.0.1`
+   only, so everything goes through Caddy.
+3. **Only on my local network:** nothing more. The address is
+   `http://<this machine's LAN address>:8740`, plain HTTP, so use it only on a
+   network you trust.
 
-On a re-run it asks only what `.env` doesn't record yet. Everything else is set up
-in the app afterwards (see [Where settings live](#where-settings-live)).
+The install folder (`/opt/opnterm`) and the port (8740, or the next free one) are not
+asked unless you run it with `--advanced`; then, if the port is taken, it says what
+is using it, suggests the next free one and asks again.
+
+Before writing anything it shows what it will do ("This will: create /opt/opnterm …,
+run … on port 8740, make it reachable at …") and asks **Continue? [Y/n]**.
+
+**Re-running it upgrades** the install in place without asking anything but that
+confirmation: it keeps `data/`, `.env` with the secret and sessions keys, the
+backups and the published tunnel ports, and says so. To change how the server is
+reached, run it with `--reconfigure` (the current answers are the defaults), or give
+the option on the command line. Everything else is set up in the app afterwards (see
+[Where settings live](#where-settings-live)).
 
 It writes `/opt/opnterm/.env` (mode 0600, with a newly generated
 `OPNTERM_SECRET_KEY` and `OPNTERM_SESSIONS_KEY`, see
-[Server sessions](#server-sessions)), `/opt/opnterm/compose.yml` and the data directory
+[Server sessions](#server-sessions)), `/opt/opnterm/compose.yml`, the
+[`opnterm-server` command](#the-opnterm-server-command) and the data directory
 `/opt/opnterm/data/`, starts the container, waits until it is healthy and prints the
 URL and a one-time **setup link**. It uses `sudo` only where it must (creating
-`/opt/opnterm`, giving `data/` to the server's user, and running `sudo docker` when
-your user can't reach the Docker daemon) and says so first.
+`/opt/opnterm`, giving `data/` to the server's user, linking
+`/usr/local/bin/opnterm-server`, and running `sudo docker` when your user can't reach
+the Docker daemon) and says so first.
 
 Options, for scripts or a second run:
 
 | Option | Meaning |
 |---|---|
-| `--url URL` | Public URL (required with `--yes` on a first install) |
-| `--port N` | Port to publish on this machine |
-| `--dir PATH` | Install directory |
-| `--proxy own\|caddy\|http` | How people reach the server (default `own` with `--yes`) |
+| `--proxy own\|caddy\|local` | How people reach the server (default `own` with `--yes`; `http` is the same as `local`) |
+| `--url URL` | Public address (required with `--yes` on a first install behind your own proxy) |
+| `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
 | `--domain NAME` | Domain for `--proxy caddy` |
-| `--publish-ports RANGE\|none` | Ports of this machine for published tunnels, e.g. `21100-21109` (at most 100); `none` (the default with `--yes`) maps none |
+| `--dir PATH` | Install folder (default `/opt/opnterm`) |
+| `--port N` | Port on this machine (default 8740, or the next free one) |
+| `--advanced` | Also ask for the install folder and the port |
+| `--reconfigure` | On an existing install, ask the questions again |
 | `--yes` | Ask nothing; take the options and the existing settings |
 | `--image REF` | Run this image instead of the one on GHCR (saved in `.env` as `OPNTERM_IMAGE`; delete that line to go back) |
 | `--no-pull` | Don't pull the image; use one that is already on this machine |
+| `--backup-dir PATH`, `--restore FILE` | See [Upgrade, back up and restore](#upgrade-back-up-and-restore) |
+| `--publish-ports RANGE\|none` | Older scripts only: ports for published tunnels. Use [`opnterm-server publish`](#the-opnterm-server-command) instead |
 
 To pass options through the pipe: `curl -fsSL … | bash -s -- --url https://opnterm.example.net --yes`.
 
@@ -68,6 +86,31 @@ To pass options through the pipe: `curl -fsSL … | bash -s -- --url https://opn
 > private. Until the owner of this repository makes it public (GitHub → Packages →
 > opnterm-server → Package settings → Change visibility → Public), pulling it needs a
 > `docker login ghcr.io`. If you publish your own fork, do the same for your package.
+
+## The opnterm-server command
+
+The installer puts a small command next to `compose.yml`
+(`/opt/opnterm/opnterm-server`) and links it as `/usr/local/bin/opnterm-server`
+(when it can't, run it by its full path). Run it on the server's machine:
+
+| Command | What it does |
+|---|---|
+| `opnterm-server publish PORT` or `publish A-B` | Lets server tunnels be published on these ports of this machine, then restarts the server (a few seconds) |
+| `opnterm-server unpublish PORT`, `A-B` or `all` | Stops publishing them, then restarts the server |
+| `opnterm-server ports` | Lists the published ports |
+| `opnterm-server status` | The server's address, ports and container state |
+| `opnterm-server upgrade` | Runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
+
+Publishing is done here because Docker can't add a port of this machine from inside
+the container. Ports must be 1024 or above, free on this machine, outside the
+server's own tunnel ports (`OPNTERM_TUNNELS_PORTS`, `20000-20999`) and not the
+server's port; at most 100. The server takes **one range** of published ports
+(`OPNTERM_TUNNELS_PUBLISHED_PORTS` in `.env`, mapped in `compose.yml`), so publishing a
+port away from it widens the range, mapping the ports in between too, and
+unpublishing takes ports off either end (or `all`). Nothing listens on a published
+port until an admin publishes a tunnel on it in OpnTerm. If the files belong to
+another user, it re-runs itself with `sudo`. Re-running the installer keeps the
+published ports.
 
 ## Where settings live
 
@@ -79,9 +122,9 @@ takes effect at once with no restart.
 | In the app (admin, Settings > Workspaces) | In the terminal (`install.sh`, `.env`) |
 |---|---|
 | Registration open or by invite, invite links | Install directory, public URL, port |
-| Requiring two-factor | Reverse proxy choice (own, Caddy, plain HTTP) and Caddy's domain |
+| Requiring two-factor | How the server is reached (your own proxy, Caddy, local network), Caddy's domain, trusted proxies |
 | The web client on or off | Secret key and sessions key (generated once; never shown in the app) |
-| Server sessions (level 1) and kept credentials (level 2) | Ports for published tunnels (a Docker port mapping) |
+| Server sessions (level 1) and kept credentials (level 2) | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
 | Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
 | Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
 | Backups: on or off, when, where (this machine's folder or an SFTP server), the backup key | Restoring a backup (`--restore`) |
@@ -90,45 +133,54 @@ takes effect at once with no restart.
 The web client has no admin screens yet: the admin settings are in the desktop
 app only.
 
-## Behind Cloudflare Tunnel (or another reverse proxy)
+## Behind your own reverse proxy
 
-The server speaks plain HTTP inside your network. Put TLS in front of it, and use
-the public `https://` address everywhere:
+The server speaks plain HTTP inside your network. Put TLS in front of it with the
+proxy you already run (Nginx Proxy Manager, Traefik, Cloudflare Tunnel, …), answer
+**1) Through my own reverse proxy** in the installer, and use the public `https://`
+address everywhere:
 
-1. **Tunnel.** In the Cloudflare dashboard (Zero Trust → Networks → Tunnels → your
-   tunnel → Public Hostname, called "Published application routes" in newer
-   dashboards), add a hostname such as `opnterm.example.net` with
-   service type **HTTP** and URL `<server-host>:8740` (`localhost:8740` when
-   cloudflared runs on the same machine).
-   **With Nginx Proxy Manager in between** (the tunnel already points at NPM): add a
-   proxy host in NPM for `opnterm.example.net` forwarding to `http://<server-host>:8740`,
-   and add the hostname to the tunnel the same way as your other NPM sites. Turn on
-   NPM's "Websockets Support": the web client's terminals need it (Cloudflare Tunnel
-   passes WebSockets on by itself).
-2. **Public URL.** Install with `--url https://opnterm.example.net` (or answer that at
-   the prompt). It must be the exact public address: the server puts it in setup and
-   invite links. To change it later, re-run the installer with `--url`.
+1. **Point the proxy at the server:** `http://<server-host>:8740` (the installer
+   prints the exact address at the end), with WebSockets on. For example:
+   - **Cloudflare Tunnel:** in the Cloudflare dashboard (Zero Trust → Networks →
+     Tunnels → your tunnel → Public Hostname, called "Published application routes"
+     in newer dashboards), add a hostname such as `opnterm.example.net` with service
+     type **HTTP** and URL `<server-host>:8740` (`localhost:8740` when cloudflared
+     runs on the same machine).
+   - **Nginx Proxy Manager in between** (the tunnel already points at NPM): add a
+     proxy host in NPM for `opnterm.example.net` forwarding to
+     `http://<server-host>:8740`, and add the hostname to the tunnel the same way as
+     your other NPM sites. Turn on NPM's "Websockets Support": the web client's
+     terminals need it (Cloudflare Tunnel passes WebSockets on by itself).
+2. **Public address.** The installer asks for it (or `--url
+   https://opnterm.example.net`). It must be the exact public address: the server
+   puts it in setup and invite links. To change it later, re-run the installer with
+   `--reconfigure` or `--url`.
 3. **Trusted proxies.** The server limits sign-in attempts per client address. Behind
    a proxy every request comes from the proxy, so the server takes the real address
    from `CF-Connecting-IP` or `X-Forwarded-For`, but only when the request comes from
    a trusted proxy. By default every private address (10/8, 172.16/12, 192.168/16,
    loopback, fc00::/7) is trusted, which means anyone on your network who can reach
    port 8740 directly could claim to be any address and get around the per-address
-   limit. Narrow it to the address the proxy connects from by adding a line to
-   `/opt/opnterm/.env`:
+   limit. So the installer asks where the proxy runs and writes only its address as
+   `OPNTERM_TRUSTED_PROXIES` in `/opt/opnterm/.env`, for example:
 
    ```sh
-   OPNTERM_TRUSTED_PROXIES=192.168.1.20/32
+   OPNTERM_TRUSTED_PROXIES=192.168.1.20
    ```
 
-   Use the LAN address of the machine running cloudflared or NPM. If they run in
-   Docker on the same machine as the server, connections arrive from the Docker
-   gateway of the server's network: `docker network inspect opnterm_default` shows it
-   (`<install-dir-name>_default` if you chose another `--dir`)
-   (for example `172.18.0.1`). Several entries are separated by commas. Apply the
-   change with `docker compose up -d` in `/opt/opnterm` (with `sudo` if the installer
-   needed `sudo docker`; re-running the installer
-   keeps the line).
+   - **Somewhere else:** enter the LAN address of the machine running the proxy
+     (cloudflared, NPM, Traefik). Several entries are separated by commas; CIDRs such
+     as `192.168.1.0/24` work too.
+   - **In Docker on this machine:** connections arrive from the Docker gateway of the
+     server's network, which the installer finds once the network exists. By hand:
+     `docker network inspect opnterm_default` shows it (`<install-dir-name>_default`
+     if you chose another `--dir`), for example `172.18.0.1`.
+
+   Without questions: `--trusted-proxies 192.168.1.20` (or `docker`, or `private` to
+   go back to the default). You can also edit the line yourself and apply it with
+   `docker compose up -d` in `/opt/opnterm` (with `sudo` if the installer needed
+   `sudo docker`); re-running the installer keeps the line.
 
 **Other reverse proxies** (for the web client's terminals and files): the browser
 opens a WebSocket at `/v1/relay`, so the proxy must pass the `Upgrade` and
@@ -183,8 +235,9 @@ The server pings every 30 seconds, so any idle timeout above a minute is enough.
 
 ## Upgrade, back up and restore
 
-- **Upgrade:** run the same one-liner again (or `--yes` for no questions). It keeps
-  `data/` and `.env`, including the secret key, pulls the new image and restarts the
+- **Upgrade:** `opnterm-server upgrade`, or run the same one-liner again (it asks
+  only to confirm; `--yes` for no questions). It keeps `data/`, `.env` (including the
+  secret key) and the published tunnel ports, pulls the new image and restarts the
   server. By hand: `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
   `latest`).
@@ -507,10 +560,12 @@ project's own.
   reach it, nothing outside. No SOCKS and no remote forwards.
   An admin can **Publish** one (**Settings > Workspaces**, Tunnels on the server):
   it moves to a free port of the published range. That range is mapped to the
-  server's host by Docker, so it is the one part set in the terminal: the
-  installer asks for it ("Ports for published tunnels", or `--publish-ports
-  21100-21109`), records it as `OPNTERM_TUNNELS_PUBLISHED_PORTS` and maps it in
-  `compose.yml`; re-run it with `--publish-ports none` to take it away. Nothing
+  server's machine by Docker, so it is the one part set in the terminal, on the
+  server: `opnterm-server publish 21100-21109` (see
+  [The opnterm-server command](#the-opnterm-server-command)) records it as
+  `OPNTERM_TUNNELS_PUBLISHED_PORTS`, maps it in `compose.yml` and restarts the
+  server; `opnterm-server unpublish all` takes it away. The installer no longer
+  asks for it, and keeps it on a re-run. Nothing
   listens on those ports until an admin publishes a tunnel. A published tunnel is
   reachable by anyone who can reach that port, with no sign-in of its own: put it
   behind a firewall or VPN unless the service behind it has its own.
@@ -534,7 +589,7 @@ project's own.
   | Variable | Default | |
   |---|---|---|
   | `OPNTERM_TUNNELS_PORTS` | `20000-20999` | ports tunnels listen on (container network only) |
-  | `OPNTERM_TUNNELS_PUBLISHED_PORTS` | none | ports for published tunnels; map them too. Must not overlap the above |
+  | `OPNTERM_TUNNELS_PUBLISHED_PORTS` | none | ports for published tunnels (set it with `opnterm-server publish`, which maps them too). Must not overlap the above |
   | `OPNTERM_TUNNELS_LOOPBACK_ONLY` | `false` | listen on 127.0.0.1 only (a server not in Docker) |
   | `OPNTERM_SESSIONS_KEY_PREVIOUS` | none | the old sessions key, for one restart after changing it |
 - **The log.** Each handoff, refusal and expiry, each session started, failed

@@ -52,6 +52,18 @@ pub fn button(
                     gpui::linear_color_stop(mid, 1.0),
                 ))
             }
+            // A gold-plated connector finger.
+            ButtonStyle::Connector => {
+                let (gold, gold_dark, _) = crate::chrome::gold(theme);
+                b.rounded(px(3.0))
+                    .border_1()
+                    .border_color(gold)
+                    .bg(gpui::linear_gradient(
+                        180.0,
+                        gpui::linear_color_stop(gold, 0.0),
+                        gpui::linear_color_stop(gold_dark, 1.0),
+                    ))
+            }
             // Red wax.
             ButtonStyle::Seal => {
                 let (bright, dark) = crate::chrome::blood(theme);

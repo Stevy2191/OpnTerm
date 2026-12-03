@@ -1,14 +1,21 @@
-# OpnTerm Copper: warm dark browns with copper accents (mockup MainCopper).
+# OpnTerm Copper Circuit: warm dark browns with copper accents (mockup MainCopper),
+# with gold traces, solder pads and connector fingers on top (mock-up CopperSkin).
+# The id stays "copper" so existing users keep it.
 ansi = [
   "#2a1f17", "#f08a4b", "#6cc0a8", "#d9b36c", "#9cb8d0", "#d89a9a", "#a5dccb", "#d4c2ad",
   "#6b4a33", "#f2b48a", "#a5dccb", "#e6c98f", "#b8d0e2", "#e8b8b8", "#c4ece0", "#f3e6d4",
 ]
 
 [manifest]
-name = "Copper"
+name = "Copper Circuit"
 author = "OpnTerm"
-version = "1.0.0"
-min_app_version = "0.1.8"
+version = "2.0.0"
+# The circuit variants are new after 0.3.0 (released without them), and 0.3.0
+# refuses a skin that uses them with an "unknown variant" error. A built-in may
+# not ask for more than the app's own version, so this stays 0.3.0 until the
+# release bump; raise it to that release's version then. The test
+# `circuit_skins_ask_for_the_release_that_has_them` fails until you do.
+min_app_version = "0.3.0"
 license = "GPL-3.0-or-later"
 
 [tokens]
@@ -36,12 +43,26 @@ radius = 6.0
 "danger.bg" = "#3a1f12"
 # The ammeter's red zone in the status bar.
 "ember" = "#e0533a"
+# Gold plating (connector tabs and buttons, solder points, folders) and the
+# board's traces.
+"gold" = "#e8b85a"
+"gold.dark" = "#b8892e"
+"trace" = "#c9a24a"
+# The ammeter's bezel.
+"brass.light" = "#e8b85a"
+"brass" = "#c9a24a"
+"brass.dark" = "#a07a34"
 
 [variants]
-tab = "rect"
+tab = "connector"
 status_bar = "current"
-button = "flat"
+unlock = "live_wire"
+button = "connector"
 section_header = "label"
+frame = "circuit"
+title = "silkscreen"
+status_dot = "pad"
+terminal_frame = "component"
 
 [highlight]
 interface = "#d9b36c"
