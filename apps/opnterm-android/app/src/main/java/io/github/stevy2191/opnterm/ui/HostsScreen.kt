@@ -83,8 +83,11 @@ fun HostsScreen(state: AppState) {
     val open by state.sessions.sessions.collectAsStateWithLifecycle()
     val error by state.error.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
-    var editing by remember { mutableStateOf<HostInfo?>(null) }
-    var adding by remember { mutableStateOf(false) }
+    // Saveable (the id, not the record), so an open editor survives Android
+    // recreating the activity (a configuration change).
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = editingId?.let { id -> hosts.find { it.id == id } }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<HostInfo?>(null) }
     var overflow by remember { mutableStateOf(false) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
@@ -273,7 +276,7 @@ fun HostsScreen(state: AppState) {
                             h,
                             connected = h.id in connectedHosts,
                             onOpen = { state.connect(h) },
-                            onEdit = { editing = h },
+                            onEdit = { editingId = h.id },
                             onDelete = { deleting = h },
                         )
                     }
@@ -286,8 +289,8 @@ fun HostsScreen(state: AppState) {
         HostEditor(
             state = state,
             host = editing,
-            onDismiss = { adding = false; editing = null },
-            onSave = { input -> state.saveHost(input) { adding = false; editing = null } },
+            onDismiss = { adding = false; editingId = null },
+            onSave = { input -> state.saveHost(input) { adding = false; editingId = null } },
         )
     }
     if (choosingAutoLock) {

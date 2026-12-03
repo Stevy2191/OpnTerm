@@ -113,8 +113,9 @@ fun NetworksScreen(state: AppState) {
     val networks by state.networks.collectAsStateWithLifecycle()
     val workspace by state.workspaceNetwork.collectAsStateWithLifecycle()
     val error by state.error.collectAsStateWithLifecycle()
-    var adding by remember { mutableStateOf(false) }
-    var device by remember { mutableStateOf<String?>(null) }
+    // Saveable, so an open dialog survives Android recreating the activity.
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var device by rememberSaveable { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf<NetworkInfo?>(null) }
     var deleting by remember { mutableStateOf<NetworkInfo?>(null) }
     // The sheet opens by itself once for a network this device has no key for.

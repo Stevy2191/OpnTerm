@@ -79,8 +79,11 @@ fun SnippetsScreen(state: AppState) {
     val snippets by state.snippets.collectAsStateWithLifecycle()
     val error by state.error.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
-    var editing by remember { mutableStateOf<SnippetInfo?>(null) }
-    var adding by remember { mutableStateOf(false) }
+    // Saveable (the id, not the record), so an open editor survives Android
+    // recreating the activity (a configuration change).
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = editingId?.let { id -> snippets.find { it.id == id } }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
     LaunchedEffect(Unit) { state.reloadSnippets() }
     BackHandler { state.go(Screen.Hosts) }
@@ -121,8 +124,8 @@ fun SnippetsScreen(state: AppState) {
                 items(filtered(snippets, query), key = { it.id }) { sn ->
                     SnippetRow(
                         sn,
-                        onClick = { editing = sn },
-                        menu = listOf("Edit" to { editing = sn }, "Delete" to { deleting = sn }),
+                        onClick = { editingId = sn.id },
+                        menu = listOf("Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
                         modifier = Modifier.padding(horizontal = 16.dp),
                     )
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
@@ -133,8 +136,8 @@ fun SnippetsScreen(state: AppState) {
     if (adding || editing != null) {
         SnippetEditor(
             snippet = editing,
-            onDismiss = { adding = false; editing = null },
-            onSave = { input -> state.saveSnippet(input) { adding = false; editing = null } },
+            onDismiss = { adding = false; editingId = null },
+            onSave = { input -> state.saveSnippet(input) { adding = false; editingId = null } },
         )
     }
     deleting?.let { sn -> DeleteSnippetDialog(sn, onDelete = { state.deleteSnippet(sn.id) }) { deleting = null } }
@@ -152,8 +155,11 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
     val error by state.error.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var sending by remember { mutableStateOf<SnippetInfo?>(null) }
-    var editing by remember { mutableStateOf<SnippetInfo?>(null) }
-    var adding by remember { mutableStateOf(false) }
+    // Saveable (the id, not the record), so an open editor survives Android
+    // recreating the activity (a configuration change).
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = editingId?.let { id -> snippets.find { it.id == id } }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
     LaunchedEffect(visible) { if (visible) state.reloadSnippets() }
     if (visible) BackHandler { onClose() }
@@ -216,7 +222,7 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
                         SnippetRow(
                             sn,
                             onClick = { send(sn) },
-                            menu = listOf("Send" to { sending = sn }, "Edit" to { editing = sn }, "Delete" to { deleting = sn }),
+                            menu = listOf("Send" to { sending = sn }, "Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
                         )
                         HorizontalDivider()
                     }
@@ -246,8 +252,8 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
     if (adding || editing != null) {
         SnippetEditor(
             snippet = editing,
-            onDismiss = { adding = false; editing = null },
-            onSave = { input -> state.saveSnippet(input) { adding = false; editing = null } },
+            onDismiss = { adding = false; editingId = null },
+            onSave = { input -> state.saveSnippet(input) { adding = false; editingId = null } },
         )
     }
     deleting?.let { sn -> DeleteSnippetDialog(sn, onDelete = { state.deleteSnippet(sn.id) }) { deleting = null } }
