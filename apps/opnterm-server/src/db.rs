@@ -321,6 +321,27 @@ CREATE TABLE discovery_log (
     scheduled INTEGER NOT NULL
 );
 ",
+    // 12: the topology's managed switches (admins add them). `secret` is
+    // the community or the SNMPv3 passwords, sealed with the server's
+    // switch key; `result` is what the last poll learned, as JSON.
+    "
+CREATE TABLE discovery_switches (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    version TEXT NOT NULL,
+    v3_user TEXT,
+    auth TEXT,
+    privacy TEXT,
+    secret BLOB NOT NULL,
+    created INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    last_poll INTEGER,
+    error TEXT,
+    result TEXT
+);
+",
 ];
 
 /// The newest schema version this server knows.

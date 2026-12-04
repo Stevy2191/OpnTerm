@@ -1,0 +1,1660 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Discovery tab, as the app's: the server scans its own network (a
+//! browser cannot), keeps an inventory of what it found, and this tab
+//! shows it with the app's table, details and actions.
+//!
+//! - Opened with **Scan network…** in a workspace's or folder's menu, a
+//!   page tab like a host's Metrics; Add as host puts hosts there first.
+//! - The scan bar: the server's networks or typed addresses, ports, an
+//!   SNMP community for this scan only, **Scan**, progress, **Stop**.
+//! - The table: status (New, Changed, Gone), type, name, address, MAC,
+//!   manufacturer, open ports, first and last seen; sorted by any column,
+//!   filtered, grouped by subnet. A device that is already one of the
+//!   person's hosts (in any workspace) shows that host's name: matched
+//!   here, since the server cannot read the vault.
+//! - The details: everything known, the history, and the person's own
+//!   name, type and notes; Add as host, Connect, Open in browser, Copy,
+//!   Wake (sent by the server) and Forget.
+//! - The inventory: the remembered networks, renamed and forgotten here;
+//!   Export (CSV or JSON, made in the tab); scheduled scans when an admin
+//!   turned them on.
+
+use leptos::prelude::*;
+use opnterm_web_core::browser;
+use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_web_core::core::model::Protocol;
+use opnterm_web_core::discovery::{
+    self as disc, BRIDGE_NOTE, COLUMNS, Column, ConnectKind, Item, Network, NetworkMode, ScanInfo,
+    ScanRequest, ScanState, Schedule, ScheduleRequest, Status, Switch, Topology, browser_urls,
+    can_wake, known_hosts,
+};
+use opnterm_web_core::edit::Change;
+use opnterm_web_core::editing::folder_paths;
+use opnterm_web_core::metrics::age_text;
+use opnterm_web_core::server::discovery as api;
+use opnterm_web_core::session::Net;
+use opnterm_web_core::transfer::save_bytes;
+use std::rc::Rc;
+
+use crate::app::{Ctx, Pane};
+use crate::modal::{Ask, Dialog, Parts, ask_then, modal, segments};
+use crate::terminal::Place;
+
+/// How often a running scan is asked for news.
+const FOLLOW_MS: u32 = 700;
+
+/// Where Add as host puts new hosts first: the workspace or folder whose
+/// menu opened the tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Dest {
+    pub(crate) ws: WorkspaceId,
+    pub(crate) folder: Option<FolderId>,
+}
+
+/// What the table shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// The last scan's results.
+    Scan,
+    /// A remembered network.
+    Network(i64),
+}
+
+/// A device on its way to the vault, and the session to open after.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Adding {
+    item: Item,
+    connect: Option<ConnectKind>,
+}
+
+/// The tab's state, kept while it is closed or another tab shows.
+#[derive(Clone, Copy)]
+pub(crate) struct Disc {
+    /// The tab is open.
+    pub(crate) open: RwSignal<Option<Dest>>,
+    /// What this account may do here (`None` before the first answer).
+    pub(crate) status: RwSignal<Option<Result<Status, String>>>,
+    networks: RwSignal<Vec<Network>>,
+    shown: RwSignal<Shown>,
+    items: RwSignal<Vec<Item>>,
+    scan: RwSignal<Option<ScanInfo>>,
+    /// Moves when a scan starts or the page locks, so an older follow
+    /// loop stops.
+    ticket: StoredValue<u32>,
+    /// The end of the last scan, or a note about it.
+    lines: RwSignal<Vec<String>>,
+    targets: RwSignal<String>,
+    ports: RwSignal<String>,
+    snmp: RwSignal<String>,
+    filter: RwSignal<String>,
+    sort: RwSignal<(Column, bool)>,
+    /// The selected device's address.
+    selected: RwSignal<Option<String>>,
+    pub(crate) error: RwSignal<Option<String>>,
+    busy: RwSignal<bool>,
+    schedules: RwSignal<Option<Vec<Schedule>>>,
+    every: RwSignal<String>,
+    pub(crate) adding: RwSignal<Option<Adding>>,
+    /// `devices` (the table) or `map` (the switches).
+    view: RwSignal<String>,
+    /// The managed switches (`None` before the first answer).
+    pub(crate) switches: RwSignal<Option<Vec<Switch>>>,
+    pub(crate) topology: RwSignal<Option<Result<Topology, String>>>,
+    /// The switch Add switch… or Edit… opened (`Some(None)`: a new one).
+    pub(crate) editing: RwSignal<Option<Option<Switch>>>,
+    /// Switches being polled now.
+    pub(crate) polling: RwSignal<Vec<uuid::Uuid>>,
+}
+
+impl Disc {
+    pub(crate) fn new() -> Disc {
+        Disc {
+            open: RwSignal::new(None),
+            status: RwSignal::new(None),
+            networks: RwSignal::new(Vec::new()),
+            shown: RwSignal::new(Shown::Scan),
+            items: RwSignal::new(Vec::new()),
+            scan: RwSignal::new(None),
+            ticket: StoredValue::new(0),
+            lines: RwSignal::new(Vec::new()),
+            targets: RwSignal::new(String::new()),
+            ports: RwSignal::new(String::new()),
+            snmp: RwSignal::new(String::new()),
+            filter: RwSignal::new(String::new()),
+            sort: RwSignal::new((Column::Ip, false)),
+            selected: RwSignal::new(None),
+            error: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            schedules: RwSignal::new(None),
+            every: RwSignal::new("60".into()),
+            adding: RwSignal::new(None),
+            view: RwSignal::new("devices".into()),
+            switches: RwSignal::new(None),
+            topology: RwSignal::new(None),
+            editing: RwSignal::new(None),
+            polling: RwSignal::new(Vec::new()),
+        }
+    }
+
+    /// Locked or signed out: everything goes (the next account starts
+    /// afresh).
+    pub(crate) fn reset(self) {
+        self.ticket.update_value(|t| *t = t.wrapping_add(1));
+        self.open.set(None);
+        self.status.set(None);
+        self.networks.set(Vec::new());
+        self.shown.set(Shown::Scan);
+        self.items.set(Vec::new());
+        self.scan.set(None);
+        self.lines.set(Vec::new());
+        self.targets.set(String::new());
+        self.ports.set(String::new());
+        self.snmp.set(String::new());
+        self.filter.set(String::new());
+        self.selected.set(None);
+        self.error.set(None);
+        self.busy.set(false);
+        self.schedules.set(None);
+        self.adding.set(None);
+        self.view.set("devices".into());
+        self.switches.set(None);
+        self.topology.set(None);
+        self.editing.set(None);
+        self.polling.set(Vec::new());
+    }
+
+    /// This account may scan.
+    pub(crate) fn allowed(self) -> bool {
+        self.status.with(|s| matches!(s, Some(Ok(s)) if s.allowed))
+    }
+}
+
+fn net(ctx: Ctx) -> Option<Net> {
+    let shared = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared()))?;
+    Some(Net {
+        client: Rc::new(crate::app::client()),
+        shared,
+    })
+}
+
+/// The account, once a sync has given it back.
+pub(crate) async fn net_when_free(ctx: Ctx) -> Option<Net> {
+    for _ in 0..100 {
+        if let Some(n) = net(ctx) {
+            return Some(n);
+        }
+        browser::sleep_ms(100).await;
+    }
+    None
+}
+
+/// Asks the server what this account may do, once the vault shows (the
+/// sidebar's Scan network… needs it).
+pub(crate) fn watch(ctx: Ctx) {
+    Effect::new(move |_| {
+        ctx.rev.track();
+        if ctx.disc.status.with_untracked(Option::is_none) && net(ctx).is_some() {
+            load_status(ctx);
+        }
+    });
+}
+
+fn load_status(ctx: Ctx) {
+    let d = ctx.disc;
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        let r = api::status(&n).await;
+        if let Ok(s) = &r
+            && d.targets
+                .try_get_untracked()
+                .is_some_and(|t| t.trim().is_empty())
+        {
+            let _ = d.targets.try_set(disc::default_targets(s));
+        }
+        let ok = r.as_ref().is_ok_and(|s| s.allowed);
+        let scheduled = r.as_ref().is_ok_and(|s| s.scheduled_scans);
+        let _ = d.status.try_set(Some(r));
+        if ok {
+            load_networks(ctx);
+            // For "Plugged into" in the details.
+            crate::topology::load(ctx);
+            if scheduled {
+                load_schedules(ctx);
+            }
+        }
+    });
+}
+
+fn load_networks(ctx: Ctx) {
+    let d = ctx.disc;
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        match api::networks(&n).await {
+            Ok(list) => {
+                let _ = d.networks.try_set(list);
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+fn load_schedules(ctx: Ctx) {
+    let d = ctx.disc;
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        match api::schedules(&n).await {
+            Ok(list) => {
+                let _ = d.schedules.try_set(Some(list));
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+/// Opens the Discovery tab; Add as host puts hosts in `folder` of `ws`
+/// first.
+pub(crate) fn open(ctx: Ctx, ws: WorkspaceId, folder: Option<FolderId>) {
+    ctx.disc.open.set(Some(Dest { ws, folder }));
+    ctx.menu.set(None);
+    ctx.pane.set(Pane::Discovery);
+    ctx.terms.show(None);
+    if ctx.disc.status.get_untracked().is_none_or(|s| s.is_err()) {
+        load_status(ctx);
+    } else {
+        load_networks(ctx);
+    }
+    crate::frame::leave_drawer(ctx);
+}
+
+/// Closes the tab; the Dashboard shows if it was shown.
+pub(crate) fn close(ctx: Ctx) {
+    ctx.disc.open.set(None);
+    if ctx.pane.get_untracked() == Pane::Discovery {
+        ctx.pane.set(Pane::Dashboard);
+    }
+}
+
+fn show_network(ctx: Ctx, id: i64) {
+    let d = ctx.disc;
+    d.error.set(None);
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        match api::network(&n, id).await {
+            Ok(nd) => {
+                let items: Vec<Item> = nd.devices.into_iter().filter_map(Item::new).collect();
+                // The device chosen before stays chosen when this network has it.
+                let keep = d
+                    .selected
+                    .get_untracked()
+                    .filter(|a| items.iter().any(|i| i.dev.ip().to_string() == *a));
+                let _ = d.items.try_set(items);
+                let _ = d.shown.try_set(Shown::Network(id));
+                let _ = d.selected.try_set(keep);
+                let _ = d.lines.try_set(Vec::new());
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+fn start_scan(ctx: Ctx) {
+    let d = ctx.disc;
+    if d.busy.get_untracked() || scanning(d) {
+        return;
+    }
+    let targets = d.targets.get_untracked().trim().to_string();
+    if targets.is_empty() {
+        d.error.set(Some(
+            "Type the addresses, subnets or ranges to scan.".into(),
+        ));
+        return;
+    }
+    let ports = Some(d.ports.get_untracked().trim().to_string()).filter(|p| !p.is_empty());
+    let snmp = Some(d.snmp.get_untracked().trim().to_string()).filter(|p| !p.is_empty());
+    let req = ScanRequest {
+        targets: targets.clone(),
+        ports,
+        snmp_community: snmp,
+    };
+    d.error.set(None);
+    d.busy.set(true);
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            let _ = d.busy.try_set(false);
+            return;
+        };
+        let r = api::start(&n, &req).await;
+        let _ = d.busy.try_set(false);
+        match r {
+            Ok(started) => {
+                let _ = d
+                    .lines
+                    .try_set(disc::left_out_text(&started).into_iter().collect());
+                let _ = d.items.try_set(Vec::new());
+                let _ = d.selected.try_set(None);
+                let _ = d.shown.try_set(Shown::Scan);
+                let _ = d.scan.try_set(Some(ScanInfo {
+                    id: started.id,
+                    targets,
+                    state: ScanState::Running,
+                    started_ms: browser::unix_ms(),
+                    ended_ms: None,
+                    done: 0,
+                    total: started.total,
+                    found: 0,
+                    scheduled: false,
+                    email: None,
+                    mine: true,
+                }));
+                d.ticket.update_value(|t| *t = t.wrapping_add(1));
+                follow(ctx, started.id, d.ticket.get_value());
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+/// Follows scan `id` to its end, adding devices as they come.
+fn follow(ctx: Ctx, id: uuid::Uuid, ticket: u32) {
+    let d = ctx.disc;
+    leptos::task::spawn_local(async move {
+        let mut after = 0;
+        loop {
+            if d.ticket.try_get_value() != Some(ticket) {
+                return;
+            }
+            let Some(n) = net_when_free(ctx).await else {
+                return;
+            };
+            match api::events(&n, id, after).await {
+                Ok(ev) => {
+                    if d.ticket.try_get_value() != Some(ticket) {
+                        return;
+                    }
+                    after = ev.next;
+                    let _ = d.items.try_update(|items| {
+                        for dev in ev.devices {
+                            disc::upsert(items, dev);
+                        }
+                    });
+                    let over = ev.info.state != ScanState::Running;
+                    let _ = d.scan.try_set(Some(ev.info));
+                    if over {
+                        if let Some(r) = ev.result {
+                            let _ = d.items.try_update(|items| {
+                                for dev in r.gone.clone() {
+                                    disc::upsert(items, dev);
+                                }
+                            });
+                            let _ = d.lines.try_update(|l| l.extend(disc::result_lines(&r)));
+                        }
+                        load_networks(ctx);
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = d.error.try_set(Some(e));
+                    return;
+                }
+            }
+            browser::sleep_ms(FOLLOW_MS).await;
+        }
+    });
+}
+
+fn scanning(d: Disc) -> bool {
+    d.scan
+        .with_untracked(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running))
+}
+
+fn stop_scan(ctx: Ctx) {
+    let d = ctx.disc;
+    let Some(id) = d.scan.with_untracked(|s| s.as_ref().map(|s| s.id)) else {
+        return;
+    };
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        if let Err(e) = api::stop(&n, id).await {
+            let _ = d.error.try_set(Some(e));
+        }
+    });
+}
+
+/// The rows shown: indexes into the items, filtered and sorted.
+fn rows(d: Disc) -> Vec<usize> {
+    let (col, desc) = d.sort.get();
+    let filter = d.filter.get();
+    d.items.with(|items| {
+        let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
+        disc::view_rows(&devs, &filter, col, desc)
+    })
+}
+
+fn selected_item(d: Disc) -> Option<Item> {
+    let addr = d.selected.get()?;
+    d.items
+        .with(|items| items.iter().find(|i| i.wire.addr == addr).cloned())
+}
+
+fn export(ctx: Ctx, json: bool) {
+    let d = ctx.disc;
+    let rows = untrack(|| rows(d));
+    let text = d.items.with_untracked(|items| {
+        let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
+        if json {
+            disc::export_json(&devs, &rows)
+        } else {
+            disc::export_csv(&devs, &rows, &COLUMNS)
+        }
+    });
+    let name = disc::export_name(if json { "json" } else { "csv" }, &browser::local_date());
+    match save_bytes(&name, text.as_bytes()) {
+        Ok(()) => ctx.note.set(Some(format!("Downloaded {name}"))),
+        Err(e) => d.error.set(Some(e)),
+    }
+}
+
+fn copy(ctx: Ctx, text: String, what: &'static str) {
+    leptos::task::spawn_local(async move {
+        match browser::copy(&text).await {
+            Ok(()) => {
+                let _ = ctx.note.try_set(Some(format!("{what} copied")));
+            }
+            Err(e) => {
+                let _ = ctx.disc.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+fn wake(ctx: Ctx, item: &Item) {
+    let d = ctx.disc;
+    let Some((network, key)) = item.place().map(|(n, k)| (n, k.to_string())) else {
+        return;
+    };
+    let title = item.dev.title();
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        match api::wake(&n, network, &key).await {
+            Ok(()) => {
+                let _ = ctx
+                    .note
+                    .try_set(Some(format!("Wake-up packet sent to {title}")));
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+fn forget_device(ctx: Ctx, item: &Item) {
+    let d = ctx.disc;
+    let Some((network, key)) = item.place().map(|(n, k)| (n, k.to_string())) else {
+        return;
+    };
+    let addr = item.wire.addr.clone();
+    let q = Ask::new(
+        &format!("Forget {}?", item.dev.title()),
+        "The server forgets this device, its history, and your name, type and notes for it. \
+         The next scan that finds it remembers it as new.",
+        "Forget",
+        true,
+    );
+    ask_then(q, move || {
+        leptos::task::spawn_local(async move {
+            let Some(n) = net_when_free(ctx).await else {
+                return;
+            };
+            match api::forget_device(&n, network, &key).await {
+                Ok(()) => {
+                    let _ = d.items.try_update(|i| i.retain(|x| x.wire.addr != addr));
+                    let _ = d.selected.try_set(None);
+                    load_networks(ctx);
+                }
+                Err(e) => {
+                    let _ = d.error.try_set(Some(e));
+                }
+            }
+        });
+    });
+}
+
+fn rename_network(ctx: Ctx, id: i64) {
+    let d = ctx.disc;
+    let old = d.networks.with_untracked(|n| {
+        n.iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.name.clone())
+            .unwrap_or_default()
+    });
+    let Some(name) = web_sys::window()
+        .and_then(|w| {
+            w.prompt_with_message_and_default("Name this network", &old)
+                .ok()
+        })
+        .flatten()
+    else {
+        return;
+    };
+    let name = Some(name.trim().to_string()).filter(|n| !n.is_empty());
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        match api::rename_network(&n, id, name).await {
+            Ok(net) => {
+                let _ = d.networks.try_update(|list| {
+                    if let Some(x) = list.iter_mut().find(|x| x.id == net.id) {
+                        *x = net;
+                    }
+                });
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+fn forget_network(ctx: Ctx, id: i64) {
+    let d = ctx.disc;
+    let label = d.networks.with_untracked(|n| {
+        n.iter()
+            .find(|n| n.id == id)
+            .map(disc::network_label)
+            .unwrap_or_default()
+    });
+    let q = Ask::new(
+        &format!("Forget {label}?"),
+        "The server forgets this network, its devices, their history, and your names, types \
+         and notes for them.",
+        "Forget",
+        true,
+    );
+    ask_then(q, move || {
+        leptos::task::spawn_local(async move {
+            let Some(n) = net_when_free(ctx).await else {
+                return;
+            };
+            match api::forget_network(&n, id).await {
+                Ok(()) => {
+                    let _ = d.items.try_set(Vec::new());
+                    let _ = d.shown.try_set(Shown::Scan);
+                    let _ = d.selected.try_set(None);
+                    load_networks(ctx);
+                }
+                Err(e) => {
+                    let _ = d.error.try_set(Some(e));
+                }
+            }
+        });
+    });
+}
+
+/// Connect: the saved host with this protocol at the device's address
+/// (the first in the details' list), else Add as host first (then it
+/// connects).
+fn connect(ctx: Ctx, item: &Item, kind: ConnectKind) {
+    let proto = kind.protocol();
+    let found = ctx
+        .with_vault(|v| {
+            disc::known_hosts(v, &item.dev).into_iter().find(|k| {
+                v.workspaces
+                    .iter()
+                    .filter(|w| w.id() == k.workspace)
+                    .flat_map(|w| w.hosts.iter())
+                    .any(|h| h.id == k.host && h.protocol == proto)
+            })
+        })
+        .flatten()
+        .map(|k| (k.workspace, k.host));
+    match found {
+        Some((ws, h)) => open_session(ctx, ws, h, kind),
+        None => add(ctx, item.clone(), Some(kind)),
+    }
+}
+
+fn open_session(ctx: Ctx, ws: WorkspaceId, h: HostId, kind: ConnectKind) {
+    ctx.workspace.set(Some(ws));
+    if kind == ConnectKind::Files {
+        crate::files::open_files(ctx, ctx.terms, ws, h, Place::Here);
+    } else {
+        crate::terminal::open_host(ctx, ctx.terms, ws, h, Place::Here);
+    }
+}
+
+fn add(ctx: Ctx, item: Item, connect: Option<ConnectKind>) {
+    ctx.disc.adding.set(Some(Adding { item, connect }));
+    ctx.open(Dialog::AddDevice);
+}
+
+fn save_device(ctx: Ctx, item: &Item, name: String, kind: String, notes: String) {
+    let d = ctx.disc;
+    let Some((network, key)) = item.place().map(|(n, k)| (n, k.to_string())) else {
+        return;
+    };
+    let edit = disc::device_edit(&name, &kind, &notes);
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            return;
+        };
+        match api::edit_device(&n, network, &key, &edit).await {
+            Ok(dev) => {
+                let _ = d.items.try_update(|items| disc::replace(items, dev));
+                let _ = ctx.note.try_set(Some("Saved".into()));
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+// ----- The page -----
+
+/// The Discovery tab's page.
+#[component]
+pub(crate) fn DiscoveryPage() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let body = move || match d.status.get() {
+        None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
+        Some(Err(e)) => view! {
+            <p class="err">{e}</p>
+            <div class="actions">
+                <button type="button" class="secondary" on:click=move |_| load_status(ctx)>
+                    "Try again"
+                </button>
+            </div>
+        }
+        .into_any(),
+        Some(Ok(s)) if !s.allowed => view! {
+            <section class="card disc-off">
+                <p>{format!(
+                    "Network discovery is not available: {}.",
+                    s.why_not.clone().unwrap_or_else(|| "it is turned off".into())
+                )}</p>
+            </section>
+        }
+        .into_any(),
+        Some(Ok(_)) if d.view.get() == "map" => view! { <crate::topology::MapView /> }.into_any(),
+        Some(Ok(s)) => view! {
+            <ScanBar status=s.clone() />
+            <Inventory />
+            <div class="disc-main">
+                <section class="card disc-table-card">
+                    <DeviceTable />
+                </section>
+                <Details />
+            </div>
+            {s.scheduled_scans.then(|| view! { <Schedules /> })}
+        }
+        .into_any(),
+    };
+    let views = move || {
+        d.status
+            .with(|s| matches!(s, Some(Ok(s)) if s.allowed))
+            .then(|| {
+                segments(
+                    "View",
+                    d.view,
+                    || {
+                        vec![
+                            ("devices".into(), "Devices".into()),
+                            ("map".into(), "Map".into()),
+                        ]
+                    },
+                    &[],
+                    None,
+                    None,
+                )
+            })
+    };
+    view! {
+        <div class="page-body discovery-page">
+            <div class="disc-head">
+                <h1>"Discovery"</h1>
+                <span class="grow"></span>
+                <div class="disc-views">{views}</div>
+            </div>
+            <Show when=move || d.error.get().is_some()>
+                <p class="banner err" role="alert">
+                    {move || d.error.get()}
+                    <button type="button" class="link" on:click=move |_| d.error.set(None)>"Dismiss"</button>
+                </p>
+            </Show>
+            {body}
+        </div>
+    }
+}
+
+/// What to scan, Scan and Stop, and the progress.
+#[component]
+fn ScanBar(status: Status) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let bridge = status.network == NetworkMode::Bridge;
+    let interfaces = status.interfaces.clone();
+    let max = status.max_addresses;
+    let passive = match (status.listening, status.capture) {
+        (true, true) => {
+            Some("The server also listens for Bonjour announcements, ARP and DHCP between scans.")
+        }
+        (true, false) => Some("The server also listens for Bonjour announcements between scans."),
+        _ => None,
+    };
+    let running = move || {
+        d.scan
+            .with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running))
+    };
+    let progress = move || {
+        d.scan
+            .get()
+            .map(|s| (disc::progress_text(&s), disc::progress_percent(&s)))
+    };
+    view! {
+        <section class="card disc-scan">
+            {bridge.then(|| view! { <p class="banner warn small bridge-note">{BRIDGE_NOTE}</p> })}
+            <form class="disc-scan-form" on:submit=move |ev| {
+                ev.prevent_default();
+                start_scan(ctx);
+            }>
+                <label class="field disc-net">
+                    <span class="caption">"Network"</span>
+                    <select
+                        id="disc-network"
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            if !v.is_empty() {
+                                d.targets.set(v);
+                            }
+                        }
+                    >
+                        <option value="">"Choose one of the server\u{2019}s networks\u{2026}"</option>
+                        {interfaces
+                            .into_iter()
+                            .map(|i| {
+                                let label = if i.allowed {
+                                    format!("{} ({})", i.subnet, i.name)
+                                } else {
+                                    format!("{} ({}, not allowed by the relay\u{2019}s rules)", i.subnet, i.name)
+                                };
+                                view! { <option value=i.subnet.clone() disabled=!i.allowed>{label}</option> }
+                            })
+                            .collect_view()}
+                    </select>
+                </label>
+                <label class="field disc-targets">
+                    <span class="caption">{format!("Addresses (at most {max} a scan)")}</span>
+                    <input
+                        id="disc-targets"
+                        type="text"
+                        placeholder="192.168.1.0/24, 10.0.0.5-20"
+                        autocomplete="off"
+                        prop:value=move || d.targets.get()
+                        on:input=move |ev| d.targets.set(event_target_value(&ev))
+                    />
+                </label>
+                <label class="field disc-ports">
+                    <span class="caption">"Ports"</span>
+                    <input
+                        id="disc-ports"
+                        type="text"
+                        placeholder="Default ports"
+                        autocomplete="off"
+                        prop:value=move || d.ports.get()
+                        on:input=move |ev| d.ports.set(event_target_value(&ev))
+                    />
+                </label>
+                <label class="field disc-snmp">
+                    <span class="caption">"SNMP community (this scan only)"</span>
+                    <input
+                        id="disc-snmp"
+                        type="password"
+                        placeholder="Off"
+                        autocomplete="off"
+                        prop:value=move || d.snmp.get()
+                        on:input=move |ev| d.snmp.set(event_target_value(&ev))
+                    />
+                </label>
+                <div class="actions disc-go">
+                    <Show
+                        when=running
+                        fallback=move || view! {
+                            <button type="submit" class="primary" id="disc-scan" disabled=move || d.busy.get()>
+                                "Scan"
+                            </button>
+                        }
+                    >
+                        <button type="button" class="secondary" id="disc-stop" on:click=move |_| stop_scan(ctx)>
+                            "Stop"
+                        </button>
+                    </Show>
+                </div>
+            </form>
+            {move || progress().map(|(text, pct)| view! {
+                <div class="disc-progress" role="status">
+                    <span class="meter"><span class="fill ok" style:width=format!("{pct}%")></span></span>
+                    <span class="small" id="disc-progress-text">{text}</span>
+                </div>
+            })}
+            <Show when=move || !d.lines.get().is_empty()>
+                <ul class="disc-lines small">
+                    {move || d.lines.get().into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
+                </ul>
+            </Show>
+            {passive.map(|p| view! { <p class="muted small">{p}</p> })}
+        </section>
+    }
+}
+
+/// The remembered networks, the filter and Export.
+#[component]
+fn Inventory() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let shown_value = move || match d.shown.get() {
+        Shown::Scan => String::new(),
+        Shown::Network(id) => id.to_string(),
+    };
+    let network = move || match d.shown.get() {
+        Shown::Network(id) => Some(id),
+        Shown::Scan => None,
+    };
+    view! {
+        <section
+            class="card disc-inventory"
+            data-shown=move || match d.shown.get() {
+                Shown::Scan => "scan".to_string(),
+                Shown::Network(id) => id.to_string(),
+            }
+        >
+            <label class="field">
+                <span class="caption">"Show"</span>
+                <select
+                    id="disc-show"
+                    prop:value=shown_value
+                    on:change=move |ev| {
+                        match event_target_value(&ev).parse::<i64>() {
+                            Ok(id) => show_network(ctx, id),
+                            Err(_) => {
+                                d.shown.set(Shown::Scan);
+                                d.items.set(Vec::new());
+                                d.selected.set(None);
+                            }
+                        }
+                    }
+                >
+                    <option value="">"The last scan"</option>
+                    {move || {
+                        let current = shown_value();
+                        d.networks
+                            .get()
+                            .into_iter()
+                            .map(|n| {
+                                let count = match n.devices {
+                                    1 => "1 device".to_string(),
+                                    c => format!("{c} devices"),
+                                };
+                                let mut label = format!("{} ({count})", disc::network_label(&n));
+                                if let Some(e) = n.email.as_ref().filter(|_| !n.mine) {
+                                    label.push_str(&format!(" \u{b7} {e}"));
+                                }
+                                let v = n.id.to_string();
+                                let sel = v == current;
+                                view! { <option value=v selected=sel>{label}</option> }
+                            })
+                            .collect_view()
+                    }}
+                </select>
+            </label>
+            {move || network().map(|id| view! {
+                <div class="actions">
+                    <button type="button" class="secondary" on:click=move |_| rename_network(ctx, id)>"Rename\u{2026}"</button>
+                    <button type="button" class="secondary danger" on:click=move |_| forget_network(ctx, id)>"Forget network\u{2026}"</button>
+                </div>
+            })}
+            <span class="spacer"></span>
+            <label class="field disc-filter">
+                <span class="caption">"Filter"</span>
+                <input
+                    id="disc-filter"
+                    type="search"
+                    placeholder="Name, address, type, port\u{2026}"
+                    prop:value=move || d.filter.get()
+                    on:input=move |ev| d.filter.set(event_target_value(&ev))
+                />
+            </label>
+            <div class="actions">
+                <button type="button" class="secondary" id="disc-export-csv" on:click=move |_| export(ctx, false)>"Export CSV"</button>
+                <button type="button" class="secondary" id="disc-export-json" on:click=move |_| export(ctx, true)>"Export JSON"</button>
+            </div>
+        </section>
+    }
+}
+
+fn header(d: Disc, c: Column) -> impl IntoView {
+    let arrow = move || {
+        let (col, desc) = d.sort.get();
+        if col != c {
+            ""
+        } else if desc {
+            " \u{25be}"
+        } else {
+            " \u{25b4}"
+        }
+    };
+    let label = if c == Column::Status { "" } else { c.label() };
+    view! {
+        <th class=format!("col-{}", c.key())>
+            <button
+                type="button"
+                class="sort"
+                title=format!("Sort by {}", c.title().to_lowercase())
+                on:click=move |_| d.sort.update(|(col, desc)| {
+                    if *col == c {
+                        *desc = !*desc;
+                    } else {
+                        *col = c;
+                        *desc = false;
+                    }
+                })
+            >
+                {label}
+                {arrow}
+            </button>
+        </th>
+    }
+}
+
+fn cell(ctx: Ctx, item: &Item, c: Column) -> AnyView {
+    let dev = &item.dev;
+    let now = browser::unix_ms();
+    match c {
+        Column::Status => {
+            let dot = if dev.answering { "dot ok" } else { "dot off" };
+            let badge = disc::badge(&item.wire);
+            view! {
+                <td class="col-status">
+                    <span class=dot title=if dev.answering { "Answering" } else { "No answer" }></span>
+                    {badge.map(|(class, text, title)| view! {
+                        <span class=format!("pill disc-badge {class}") title=title>{text}</span>
+                    })}
+                </td>
+            }
+            .into_any()
+        }
+        Column::Type => {
+            let k = dev.kind();
+            let text = if k == disc::DeviceKind::Unknown {
+                String::new()
+            } else {
+                k.label().to_string()
+            };
+            view! { <td class="col-type" title=disc::kind_text(dev)>{text}</td> }.into_any()
+        }
+        Column::Name => {
+            let known = ctx.with_vault(|v| known_hosts(v, dev)).unwrap_or_default();
+            let saved = known.first().map(|k| format!("Saved as {}", k.name));
+            view! {
+                <td class="col-name">
+                    <span class="disc-title">{dev.display_name().unwrap_or_default().to_string()}</span>
+                    {saved.map(|s| view! { <span class="muted small known">{s}</span> })}
+                </td>
+            }
+            .into_any()
+        }
+        Column::Ip => view! { <td class="col-ip mono">{dev.ip().to_string()}</td> }.into_any(),
+        Column::Mac => {
+            view! { <td class="col-mac mono">{dev.mac.clone().unwrap_or_default()}</td> }.into_any()
+        }
+        Column::Vendor => {
+            view! { <td class="col-vendor">{dev.vendor.clone().unwrap_or_default()}</td> }
+                .into_any()
+        }
+        Column::Ports => {
+            let text = disc::port_list_text(&dev.open_ports);
+            view! { <td class="col-ports" title=disc::ports_text(dev)>{text}</td> }.into_any()
+        }
+        Column::Rtt => view! {
+            <td class="col-rtt">{dev.rtt_us.map(disc::rtt_text).unwrap_or_default()}</td>
+        }
+        .into_any(),
+        Column::FirstSeen | Column::LastSeen => {
+            let ms = if c == Column::FirstSeen {
+                dev.first_seen
+            } else {
+                dev.last_seen
+            };
+            let (text, title) = if ms > 0 {
+                (age_text(now - ms), browser::local_time(ms))
+            } else {
+                (String::new(), String::new())
+            };
+            view! { <td class=format!("col-{} muted small", c.key()) title=title>{text}</td> }
+                .into_any()
+        }
+    }
+}
+
+/// The devices, grouped by subnet.
+#[component]
+fn DeviceTable() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let groups = move || {
+        let r = rows(d);
+        let nets = d.networks.get();
+        d.items.with(|items| disc::groups(items, &r, &nets))
+    };
+    let empty = move || {
+        if d.items.with(Vec::is_empty) {
+            if scanning(d) {
+                "Nothing has answered yet."
+            } else {
+                "Scan a network to see its devices, or show one the server remembers."
+            }
+        } else {
+            "No devices match."
+        }
+    };
+    view! {
+        {move || {
+            let g = groups();
+            if g.is_empty() {
+                return view! { <p class="muted disc-empty">{empty()}</p> }.into_any();
+            }
+            let selected = d.selected.get();
+            view! {
+                <div class="table-wrap">
+                    <table class="disc-table">
+                        <thead>
+                            <tr>{COLUMNS.into_iter().map(|c| header(d, c)).collect_view()}</tr>
+                        </thead>
+                        {g.into_iter().map(|group| {
+                            let count = group.rows.len();
+                            let rows = d.items.with(|items| {
+                                group.rows.iter().filter_map(|i| items.get(*i).cloned()).collect::<Vec<_>>()
+                            });
+                            view! {
+                                <tbody>
+                                    <tr class="disc-group">
+                                        <th colspan=COLUMNS.len().to_string()>
+                                            {format!("{} \u{b7} {count}", group.label)}
+                                        </th>
+                                    </tr>
+                                    {rows.into_iter().map(|item| {
+                                        let addr = item.wire.addr.clone();
+                                        let on = selected.as_deref() == Some(addr.as_str());
+                                        let gone = matches!(item.wire.status, disc::DeviceStatus::Gone);
+                                        view! {
+                                            <tr
+                                                class="disc-row"
+                                                class:current=on
+                                                class:gone=gone
+                                                data-addr=addr.clone()
+                                                tabindex="0"
+                                                on:click=move |_| d.selected.set(Some(addr.clone()))
+                                            >
+                                                {COLUMNS.into_iter().map(|c| cell(ctx, &item, c)).collect_view()}
+                                            </tr>
+                                        }
+                                    }).collect_view()}
+                                </tbody>
+                            }
+                        }).collect_view()}
+                    </table>
+                </div>
+            }
+            .into_any()
+        }}
+    }
+}
+
+/// The selected device: everything known, the person's own name, type
+/// and notes, and the actions.
+#[component]
+fn Details() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    move || {
+        let Some(item) = selected_item(d) else {
+            return view! {
+                <aside class="card disc-details empty">
+                    <p class="muted small">"Choose a device to see what is known about it."</p>
+                </aside>
+            }
+            .into_any();
+        };
+        let dev = item.dev.clone();
+        let known = ctx.with_vault(|v| known_hosts(v, &dev)).unwrap_or_default();
+        let urls = browser_urls(&dev);
+        let ports = dev.open_ports.clone();
+        let remembered = item.place().is_some();
+        let name = RwSignal::new(dev.user_name.clone().unwrap_or_default());
+        let kind = RwSignal::new(
+            dev.user_kind
+                .map(|k| k.key().to_string())
+                .unwrap_or_default(),
+        );
+        let notes = RwSignal::new(dev.user_notes.clone().unwrap_or_default());
+        let mut lines = disc::detail_lines(&item);
+        if let Some(at) = dev.mac.as_ref().and_then(|m| {
+            d.topology.with(|t| {
+                t.as_ref()
+                    .and_then(|t| t.as_ref().ok())
+                    .and_then(|t| opnterm_web_core::topology::plugged_into(t, m))
+            })
+        }) {
+            lines.insert(1, ("Plugged into", at));
+        }
+        let ip = dev.ip().to_string();
+        let mac = dev.mac.clone();
+        let it = StoredValue::new(item.clone());
+        let connect_kinds: Vec<ConnectKind> = [(22, ConnectKind::Ssh), (23, ConnectKind::Telnet)]
+            .into_iter()
+            .filter(|(p, _)| ports.contains(p))
+            .map(|(_, k)| k)
+            .chain((!ports.contains(&22) && !ports.contains(&23)).then_some(ConnectKind::Ssh))
+            .collect();
+        let has_ssh = ports.contains(&22);
+        view! {
+            <aside class="card disc-details" id="disc-details">
+                <h2>{dev.title()}</h2>
+                <p class="muted small mono">{ip.clone()}</p>
+                {(!known.is_empty()).then(|| view! {
+                    <div class="disc-known">
+                        <span class="caption">"Your hosts"</span>
+                        {known.into_iter().map(|k| {
+                            let (ws, h) = (k.workspace, k.host);
+                            view! {
+                                <button
+                                    type="button"
+                                    class="link known-host"
+                                    title="Open the host editor"
+                                    on:click=move |_| crate::frame::open_in(ctx, ws, Dialog::Host { id: Some(h), folder: None })
+                                >
+                                    {format!("{} ({})", k.name, k.workspace_name)}
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                })}
+                <div class="actions disc-actions">
+                    <button type="button" class="primary" id="disc-add" on:click=move |_| add(ctx, it.get_value(), None)>
+                        "Add as host\u{2026}"
+                    </button>
+                    {connect_kinds.into_iter().map(|k| view! {
+                        <button
+                            type="button"
+                            class="secondary disc-connect"
+                            on:click=move |_| connect(ctx, &it.get_value(), k)
+                        >
+                            {format!("Connect ({})", k.label())}
+                        </button>
+                    }).collect_view()}
+                    {has_ssh.then(|| view! {
+                        <button type="button" class="secondary" on:click=move |_| connect(ctx, &it.get_value(), ConnectKind::Files)>
+                            "Files"
+                        </button>
+                    })}
+                    {urls.into_iter().map(|u| view! {
+                        <a class="button secondary" href=u.clone() target="_blank" rel="noopener noreferrer">
+                            {format!("Open {u}")}
+                        </a>
+                    }).collect_view()}
+                    <button type="button" class="secondary" on:click={
+                        let ip = ip.clone();
+                        move |_| copy(ctx, ip.clone(), "IP address")
+                    }>"Copy IP"</button>
+                    {mac.clone().map(|m| view! {
+                        <button type="button" class="secondary" on:click=move |_| copy(ctx, m.clone(), "MAC address")>
+                            "Copy MAC"
+                        </button>
+                    })}
+                    {(can_wake(&dev) && remembered).then(|| view! {
+                        <button type="button" class="secondary" id="disc-wake" on:click=move |_| wake(ctx, &it.get_value())>
+                            "Wake"
+                        </button>
+                    })}
+                </div>
+                <dl class="disc-lines-list">
+                    {lines.into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
+                </dl>
+                {if remembered {
+                    view! {
+                        <form class="disc-edit" on:submit=move |ev| {
+                            ev.prevent_default();
+                            save_device(ctx, &it.get_value(), name.get_untracked(), kind.get_untracked(), notes.get_untracked());
+                        }>
+                            <span class="caption-head">"Yours"</span>
+                            <label class="field">
+                                <span class="caption">"Name"</span>
+                                <input
+                                    id="disc-name"
+                                    type="text"
+                                    placeholder=dev.name.clone().unwrap_or_default()
+                                    prop:value=move || name.get()
+                                    on:input=move |ev| name.set(event_target_value(&ev))
+                                />
+                            </label>
+                            <label class="field">
+                                <span class="caption">"Type"</span>
+                                <select id="disc-kind" on:change=move |ev| kind.set(event_target_value(&ev))>
+                                    <option value="" selected=kind.get_untracked().is_empty()>
+                                        {format!("As guessed ({})", dev.guess.kind.label())}
+                                    </option>
+                                    {disc::kind_choices().into_iter().map(|(k, l)| {
+                                        let sel = kind.get_untracked() == k;
+                                        view! { <option value=k selected=sel>{l}</option> }
+                                    }).collect_view()}
+                                </select>
+                            </label>
+                            <label class="field">
+                                <span class="caption">"Notes"</span>
+                                <textarea
+                                    id="disc-notes"
+                                    rows="3"
+                                    prop:value=move || notes.get()
+                                    on:input=move |ev| notes.set(event_target_value(&ev))
+                                ></textarea>
+                            </label>
+                            <div class="actions">
+                                <button type="submit" class="secondary" id="disc-save">"Save"</button>
+                                <span class="spacer"></span>
+                                <button type="button" class="link danger" on:click=move |_| forget_device(ctx, &it.get_value())>
+                                    "Forget device\u{2026}"
+                                </button>
+                            </div>
+                        </form>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <p class="muted small">
+                            "Your name, type and notes can be set once the scan has finished and the server remembers the device."
+                        </p>
+                    }
+                    .into_any()
+                }}
+            </aside>
+        }
+        .into_any()
+    }
+}
+
+/// Scheduled scans (when an admin turned them on).
+#[component]
+fn Schedules() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let add_schedule = move |_| {
+        let targets = d.targets.get_untracked().trim().to_string();
+        if targets.is_empty() {
+            d.error
+                .set(Some("Type the addresses to scan first, above.".into()));
+            return;
+        }
+        let req = ScheduleRequest {
+            targets,
+            ports: Some(d.ports.get_untracked().trim().to_string()).filter(|p| !p.is_empty()),
+            every_minutes: d.every.get_untracked().parse().unwrap_or(60),
+            enabled: true,
+        };
+        leptos::task::spawn_local(async move {
+            let Some(n) = net_when_free(ctx).await else {
+                return;
+            };
+            match api::add_schedule(&n, &req).await {
+                Ok(_) => load_schedules(ctx),
+                Err(e) => {
+                    let _ = d.error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let toggle = move |s: Schedule| {
+        let req = ScheduleRequest {
+            targets: s.targets.clone(),
+            ports: s.ports.clone(),
+            every_minutes: s.every_minutes,
+            enabled: !s.enabled,
+        };
+        leptos::task::spawn_local(async move {
+            let Some(n) = net_when_free(ctx).await else {
+                return;
+            };
+            match api::update_schedule(&n, s.id, &req).await {
+                Ok(_) => load_schedules(ctx),
+                Err(e) => {
+                    let _ = d.error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let remove = move |s: Schedule| {
+        let q = Ask::new(
+            &format!("Remove the schedule for {}?", s.targets),
+            "Its scans stop. What they found stays in the inventory.",
+            "Remove",
+            true,
+        );
+        ask_then(q, move || {
+            leptos::task::spawn_local(async move {
+                let Some(n) = net_when_free(ctx).await else {
+                    return;
+                };
+                match api::remove_schedule(&n, s.id).await {
+                    Ok(()) => load_schedules(ctx),
+                    Err(e) => {
+                        let _ = d.error.try_set(Some(e));
+                    }
+                }
+            });
+        });
+    };
+    view! {
+        <section class="card disc-schedules">
+            <h2>"Scheduled scans"</h2>
+            <p class="muted small">
+                "The server scans these on its own, so the inventory stays fresh. A schedule uses the addresses and ports above."
+            </p>
+            <div class="actions">
+                <select id="disc-every" on:change=move |ev| d.every.set(event_target_value(&ev))>
+                    {disc::EVERY_CHOICES.into_iter().map(|(m, l)| {
+                        let sel = d.every.get_untracked() == m.to_string();
+                        view! { <option value=m.to_string() selected=sel>{l}</option> }
+                    }).collect_view()}
+                </select>
+                <button type="button" class="secondary" id="disc-schedule" on:click=add_schedule>"Schedule these addresses"</button>
+            </div>
+            {move || match d.schedules.get() {
+                None => view! { <p class="muted small">"Loading\u{2026}"</p> }.into_any(),
+                Some(list) if list.is_empty() => {
+                    view! { <p class="muted small">"No scheduled scans."</p> }.into_any()
+                }
+                Some(list) => view! {
+                    <ul class="rows disc-schedule-list">
+                        {list.into_iter().map(|s| {
+                            let (t, r) = (s.clone(), s.clone());
+                            let next = s.next_run_ms.filter(|_| s.enabled).map(|ms| format!("next {}", browser::local_time(ms)));
+                            let who = s.email.clone().filter(|_| !s.mine);
+                            view! {
+                                <li class="row">
+                                    <span class="mono">{s.targets.clone()}</span>
+                                    <span class="muted small">
+                                        {disc::every_text(s.every_minutes)}
+                                        {next.map(|n| format!(" \u{b7} {n}"))}
+                                        {who.map(|w| format!(" \u{b7} {w}"))}
+                                        {(!s.enabled).then_some(" \u{b7} paused")}
+                                    </span>
+                                    <span class="spacer"></span>
+                                    <button type="button" class="secondary small" on:click=move |_| toggle(t.clone())>
+                                        {if s.enabled { "Pause" } else { "Resume" }}
+                                    </button>
+                                    <button type="button" class="link danger" on:click=move |_| remove(r.clone())>"Remove"</button>
+                                </li>
+                            }
+                        }).collect_view()}
+                    </ul>
+                }
+                .into_any(),
+            }}
+        </section>
+    }
+}
+
+// ----- Add as host -----
+
+/// The places a new host can go: (value, label) of every workspace and
+/// folder; the value is `ws` or `ws/folder`.
+fn places(ctx: Ctx) -> Vec<(String, String)> {
+    ctx.with_vault(|v| {
+        let mut out = Vec::new();
+        for w in &v.workspaces {
+            let name = w.name().to_string();
+            out.push((w.id().0.to_string(), name.clone()));
+            for (f, path) in folder_paths(w, None) {
+                out.push((
+                    format!("{}/{}", w.id().0, f.0),
+                    format!("{name} \u{203a} {}", path.replace(" / ", " \u{203a} ")),
+                ));
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
+
+fn place_value(dest: Dest) -> String {
+    match dest.folder {
+        Some(f) => format!("{}/{}", dest.ws.0, f.0),
+        None => dest.ws.0.to_string(),
+    }
+}
+
+fn parse_place(v: &str) -> Option<Dest> {
+    let (ws, folder) = match v.split_once('/') {
+        Some((w, f)) => (w, Some(f)),
+        None => (v, None),
+    };
+    Some(Dest {
+        ws: WorkspaceId(ws.parse().ok()?),
+        folder: match folder {
+            Some(f) => Some(FolderId(f.parse().ok()?)),
+            None => None,
+        },
+    })
+}
+
+/// Add as host: the device becomes a host in the person's vault (made
+/// here, encrypted in the tab), then Connect opens it.
+#[component]
+pub(crate) fn AddDeviceDialog() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let me = Dialog::AddDevice;
+    let Some(adding) = ctx.disc.adding.get_untracked() else {
+        return crate::editors::locked(me);
+    };
+    let dev = adding.item.dev.clone();
+    let dest = ctx.disc.open.get_untracked().or_else(|| {
+        ctx.workspace
+            .get_untracked()
+            .map(|ws| Dest { ws, folder: None })
+    });
+    let Some(dest) = dest else {
+        return crate::editors::locked(me);
+    };
+    let name = RwSignal::new(dev.title());
+    let protocol = RwSignal::new(
+        adding
+            .connect
+            .map(|k| k.protocol())
+            .unwrap_or_else(|| disc::suggested_protocol(&dev.open_ports)),
+    );
+    let port = RwSignal::new(String::new());
+    let place = RwSignal::new(place_value(dest));
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let save = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        error.set(None);
+        let Some(to) = parse_place(&place.get_untracked()) else {
+            return error.set(Some("Choose where the host goes.".into()));
+        };
+        let port_text = port.get_untracked();
+        let port_num = match port_text.trim() {
+            "" => None,
+            p => match p.parse::<u16>() {
+                Ok(n) if n > 0 => Some(n),
+                _ => return error.set(Some("The port is a number from 1 to 65535.".into())),
+            },
+        };
+        let proto = protocol.get_untracked();
+        let host = ctx
+            .with_workspace(to.ws, |w| {
+                disc::host_from_device(
+                    &dev,
+                    &name.get_untracked(),
+                    proto,
+                    port_num,
+                    to.ws,
+                    to.folder,
+                    &w.snapshot(),
+                )
+            })
+            .flatten();
+        let Some(host) = host else {
+            return error.set(Some("That workspace is not open.".into()));
+        };
+        let id = host.id;
+        let connect = adding.connect;
+        busy.set(true);
+        ctx.change(Change::Host(Box::new(host)), move |r| {
+            let _ = busy.try_set(false);
+            match r {
+                Ok(()) => {
+                    ctx.close(me);
+                    ctx.disc.adding.set(None);
+                    ctx.note.set(Some("Host added".into()));
+                    if let Some(k) = connect {
+                        open_session(ctx, to.ws, id, k);
+                    }
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let protocols = [
+        Protocol::Ssh,
+        Protocol::Telnet,
+        Protocol::Rdp,
+        Protocol::Vnc,
+    ];
+    let body = view! {
+        <label class="field">
+            <span class="caption">"Name"</span>
+            <input
+                id="add-device-name"
+                type="text"
+                prop:value=move || name.get()
+                on:input=move |ev| name.set(event_target_value(&ev))
+            />
+        </label>
+        <div class="row2">
+            <label class="field">
+                <span class="caption">"Protocol"</span>
+                <select
+                    id="add-device-protocol"
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        if let Some(p) = protocols.into_iter().find(|p| opnterm_web_core::view::protocol_label(*p) == v) {
+                            protocol.set(p);
+                        }
+                    }
+                >
+                    {protocols.into_iter().map(|p| {
+                        let l = opnterm_web_core::view::protocol_label(p);
+                        let sel = protocol.get_untracked() == p;
+                        view! { <option value=l selected=sel>{l}</option> }
+                    }).collect_view()}
+                </select>
+            </label>
+            <label class="field">
+                <span class="caption">"Port"</span>
+                <input
+                    id="add-device-port"
+                    type="text"
+                    inputmode="numeric"
+                    placeholder=move || protocol.get().default_port().map(|p| p.to_string()).unwrap_or_default()
+                    prop:value=move || port.get()
+                    on:input=move |ev| port.set(event_target_value(&ev))
+                />
+            </label>
+        </div>
+        <label class="field">
+            <span class="caption">"Where"</span>
+            <select id="add-device-place" on:change=move |ev| place.set(event_target_value(&ev))>
+                {places(ctx).into_iter().map(|(v, l)| {
+                    let sel = v == place.get_untracked();
+                    view! { <option value=v selected=sel>{l}</option> }
+                }).collect_view()}
+            </select>
+        </label>
+        <p class="muted small">
+            "The host is saved in your vault, encrypted in this tab. It takes the folder\u{2019}s settings (credential, jump host and so on)."
+        </p>
+    };
+    let label = if adding.connect.is_some() {
+        "Add and connect"
+    } else {
+        "Add host"
+    };
+    modal(Parts {
+        title: Signal::derive(|| "Add as host".to_string()),
+        subtitle: Some(Signal::derive(move || adding.item.wire.addr.clone())),
+        tabs: None,
+        actions: None,
+        width: 480,
+        class: "add-device",
+        body: body.into_any(),
+        error: Some(error),
+        left: None,
+        save: Some((Signal::derive(move || label.to_string()), busy.into())),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || {
+            ctx.close(me);
+            ctx.disc.adding.set(None);
+        }),
+        fixed: false,
+    })
+    .into_any()
+}
+
+/// The map's device `mac`: chosen in the table, when the table has it.
+pub(crate) fn select_mac(ctx: Ctx, mac: &str) {
+    let d = ctx.disc;
+    let mac = mac.to_ascii_lowercase();
+    let addr = d.items.with_untracked(|items| {
+        items
+            .iter()
+            .find(|i| {
+                i.dev.mac.as_deref().map(str::to_ascii_lowercase).as_deref() == Some(mac.as_str())
+            })
+            .map(|i| i.dev.ip().to_string())
+    });
+    match addr {
+        Some(a) => {
+            d.selected.set(Some(a));
+            d.view.set("devices".into());
+        }
+        None => ctx.note.set(Some(format!(
+            "{mac} is not in the table shown: show its network first"
+        ))),
+    }
+}

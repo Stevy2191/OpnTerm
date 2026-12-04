@@ -5415,15 +5415,21 @@ dependencies = [
 name = "opnterm-scan"
 version = "0.4.1"
 dependencies = [
+ "aes 0.9.4",
  "dns-lookup",
  "flate2",
  "hickory-proto",
+ "hmac 0.13.0",
  "httparse",
  "if-addrs",
  "libc",
+ "opnterm-scan",
  "quick-xml",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "socket2",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -5651,6 +5657,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "opnterm-core",
+ "opnterm-discovery",
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",

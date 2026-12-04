@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+use opnterm_scan::names::snmp;
 use opnterm_scan::names::*;
 use opnterm_scan::*;
 

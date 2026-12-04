@@ -75,6 +75,8 @@ pub(crate) enum Pane {
     Dashboard,
     /// A host's figures and graphs from the server's checks.
     Metrics(HostId),
+    /// The Discovery tab: the server's network scans and inventory.
+    Discovery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +168,8 @@ pub(crate) struct Ctx {
     pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
     /// The hosts whose Metrics have a tab, in the order they were opened.
     pub(crate) metrics_tabs: RwSignal<Vec<HostId>>,
+    /// The Discovery tab's state.
+    pub(crate) disc: crate::discovery::Disc,
     /// The section Settings shows.
     pub(crate) settings_at: RwSignal<crate::settings::Section>,
     /// Admin recovery is on and this account is not enrolled: tell the
@@ -254,6 +258,7 @@ impl Ctx {
             prefs: RwSignal::new(None),
             settings_at: RwSignal::new(crate::settings::Section::General),
             metrics_tabs: RwSignal::new(Vec::new()),
+            disc: crate::discovery::Disc::new(),
             admin_notice: RwSignal::new(None),
         }
     }
@@ -324,6 +329,7 @@ impl Ctx {
     fn reset_view(&self) {
         self.pane.set(Pane::Empty);
         self.metrics_tabs.set(Vec::new());
+        self.disc.reset();
         self.dialogs.set(Vec::new());
         crate::modal::dismiss_question();
         self.selected.set(None);

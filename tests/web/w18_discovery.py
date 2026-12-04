@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Network discovery in the web page (0.4.2, part 5): Scan network… in a
+workspace's menu opens the Discovery tab; the server scans this machine
+(the fixtures' ports) and the device shows with its open ports, the
+bridge-networking note, and the saved hosts it already is; the person's
+own name, type and notes are kept by the server; the table is exported
+as CSV and JSON; Add as host puts it in the vault, and Connect opens a
+terminal to it; Admin shows the discovery switches and Allow discovery;
+and a member without Allow discovery gets no Scan network…."""
+import csv
+import glob
+import json
+import os
+import shutil
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cdp import OUT, URL, VISIBLE, Browser  # noqa: E402
+
+H1 = "document.querySelector('h1')?.innerText"
+ACTIVE = VISIBLE + "[0]"
+ROW = "document.querySelector('.disc-row[data-addr=\"127.0.0.1\"]')"
+DETAILS = "document.querySelector('#disc-details')"
+MEMBER = "member@example.com"
+MEMBER_PASSWORD = "the member's master password"
+
+downloads = os.path.join(OUT, "w18-downloads")
+shutil.rmtree(downloads, ignore_errors=True)
+os.makedirs(downloads)
+
+
+def fill(b, selector, value, index=0):
+    b.js("""(() => { const e = document.querySelectorAll(%s)[%d];
+        e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true})); })()"""
+         % (json.dumps(selector), index, json.dumps(value)))
+
+
+def ws_menu(b):
+    """The workspace's menu items (opened, read, closed)."""
+    b.js("window.__context(document.querySelector('.ws-head'))")
+    b.wait("!!document.querySelector('.menu')", "the workspace's menu")
+    items = b.js("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText.trim())")
+    b.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+    b.js("document.querySelector('.menu') && document.body.click()")
+    return items
+
+
+def downloaded(before):
+    end = time.time() + 20
+    while time.time() < end:
+        new = [p for p in glob.glob(os.path.join(downloads, "*")) if p not in before
+               and not p.endswith(".crdownload")]
+        if new:
+            return new[0]
+        time.sleep(0.2)
+    raise AssertionError("no download")
+
+
+def settled(b):
+    b.js("new Promise(r => setTimeout(r, 100))", await_promise=True)
+    b.wait("document.querySelector('.admin')?.dataset.busy == 'false'", "the admin area to settle", 60)
+
+
+with Browser(1400, 950) as b:
+    b.call("Browser.grantPermissions", origin=URL,
+           permissions=["clipboardReadWrite", "clipboardSanitizedWrite"])
+    b.open()
+    b.sign_in()
+
+    # An admin may scan: Scan network… in the workspace's menu (once the
+    # server said so).
+    end = time.time() + 20
+    while "Scan network…" not in ws_menu(b):
+        assert time.time() < end, "no Scan network… for the admin"
+        time.sleep(0.3)
+    b.menu(".ws-head", "Scan network…")
+    b.wait("!!document.querySelector('.discovery-tab.current')", "the Discovery tab")
+    b.wait(f"{H1} == 'Discovery'", "the Discovery page")
+    b.wait("!!document.querySelector('#disc-targets')", "the scan bar")
+    note = b.js("document.querySelector('.bridge-note')?.innerText || ''")
+    assert "bridge network" in note, note
+    print("1 Scan network… opens the Discovery tab, with the bridge note")
+
+    # A scan of this machine: the SSH and Telnet fixtures' ports.
+    fill(b, "#disc-targets", "127.0.0.1")
+    fill(b, "#disc-ports", "2222, 2323")
+    b.js("document.querySelector('#disc-scan').click()")
+    b.wait("(document.querySelector('#disc-progress-text')?.innerText || '').startsWith('Finished')",
+           "the scan to finish", 90)
+    b.wait(f"!!{ROW}", "this machine in the table")
+    row = b.js(f"{ROW}.innerText")
+    assert "2222" in row and "2323" in row, row
+    assert "Saved as kbd-only" in row, row
+    lines = b.js("document.querySelector('.disc-lines')?.innerText || ''")
+    assert "First scan of this network" in lines, lines
+    group = b.js("document.querySelector('.disc-group')?.innerText")
+    assert "127.0.0.0/24" in group, group
+    b.shot("w18-1-scan.png")
+    print("2 a scan of this machine: its ports, its network, and that it is a saved host")
+
+    # Its details: the hosts it already is.
+    b.js(f"{ROW}.click()")
+    b.wait(f"!!{DETAILS}", "the details")
+    known = b.js("[...document.querySelectorAll('.known-host')].map(x => x.innerText)")
+    assert known == ["kbd-only (Lab)", "modern (Lab)", "modern-key (Lab)", "telnet-direct (Lab)",
+                     "tmux-box (Lab)"], known
+    assert "Open ports" in b.js(f"{DETAILS}.innerText")
+    print("3 the details name the saved hosts it is:", ", ".join(known))
+
+    # The person's own name, type and notes, kept by the server.
+    fill(b, "#disc-name", "Fixture box")
+    b.js("""(() => { const s = document.querySelector('#disc-kind'); s.value = 'linux_server';
+        s.dispatchEvent(new Event('change', {bubbles: true})); })()""")
+    fill(b, "#disc-notes", "the test fixtures")
+    b.js("document.querySelector('#disc-save').click()")
+    b.wait(f"({ROW}?.innerText || '').includes('Fixture box')", "the new name in the table")
+    assert "Linux server" in b.js(f"{ROW}.innerText")
+    # Shown again from the server: pick the remembered network.
+    net = b.js("[...document.querySelector('#disc-show').options].find(o => o.value)?.value")
+    assert net, "no remembered network"
+    b.js("""(() => { const s = document.querySelector('#disc-show'); s.value = %s;
+        s.dispatchEvent(new Event('change', {bubbles: true})); })()""" % json.dumps(net))
+    b.wait("document.querySelector('.disc-inventory')?.dataset.shown == %s" % json.dumps(net),
+           "the network shown")
+    assert "(1 device)" in b.js("document.querySelector('#disc-show').selectedOptions[0].text")
+    b.wait(f"({ROW}?.innerText || '').includes('Fixture box')", "the name, from the server")
+    b.js(f"{ROW}.click()")
+    b.wait("document.querySelector('#disc-notes')?.value == 'the test fixtures'", "the notes, from the server")
+    assert b.js("document.querySelector('#disc-kind').value") == "linux_server"
+    print("4 a name, type and notes for the device, kept by the server")
+
+    # Export, made in the tab.
+    b.call("Browser.setDownloadBehavior", behavior="allowAndName", downloadPath=downloads)
+    before = glob.glob(os.path.join(downloads, "*"))
+    b.js("document.querySelector('#disc-export-csv').click()")
+    path = downloaded(before)
+    with open(path, newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0][:4] == ["Status", "Type", "Name", "IP address"], rows[0]
+    assert any(r[2] == "Fixture box" and r[3] == "127.0.0.1" for r in rows[1:]), rows
+    before = glob.glob(os.path.join(downloads, "*"))
+    b.js("document.querySelector('#disc-export-json').click()")
+    with open(downloaded(before)) as f:
+        devices = json.load(f)
+    assert devices[0]["ip"] == "127.0.0.1" and 2222 in devices[0]["open_ports"], devices
+    assert devices[0]["user_notes"] == "the test fixtures", devices
+    print("5 exported as CSV and JSON")
+
+    # Add as host: into the vault, in the workspace whose menu opened the tab.
+    b.js("document.querySelector('#disc-add').click()")
+    b.dialog("Add as host")
+    assert b.js("document.querySelector('#add-device-name').value") == "Fixture box"
+    fill(b, "#add-device-name", "found-ssh")
+    fill(b, "#add-device-port", "2222")
+    b.save()
+    b.wait("!document.querySelector('.modal')", "the host added")
+    b.wait("!!window.__row('found-ssh')", "the new host in the sidebar")
+    b.wait("[...document.querySelectorAll('.known-host')].some(x => x.innerText == 'found-ssh (Lab)')",
+           "the new host among the device's hosts")
+    print("6 Add as host: found-ssh in Lab")
+
+    # Connect: the saved SSH host at its address opens.
+    b.click(".disc-connect", "Connect (SSH)")
+    # found-ssh has no saved credential: signed in for this connection.
+    b.wait("document.querySelector('.dialog')?.innerText.includes('Sign in to found-ssh')",
+           "the sign-in dialog", 30)
+    b.js("""(() => { const i = document.querySelectorAll('.dialog input');
+        i[0].value = 'opnterm'; i[1].value = 'opnterm';
+        document.querySelector('.dialog form').requestSubmit(); })()""")
+    b.wait("document.querySelector('.dialog')?.innerText.includes('First connection') "
+           "|| (" + ACTIVE + "?.querySelector('.xterm-rows')?.innerText || '').includes('$')",
+           "the host key or the prompt", 30)
+    if b.js("!!document.querySelector('.dialog')"):
+        b.click(".dialog button", "Trust and connect")
+    b.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes('$')", "the prompt", 30)
+    print("7 Connect opens a terminal to found-ssh")
+
+    # The admin's side: the switches and Allow discovery.
+    b.admin("Features")
+    settled(b)
+    assert b.js("document.querySelector('#discovery-enabled').checked")
+    assert not b.js("document.querySelector('#discovery-shared').checked")
+    assert not b.js("document.querySelector('#discovery-scheduled').checked")
+    assert "Passive listening is off" in b.js("document.querySelector('#discovery-capture').innerText")
+    b.close_settings()
+
+    # A member without Allow discovery: no Scan network….
+    b.admin("Invites")
+    settled(b)
+    b.js("document.querySelector('#create-invite').click()")
+    web = b.wait("document.querySelector('#invite-web')?.value", "the invite link")
+    b.close_settings()
+    b.settings("Sign out")
+    b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
+    b.call("Page.navigate", url=web)
+    b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
+    fill(b, "input[type=email]", MEMBER)
+    fill(b, "input[type=password]", MEMBER_PASSWORD, 0)
+    fill(b, "input[type=password]", MEMBER_PASSWORD, 1)
+    b.js("document.querySelector('form button[type=submit]').click()")
+    b.wait(f"{H1} == 'Save your recovery key'", "the recovery key", 60)
+    b.js("document.querySelector('label.check input').click()")
+    b.click("button", "Continue")
+    b.wait("!!document.querySelector('.ws-head')", "the member's workspace", 30)
+    b.wait("!document.querySelector('.signin-anim')", "the animation to end")
+    b.js("document.querySelector('.dialog button.secondary')?.click()")
+    # The server's answer has come (the page asks once the vault shows).
+    time.sleep(2)
+    items = ws_menu(b)
+    assert "Import SSH config…" in items, items
+    assert "Scan network…" not in items, items
+    assert not b.js("!!document.querySelector('.discovery-tab')")
+    print("8 a member without Allow discovery: no Scan network…")
+
+    # The admin allows them: Discovery in Users.
+    b.settings("Sign out")
+    b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
+    b.open()
+    b.sign_in()
+    b.admin("Users")
+    settled(b)
+    row = f"document.querySelector('tr.user[data-email=\"{MEMBER}\"]')"
+    b.wait(f"!!{row}?.querySelector('.allow-discovery')", "Allow discovery")
+    assert not b.js(f"{row}.querySelector('.allow-discovery').checked")
+    b.js(f"{row}.querySelector('.allow-discovery').click()")
+    settled(b)
+    b.wait(f"{row}.querySelector('.allow-discovery').checked", "the member allowed")
+    b.shot("w18-2-users.png")
+    b.close_settings()
+    print("9 the admin allows the member in Users")
+
+    b.assert_clean("10")

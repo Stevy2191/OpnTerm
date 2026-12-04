@@ -14,6 +14,8 @@
 //!   scan found it; members see their own, admins everyone's, and with
 //!   Shared inventory on everyone allowed sees and adds to all of them.
 //! - Scheduled scans ([`schedules`]), when an admin turned them on.
+//! - The topology ([`switches`]): managed switches polled over SNMP, their
+//!   secrets sealed at rest; only admins manage them.
 //! - Passive listening ([`passive`]) with host networking: Bonjour
 //!   announcements, and (`OPNTERM_DISCOVERY_CAPTURE`) ARP and DHCP through
 //!   the `opnterm-capture` helper, mark remembered devices as heard.
@@ -24,6 +26,7 @@ pub mod passive;
 pub mod scan;
 pub mod schedules;
 pub mod store;
+pub mod switches;
 
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::config::DiscoveryConfig;
@@ -57,6 +60,9 @@ pub struct Discovery {
     pub listening: AtomicBool,
     pub capture: AtomicBool,
     pub passive: passive::Heard,
+    /// One poll of a switch at a time, by switch.
+    pub polling:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Discovery {
@@ -67,6 +73,7 @@ impl Discovery {
             listening: AtomicBool::new(false),
             capture: AtomicBool::new(false),
             passive: passive::Heard::default(),
+            polling: Default::default(),
         }
     }
 }
@@ -384,12 +391,13 @@ pub async fn read_log(
 }
 
 /// With host networking, starts the passive listeners; then the
-/// scheduler.
+/// scheduler and the switches' polls.
 pub fn spawn(state: State) {
     if state.discovery.config.enabled && state.discovery.config.network == NetworkMode::Host {
         passive::spawn(state.clone());
     }
-    schedules::spawn(state);
+    schedules::spawn(state.clone());
+    switches::spawn(state);
 }
 
 #[cfg(test)]

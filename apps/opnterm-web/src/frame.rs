@@ -146,7 +146,7 @@ pub(crate) fn show_page(ctx: Ctx, pane: Pane) {
 }
 
 /// On a phone the sidebar is a drawer: it closes once something is opened.
-fn leave_drawer(ctx: Ctx) {
+pub(crate) fn leave_drawer(ctx: Ctx) {
     if ctx.terms.phone.get_untracked() {
         ctx.side_open.set(false);
     }
@@ -266,6 +266,7 @@ pub(crate) fn split_active(ctx: Ctx, dir: SplitDir) {
 enum Strip {
     Dashboard,
     Metrics(HostId),
+    Discovery,
     Session(u32),
 }
 
@@ -284,10 +285,14 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
             .into_iter()
             .map(Strip::Metrics),
     );
+    if ctx.disc.open.get_untracked().is_some() {
+        strip.push(Strip::Discovery);
+    }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
         (Some(id), _) => Strip::Session(id),
         (None, Pane::Metrics(h)) => Strip::Metrics(h),
+        (None, Pane::Discovery) => Strip::Discovery,
         (None, _) => Strip::Dashboard,
     };
     let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
@@ -298,6 +303,10 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
             terms.show(None);
         }
         Strip::Metrics(h) => ctx.show_metrics(h),
+        Strip::Discovery => {
+            ctx.pane.set(Pane::Discovery);
+            terms.show(None);
+        }
         Strip::Session(id) => terms.show(Some(id)),
     }
 }
@@ -405,87 +414,105 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             out.push(danger("Delete\u{2026}", move || delete_host(ctx, ws, h)));
             out
         }
-        Target::Folder(ws, f) => vec![
-            act(word_now("new_host"), move || {
-                open_in(
-                    ctx,
-                    ws,
-                    Dialog::Host {
-                        id: None,
-                        folder: Some(f),
-                    },
-                )
-            }),
-            act(word_now("new_folder"), move || {
-                open_in(
-                    ctx,
-                    ws,
-                    Dialog::Folder {
-                        id: None,
-                        parent: Some(f),
-                    },
-                )
-            }),
-            act("Folder settings\u{2026}", move || {
-                open_in(
-                    ctx,
-                    ws,
-                    Dialog::Folder {
-                        id: Some(f),
-                        parent: None,
-                    },
-                )
-            }),
-            Item::Line,
-            act(format!("{}\u{2026}", word_now("import")), move || {
-                open_in(ctx, ws, Dialog::Import(Some(f)))
-            }),
-            act("Import SSH config\u{2026}", move || {
-                open_in(ctx, ws, Dialog::ImportSsh(Some(f)))
-            }),
-            Item::Line,
-            act("Rename\u{2026}", move || {
+        Target::Folder(ws, f) => {
+            let mut v = vec![
+                act(word_now("new_host"), move || {
+                    open_in(
+                        ctx,
+                        ws,
+                        Dialog::Host {
+                            id: None,
+                            folder: Some(f),
+                        },
+                    )
+                }),
+                act(word_now("new_folder"), move || {
+                    open_in(
+                        ctx,
+                        ws,
+                        Dialog::Folder {
+                            id: None,
+                            parent: Some(f),
+                        },
+                    )
+                }),
+                act("Folder settings\u{2026}", move || {
+                    open_in(
+                        ctx,
+                        ws,
+                        Dialog::Folder {
+                            id: Some(f),
+                            parent: None,
+                        },
+                    )
+                }),
+                Item::Line,
+                act(format!("{}\u{2026}", word_now("import")), move || {
+                    open_in(ctx, ws, Dialog::Import(Some(f)))
+                }),
+                act("Import SSH config\u{2026}", move || {
+                    open_in(ctx, ws, Dialog::ImportSsh(Some(f)))
+                }),
+                Item::Line,
+            ];
+            if ctx.disc.allowed() {
+                v.push(act("Scan network\u{2026}", move || {
+                    crate::discovery::open(ctx, ws, Some(f))
+                }));
+                v.push(Item::Line);
+            }
+            v.push(act("Rename\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Rename(Renaming::Folder(ws, f)))
-            }),
-            danger("Delete\u{2026}", move || delete_folder(ctx, ws, f)),
-        ],
-        Target::Workspace(ws) => vec![
-            act(word_now("new_host"), move || {
-                open_in(
-                    ctx,
-                    ws,
-                    Dialog::Host {
-                        id: None,
-                        folder: None,
-                    },
-                )
-            }),
-            act(word_now("new_folder"), move || {
-                open_in(
-                    ctx,
-                    ws,
-                    Dialog::Folder {
-                        id: None,
-                        parent: None,
-                    },
-                )
-            }),
-            act("Workspace settings\u{2026}", move || {
-                ctx.workspace.set(Some(ws));
-                ctx.settings(Section::Workspace);
-                leave_drawer(ctx);
-            }),
-            Item::Line,
-            act(format!("{}\u{2026}", word_now("import")), move || {
-                open_in(ctx, ws, Dialog::Import(None))
-            }),
-            act("Export workspace\u{2026}", move || {
-                open_in(ctx, ws, Dialog::Export)
-            }),
-            act("Import SSH config\u{2026}", move || {
-                open_in(ctx, ws, Dialog::ImportSsh(None))
-            }),
-        ],
+            }));
+            v.push(danger("Delete\u{2026}", move || delete_folder(ctx, ws, f)));
+            v
+        }
+        Target::Workspace(ws) => {
+            let mut v = vec![
+                act(word_now("new_host"), move || {
+                    open_in(
+                        ctx,
+                        ws,
+                        Dialog::Host {
+                            id: None,
+                            folder: None,
+                        },
+                    )
+                }),
+                act(word_now("new_folder"), move || {
+                    open_in(
+                        ctx,
+                        ws,
+                        Dialog::Folder {
+                            id: None,
+                            parent: None,
+                        },
+                    )
+                }),
+                act("Workspace settings\u{2026}", move || {
+                    ctx.workspace.set(Some(ws));
+                    ctx.settings(Section::Workspace);
+                    leave_drawer(ctx);
+                }),
+                Item::Line,
+                act(format!("{}\u{2026}", word_now("import")), move || {
+                    open_in(ctx, ws, Dialog::Import(None))
+                }),
+                act("Export workspace\u{2026}", move || {
+                    open_in(ctx, ws, Dialog::Export)
+                }),
+                act("Import SSH config\u{2026}", move || {
+                    open_in(ctx, ws, Dialog::ImportSsh(None))
+                }),
+            ];
+            if ctx.disc.allowed() {
+                v.push(Item::Line);
+                v.push(act("Scan network\u{2026}", move || {
+                    crate::discovery::open(ctx, ws, None)
+                }));
+            }
+            v
+        }
         Target::Snippet(ws, id) => vec![
             act("Edit\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Snippet(Some(id)))
@@ -630,6 +657,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let monitor = expect_context::<Monitor>();
     crate::dashboard::poll(ctx, monitor);
+    crate::discovery::watch(ctx);
     let terms = ctx.terms;
     let sections = move || {
         let filter = ctx.filter.get();
@@ -1072,6 +1100,7 @@ fn host_row(
 fn page_title(ctx: Ctx) -> String {
     match ctx.pane.get() {
         Pane::Empty | Pane::Dashboard => "Dashboard".into(),
+        Pane::Discovery => "Discovery".into(),
         Pane::Metrics(h) => ctx
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
@@ -1132,7 +1161,7 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 <button
                     type="button"
                     class="tab page-tab"
-                    class:current=move || page_shown() && !matches!(ctx.pane.get(), Pane::Metrics(_))
+                    class:current=move || page_shown() && matches!(ctx.pane.get(), Pane::Empty | Pane::Dashboard)
                     title="Dashboard (Ctrl+Shift+0)"
                     on:click=move |_| {
                         ctx.pane.set(Pane::Dashboard);
@@ -1147,6 +1176,9 @@ pub(crate) fn TitleBar() -> impl IntoView {
                     key=|h| *h
                     children=move |h| metrics_tab(ctx, h)
                 />
+                <Show when=move || ctx.disc.open.get().is_some()>
+                    {discovery_tab(ctx)}
+                </Show>
                 <For
                     each=tabs
                     key=|(t, a, s)| (t.id, t.title.clone(), t.state.clone(), *a, *s)
@@ -1223,6 +1255,48 @@ fn metrics_tab(ctx: Ctx, h: HostId) -> impl IntoView {
                 "\u{d7}"
             </button>
         </div>
+    }
+}
+
+/// The Discovery tab: its name, and a close button.
+fn discovery_tab(ctx: Ctx) -> impl IntoView {
+    let terms = ctx.terms;
+    let current = move || terms.active.get().is_none() && ctx.pane.get() == Pane::Discovery;
+    view! {
+        <div class="tab discovery-tab" class:current=current>
+            <button
+                type="button"
+                class="tab-name"
+                on:click=move |_| {
+                    ctx.pane.set(Pane::Discovery);
+                    terms.show(None);
+                }
+            >
+                {discovery_icon()}
+                <span class="tab-title">"Discovery"</span>
+            </button>
+            <button
+                type="button"
+                class="tab-close"
+                aria-label="Close Discovery"
+                on:click=move |_| crate::discovery::close(ctx)
+            >
+                "\u{d7}"
+            </button>
+        </div>
+    }
+}
+
+/// The Discovery tab's mark: a node and its neighbours.
+fn discovery_icon() -> impl IntoView {
+    view! {
+        <svg class="ico tab-glyph" viewBox="0 0 12 12" aria-hidden="true">
+            <circle cx="6" cy="6" r="2" fill="currentColor" />
+            <circle cx="1.5" cy="1.5" r="1.3" fill="currentColor" />
+            <circle cx="10.5" cy="1.5" r="1.3" fill="currentColor" />
+            <circle cx="6" cy="10.8" r="1.2" fill="currentColor" />
+            <path d="M2.4 2.4 L4.6 4.6 M9.6 2.4 L7.4 4.6 M6 8 L6 9.6" stroke="currentColor" stroke-width="1" />
+        </svg>
     }
 }
 
@@ -1492,6 +1566,7 @@ pub(crate) fn Page() -> impl IntoView {
             </div>
         }
         .into_any(),
+        Pane::Discovery => view! { <crate::discovery::DiscoveryPage /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
                 <section class="card details">

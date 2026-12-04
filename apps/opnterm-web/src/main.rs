@@ -16,6 +16,8 @@ mod backups;
 #[cfg(target_arch = "wasm32")]
 mod dashboard;
 #[cfg(target_arch = "wasm32")]
+mod discovery;
+#[cfg(target_arch = "wasm32")]
 mod editors;
 #[cfg(target_arch = "wasm32")]
 mod files;
@@ -44,6 +46,8 @@ mod snippets;
 #[cfg(target_arch = "wasm32")]
 mod terminal;
 mod text;
+#[cfg(target_arch = "wasm32")]
+mod topology;
 #[cfg(target_arch = "wasm32")]
 mod welcome;
 

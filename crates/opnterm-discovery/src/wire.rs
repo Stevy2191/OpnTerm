@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 
 use opnterm_proto::discovery::{Device, DeviceStatus as WireStatus, WebPage as WirePage};
 
-use crate::device_kind::DeviceKind;
+use crate::device_kind::{DeviceKind, Guess};
 use crate::discovery::{DiscoveredDevice, WebPage};
 use crate::inventory::{DeviceStatus, change_text};
 
@@ -62,6 +62,9 @@ pub fn to_wire(d: &DiscoveredDevice) -> Device {
         heard: Vec::new(),
         dhcp_hostname: None,
         dhcp_vendor: None,
+        addresses: Vec::new(),
+        other_names: Vec::new(),
+        kinds_seen: Vec::new(),
     }
 }
 
@@ -69,8 +72,34 @@ pub fn to_wire(d: &DiscoveredDevice) -> Device {
 /// here (the server's guess came from the same rules). `None` when its
 /// address is not an IPv4 address.
 pub fn from_wire(d: &Device) -> Option<DiscoveredDevice> {
+    let mut out = fields(d)?;
+    out.refresh_guess();
+    Some(out)
+}
+
+/// Like [`from_wire`], with the type and OS as the server guessed them
+/// (the web page, which does not run the rules itself).
+pub fn from_wire_as_sent(d: &Device) -> Option<DiscoveredDevice> {
+    let mut out = fields(d)?;
+    out.guess = Guess {
+        kind: DeviceKind::from_key(&d.kind).unwrap_or_default(),
+        confidence: d.confidence.unwrap_or(0),
+        os: d.os.clone(),
+        os_detail: None,
+        why: d
+            .why
+            .split(" + ")
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect(),
+        os_why: Vec::new(),
+    };
+    Some(out)
+}
+
+fn fields(d: &Device) -> Option<DiscoveredDevice> {
     let addr: Ipv4Addr = d.addr.parse().ok()?;
-    let mut out = DiscoveredDevice {
+    Some(DiscoveredDevice {
         addr: Some(addr),
         name: d.name.clone(),
         names: d.names.clone(),
@@ -109,9 +138,7 @@ pub fn from_wire(d: &Device) -> Option<DiscoveredDevice> {
         user_kind: d.user_kind.as_deref().and_then(DeviceKind::from_key),
         user_notes: d.user_notes.clone(),
         guessed_from: 0,
-    };
-    out.refresh_guess();
-    Some(out)
+    })
 }
 
 /// An inventory status on the wire, its changes as sentences.
@@ -177,6 +204,31 @@ mod tests {
         assert_eq!(w.user_kind.as_deref(), Some("nas"));
         assert_eq!(w.confidence, None);
         assert_eq!(from_wire(&w).unwrap().kind(), DeviceKind::Nas);
+    }
+
+    #[test]
+    fn the_page_keeps_the_servers_guess() {
+        let d = printer();
+        let mut w = to_wire(&d);
+        // A guess the rules would not make from these signals: kept as sent.
+        w.kind = "router".into();
+        w.kind_label = "Router".into();
+        w.os = Some("Linux (OpenWrt)".into());
+        w.confidence = Some(60);
+        w.why = "port 80 + _ipp".into();
+        let back = from_wire_as_sent(&w).unwrap();
+        assert_eq!(back.kind(), DeviceKind::Router);
+        assert_eq!(back.confidence(), Some(60));
+        assert_eq!(back.guess.os_text().as_deref(), Some("Linux (OpenWrt)"));
+        assert_eq!(back.guess.why, vec!["port 80", "_ipp"]);
+        // The user's type still wins.
+        w.user_kind = Some("nas".into());
+        let back = from_wire_as_sent(&w).unwrap();
+        assert_eq!((back.kind(), back.confidence()), (DeviceKind::Nas, None));
+        w.why = String::new();
+        assert!(from_wire_as_sent(&w).unwrap().guess.why.is_empty());
+        w.addr = "fe80::1".into();
+        assert!(from_wire_as_sent(&w).is_none());
     }
 
     #[test]

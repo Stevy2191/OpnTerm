@@ -11,6 +11,9 @@ publish = false
 # The shared crates without the app's SQLite store.
 opnterm-core = { path = "../opnterm-core", default-features = false }
 opnterm-proto = { path = "../opnterm-proto" }
+# Network discovery's table, actions and export, shared with the app; the
+# devices come from the server (proto), which guesses their types.
+opnterm-discovery = { path = "../opnterm-discovery", features = ["proto"] }
 # The server's monitoring data (Dashboard and host metrics), without the
 # up/down check, which a browser cannot run.
 opnterm-metrics = { path = "../opnterm-metrics", default-features = false }

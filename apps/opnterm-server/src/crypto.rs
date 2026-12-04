@@ -51,6 +51,8 @@ pub struct ServerKeys {
     pub access: Zeroizing<[u8; 32]>,
     /// Seals the backup key and the server's SFTP key at rest.
     pub backup_seal: Zeroizing<[u8; 32]>,
+    /// Seals the switches' SNMP secrets at rest (discovery's topology).
+    pub switch_seal: Zeroizing<[u8; 32]>,
 }
 
 impl ServerKeys {
@@ -67,6 +69,7 @@ impl ServerKeys {
             prelogin: sub(b"opnterm prelogin"),
             access: sub(b"opnterm access token"),
             backup_seal: sub(b"opnterm backup seal"),
+            switch_seal: sub(b"opnterm switch seal"),
         }
     }
 
@@ -307,6 +310,8 @@ mod tests {
         assert_ne!(*k1.totp_seal, *k1.prelogin);
         assert_ne!(*k1.backup_seal, *k1.totp_seal);
         assert_ne!(*k1.backup_seal, *k1.access);
+        assert_ne!(*k1.switch_seal, *k1.backup_seal);
+        assert_ne!(*k1.switch_seal, *k1.totp_seal);
         assert_eq!(k1.fake_salt("a@b.c"), k2.fake_salt("a@b.c"));
         assert_ne!(k1.fake_salt("a@b.c"), k1.fake_salt("a@b.d"));
         assert_ne!(

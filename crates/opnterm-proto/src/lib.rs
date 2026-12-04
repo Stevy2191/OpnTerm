@@ -116,6 +116,11 @@ pub mod paths {
 
     /// `GET`: discovery on this server ([`super::discovery::Status`]).
     pub const DISCOVERY: &str = "/v1/discovery";
+    /// `GET` the switches ([`super::discovery::SwitchList`]); `POST` a
+    /// [`super::discovery::SwitchRequest`] (admins).
+    pub const DISCOVERY_SWITCHES: &str = "/v1/discovery/switches";
+    /// `GET`: the [`super::discovery::Topology`].
+    pub const DISCOVERY_TOPOLOGY: &str = "/v1/discovery/topology";
     /// `GET` recent scans; `POST` a [`super::discovery::ScanRequest`].
     pub const DISCOVERY_SCANS: &str = "/v1/discovery/scans";
     /// `GET`: the remembered networks.
@@ -147,6 +152,21 @@ pub mod paths {
             })
             .collect();
         format!("/v1/discovery/networks/{network}/devices/{key}")
+    }
+
+    /// `POST` (no body): Wake-on-LAN for the device, sent by the server.
+    pub fn discovery_device_wake(network: i64, key: &str) -> String {
+        format!("{}/wake", discovery_device(network, key))
+    }
+
+    /// `PUT` a [`super::discovery::SwitchRequest`]; `DELETE` it (admins).
+    pub fn discovery_switch(id: impl std::fmt::Display) -> String {
+        format!("/v1/discovery/switches/{id}")
+    }
+
+    /// `POST`: polls the switch now (admins).
+    pub fn discovery_switch_poll(id: impl std::fmt::Display) -> String {
+        format!("/v1/discovery/switches/{id}/poll")
     }
 
     /// `PUT` a [`super::discovery::ScheduleRequest`]; `DELETE` it.

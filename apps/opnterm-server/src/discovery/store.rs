@@ -404,9 +404,10 @@ pub async fn get(
                     let mut d = d?;
                     d.key = Some(k);
                     d.network = Some(id);
-                    d.user_name = rec.user_name;
-                    d.user_kind = rec.user_kind;
-                    d.user_notes = rec.notes;
+                    d.user_name = rec.user_name.clone();
+                    d.user_kind = rec.user_kind.clone();
+                    d.user_notes = rec.notes.clone();
+                    with_history(&mut d, &rec);
                     Some(d)
                 })
                 .collect();
@@ -456,6 +457,30 @@ pub async fn forget(
         })
         .await?;
     Ok(Json(Empty {}))
+}
+
+/// Adds what the inventory remembers of the device's past: its
+/// addresses (when more than one), its other names and the types it was
+/// guessed to be (when more than one), newest first. Not kept in the
+/// details row, which the record already holds this for.
+fn with_history(d: &mut Device, rec: &RememberedDevice) {
+    d.addresses = if rec.ips.len() > 1 {
+        rec.ips.iter().rev().map(|s| s.ip.to_string()).collect()
+    } else {
+        Vec::new()
+    };
+    d.other_names = rec
+        .names
+        .iter()
+        .rev()
+        .filter(|n| Some(n.as_str()) != rec.name.as_deref())
+        .cloned()
+        .collect();
+    d.kinds_seen = if rec.kinds.len() > 1 {
+        rec.kinds.iter().rev().cloned().collect()
+    } else {
+        Vec::new()
+    };
 }
 
 /// The device's details with the user's name, type and notes (its type
@@ -510,8 +535,9 @@ pub async fn edit_device(
             let mut base = detail.unwrap_or_default();
             base.key = Some(key.clone());
             base.network = Some(id);
-            let w = with_user(&base, &rec);
+            let mut w = with_user(&base, &rec);
             save_device(c, id, &key, &rec, &w)?;
+            with_history(&mut w, &rec);
             Ok(w)
         })
         .await?;
@@ -539,6 +565,57 @@ pub async fn forget_device(
             Ok(())
         })
         .await?;
+    Ok(Json(Empty {}))
+}
+
+/// `POST /v1/discovery/networks/{id}/devices/{key}/wake`: sends the
+/// device a Wake-on-LAN packet from the server, on the subnet of the
+/// server's own network that holds its address (a magic packet does not
+/// cross routers). The relay's rules apply, as to a scan.
+pub async fn wake_device(
+    S(state): S<State>,
+    user: AuthUser,
+    Path((id, key)): Path<(i64, String)>,
+) -> Result<Json<Empty>, AppError> {
+    let a = super::access(&state, &user).await?;
+    let rec = state
+        .db
+        .call(move |c| {
+            network(c, &a, id)?;
+            device_rows(c, id)?
+                .into_iter()
+                .find(|(k, _, _)| *k == key)
+                .map(|(_, rec, _)| rec)
+                .ok_or(AppError::code(ErrorCode::NotFound))
+        })
+        .await?;
+    let mac: opnterm_scan::MacAddr =
+        rec.mac
+            .as_deref()
+            .and_then(|m| m.parse().ok())
+            .ok_or(AppError::bad_request(
+                "this device's MAC address is not known, so it can't be woken",
+            ))?;
+    let ip = rec
+        .ip()
+        .ok_or(AppError::bad_request("this device has no address"))?;
+    if state.relay.refuses(std::net::IpAddr::V4(ip)).is_some() {
+        return Err(AppError::Api(
+            ErrorCode::Forbidden,
+            "this server's relay rules do not allow that address",
+        ));
+    }
+    let broadcast = opnterm_scan::wol::broadcast_for(ip, &opnterm_scan::interfaces()).ok_or(
+        AppError::bad_request(
+            "the device is not on a network this server is attached to, and a wake-up \
+             packet does not cross routers",
+        ),
+    )?;
+    opnterm_scan::wol::wake(mac, broadcast).await.map_err(|e| {
+        tracing::warn!("wake-on-LAN failed: {e}");
+        AppError::bad_request("the server could not send the wake-up packet")
+    })?;
+    tracing::info!("wake-on-LAN sent for a device of network {id}");
     Ok(Json(Empty {}))
 }
 

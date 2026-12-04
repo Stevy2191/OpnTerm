@@ -20,6 +20,9 @@
 //!   the sweep (its packets fill the table), for devices on a directly
 //!   attached subnet; the **manufacturer** from the built-in IEEE registry.
 //!
+//! - **Switches** ([`snmp`], [`topology`]): SNMP walks of managed switches
+//!   for their LLDP and CDP neighbours and forwarding tables.
+//!
 //! Scans run only when the user starts one, on the addresses they chose,
 //! and nothing is sent anywhere else.
 
@@ -30,7 +33,9 @@ pub mod names;
 pub mod neigh;
 pub mod netinfo;
 pub mod oui;
+pub mod snmp;
 pub mod targets;
+pub mod topology;
 pub mod wol;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

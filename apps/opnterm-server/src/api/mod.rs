@@ -179,12 +179,32 @@ pub fn router(state: State) -> Router {
             put(discovery::store::edit_device).delete(discovery::store::forget_device),
         )
         .route(
+            "/v1/discovery/networks/{id}/devices/{key}/wake",
+            post(discovery::store::wake_device),
+        )
+        .route(
             paths::DISCOVERY_SCHEDULES,
             get(discovery::schedules::list).post(discovery::schedules::create),
         )
         .route(
             "/v1/discovery/schedules/{id}",
             put(discovery::schedules::update).delete(discovery::schedules::delete),
+        )
+        .route(
+            paths::DISCOVERY_SWITCHES,
+            get(discovery::switches::list).post(discovery::switches::create),
+        )
+        .route(
+            "/v1/discovery/switches/{id}",
+            put(discovery::switches::update).delete(discovery::switches::remove),
+        )
+        .route(
+            "/v1/discovery/switches/{id}/poll",
+            post(discovery::switches::poll_now),
+        )
+        .route(
+            paths::DISCOVERY_TOPOLOGY,
+            get(discovery::switches::topology),
         )
         .route(paths::ADMIN_DISCOVERY_LOG, get(discovery::read_log))
         .route(

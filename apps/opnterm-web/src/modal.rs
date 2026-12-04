@@ -51,6 +51,12 @@ pub(crate) enum Dialog {
     Backup,
     /// Restore from backup….
     Restore,
+    /// Add as host… from the Discovery tab (the device is in
+    /// `Disc::adding`).
+    AddDevice,
+    /// Add switch… or Edit… in the Discovery tab's Map (the switch is in
+    /// `Disc::editing`).
+    Switch,
 }
 
 /// What Rename… renames.

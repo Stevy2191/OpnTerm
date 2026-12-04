@@ -14,6 +14,7 @@ mod admin_recovery;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
 mod client;
+pub mod discovery;
 pub mod engine;
 pub mod envelope;
 mod error;

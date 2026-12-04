@@ -1094,3 +1094,128 @@ button.secondary.current { background: var(--selected); }
 .new-tunnel input { flex: 1; min-width: 0; }
 .new-tunnel button { flex: none; }
 .tunnel-error { color: var(--err); margin: 6px 0 0; }
+
+/* The Discovery tab: the scan bar, the inventory bar, the table grouped
+   by subnet beside the details, and the scheduled scans. */
+.discovery-page { display: flex; flex-direction: column; gap: 14px; }
+.discovery-page h1 { margin: 0; }
+.discovery-page > .card { margin: 0; }
+.disc-scan, .disc-inventory, .disc-schedules { display: flex; flex-direction: column; gap: 10px; }
+.disc-scan .bridge-note { margin: 0; }
+.disc-scan-form {
+  display: grid; gap: 10px; align-items: end;
+  grid-template-columns: minmax(180px, 1fr) minmax(200px, 1.4fr) minmax(120px, 0.8fr) minmax(140px, 0.8fr) auto;
+}
+.disc-go { flex-wrap: nowrap; }
+.disc-progress { display: flex; align-items: center; gap: 8px; }
+.disc-progress .meter { width: 160px; }
+.disc-lines { margin: 0; padding-left: 18px; }
+.disc-inventory { flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.disc-inventory .spacer { flex: 1; }
+.disc-inventory .field { min-width: 220px; }
+.disc-inventory .disc-filter { min-width: 200px; }
+.disc-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+.disc-table-card { padding: 0; overflow: hidden; }
+.disc-empty { padding: 16px; margin: 0; }
+.disc-table { width: 100%; border-collapse: collapse; font-size: calc(13px * var(--z)); }
+.disc-table th {
+  text-align: left; font-weight: 600; color: var(--muted); padding: 0; white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+}
+.disc-table th button.sort {
+  background: transparent; border: 0; color: inherit; font-weight: 600; padding: 8px; width: 100%;
+  text-align: left; border-radius: 0;
+}
+.disc-table th button.sort:hover { color: var(--text); background: var(--hover); }
+.disc-table td {
+  padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 220px; vertical-align: middle;
+}
+.disc-table tr.disc-group th {
+  padding: 10px 8px 6px; color: var(--text); background: var(--hover); font-size: calc(12px * var(--z));
+}
+.disc-row { cursor: pointer; }
+.disc-row:hover { background: var(--hover); }
+.disc-row.current { background: var(--selected); }
+.disc-row.gone td { color: var(--muted); }
+.disc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.disc-table .col-status { width: 70px; }
+.disc-table .col-status .dot { margin-right: 6px; }
+.dot.off { --c: var(--border); }
+.disc-table .col-name .known { display: block; }
+.disc-badge { font-size: calc(11px * var(--z)); padding: 0 6px; }
+.disc-badge.new { color: var(--ok); }
+.disc-badge.changed { color: var(--warn); }
+.disc-badge.gone { color: var(--muted); }
+.disc-details { position: sticky; top: 0; display: flex; flex-direction: column; gap: 10px; }
+.disc-details h2 { margin: 0; overflow-wrap: anywhere; }
+.disc-details > p { margin: 0; }
+.disc-known { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.disc-actions a.button {
+  display: inline-block; text-decoration: none; border-radius: 6px; padding: 6px 14px;
+  border: 1px solid var(--border); color: var(--text); max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.disc-actions a.button:hover { background: var(--hover); }
+.disc-lines-list {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 10px; margin: 0;
+  font-size: calc(13px * var(--z));
+}
+.disc-lines-list dt { color: var(--muted); }
+.disc-lines-list dd { margin: 0; overflow-wrap: anywhere; }
+.disc-edit { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 10px; }
+.disc-schedules h2 { margin: 0; }
+.disc-schedules select { width: auto; }
+.disc-schedule-list .row { flex-direction: row; align-items: center; gap: 10px; flex-wrap: wrap; }
+@media (max-width: 1100px) {
+  .disc-scan-form { grid-template-columns: 1fr 1fr; }
+  .disc-main { grid-template-columns: 1fr; }
+  .disc-details { position: static; }
+}
+@media (max-width: 720px) {
+  .disc-scan-form { grid-template-columns: 1fr; }
+  .disc-table .col-mac, .disc-table .col-vendor, .disc-table .col-first_seen,
+  .disc-table .col-last_seen { display: none; }
+}
+
+/* The Discovery tab's Map: the switches the server polls, and the drawing
+   (SVG, in the skin's colours). */
+.disc-head { display: flex; align-items: flex-end; gap: 12px; }
+.disc-head .grow { flex: 1; }
+.disc-views .field { margin: 0; }
+.disc-switches { display: flex; flex-direction: column; gap: 10px; }
+.disc-card-head { display: flex; align-items: center; gap: 8px; }
+.disc-card-head h2 { margin: 0; }
+.disc-card-head .grow { flex: 1; }
+.disc-switch-list { margin: 0; padding: 0; list-style: none; }
+.disc-switch {
+  display: flex; align-items: center; gap: 8px; padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.disc-switch:first-child { border-top: 0; }
+.disc-switch .grow { flex: 1; min-width: 0; }
+.disc-switch .switch-poll.err { color: var(--err); }
+.disc-map-card { padding: 0; overflow: hidden; }
+.disc-map-card:empty { display: none; }
+.disc-map-scroll { overflow: auto; max-height: 72vh; }
+.topology-map { display: block; font-family: var(--ui); }
+.topology-map .map-wire { stroke: var(--border); stroke-width: 1.5; }
+.topology-map .map-link path { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.topology-map .map-link-label { fill: var(--accent); font-size: 11px; font-weight: 600; }
+.topology-map .map-box rect { fill: var(--card); stroke: var(--border); stroke-width: 1; }
+.topology-map .map-title { fill: var(--text); font-size: 12.5px; font-weight: 600; }
+.topology-map .map-sub { fill: var(--muted); font-size: 11px; }
+.topology-map .map-switch rect { fill: var(--selected); stroke: var(--accent); stroke-width: 1.5; }
+.topology-map .map-switch .map-title { font-size: 14px; }
+.topology-map .map-switch.map-error rect { stroke: var(--err); stroke-dasharray: 5 3; }
+.topology-map .map-port rect { fill: var(--hover); }
+.topology-map .map-port .map-title { fill: var(--muted); font-family: var(--mono); font-size: 11.5px; font-weight: 500; }
+.topology-map .map-neighbour rect { stroke: var(--accent); stroke-dasharray: 4 2; }
+.topology-map .map-device { cursor: pointer; }
+.topology-map .map-device:hover rect { fill: var(--hover); }
+.topology-map .map-more rect { fill: none; stroke-dasharray: 2 3; }
+.topology-map .map-more .map-title { fill: var(--muted); font-weight: 400; font-size: 11.5px; }
+@media (max-width: 720px) {
+  .disc-head { flex-direction: column; align-items: stretch; }
+  .disc-switch { flex-wrap: wrap; }
+}

@@ -279,6 +279,8 @@ fn Users() -> impl IntoView {
             .is_some_and(|p| p.per_session)
     };
     let require_2fa = move || ad.settings.get().is_some_and(|s| s.require_2fa);
+    // None: a server that predates network discovery.
+    let discovery = move || ad.settings.get().and_then(|s| s.discovery);
     let row = move |u: AdminUser| {
         let mine = me() == Some(u.id);
         let id = u.id;
@@ -340,6 +342,15 @@ fn Users() -> impl IntoView {
                 });
             }
         };
+        let allow_discovery = move |ev: leptos::ev::Event| {
+            let to = event_target_checked(&ev);
+            ad.act(
+                move |sh| async move {
+                    sync::discovery::admin_set_allowed(&client(), &sh, id, to).await
+                },
+                move |()| reload(),
+            );
+        };
         let allow = move |ev: leptos::ev::Event| {
             let to = event_target_checked(&ev);
             ad.act(
@@ -374,6 +385,30 @@ fn Users() -> impl IntoView {
                         view! { <span class="muted small">"Off"</span> }.into_any()
                     }}
                 </td>
+                <Show when=move || discovery().is_some()>
+                    <td>
+                        {move || match discovery() {
+                            Some(d) if !d.enabled => {
+                                view! { <span class="muted small">"Off"</span> }.into_any()
+                            }
+                            _ if u.is_admin => {
+                                view! { <span class="muted small" title="Admins may always scan">"Always"</span> }
+                                    .into_any()
+                            }
+                            _ => view! {
+                                <input
+                                    type="checkbox"
+                                    class="allow-discovery"
+                                    aria-label="Allow discovery"
+                                    prop:checked=u.discovery
+                                    disabled=move || ad.working.get()
+                                    on:change=allow_discovery
+                                />
+                            }
+                            .into_any(),
+                        }}
+                    </td>
+                </Show>
                 <td class="state">{if u.disabled { "Disabled" } else { "Active" }}</td>
                 <td class="actions-cell">
                     {(!mine).then(|| view! {
@@ -414,6 +449,9 @@ fn Users() -> impl IntoView {
                             <th>"Role"</th>
                             <th>"Two-factor"</th>
                             <th title="May use server sessions">"Server sessions"</th>
+                            <Show when=move || discovery().is_some()>
+                                <th title="May use network discovery">"Discovery"</th>
+                            </Show>
                             <th>"State"</th>
                             <th></th>
                         </tr>
@@ -585,6 +623,27 @@ fn Features() -> impl IntoView {
             s.server_sessions = Some(p);
         })
     };
+    let discovery = move || {
+        ad.settings
+            .get()
+            .and_then(|s| s.discovery)
+            .unwrap_or_default()
+    };
+    let ctx = expect_context::<Ctx>();
+    let capture = move || match ctx.disc.status.get() {
+        Some(Ok(s)) if s.capture => {
+            "Listening for devices passively: ARP and DHCP capture is on (set by the installer)."
+        }
+        Some(Ok(s)) if s.listening => {
+            "Listening for Bonjour announcements. ARP and DHCP capture is off: answer yes to \
+             \u{201c}Listen for devices passively\u{201d} when you run the installer again to turn it on."
+        }
+        _ => {
+            "Passive listening is off: it needs host networking, chosen when you run the installer. \
+             ARP and DHCP capture also needs the installer\u{2019}s \u{201c}Listen for devices \
+             passively\u{201d}."
+        }
+    };
     view! {
         <div class="admin-part">
             {switch(
@@ -642,6 +701,44 @@ fn Features() -> impl IntoView {
             <p class="muted small">
                 "Monitoring has no switch of its own: it is part of server sessions."
             </p>
+            <Show when=move || ad.settings.get().is_some_and(|s| s.discovery.is_some())>
+                {switch(
+                    "discovery-enabled",
+                    "Network discovery",
+                    "Lets admins, and users you allow (Users), have this server scan its networks \
+                     and keep an inventory of what it found (Scan network\u{2026} in a \
+                     workspace\u{2019}s menu). Each scan is logged."
+                        .into(),
+                    move || discovery().enabled,
+                    loaded,
+                    move |on| ad.save(move |s| s.discovery.get_or_insert_with(Default::default).enabled = on),
+                )}
+                {switch(
+                    "discovery-shared",
+                    "Shared inventory",
+                    "Everyone allowed to use discovery sees one inventory of this server\u{2019}s \
+                     networks. Off: each person sees their own scans, and admins see everyone\u{2019}s."
+                        .into(),
+                    move || discovery().shared_inventory,
+                    move || loaded() && discovery().enabled,
+                    move |on| ad.save(move |s| {
+                        s.discovery.get_or_insert_with(Default::default).shared_inventory = on
+                    }),
+                )}
+                {switch(
+                    "discovery-scheduled",
+                    "Scheduled scans",
+                    "Lets people have the server scan a network on its own, every 15 minutes to \
+                     every day. Off stops every schedule."
+                        .into(),
+                    move || discovery().scheduled_scans,
+                    move || loaded() && discovery().enabled,
+                    move |on| ad.save(move |s| {
+                        s.discovery.get_or_insert_with(Default::default).scheduled_scans = on
+                    }),
+                )}
+                <p class="muted small" id="discovery-capture">{capture}</p>
+            </Show>
         </div>
     }
 }
@@ -1093,17 +1190,25 @@ fn Logs() -> impl IntoView {
     let ad = expect_context::<Admin>();
     let relay: RwSignal<Option<Vec<RelayLogEntry>>> = RwSignal::new(None);
     let sessions: RwSignal<Option<Vec<LogEntry>>> = RwSignal::new(None);
+    // None: a server without network discovery (older), or it is off.
+    let scans: RwSignal<Option<Vec<opnterm_web_core::proto::discovery::LogEntry>>> =
+        RwSignal::new(None);
     let reload = move || {
         ad.act(
             |sh| async move {
                 let c = client();
                 let r = sync::admin_relay_log(&c, &sh).await?;
                 let s = sync::admin_server_sessions_log(&c, &sh).await?;
-                Ok((r.entries, s.entries))
+                let d = sync::discovery::admin_log(&c, &sh)
+                    .await
+                    .ok()
+                    .map(|l| l.entries);
+                Ok((r.entries, s.entries, d))
             },
-            move |(r, s)| {
+            move |(r, s, d)| {
                 relay.set(Some(r));
                 sessions.set(Some(s));
+                scans.set(d);
             },
         )
     };
@@ -1178,6 +1283,32 @@ fn Logs() -> impl IntoView {
                 </table>
             </div>
             {move || sessions.get().is_some_and(|r| r.is_empty()).then(|| view! { <p class="muted small">"None yet."</p> })}
+            {move || scans.get().map(|list| {
+                let empty = list.is_empty();
+                view! {
+                    <h3>"Network discovery"</h3>
+                    <p class="muted small">"Who scanned which addresses, and how many devices were found, newest first."</p>
+                    <div class="table-wrap">
+                        <table class="ftable discovery-log">
+                            <thead><tr>
+                                <th>"Started"</th><th>"Account"</th><th>"Addresses"</th><th class="num">"Found"</th><th>"Outcome"</th>
+                            </tr></thead>
+                            <tbody>
+                                {list.into_iter().map(|e| view! {
+                                    <tr>
+                                        <td class="small">{browser::local_time(e.started_ms)}</td>
+                                        <td>{e.email}</td>
+                                        <td class="mono">{e.targets}</td>
+                                        <td class="num">{e.found}</td>
+                                        <td>{if e.scheduled { format!("{} (scheduled)", e.outcome) } else { e.outcome }}</td>
+                                    </tr>
+                                }).collect_view()}
+                            </tbody>
+                        </table>
+                    </div>
+                    {empty.then(|| view! { <p class="muted small">"None yet."</p> })}
+                }
+            })}
         </div>
     }
 }

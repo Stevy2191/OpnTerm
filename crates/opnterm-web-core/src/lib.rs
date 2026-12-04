@@ -16,6 +16,8 @@
 //! - [`lock`]: when the page locks itself.
 //! - [`metrics`]: the Dashboard and host Metrics page, from the server's
 //!   monitoring.
+//! - [`discovery`]: the Discovery tab, from the server's network
+//!   discovery; [`topology`]: its map of the switches.
 //! - [`passkey`]: unlocking and signing in with a passkey, in this browser.
 //! - [`look`]: skins and output highlighting.
 //! - [`panes`]: where split panes go on the page.
@@ -38,6 +40,7 @@ pub mod backup;
 pub mod browser;
 pub mod cache;
 pub mod connect;
+pub mod discovery;
 pub mod edit;
 pub mod editing;
 #[cfg(target_arch = "wasm32")]
@@ -57,6 +60,7 @@ pub mod relay;
 pub mod server;
 #[cfg(target_arch = "wasm32")]
 pub mod session;
+pub mod topology;
 #[cfg(target_arch = "wasm32")]
 pub mod transfer;
 pub mod view;

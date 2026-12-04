@@ -47,8 +47,8 @@ traffic graphs.
 | 2: back up and restore in the browser | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 3: no "use the OpnTerm app" dead ends (#66) | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 4: discovery on the server: the scan, its settings and limits | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 5: discovery in the web page: the Discovery tab and the inventory | Not started | |
-| 6: topology: switches, LLDP and CDP neighbours, where each device is plugged in | Not started | |
+| 5: discovery in the web page: the Discovery tab and the inventory | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 6: topology: switches, LLDP and CDP neighbours, where each device is plugged in | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 7: the browser-only lifecycle test, docs and screenshots | Not started | |
 
 ## Decisions (2026-12-04, with the owner)
@@ -416,3 +416,56 @@ Panopticon's Topology page, for networks with managed switches.
   scans), users carry `discovery` (Allow discovery), and the log is
   `/v1/admin/discovery/log`. Database migration 11. The tests are
   `apps/opnterm-server/tests/discovery.rs` and new `install.bats` cases.
+- 2026-12-04, part 5 done. The page talks to the server through new
+  calls in `opnterm-sync::discovery` and `opnterm-web-core::server::discovery`;
+  the tab's own logic (grouping by subnet, the saved hosts a device is,
+  progress, export names, the details) is `opnterm-web-core::discovery`, and
+  the tab is `apps/opnterm-web/src/discovery.rs`. The page shows the
+  server's type guess as sent (`wire::from_wire_as_sent`), so the
+  device-type rules are not built into the page. **Wake** needed a server
+  call, `POST /v1/discovery/networks/{id}/devices/{key}/wake`, which sends
+  the packet on the server's network the address is on (refused when the
+  MAC is not known or the relay refuses the address). The history in the
+  details needed three new fields on the API's `Device` (`addresses`,
+  `other_names`, `kinds_seen`, newest first), filled when the server reads
+  one device. Allow discovery is in Users only: invites carry no per-person
+  settings, so an invited person starts without it and an admin allows them
+  afterwards. Scheduled scans are made and paused in the tab (they show
+  when an admin turned them on), and the scans log is in Settings, Sessions.
+  Connect uses the first saved host with that protocol at the address (the
+  details list them by workspace, then name), and adds one first when there
+  is none. The web size budget went from 1856 to 1984 KiB (the bundle is
+  1935 KiB; the tab is about 145 KiB of it). The test is
+  `tests/web/w18_discovery.py`; `w11_window` lists Scan network… in an
+  admin's workspace menu.
+- 2026-12-04, part 6 done. The SNMP walker is in `opnterm-scan` (`snmp`):
+  the BER moved there from `names::snmp`, which uses it; v2c, and v3 with
+  the user-based security model, SHA-1 or SHA-256 authentication and AES-128
+  privacy (MD5 and DES are not offered). Tables are read with GetBulk.
+  `topology` reads LLDP-MIB, CISCO-CDP-MIB, IF-MIB and the forwarding table
+  (Q-BRIDGE-MIB, else BRIDGE-MIB). It was written new from the MIBs, not
+  ported from Panopticon. A port is an uplink when its neighbour is a switch
+  or router, or one of the polled switches; each address goes on a port
+  that is not an uplink, the one with the fewest addresses when there are
+  several. The server keeps switches in `discovery_switches` (database
+  migration 12). Their secrets are sealed with a new subkey of
+  `OPNTERM_SECRET_KEY` (`switch_seal`, bound to the switch's id). A switch is
+  an IP address (no host names), checked against the relay's rules when
+  saved and at each poll. It is polled when saved, on Poll now, and every 15
+  minutes while Network discovery is on. The calls are
+  `/v1/discovery/switches` (admins add, change and remove),
+  `/v1/discovery/switches/{id}/poll` and `/v1/discovery/topology`. In the
+  topology, admins see every address on a port; members see the devices of
+  the inventory they see, and a count of the others. The map is a
+  **Devices | Map** choice in the Discovery tab, and admins manage the
+  switches there (not in Settings); the details pane says where a device is
+  plugged in. The recorded walks (`crates/opnterm-scan/tests/walks`) are
+  written in `snmpwalk -On` form from the MIBs, not captured from real
+  switches. The tests are `crates/opnterm-scan/tests/topology.rs` (the
+  parsers, and the client against a pretend switch over v2c and v3, from
+  the `agent` feature), `switches_and_the_topology` in
+  `apps/opnterm-server/tests/discovery.rs`, and `tests/web/w19_topology.py`,
+  which runs two pretend switches (`fake_snmp_agent`, built by `run.sh`).
+  `docs/SECURITY-MODEL.md` has a Network discovery section. The web size
+  budget went from 1984 to 2048 KiB (the bundle is 1985 KiB; the map is
+  about 50 KiB of it).

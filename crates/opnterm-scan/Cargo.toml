@@ -23,6 +23,20 @@ hickory-proto = { version = "0.26", default-features = false, features = ["std",
 quick-xml = "0.41"
 # HTTP heads of SSDP answers and UPnP description responses.
 httparse = "1"
+# SNMPv3 for switch walks (topology): SHA authentication, AES privacy.
+sha1 = "0.11"
+sha2 = "0.11"
+hmac = "0.13"
+aes = "0.9"
+zeroize.workspace = true
+
+[features]
+# A small SNMP agent that answers from a recorded walk (tests only).
+agent = []
+
+[[example]]
+name = "fake_snmp_agent"
+required-features = ["agent"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The routing sysctl that holds the neighbour (ARP/NDP) table.
@@ -30,3 +44,6 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+# The pretend switch (tests/topology.rs).
+opnterm-scan = { path = ".", features = ["agent"] }
+zeroize.workspace = true

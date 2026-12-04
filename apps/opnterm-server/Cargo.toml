@@ -67,6 +67,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 nix = { version = "0.31", default-features = false, features = ["fs", "term", "net"] }
 
 [dev-dependencies]
+# A pretend switch for the topology tests (tests/discovery.rs).
+opnterm-scan = { path = "../../crates/opnterm-scan", features = ["agent"] }
 opnterm-vault = { path = "../../crates/opnterm-vault", features = ["test-util"] }
 # The app's client, tested against this server (tests/client.rs).
 opnterm-sync = { path = "../../crates/opnterm-sync", features = ["test-util"] }

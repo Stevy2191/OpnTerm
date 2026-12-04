@@ -232,6 +232,30 @@ server unreachable they unlock, edit and connect directly from their own copy.
 - **Not yet reviewed by an outside party.** Server sessions need an external security
   review before they are used on servers other than the project's own.
 
+## Network discovery
+
+Discovery runs in the server, on the server's own network, while the admin leaves it
+on, for admins and the members an admin allows.
+
+- **What the server keeps.** Scan results are kept in its database, not end to end
+  encrypted: addresses, MAC addresses, manufacturers, names, open ports, the guessed
+  type, your own names and notes for devices, and when each was seen. Members see
+  their own networks and admins everyone's (everyone allowed sees all of them with
+  Shared inventory on). The admin's log says who scanned which range, and when.
+- **Only what the relay may reach.** Scans, Wake-on-LAN packets and switch polls go
+  only to addresses the relay's rules allow.
+- **Your hosts stay in your vault.** Which devices are already hosts in your
+  workspaces is worked out in the browser; the server never learns it.
+- **Managed switches.** For the Map, the server polls the switches an admin added,
+  over SNMP (read-only access is enough). Their community or SNMPv3 passwords are
+  sealed with a key derived from the server's secret key (`OPNTERM_SECRET_KEY`;
+  XChaCha20-Poly1305, bound to the switch), opened only in memory to poll, never
+  sent back to a browser, never logged and never part of an error. A copy of the
+  database holds them only sealed; a backup with its backup key also holds the
+  secret key, so it opens them, as it opens the two-factor secrets. SNMPv2c sends
+  the community in the clear on the network, as it always does: prefer SNMPv3 with
+  SHA and AES (MD5 and DES are not offered).
+
 ## Updating the server
 
 - **The server can't act on its host.** "Update to X.Y.Z" on the web page only makes

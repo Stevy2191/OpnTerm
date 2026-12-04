@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -36,6 +36,10 @@ if [ -z "$WEB" ]; then
   apps/opnterm-web/build.sh "$WEB"
 fi
 cargo build -p opnterm-server --bin opnterm-server --example web_e2e_seed
+# A pretend switch for the Discovery tab's map (w19_topology).
+cargo build -p opnterm-scan --example fake_snmp_agent --features agent
+export OPNTERM_SNMP_AGENT="$ROOT/target/debug/examples/fake_snmp_agent"
+export OPNTERM_WALKS="$ROOT/crates/opnterm-scan/tests/walks"
 SERVER="$ROOT/target/debug/opnterm-server"
 SEED="$ROOT/target/debug/examples/web_e2e_seed"
 KEY="$ROOT/tests/fixtures/keys/id_ed25519"

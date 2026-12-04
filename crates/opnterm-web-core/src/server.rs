@@ -519,3 +519,182 @@ pub async fn metrics_history(
         .map(|h| h.samples)
         .map_err(|e| e.to_string())
 }
+
+// ----- Network discovery -----
+
+pub mod discovery {
+    //! The server's network discovery, for the Discovery tab
+    //! ([`crate::discovery`] has what the page makes of it).
+
+    use opnterm_proto::discovery::{
+        Device, DeviceEdit, LogEntry, Network, NetworkDevices, ScanEvents, ScanInfo, ScanRequest,
+        ScanStarted, Schedule, ScheduleRequest, Status, Switch, SwitchRequest, Topology,
+    };
+    use opnterm_sync::discovery as d;
+    use uuid::Uuid;
+
+    use crate::session::Net;
+
+    fn text(e: opnterm_sync::SyncError) -> String {
+        e.user_message()
+    }
+
+    pub async fn status(net: &Net) -> Result<Status, String> {
+        d::status(&net.client, &net.shared).await.map_err(text)
+    }
+
+    pub async fn start(net: &Net, req: &ScanRequest) -> Result<ScanStarted, String> {
+        d::start_scan(&net.client, &net.shared, req)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn scans(net: &Net) -> Result<Vec<ScanInfo>, String> {
+        d::scans(&net.client, &net.shared)
+            .await
+            .map(|l| l.scans)
+            .map_err(text)
+    }
+
+    pub async fn events(net: &Net, id: Uuid, after: u64) -> Result<ScanEvents, String> {
+        d::scan_events(&net.client, &net.shared, id, after)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn stop(net: &Net, id: Uuid) -> Result<(), String> {
+        d::stop_scan(&net.client, &net.shared, id)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn networks(net: &Net) -> Result<Vec<Network>, String> {
+        d::networks(&net.client, &net.shared)
+            .await
+            .map(|l| l.networks)
+            .map_err(text)
+    }
+
+    pub async fn network(net: &Net, id: i64) -> Result<NetworkDevices, String> {
+        d::network(&net.client, &net.shared, id).await.map_err(text)
+    }
+
+    pub async fn rename_network(
+        net: &Net,
+        id: i64,
+        name: Option<String>,
+    ) -> Result<Network, String> {
+        d::rename_network(&net.client, &net.shared, id, name)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn forget_network(net: &Net, id: i64) -> Result<(), String> {
+        d::forget_network(&net.client, &net.shared, id)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn edit_device(
+        net: &Net,
+        network: i64,
+        key: &str,
+        edit: &DeviceEdit,
+    ) -> Result<Device, String> {
+        d::edit_device(&net.client, &net.shared, network, key, edit)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn forget_device(net: &Net, network: i64, key: &str) -> Result<(), String> {
+        d::forget_device(&net.client, &net.shared, network, key)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn wake(net: &Net, network: i64, key: &str) -> Result<(), String> {
+        d::wake_device(&net.client, &net.shared, network, key)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn schedules(net: &Net) -> Result<Vec<Schedule>, String> {
+        d::schedules(&net.client, &net.shared)
+            .await
+            .map(|l| l.schedules)
+            .map_err(text)
+    }
+
+    pub async fn add_schedule(net: &Net, req: &ScheduleRequest) -> Result<Schedule, String> {
+        d::add_schedule(&net.client, &net.shared, req)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn update_schedule(
+        net: &Net,
+        id: Uuid,
+        req: &ScheduleRequest,
+    ) -> Result<Schedule, String> {
+        d::update_schedule(&net.client, &net.shared, id, req)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn remove_schedule(net: &Net, id: Uuid) -> Result<(), String> {
+        d::remove_schedule(&net.client, &net.shared, id)
+            .await
+            .map_err(text)
+    }
+
+    /// Admins: allows (or not) an account to use discovery.
+    pub async fn set_allowed(net: &Net, user: Uuid, allowed: bool) -> Result<(), String> {
+        d::admin_set_allowed(&net.client, &net.shared, user, allowed)
+            .await
+            .map_err(text)
+    }
+
+    /// Admins: the newest scans, newest first.
+    pub async fn log(net: &Net) -> Result<Vec<LogEntry>, String> {
+        d::admin_log(&net.client, &net.shared)
+            .await
+            .map(|l| l.entries)
+            .map_err(text)
+    }
+
+    pub async fn switches(net: &Net) -> Result<Vec<Switch>, String> {
+        d::switches(&net.client, &net.shared)
+            .await
+            .map(|l| l.switches)
+            .map_err(text)
+    }
+
+    /// Admins: a new switch, or a change to switch `id`.
+    pub async fn save_switch(
+        net: &Net,
+        id: Option<Uuid>,
+        req: &SwitchRequest,
+    ) -> Result<Switch, String> {
+        match id {
+            Some(id) => d::update_switch(&net.client, &net.shared, id, req).await,
+            None => d::add_switch(&net.client, &net.shared, req).await,
+        }
+        .map_err(text)
+    }
+
+    pub async fn remove_switch(net: &Net, id: Uuid) -> Result<(), String> {
+        d::remove_switch(&net.client, &net.shared, id)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn poll_switch(net: &Net, id: Uuid) -> Result<Switch, String> {
+        d::poll_switch(&net.client, &net.shared, id)
+            .await
+            .map_err(text)
+    }
+
+    pub async fn topology(net: &Net) -> Result<Topology, String> {
+        d::topology(&net.client, &net.shared).await.map_err(text)
+    }
+}
