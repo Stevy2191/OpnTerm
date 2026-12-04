@@ -2,11 +2,15 @@
 
 Back to the [README](../README.md).
 
-The OpnTerm server holds accounts for you and the people you invite. In this release
-it does sign-in only: a server workspace appears in the sidebar, unlocks with its own
-master password on any computer, and is empty. Syncing hosts, folders and credentials
-through it comes in the next update. The server never sees your master password or
-anything in your vault (see [Security model](SECURITY-MODEL.md#server-workspaces)).
+The OpnTerm server holds accounts for you and the people you invite. Each account is a
+server workspace in the sidebar, which unlocks with its own master password on any
+computer and syncs its hosts, folders and credentials between your devices, end-to-end
+encrypted. The server also serves a web page for using OpnTerm in a browser, and can
+run sessions, tunnels and monitoring for the hosts you choose. The server never sees
+your master password or anything in your vault (see
+[Security model](SECURITY-MODEL.md#server-workspaces)); with
+[admin account recovery](#good-to-know) on, its admins can read the vaults of the
+accounts that take part.
 
 It runs in Docker (Compose v2) on any Linux machine, amd64 or arm64, for example a
 home server or a Raspberry Pi. The image is
@@ -469,6 +473,10 @@ and delete hosts, folders, saved credentials, snippets and workspace defaults.
   for 1 hour to 30 days, from the server's samples. A browser can't check hosts
   itself, so hosts the server does not monitor are only counted; both refresh every
   minute while shown.
+- **Your account:** **Account** in the header changes the master password (in the
+  browser: the server never sees the old or the new one, and your other devices and
+  browsers are signed out) and turns two-factor sign-in off. A forgotten master
+  password is reset from the sign-in page (see [Good to know](#good-to-know)).
 - **Not in a browser:** port forwarding, folder uploads and downloads, and the SSH
   agent.
 

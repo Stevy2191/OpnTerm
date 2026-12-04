@@ -232,6 +232,21 @@ server unreachable they unlock, edit and connect directly from their own copy.
 - **Not yet reviewed by an outside party.** Server sessions need an external security
   review before they are used on servers other than the project's own.
 
+## Updating the server
+
+- **The server can't act on its host.** "Update to X.Y.Z" on the web page only makes
+  the server write a file in `data/update/`. A systemd unit on the host reads it and
+  runs `opnterm-server apply-update` as root, which takes nothing from the file but a
+  version `X.Y.Z` newer than the one running, and then pulls the project's image at
+  that tag. A taken-over server can at most ask for a newer official release.
+- **The image is not checked against the release signature.** Like
+  `opnterm-server upgrade` and `docker compose pull`, the updater trusts
+  `ghcr.io/stevy2191/opnterm-server` over HTTPS. To pin an image you built or checked
+  yourself, set `OPNTERM_IMAGE`; the updater then refuses to run.
+- **The backup taken before an update is not encrypted.** It holds `.env` (the
+  secret and sessions keys) next to `data/`, so it is written only to `backups/` in
+  the install folder, readable by root only (0600), and only the newest 5 are kept.
+
 ## If the server is taken over
 
 What someone gets who takes over an OpnTerm server, per setting of your hosts. A

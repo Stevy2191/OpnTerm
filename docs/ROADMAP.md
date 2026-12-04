@@ -9,7 +9,7 @@ Back to the [README](../README.md).
 | **1e** | tmux: start sessions in tmux, session browser, mouse support | Done |
 | **2** | Highlighting profiles, snippets, more skins, skin import/export | Done |
 | **D** | Dashboard: host status, CPU, memory, disk and Docker at a glance, device-local | Done |
-| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | Mostly done: server, accounts, invites and two-factor sign-in; end-to-end encrypted sync; browser client with passkeys; sessions, tunnels, monitoring and scheduled snippets on the server. Still to come: account recovery (3.4) |
+| **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | Mostly done: server, accounts, invites and two-factor sign-in; end-to-end encrypted sync; browser client with passkeys; sessions, tunnels, monitoring and scheduled snippets on the server; account recovery with the recovery key, and optional admin recovery (0.4.0); server updates from the web page, with a backup first (0.4.0). Still to come: getting started in the browser alone (importing, restoring a backup), then the browser's remaining settings |
 | **4** | Gateway: reach home and private networks with no port forwarding (see below) | In progress: WireGuard networks in the apps done |
 | **1c** | RDP | Later (the Windows app covers it for now) |
 | **1d** | Serial console (USB console cables) | Later |

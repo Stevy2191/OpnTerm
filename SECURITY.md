@@ -31,6 +31,10 @@ In scope:
   and its handling of escape sequences from a remote host, and the parsers for files
   you may receive from someone else (`.opnterm` exports, `.opnskin` skins,
   highlighting profiles).
+- The self-hosted server and its web page (`apps/opnterm-server`, `apps/opnterm-web`,
+  `crates/opnterm-web-core`) and its installer and updater (`deploy/`): account and
+  sync security, two-factor sign-in, account recovery, the relay and server sessions,
+  and anything that lets the server's container act on its host.
 - The in-app updater and the release tooling (`.github/workflows/*`, `packaging/*`), to
   the extent a flaw there would let someone other than the maintainers ship code to
   users, or would leave a default installation insecure.
@@ -54,7 +58,10 @@ Out of scope:
   (64 MiB, 3 passes), and under a random **recovery key** shown once at setup
   (`crates/opnterm-vault`). Each record is bound to its id and version as associated
   data, so ciphertexts cannot be swapped between records. There is no way back in
-  without the master password or the recovery key, by design.
+  without the master password or the recovery key, by design. The one exception is a
+  server workspace on a server whose admins turned on admin account recovery: they
+  can then restore your access, and read your vault, after you were told
+  (`docs/SECURITY-MODEL.md`).
 - **Keys and secrets are wiped from memory** when dropped (`zeroize`), and their
   `Debug` output is redacted (`Secret(***)`, `Key32(<redacted>)`) as a backstop
   against accidental logging.
