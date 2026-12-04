@@ -195,7 +195,7 @@ globalThis.opntermTerm = {
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: FALLBACK_FONTS,
-      fontSize: 13,
+      fontSize: (theme && theme.fontSize) || 13,
       lineHeight: 1.35,
       scrollback: 5000,
       theme: xtermTheme(theme),
@@ -228,7 +228,13 @@ globalThis.opntermTerm = {
     }).catch(() => {});
     return {
       write(bytes) { term.write(bytes, () => hl.written()); },
-      setTheme(t) { term.options.theme = xtermTheme(t); },
+      setTheme(t) {
+        term.options.theme = xtermTheme(t);
+        if (t && t.fontSize && t.fontSize !== term.options.fontSize) {
+          term.options.fontSize = t.fontSize;
+          if (el.offsetParent !== null) { fit.fit(); }
+        }
+      },
       // fn(row, text) -> Float64Array of [start, end, fg, bg] (bytes, colours or -1).
       setHighlighter(fn) { hl.set(fn); hl.all(); },
       rehighlight() { hl.all(); },

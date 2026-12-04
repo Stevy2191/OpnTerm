@@ -85,7 +85,6 @@ pub(crate) fn after_unlock(ctx: Ctx) {
 pub(crate) fn forget(ctx: Ctx) {
     ctx.prefs.set(None);
     ctx.anim.set(None);
-    ctx.account_open.set(false);
     ctx.admin_notice.set(None);
 }
 
@@ -124,8 +123,9 @@ pub(crate) fn SignInAnimation() -> impl IntoView {
     }
 }
 
-/// The signed-in person's own settings: sign-in animation and two-factor.
-/// The form open in the account dialog.
+/// The signed-in person's own settings (Settings, Account): master
+/// password, two-factor, sign-in animation.
+/// The form open in the Account section.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     None,
@@ -134,14 +134,11 @@ enum Form {
 }
 
 #[component]
-pub(crate) fn AccountDialog() -> impl IntoView {
+pub(crate) fn AccountSection() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let working = RwSignal::new(false);
     let problem: RwSignal<Option<String>> = RwSignal::new(None);
-    let close = move || {
-        problem.set(None);
-        ctx.account_open.set(false);
-    };
+    let close = move || ctx.close(crate::modal::Dialog::Settings);
     let user = move || {
         ctx.rev.track();
         ctx.account.with_value(|a| a.as_ref().map(|a| a.user()))
@@ -193,10 +190,7 @@ pub(crate) fn AccountDialog() -> impl IntoView {
             start(ctx, a);
         }
     };
-    let set_up_two_factor = move |_| {
-        close();
-        ctx.two_factor_open.set(true);
-    };
+    let set_up_two_factor = move |_| ctx.two_factor_open.set(true);
     // Which form is open below: none, the new password, or two-factor off.
     let form = RwSignal::new(Form::None);
     let done: RwSignal<Option<&'static str>> = RwSignal::new(None);
@@ -211,12 +205,6 @@ pub(crate) fn AccountDialog() -> impl IntoView {
         off_code.set(String::new());
         form.set(f);
     };
-    // Each time it opens: no form open, no old message.
-    Effect::new(move || {
-        if ctx.account_open.get() {
-            open_form(Form::None);
-        }
-    });
     let take = |r: NodeRef<leptos::html::Input>| {
         r.get_untracked().map(|i| {
             let v = Zeroizing::new(i.value());
@@ -302,146 +290,173 @@ pub(crate) fn AccountDialog() -> impl IntoView {
             }
         });
     };
+    use crate::settings::row;
     view! {
-        <Show when=move || ctx.account_open.get()>
-            <div class="overlay" role="dialog" aria-modal="true" aria-labelledby="account-title">
-                <section class="card dialog account">
-                    <h2 id="account-title">"Your account"</h2>
-                    <p class="muted">{move || user().map(|u| u.email).unwrap_or_default()}</p>
-                    <label>
-                        "Sign-in animation"
-                        <select
-                            id="signin-animation"
-                            on:change=choose
-                            disabled=move || working.get() || ctx.prefs.get().is_none()
-                        >
-                            <option value="" selected=move || own().is_empty()>
-                                {move || format!("Server default ({})", anim::name_of(&server_default()))}
-                            </option>
-                            {ANIMATIONS
-                                .iter()
-                                .map(|a| {
-                                    let id = a.id;
-                                    view! {
-                                        <option value=id selected=move || own() == id>{a.name}</option>
-                                    }
-                                })
-                                .collect_view()}
-                            <option value=OFF selected=move || own() == OFF>"Off"</option>
-                        </select>
-                    </label>
-                    <p class="muted small">
-                        "Plays after you sign in or unlock, on every browser you use. A click or \
-                         a key skips it; it never plays when your system asks for reduced motion."
-                    </p>
-                    <div class="actions">
-                        <button type="button" class="secondary" on:click=preview>"Play it"</button>
-                    </div>
-                    <h3>"Master password"</h3>
-                    <p class="muted small">
-                        "Changed here, in this browser: the server never sees the old or the new \
-                         password. Your other devices and browsers are signed out."
-                    </p>
-                    <Show
-                        when=move || form.get() == Form::Password
-                        fallback=move || view! {
-                            <div class="actions">
-                                <button type="button" class="secondary" on:click=move |_| open_form(Form::Password)>
-                                    "Change master password\u{2026}"
-                                </button>
-                            </div>
-                        }
-                    >
-                        <form class="account-form" on:submit=change_password>
-                            <label>
-                                "Current master password"
-                                <input type="password" autocomplete="current-password" required node_ref=current_pw />
-                            </label>
-                            <label>
-                                "New master password"
-                                <input type="password" autocomplete="new-password" required node_ref=new_pw />
-                            </label>
-                            <label>
-                                "New master password again"
-                                <input type="password" autocomplete="new-password" required node_ref=again_pw />
-                            </label>
-                            <p class="muted small">
-                                {format!(
-                                    "At least {} characters. Your recovery key still works.",
-                                    opnterm_web_core::join::MIN_PASSWORD_CHARS
-                                )}
-                            </p>
-                            <div class="actions">
-                                <button type="submit" disabled=move || working.get()>
-                                    {move || if working.get() { "Changing\u{2026}" } else { "Change password" }}
-                                </button>
-                                <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
-                                    "Cancel"
-                                </button>
-                            </div>
-                        </form>
-                    </Show>
-                    <h3>"Two-factor sign-in"</h3>
-                    {move || match user().map(|u| u.totp_enabled) {
-                        Some(true) => view! {
-                            <p>"On."</p>
-                            <Show
-                                when=move || form.get() == Form::TwoFactorOff
-                                fallback=move || view! {
-                                    <div class="actions">
-                                        <button type="button" class="secondary" on:click=move |_| open_form(Form::TwoFactorOff)>
-                                            "Turn off\u{2026}"
-                                        </button>
-                                    </div>
-                                }
-                            >
-                                <form class="account-form" on:submit=turn_off_two_factor>
-                                    <label>
-                                        "Master password"
-                                        <input type="password" autocomplete="current-password" required node_ref=off_pw />
-                                    </label>
-                                    <label>
-                                        "Code from the app (or a recovery code)"
-                                        <input
-                                            type="text"
-                                            autocomplete="one-time-code"
-                                            required
-                                            prop:value=move || off_code.get()
-                                            on:input=move |ev| off_code.set(event_target_value(&ev))
-                                        />
-                                    </label>
-                                    <div class="actions">
-                                        <button type="submit" class="danger" disabled=move || working.get()>
-                                            {move || if working.get() { "Checking\u{2026}" } else { "Turn off two-factor" }}
-                                        </button>
-                                        <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
-                                            "Cancel"
-                                        </button>
-                                    </div>
-                                </form>
-                            </Show>
-                        }
-                        .into_any(),
-                        _ => view! {
-                            <p>"Off. Signing in then also needs a code from an authenticator app."</p>
-                            <div class="actions">
-                                <button type="button" on:click=set_up_two_factor>"Set up two-factor"</button>
-                            </div>
-                        }
-                        .into_any(),
-                    }}
-                    <Show when=move || problem.get().is_some()>
-                        <p class="err" role="alert">{move || problem.get()}</p>
-                    </Show>
-                    <Show when=move || done.get().is_some()>
-                        <p class="ok" role="status">{move || done.get()}</p>
-                    </Show>
-                    <div class="actions">
-                        <span class="spacer"></span>
-                        <button type="button" class="secondary" on:click=move |_| close()>"Close"</button>
-                    </div>
-                </section>
-            </div>
+        {row(
+            "Email",
+            None,
+            view! { <span class="account-email">{move || user().map(|u| u.email).unwrap_or_default()}</span> },
+        )}
+        {row(
+            "Master password",
+            Some(
+                "Changed here, in this browser: the server never sees the old or the new \
+                 password. Your other devices and browsers are signed out."
+                    .to_string(),
+            ),
+            view! {
+                <button
+                    type="button"
+                    class="secondary"
+                    disabled=move || form.get() == Form::Password
+                    on:click=move |_| open_form(Form::Password)
+                >
+                    "Change\u{2026}"
+                </button>
+            },
+        )}
+        <Show when=move || form.get() == Form::Password>
+            <form class="setting-more account-form" on:submit=change_password>
+                <label>
+                    "Current master password"
+                    <input type="password" autocomplete="current-password" required node_ref=current_pw />
+                </label>
+                <label>
+                    "New master password"
+                    <input type="password" autocomplete="new-password" required node_ref=new_pw />
+                </label>
+                <label>
+                    "New master password again"
+                    <input type="password" autocomplete="new-password" required node_ref=again_pw />
+                </label>
+                <p class="caption">
+                    {format!(
+                        "At least {} characters. Your recovery key still works.",
+                        opnterm_web_core::join::MIN_PASSWORD_CHARS
+                    )}
+                </p>
+                <div class="actions">
+                    <button type="submit" class="primary" disabled=move || working.get()>
+                        {move || if working.get() { "Changing\u{2026}" } else { "Change password" }}
+                    </button>
+                    <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
+                        "Cancel"
+                    </button>
+                </div>
+            </form>
         </Show>
+        {move || match user().map(|u| u.totp_enabled) {
+            Some(true) => view! {
+                {row(
+                    "Two-factor sign-in",
+                    Some("On: signing in also needs a code from your authenticator app.".to_string()),
+                    view! {
+                        <button
+                            type="button"
+                            class="secondary"
+                            disabled=move || form.get() == Form::TwoFactorOff
+                            on:click=move |_| open_form(Form::TwoFactorOff)
+                        >
+                            "Turn off\u{2026}"
+                        </button>
+                    },
+                )}
+                <Show when=move || form.get() == Form::TwoFactorOff>
+                    <form class="setting-more account-form" on:submit=turn_off_two_factor>
+                        <label>
+                            "Master password"
+                            <input type="password" autocomplete="current-password" required node_ref=off_pw />
+                        </label>
+                        <label>
+                            "Code from the app (or a recovery code)"
+                            <input
+                                type="text"
+                                autocomplete="one-time-code"
+                                required
+                                prop:value=move || off_code.get()
+                                on:input=move |ev| off_code.set(event_target_value(&ev))
+                            />
+                        </label>
+                        <div class="actions">
+                            <button type="submit" class="danger-solid" disabled=move || working.get()>
+                                {move || if working.get() { "Checking\u{2026}" } else { "Turn off two-factor" }}
+                            </button>
+                            <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
+                                "Cancel"
+                            </button>
+                        </div>
+                    </form>
+                </Show>
+            }
+            .into_any(),
+            _ => row(
+                "Two-factor sign-in",
+                Some("Off. Turned on, signing in also needs a code from an authenticator app.".to_string()),
+                view! {
+                    <button type="button" class="secondary" on:click=set_up_two_factor>"Set up\u{2026}"</button>
+                },
+            )
+            .into_any(),
+        }}
+        {row(
+            "Sign-in animation",
+            Some(
+                "Plays after you sign in or unlock, on every browser you use. A click or a key \
+                 skips it; it never plays when your system asks for reduced motion."
+                    .to_string(),
+            ),
+            view! {
+                <div class="with-button">
+                    <select
+                        id="signin-animation"
+                        aria-label="Sign-in animation"
+                        on:change=choose
+                        disabled=move || working.get() || ctx.prefs.get().is_none()
+                    >
+                        <option value="" selected=move || own().is_empty()>
+                            {move || format!("Server default ({})", anim::name_of(&server_default()))}
+                        </option>
+                        {ANIMATIONS
+                            .iter()
+                            .map(|a| {
+                                let id = a.id;
+                                view! {
+                                    <option value=id selected=move || own() == id>{a.name}</option>
+                                }
+                            })
+                            .collect_view()}
+                        <option value=OFF selected=move || own() == OFF>"Off"</option>
+                    </select>
+                    <button type="button" class="secondary" on:click=preview>"Play it"</button>
+                </div>
+            },
+        )}
+        <Show when=move || problem.get().is_some()>
+            <p class="err" role="alert">{move || problem.get()}</p>
+        </Show>
+        <Show when=move || done.get().is_some()>
+            <p class="ok" role="status">{move || done.get()}</p>
+        </Show>
+        {row(
+            "Sign out",
+            Some(
+                "Signs you out in this browser. Your vault stays on the server, and your \
+                 other devices stay signed in."
+                    .to_string(),
+            ),
+            view! {
+                <button
+                    type="button"
+                    class="secondary danger-text sign-out"
+                    on:click=move |_| leptos::task::spawn_local(ctx.sign_out())
+                >
+                    "Sign out"
+                </button>
+            },
+        )}
+        <p class="caption settings-note">
+            "Your vault is encrypted in this browser with keys from your master password. The \
+             server keeps only encrypted data: it cannot read your hosts, passwords or keys."
+        </p>
     }
 }

@@ -60,8 +60,7 @@ with Browser(1400, 860) as b:
     b.wait("!document.querySelector('.menu')", "Esc to close the menu")
     b.js("document.querySelector('.side-foot .settings').click()")
     settings = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "Settings")
-    assert {"Account…", "Passkey…", "Server admin…", "Sync now", "Lock", "Sign out"} <= set(settings), settings
-    assert b.js("!!document.querySelector('.menu select.skin')")
+    assert settings == ["Settings…", "Lock", "Sign out"], settings
     b.shot("w11-2-settings-menu.png")
     close_menu(b)
     print("2 menus for a host, the workspace and Settings")
@@ -105,10 +104,7 @@ with Browser(1400, 860) as b:
     print("5 the sidebar hides and comes back")
 
     # A dark skin.
-    b.js("document.querySelector('.side-foot .settings').click()")
-    b.js("""(() => { const s = document.querySelector('.menu select.skin');
-        s.value = 'default-dark'; s.dispatchEvent(new Event('change', {bubbles: true})); })()""")
-    close_menu(b)
+    b.skin("default-dark")
     b.row_menu("modern", "Open terminal")
     b.wait("window.__screen(0).includes('$')", "a prompt", 30)
     time.sleep(0.5)

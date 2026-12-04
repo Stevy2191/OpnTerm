@@ -74,8 +74,6 @@ pub(crate) enum Pane {
     Dashboard,
     /// A host's figures and graphs from the server's checks.
     Metrics(HostId),
-    /// The server's admin area (admins only).
-    Admin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,9 +138,8 @@ pub(crate) struct Ctx {
     /// The open terminals (here, not only in the context, so tasks that
     /// run outside a component can reach them).
     pub(crate) terms: Terms,
-    /// A passkey set up in this browser, and its dialog.
+    /// A passkey set up in this browser.
     pub(crate) passkey: RwSignal<Option<PasskeyRecord>>,
-    pub(crate) passkey_open: RwSignal<bool>,
     /// What the server said when the page opened.
     pub(crate) server: RwSignal<ServerState>,
     /// A setup or invite token from the link that opened the page.
@@ -160,7 +157,8 @@ pub(crate) struct Ctx {
     pub(crate) anim_ticket: StoredValue<u32>,
     /// The person's own settings and the server's defaults (once fetched).
     pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
-    pub(crate) account_open: RwSignal<bool>,
+    /// The section Settings shows.
+    pub(crate) settings_at: RwSignal<crate::settings::Section>,
     /// Admin recovery is on and this account is not enrolled: tell the
     /// person (then enroll).
     pub(crate) admin_notice: RwSignal<Option<opnterm_web_core::sync::AdminRecoveryNotice>>,
@@ -172,7 +170,11 @@ impl Ctx {
             account: StoredValue::new_local(None),
             shown: StoredValue::new_local(None),
             pending: StoredValue::new_local(None),
-            autolock: StoredValue::new(AutoLock::new(browser::now_ms())),
+            autolock: StoredValue::new({
+                let mut l = AutoLock::new(browser::now_ms());
+                l.idle_ms = f64::from(crate::look::lock_minutes()) * 60_000.0;
+                l
+            }),
             lock_when_back: StoredValue::new(false),
             sign_out_when_back: StoredValue::new(false),
             screen: RwSignal::new(Screen::SignIn),
@@ -195,7 +197,6 @@ impl Ctx {
             secret_on_clipboard: RwSignal::new(false),
             terms: Terms::new(),
             passkey: RwSignal::new(None),
-            passkey_open: RwSignal::new(false),
             server: RwSignal::new(ServerState::Checking),
             join: RwSignal::new(None),
             created: StoredValue::new_local(None),
@@ -206,7 +207,7 @@ impl Ctx {
             anim: RwSignal::new(None),
             anim_ticket: StoredValue::new(0),
             prefs: RwSignal::new(None),
-            account_open: RwSignal::new(false),
+            settings_at: RwSignal::new(crate::settings::Section::General),
             admin_notice: RwSignal::new(None),
         }
     }
@@ -430,14 +431,6 @@ impl Ctx {
         });
     }
 
-    /// The Dashboard, from anywhere: closes the account dialog, and shows
-    /// the page instead of the sessions (they keep running).
-    pub(crate) fn go_home(self) {
-        self.account_open.set(false);
-        self.terms.show(None);
-        self.pane.set(Pane::Dashboard);
-    }
-
     /// Syncs in a moment (several quick changes go in one round).
     fn sync_soon(self) {
         self.sync_ticket.update_value(|n| *n = n.wrapping_add(1));
@@ -603,18 +596,6 @@ pub fn App() -> impl IntoView {
     // On a phone the sidebar is a drawer, closed until asked for.
     Effect::new(move |_| ctx.side_open.set(!terms.phone.get()));
     let in_vault = move || ctx.screen.get() == Screen::Vault;
-    let is_admin = move || {
-        ctx.rev.track();
-        ctx.account
-            .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
-    };
-    // The admin area only for admins (one who stops being one sees the
-    // Dashboard).
-    Effect::new(move |_| {
-        if ctx.pane.get() == Pane::Admin && in_vault() && !is_admin() {
-            ctx.pane.set(Pane::Empty);
-        }
-    });
     let page_shown = move || in_vault() && terms.active.get().is_none();
     let terminal_shown = move || in_vault() && terms.active.get().is_some();
     view! {
@@ -683,10 +664,8 @@ pub fn App() -> impl IntoView {
             <crate::modal::Dialogs />
             <crate::frame::MenuView />
             <Questions />
-            <crate::passkey::PasskeyDialog />
             <crate::join::TwoFactorDialog />
             <crate::recover::AdminRecoveryNoticeDialog />
-            <crate::welcome::AccountDialog />
             <crate::welcome::SignInAnimation />
         </div>
     }

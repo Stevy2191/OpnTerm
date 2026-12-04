@@ -248,6 +248,45 @@ class Page:
         self.wait("!!document.querySelector('.menu')", "the Settings menu")
         self.js(f"window.__item({json.dumps(item)})")
 
+    def open_settings(self, section="General"):
+        """Opens Settings (from the Settings button's menu) on `section`."""
+        if not self.js("!!document.querySelector('.modal.settings')"):
+            self.settings("Settings\u2026")
+            self.wait("!!document.querySelector('.modal.settings')", "Settings")
+        self.js("[...document.querySelectorAll('.settings-item')]"
+                ".find(b => b.innerText.trim() == %s).click()" % json.dumps(section))
+        self.wait("document.querySelector('.settings-item.current')?.innerText.trim() == %s"
+                  % json.dumps(section), "Settings, " + section)
+
+    def close_settings(self):
+        self.js("[...document.querySelectorAll('.modal.settings .modal-foot button')]"
+                ".find(b => b.innerText.trim() == 'Done').click()")
+        self.wait("!document.querySelector('.modal.settings')", "Settings to close")
+
+    def admin(self, name):
+        """Opens the server's section `name` in Settings (an admin's); the
+        admin area's old tab names lead to the section that holds them."""
+        section = {"Users": "Users and invites", "Invites": "Users and invites",
+                   "Sign-in": "Users and invites", "Logs": "Sessions", "Tunnels": "Sessions",
+                   "Server": "Server and updates"}.get(name, name)
+        self.open_settings(section)
+        self.wait("document.querySelector('.modal.settings .admin')?.dataset.busy == 'false'",
+                  "Settings, " + section, 60)
+
+    def sync_now(self):
+        """Sync now, in Settings, General."""
+        self.open_settings("General")
+        self.js("document.querySelector('.modal.settings .sync-now').click()")
+        self.close_settings()
+
+    def skin(self, key):
+        """Picks skin `key` in Settings, Appearance."""
+        self.open_settings("Appearance")
+        self.js("document.querySelector('.skin-choice[data-skin=%s]').click()" % json.dumps(key))
+        self.wait("document.querySelector('.skin-choice.current')?.dataset.skin == %s" % json.dumps(key),
+                  "the skin " + key)
+        self.close_settings()
+
     def sign_in(self, password=PASSWORD, wait=True):
         self.js("""(() => { const e = document.querySelector('input[type=email]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));

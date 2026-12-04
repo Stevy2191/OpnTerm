@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The admin area (admins only): what the app's admin settings did, on the
-//! server's own web page. Users (disable, reset two-factor, server
+//! The server's sections of Settings (admins only): what the app's admin
+//! settings did, on the server's own web page. Users (disable, reset two-factor, server
 //! sessions), invite links, sign-in rules and the default sign-in animation,
 //! server features, backups, the connection logs, tunnels, and the server's
 //! version with an opt-in update notice.
@@ -25,29 +25,24 @@ use opnterm_web_core::proto::{
 use opnterm_web_core::sync::{self, SharedSession, SyncError};
 use std::future::Future;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+/// The server's sections in Settings (admins only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Server {
     Users,
-    Invites,
-    SignIn,
     Features,
+    Sessions,
     Backups,
-    Logs,
-    Tunnels,
     Recovery,
-    Server,
+    Info,
 }
 
-const TABS: [(Tab, &str); 9] = [
-    (Tab::Users, "Users"),
-    (Tab::Invites, "Invites"),
-    (Tab::SignIn, "Sign-in"),
-    (Tab::Features, "Features"),
-    (Tab::Backups, "Backups"),
-    (Tab::Logs, "Logs"),
-    (Tab::Tunnels, "Tunnels"),
-    (Tab::Recovery, "Recovery"),
-    (Tab::Server, "Server"),
+pub(crate) const SERVER: [(Server, &str); 6] = [
+    (Server::Users, "Users and invites"),
+    (Server::Features, "Features"),
+    (Server::Sessions, "Sessions"),
+    (Server::Backups, "Backups"),
+    (Server::Recovery, "Recovery"),
+    (Server::Info, "Server and updates"),
 ];
 
 /// What every part of the area shares.
@@ -166,10 +161,9 @@ fn web_invite_link(r: &CreateInviteResponse) -> String {
     format!("{base}/#invite={}", r.token)
 }
 
-/// The admin area, in place of the hosts.
-#[component]
-pub(crate) fn AdminArea() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
+/// Shares what the server sections need (Settings opens with this); for
+/// an admin, fetches the server's settings.
+pub(crate) fn provide(ctx: Ctx) {
     let ad = Admin {
         ctx,
         settings: RwSignal::new(None),
@@ -178,23 +172,26 @@ pub(crate) fn AdminArea() -> impl IntoView {
         note: RwSignal::new(None),
     };
     provide_context(ad);
-    let settings = ad.settings;
-    ad.act(
-        |sh| async move { sync::admin_settings(&client(), &sh).await },
-        move |s| settings.set(Some(s)),
-    );
-    let tab = RwSignal::new(Tab::Users);
+    if ad.me().is_some_and(|u| u.is_admin) {
+        let settings = ad.settings;
+        ad.act(
+            |sh| async move { sync::admin_settings(&client(), &sh).await },
+            move |s| settings.set(Some(s)),
+        );
+    }
+}
+
+/// One of the server's sections: the admin area's tables and forms.
+#[component]
+pub(crate) fn ServerSection(which: Server) -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let ctx = ad.ctx;
+    ad.problem.set(None);
+    ad.note.set(None);
     let no_two_factor = move || ad.me().is_some_and(|u| !u.totp_enabled);
     view! {
-        <section class="card admin" data-busy=move || ad.working.get().to_string()>
-            <div class="admin-head">
-                <h1>"Server admin"</h1>
-                <span class="spacer"></span>
-                <button class="secondary" on:click=move |_| ctx.go_home()>
-                    "Done"
-                </button>
-            </div>
-            <p class="muted small">"These apply to everyone on this server."</p>
+        <div class="admin" data-busy=move || ad.working.get().to_string()>
+            <p class="caption settings-note">"These apply to everyone on this server."</p>
             <Show when=no_two_factor>
                 <div class="banner warn" role="note">
                     "Your admin account has no two-factor sign-in. Anyone with your master \
@@ -205,45 +202,33 @@ pub(crate) fn AdminArea() -> impl IntoView {
                     </button>
                 </div>
             </Show>
-            <nav class="segs admin-tabs" aria-label="Admin">
-                {TABS
-                    .iter()
-                    .map(|&(t, label)| {
-                        view! {
-                            <button
-                                class="seg"
-                                class:current=move || tab.get() == t
-                                aria-pressed=move || (tab.get() == t).to_string()
-                                on:click=move |_| {
-                                    ad.problem.set(None);
-                                    ad.note.set(None);
-                                    tab.set(t);
-                                }
-                            >
-                                {label}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </nav>
             <Show when=move || ad.problem.get().is_some()>
                 <p class="banner err" role="alert">{move || ad.problem.get()}</p>
             </Show>
             <Show when=move || ad.note.get().is_some()>
                 <p class="banner ok" role="status">{move || ad.note.get()}</p>
             </Show>
-            {move || match tab.get() {
-                Tab::Users => view! { <Users /> }.into_any(),
-                Tab::Invites => view! { <Invites /> }.into_any(),
-                Tab::SignIn => view! { <SignInRules /> }.into_any(),
-                Tab::Features => view! { <Features /> }.into_any(),
-                Tab::Backups => view! { <Backups /> }.into_any(),
-                Tab::Logs => view! { <Logs /> }.into_any(),
-                Tab::Tunnels => view! { <Tunnels /> }.into_any(),
-                Tab::Recovery => view! { <Recovery /> }.into_any(),
-                Tab::Server => view! { <ServerInfo /> }.into_any(),
+            {match which {
+                Server::Users => view! {
+                    <Users />
+                    <h3 class="settings-sub">"Invites"</h3>
+                    <Invites />
+                    <h3 class="settings-sub">"Sign-in"</h3>
+                    <SignInRules />
+                }
+                .into_any(),
+                Server::Features => view! { <Features /> }.into_any(),
+                Server::Sessions => view! {
+                    <Logs />
+                    <h3 class="settings-sub">"Tunnels"</h3>
+                    <Tunnels />
+                }
+                .into_any(),
+                Server::Backups => view! { <Backups /> }.into_any(),
+                Server::Recovery => view! { <Recovery /> }.into_any(),
+                Server::Info => view! { <ServerInfo /> }.into_any(),
             }}
-        </section>
+        </div>
     }
 }
 

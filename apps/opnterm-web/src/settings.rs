@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings, as the app's: a menu on the left (General, Appearance,
+//! Account, Workspace, and the server's sections for an admin), rows with
+//! the label and its explanation on the left and the control on the right,
+//! and Done in the footer. The panel is not a form: sections hold their
+//! own (the master password, the workspace's defaults).
+
+use crate::admin::{SERVER, Server};
+use crate::app::Ctx;
+use crate::look::{self, LOCK_MINUTES, Look, SIZES};
+use crate::modal::Dialog;
+use crate::text::unsynced_note;
+use leptos::prelude::*;
+
+/// What Settings shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Section {
+    General,
+    Appearance,
+    Account,
+    Workspace,
+    Server(Server),
+}
+
+const MINE: [(Section, &str); 4] = [
+    (Section::General, "General"),
+    (Section::Appearance, "Appearance"),
+    (Section::Account, "Account"),
+    (Section::Workspace, "Workspace"),
+];
+
+impl Ctx {
+    /// Opens Settings on `at`.
+    pub(crate) fn settings(&self, at: Section) {
+        self.settings_at.set(at);
+        self.open(Dialog::Settings);
+    }
+}
+
+/// A setting: its label and explanation on the left, the control on the
+/// right.
+pub(crate) fn row(
+    label: &'static str,
+    note: Option<String>,
+    control: impl IntoView,
+) -> impl IntoView {
+    view! {
+        <div class="setting-row">
+            <div class="setting-text">
+                <span class="setting-label">{label}</span>
+                {note.map(|n| view! { <span class="caption">{n}</span> })}
+            </div>
+            <div class="setting-control">{control}</div>
+        </div>
+    }
+}
+
+/// The Settings dialog.
+#[component]
+pub(crate) fn SettingsDialog() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    crate::admin::provide(ctx);
+    let panel: NodeRef<leptos::html::Div> = NodeRef::new();
+    Effect::new(move |_| {
+        if let Some(p) = panel.get() {
+            let _ = p.focus();
+        }
+    });
+    let close = move || ctx.close(Dialog::Settings);
+    let is_admin = move || {
+        ctx.rev.track();
+        ctx.account
+            .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
+    };
+    // One who stops being an admin sees General.
+    let shown = Memo::new(move |_| match ctx.settings_at.get() {
+        Section::Server(_) if !is_admin() => Section::General,
+        s => s,
+    });
+    let item = move |s: Section, label: &'static str| {
+        view! {
+            <button
+                type="button"
+                class="settings-item"
+                class:current=move || shown.get() == s
+                aria-current=move || (shown.get() == s).then_some("page")
+                on:click=move |_| ctx.settings_at.set(s)
+            >
+                {label}
+            </button>
+        }
+    };
+    let heading = move || match shown.get() {
+        Section::Server(w) => SERVER.iter().find(|(s, _)| *s == w).map_or("", |(_, l)| *l),
+        s => MINE.iter().find(|(m, _)| *m == s).map_or("", |(_, l)| *l),
+    };
+    view! {
+        <div class="overlay modal-backdrop" on:mousedown=move |ev: web_sys::MouseEvent| {
+            if ev.target() == ev.current_target() {
+                ev.prevent_default();
+            }
+        }>
+            <div
+                class="modal settings"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="settings-title"
+                tabindex="-1"
+                node_ref=panel
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Escape" && !ev.default_prevented() {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        close();
+                    }
+                }
+            >
+                <div class="modal-head">
+                    <span class="modal-title" id="settings-title">"Settings"</span>
+                </div>
+                <div class="settings-main">
+                    <nav class="settings-nav" aria-label="Settings">
+                        {MINE.iter().map(|&(s, l)| item(s, l)).collect_view()}
+                        <Show when=is_admin>
+                            <span class="settings-group">"Server"</span>
+                            {SERVER.iter().map(|&(s, l)| item(Section::Server(s), l)).collect_view()}
+                        </Show>
+                    </nav>
+                    <div class="settings-body">
+                        <h2 class="settings-heading">{heading}</h2>
+                        {move || match shown.get() {
+                            Section::General => view! { <General /> }.into_any(),
+                            Section::Appearance => view! { <Appearance /> }.into_any(),
+                            Section::Account => view! { <crate::welcome::AccountSection /> }.into_any(),
+                            Section::Workspace => view! { <crate::editors::WorkspaceSection /> }.into_any(),
+                            Section::Server(w) => view! { <crate::admin::ServerSection which=w /> }.into_any(),
+                        }}
+                    </div>
+                </div>
+                <div class="modal-foot">
+                    <span class="spacer"></span>
+                    <button type="button" class="primary" on:click=move |_| close()>"Done"</button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn General() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let minutes = RwSignal::new(look::lock_minutes());
+    let pick = move |ev: leptos::ev::Event| {
+        let Ok(m) = event_target_value(&ev).parse::<u32>() else {
+            return;
+        };
+        look::set_lock_minutes(m);
+        minutes.set(m);
+        ctx.autolock
+            .update_value(|l| l.idle_ms = f64::from(m) * 60_000.0);
+    };
+    let unsynced = move || {
+        ctx.with_vault(|v| unsynced_note(v.pending))
+            .flatten()
+            .unwrap_or_else(|| "Everything is synced.".into())
+    };
+    view! {
+        {row(
+            "Lock after inactivity",
+            Some(
+                "In this browser. The page also locks 5 minutes after it goes to the background."
+                    .to_string(),
+            ),
+            view! {
+                <select id="lock-after" aria-label="Lock after inactivity" on:change=pick>
+                    {LOCK_MINUTES
+                        .iter()
+                        .map(|&m| view! {
+                            <option value=m.to_string() selected=move || minutes.get() == m>
+                                {look::minutes_label(m)}
+                            </option>
+                        })
+                        .collect_view()}
+                </select>
+            },
+        )}
+        {move || row(
+            "Sync",
+            Some(unsynced()),
+            view! {
+                <button
+                    type="button"
+                    class="secondary sync-now"
+                    on:click=move |_| leptos::task::spawn_local(ctx.sync())
+                >
+                    "Sync now"
+                </button>
+            },
+        )}
+        <crate::passkey::PasskeySetting />
+        <p class="caption settings-note">
+            {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
+        </p>
+    }
+}
+
+/// "Default (13 pt)", "14 pt": as the app's size choices.
+fn size_options(default: u32) -> Vec<(String, String)> {
+    let mut v = vec![(String::new(), format!("Default ({default} pt)"))];
+    v.extend(SIZES.iter().map(|s| (s.to_string(), format!("{s} pt"))));
+    v
+}
+
+fn size_select(
+    id: &'static str,
+    label: &'static str,
+    default: u32,
+    value: RwSignal<Option<u32>>,
+    set: impl Fn(Option<u32>) + 'static,
+) -> impl IntoView {
+    view! {
+        <select
+            id=id
+            aria-label=label
+            on:change=move |ev| set(event_target_value(&ev).parse().ok())
+        >
+            {size_options(default)
+                .into_iter()
+                .map(|(v, l)| {
+                    let want = v.parse::<u32>().ok();
+                    view! { <option value=v selected=move || value.get() == want>{l}</option> }
+                })
+                .collect_view()}
+        </select>
+    }
+}
+
+#[component]
+fn Appearance() -> impl IntoView {
+    let look = expect_context::<Look>();
+    let skins = opnterm_web_core::look::choices()
+        .into_iter()
+        .map(|(key, name)| {
+            let k = key.clone();
+            let on = move || look.key.get() == k;
+            view! {
+                <button
+                    type="button"
+                    class="segment skin-choice"
+                    data-skin=key.clone()
+                    class:current=on.clone()
+                    role="radio"
+                    aria-checked=move || on().to_string()
+                    on:click=move |_| look.set(key.clone())
+                >
+                    {name}
+                </button>
+            }
+        })
+        .collect_view();
+    view! {
+        {row(
+            "Skin",
+            Some("Kept in this browser, as the app keeps its skin on each computer.".to_string()),
+            view! { <div class="segments skins" role="radiogroup" aria-label="Skin">{skins}</div> },
+        )}
+        {row(
+            "Interface size",
+            None,
+            size_select("ui-size", "Interface size", look::UI_DEFAULT, look.ui_size, move |v| {
+                look.set_ui_size(v)
+            }),
+        )}
+        {row(
+            "Terminal size",
+            Some("In this browser, for every terminal.".to_string()),
+            size_select("terminal-size", "Terminal size", look::TERM_DEFAULT, look.term_size, move |v| {
+                look.set_term_size(v)
+            }),
+        )}
+    }
+}

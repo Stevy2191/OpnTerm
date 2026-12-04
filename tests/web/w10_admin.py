@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The admin area on the server's web page (phases 1c and 1d): only an admin sees
-it; it reminds an admin without two-factor; an invite link made there
+"""The server's sections of Settings on the server's web page (phases 1c
+and 1d, in Settings since 0.4.1): only an admin sees them; it reminds an admin without two-factor; an invite link made there
 (token after `#`) creates an account on the page; the admin disables that
 account and resets nothing it does not have; registration and the default
 sign-in animation are saved; turning browser terminals off takes Connect
@@ -31,8 +31,7 @@ def settled(b):
 
 
 def tab(b, name):
-    b.click(".admin-tabs button", name)
-    b.wait(f"document.querySelector('.admin-tabs .seg.current')?.innerText == {json.dumps(name)}", name)
+    b.admin(name)
     settled(b)
 
 
@@ -50,8 +49,7 @@ with Browser(1200, 900) as b:
            permissions=["clipboardReadWrite", "clipboardSanitizedWrite"])
     b.open()
     b.sign_in()
-    b.settings("Server admin\u2026")
-    b.wait(f"{H1} == 'Server admin'", "the admin area")
+    tab(b, "Users")
     assert "no two-factor" in b.js("document.querySelector('.banner.warn').innerText")
     b.wait("document.querySelectorAll('tr.user').length == 1", "the users")
     me = b.js("document.querySelector('tr.user').innerText")
@@ -87,17 +85,17 @@ with Browser(1200, 900) as b:
     b.wait("!!document.querySelector('.side-foot .settings')", "the invited account's vault", 30)
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
     b.js("document.querySelector('.dialog button.secondary')?.click()")
-    b.js("document.querySelector('.side-foot .settings').click()")
-    items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the Settings menu")
-    assert "Lock" in items and "Server admin\u2026" not in items, items
-    b.js("document.querySelector('.menu-backdrop').click()")
-    print("3 the invite made an account; its Settings menu has no Server admin")
+    b.open_settings("General")
+    items = b.js("[...document.querySelectorAll('.settings-item')].map(x => x.innerText)")
+    assert items == ["General", "Appearance", "Account", "Workspace"], items
+    b.close_settings()
+    print("3 the invite made an account; its Settings have no server sections")
 
     b.settings("Sign out")
     b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
     b.open()
     b.sign_in()
-    b.settings("Server admin\u2026")
+    tab(b, "Users")
     b.wait("document.querySelectorAll('tr.user').length == 2", "both users")
     row = f"document.querySelector('tr.user[data-email=\"{USER}\"]')"
     assert b.js(f"{row}.querySelector('.totp').innerText") == "Off"
@@ -143,7 +141,8 @@ with Browser(1200, 900) as b:
     b.wait("!!document.querySelector('table.relay-log') && !!document.querySelector('table.sessions-log')",
            "the logs")
     tab(b, "Tunnels")
-    b.wait("document.querySelector('.admin-part p')?.innerText.includes('Publishing is off')", "tunnels")
+    b.wait("[...document.querySelectorAll('.admin-part p')].some(p => p.innerText.includes('Publishing is off'))",
+           "tunnels")
     tab(b, "Server")
     v = b.wait("document.querySelector('#server-version')?.innerText", "the version")
     assert v.startswith("OpnTerm server "), v
@@ -156,11 +155,10 @@ with Browser(1200, 900) as b:
     b.call("Page.reload")
     b.wait("document.querySelector('#server-status')?.innerText.includes('Connected')", "the page again")
     b.sign_in()
-    b.settings("Server admin\u2026")
     tab(b, "Sign-in")
     b.wait("document.querySelector('#default-animation')?.value == 'torn_open'", "the default kept")
     assert checked(b, "#registration-open")
-    b.click(".admin-head button", "Done")
+    b.close_settings()
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts again")
     print("10 kept after reloading; back to the hosts")
 
@@ -177,11 +175,10 @@ with Browser(1200, 900) as b:
     b.js(PICK)
     b.wait(CONNECT, "Connect with terminals on")
     assert "Open terminal" in menu_items()
-    b.settings("Server admin\u2026")
     tab(b, "Features")
     toggle(b, "#browser-terminals")
     assert not checked(b, "#browser-terminals")
-    b.click(".admin-head button", "Done")
+    b.close_settings()
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts")
     b.js(PICK)
     b.wait("!!document.querySelector('.terminals-off')", "the note that terminals are off")
@@ -195,10 +192,9 @@ with Browser(1200, 900) as b:
     b.sign_in()
     b.js(PICK)
     b.wait("!!document.querySelector('.terminals-off')", "the note after signing in again")
-    b.settings("Server admin\u2026")
     tab(b, "Features")
     toggle(b, "#browser-terminals")
-    b.click(".admin-head button", "Done")
+    b.close_settings()
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts")
     b.js(PICK)
     b.wait(CONNECT, "Connect again")

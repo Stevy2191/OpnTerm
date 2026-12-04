@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import PASSWORD, Browser  # noqa: E402
 
-DIALOG = "document.querySelector('.dialog.passkey')"
+DIALOG = "document.querySelector('.modal.settings')"
 HOSTS = "document.querySelectorAll('.host-row').length >= 6"
 
 with Browser(1300, 900) as b:
@@ -34,8 +34,12 @@ with Browser(1300, 900) as b:
         b.js(DIALOG + ".querySelector('form').requestSubmit()")
 
     def open_dialog():
-        b.settings("Passkey\u2026")
-        b.wait("!!" + DIALOG, "the passkey dialog")
+        # Settings, General: the passkey's row.
+        b.open_settings("General")
+        b.wait("!!document.querySelector('.passkey-set-up, .passkey-off')", "the passkey row")
+        if b.js("!!document.querySelector('.passkey-set-up')"):
+            b.js("document.querySelector('.passkey-set-up').click()")
+            b.wait("!!document.querySelector('.setting-more.passkey form')", "the set-up form")
 
     error = lambda: b.js(DIALOG + "?.querySelector('.err')?.innerText || ''")
     offered = lambda: b.js("!!document.querySelector('.passkey-signin')")
@@ -63,7 +67,7 @@ with Browser(1300, 900) as b:
     b.wait(DIALOG + "?.innerText.includes('On in this browser')", "the passkey set up", 30)
     creds = b.call("WebAuthn.getCredentials", authenticatorId=auth)["credentials"]
     assert len(creds) == 1 and creds[0]["rpId"] == "localhost", creds
-    b.click(".dialog.passkey button", "Close")
+    b.close_settings()
     print("4 set up; one credential for", creds[0]["rpId"])
 
     b.settings("Lock")
@@ -96,9 +100,9 @@ with Browser(1300, 900) as b:
     b.js("document.querySelector('form').requestSubmit()")
     b.wait(HOSTS, "unlocked with the password", 30)
     open_dialog()
-    b.click(".dialog.passkey button", "Turn off")
-    b.wait(DIALOG + "?.innerText.includes('Set up a passkey')", "turned off")
-    b.click(".dialog.passkey button", "Cancel")
+    b.js("document.querySelector('.passkey-off').click()")
+    b.wait("!!document.querySelector('.passkey-set-up')", "turned off")
+    b.close_settings()
     b.open()
     time.sleep(0.5)
     assert not offered(), "still offered after turning it off"
@@ -109,7 +113,7 @@ with Browser(1300, 900) as b:
     open_dialog()
     submit_password(PASSWORD)
     b.wait(DIALOG + "?.innerText.includes('On in this browser')", "set up again", 30)
-    b.click(".dialog.passkey button", "Close")
+    b.close_settings()
     b.settings("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     time.sleep(0.5)

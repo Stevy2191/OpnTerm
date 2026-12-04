@@ -7,6 +7,7 @@
 use crate::app::{Ctx, Pane, Sel};
 use crate::dashboard::{DashboardSide, DashboardTable, HostMetrics, Monitor};
 use crate::modal::{Ask, Dialog, Renaming, ask_then};
+use crate::settings::Section;
 use crate::terminal::{Place, TabState, Terms, open_host};
 use crate::text::{
     TERMINALS_OFF, delete_folder_text, delete_text, notices, status_text, unsynced_note,
@@ -269,8 +270,6 @@ enum Item {
         danger: bool,
         act: Rc<dyn Fn()>,
     },
-    Text(String),
-    Skin,
     Line,
 }
 
@@ -405,7 +404,9 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 )
             }),
             act("Workspace settings\u{2026}", move || {
-                open_in(ctx, ws, Dialog::Workspace { sync: false })
+                ctx.workspace.set(Some(ws));
+                ctx.settings(Section::Workspace);
+                leave_drawer(ctx);
             }),
         ],
         Target::Snippet(ws, id) => vec![
@@ -432,42 +433,17 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             out.push(act("Close", move || terms.close(id)));
             out
         }
-        Target::Settings => {
-            let admin = ctx
-                .account
-                .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin));
-            let email = ctx
-                .account
-                .with_value(|a| a.as_ref().map(|a| a.user().email))
-                .unwrap_or_default();
-            let mut out = vec![
-                Item::Text(email),
-                act("Account\u{2026}", move || ctx.account_open.set(true)),
-                act("Passkey\u{2026}", move || ctx.passkey_open.set(true)),
-                act("Workspace settings\u{2026}", move || {
-                    ctx.open(Dialog::Workspace { sync: false })
-                }),
-            ];
-            if admin {
-                out.push(act("Server admin\u{2026}", move || {
-                    show_page(ctx, Pane::Admin)
-                }));
-            }
-            out.push(Item::Skin);
-            out.push(act("Sync now", move || {
-                leptos::task::spawn_local(ctx.sync())
-            }));
-            out.push(Item::Line);
-            out.push(act("Lock", move || ctx.lock()));
-            out.push(act("Sign out", move || {
+        Target::Settings => vec![
+            act("Settings\u{2026}", move || {
+                ctx.settings(Section::General);
+                leave_drawer(ctx);
+            }),
+            Item::Line,
+            act("Lock", move || ctx.lock()),
+            act("Sign out", move || {
                 leptos::task::spawn_local(ctx.sign_out())
-            }));
-            out.push(Item::Text(format!(
-                "OpnTerm Web {}",
-                opnterm_web_core::VERSION
-            )));
-            out
-        }
+            }),
+        ],
     }
 }
 
@@ -504,7 +480,6 @@ pub(crate) fn MenuView() -> impl IntoView {
             .iter()
             .map(|i| match i {
                 Item::Line => 9.0,
-                Item::Skin => 40.0,
                 _ => 28.0,
             })
             .sum::<f64>()
@@ -531,14 +506,6 @@ pub(crate) fn MenuView() -> impl IntoView {
                     >
                         {label}
                     </button>
-                }
-                .into_any(),
-                Item::Text(t) => view! { <div class="menu-text">{t}</div> }.into_any(),
-                Item::Skin => view! {
-                    <label class="menu-skin">
-                        "Skin"
-                        <crate::look::SkinPicker />
-                    </label>
                 }
                 .into_any(),
                 Item::Line => view! { <div class="menu-line" role="separator"></div> }.into_any(),
@@ -1030,7 +997,6 @@ fn page_title(ctx: Ctx) -> String {
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
             .map_or_else(|| "Metrics".into(), |n| format!("{n} \u{b7} Metrics")),
-        Pane::Admin => "Server admin".into(),
     }
 }
 
@@ -1329,12 +1295,12 @@ pub(crate) fn StatusBar() -> impl IntoView {
                 <button
                     type="button"
                     class="status-item status-link conflicts"
-                    title="Changes sync could not combine: see Workspace settings"
+                    title="Changes sync could not combine: see Settings, Workspace"
                     on:click=move |_| {
                         if let (_, Some(ws)) = conflicts() {
                             ctx.workspace.set(Some(ws));
                         }
-                        ctx.open(Dialog::Workspace { sync: true });
+                        ctx.settings(Section::Workspace);
                     }
                 >
                     {move || match conflicts().0 {
@@ -1375,12 +1341,6 @@ pub(crate) fn Page() -> impl IntoView {
                 <section class="card details">
                     <HostMetrics id=id />
                 </section>
-            </div>
-        }
-        .into_any(),
-        Pane::Admin => view! {
-            <div class="page-body">
-                <crate::admin::AdminArea />
             </div>
         }
         .into_any(),

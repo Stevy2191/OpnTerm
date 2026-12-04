@@ -27,7 +27,8 @@ with Browser(1300, 900) as a:
             t.js("document.querySelector('.side-foot .ghost').click()")
             t.dialog("Saved credentials")
         elif name == "Workspace":
-            t.settings("Workspace settings\u2026")
+            t.menu(".ws-head", "Workspace settings\u2026")
+            t.wait("document.querySelector('.settings-item.current')?.innerText == 'Workspace'", "Settings, Workspace")
 
     def rows(t):
         return t.js("[...document.querySelectorAll('.cred-row')].map(r => r.innerText.replace(/[\\n\\t]+/g, ' | '))")
@@ -175,18 +176,18 @@ with Browser(1300, 900) as a:
 
     # Workspace defaults.
     section(a, "Workspace")
-    a.wait("!!document.querySelector('.workspace-settings')", "the defaults")
+    a.wait("!!document.querySelector('.ws-defaults')", "the defaults")
     a.js("window.__tab('Terminal')")
     a.js("window.__seg('Start in tmux (SSH)', 'Off')")
-    submit(a)
-    closed(a, "the defaults saved")
+    a.click(".ws-defaults button", "Save defaults")
+    a.wait("!!document.querySelector('.ws-defaults .ok')", "the defaults saved")
+    a.close_settings()
     section(a, "Workspace")
-    a.wait("!!document.querySelector('.workspace-settings')", "the defaults again")
+    a.wait("!!document.querySelector('.ws-defaults')", "the defaults again")
     assert a.js("window.__segval('Start in tmux (SSH)')") == "Off", a.js("window.__segval('Start in tmux (SSH)')")
-    a.js("window.__tab('Sync')")
-    a.wait("document.querySelector('.workspace-settings .sync-state')?.innerText == 'Everything is synced.'", "synced", 15)
-    a.cancel()
-    closed(a, "workspace settings closed")
+    a.open_settings("General")
+    a.wait("document.querySelector('.modal.settings')?.innerText.includes('Everything is synced.')", "synced", 15)
+    a.close_settings()
     print("8 workspace defaults saved and synced")
 
     # A second tab (another device): both rename the same host.
@@ -206,11 +207,12 @@ with Browser(1300, 900) as a:
     b.wait("document.querySelector('.statusbar .conflicts')?.innerText == '1 conflict'", "the conflict in the status bar")
     b.js("document.querySelector('.statusbar .conflicts').click()")
     notice = b.wait("document.querySelector('.notices li')?.innerText", "the conflict notice")
+    assert b.js("document.querySelector('.settings-item.current')?.innerText") == "Workspace"
     b.click(".notices button", "Restore")
     b.wait("!document.querySelector('.notices li')", "the notice gone")
-    b.cancel()
+    b.close_settings()
     time.sleep(3)
-    a.settings("Sync now")
+    a.sync_now()
     has_row(a, "from-a", "the restored name in the first tab", 15)
     print("9 conflict shown in the second tab; Restore reached the first:", notice.split("\n")[0])
 
@@ -222,7 +224,7 @@ with Browser(1300, 900) as a:
     a.wait("!" + TREE + ".some(r => r.innerText.includes('Web lab') || r.innerText.includes('from-a'))",
            "the folder gone")
     time.sleep(3)
-    b.settings("Sync now")
+    b.sync_now()
     b.wait("!" + TREE + ".some(r => r.innerText.includes('Web lab'))", "the folder gone in the second tab", 15)
     print("10 folder and its host deleted, on both tabs")
 

@@ -32,7 +32,7 @@ restoring a backup, discovery) is 0.4.2 and is built in this layout.
 | 1: the window: sidebar, title bar with tabs, status bar, fonts | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 2: the host tree in the sidebar, row buttons and right-click menus | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 3: dialogs: host editor, folder settings, credentials, snippets, confirmations | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 4: the Settings dialog, with the server's admin sections | Not started | |
+| 4: the Settings dialog, with the server's admin sections | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Not started | |
 | 6: sign-in, lock and account screens; skin variants and wording | Not started | |
 | 7: phones and tablets; tests, screenshots and docs | Not started | |
@@ -205,3 +205,33 @@ explanation on the left and the control on the right, **Done** in the footer.
   - **Rename…** is in the host and folder menus.
   - Browser tests: `w12_dialogs.py` covers the dialogs; the tests' helpers
     answer the confirm dialog as they answered `window.confirm`.
+- 2026-12-04, part 4:
+  - **The gear's menu** is **Settings…**, **Lock** and **Sign out**. The
+    workspace header's **Workspace settings…** and the status bar's conflicts
+    open Settings on **Workspace**.
+  - **Workspace** in Settings replaces the Workspace settings dialog: the
+    defaults keep their tabs (General, Terminal, Advanced) with a **Save
+    defaults** button of their own, since Settings has only **Done**; the
+    server's sessions key and the conflicts follow. Sync now moved to
+    **General**.
+  - **General:** lock after inactivity offers the app's times without
+    **Never** (a browser is more often shared); it is kept in this browser,
+    and the page still locks 5 minutes after going to the background. The
+    passkey's dialog became a row with **Set up…** (the form opens under
+    it) or **Turn off**. The version line moved here from the menu.
+  - **Appearance:** the skin buttons, and the interface and terminal sizes
+    (Default, or 10 to 20 pt), kept in this browser. The interface size
+    scales the page's text, not its spacing. The app's fonts, skin files and
+    unlock animation are not on the web page (the sign-in animation is in
+    **Account**, as it is the account's setting).
+  - **Account:** the account dialog's parts as rows: email, master password
+    (**Change…** opens the form under it), two-factor (**Set up…** opens the
+    two-factor dialog over Settings; **Turn off…** opens a form), the
+    sign-in animation with **Play it**, **Sign out**, and the encryption
+    note.
+  - **Server:** the admin area's tabs became six entries: **Users and
+    invites** (users, invites and the sign-in rules), **Features**,
+    **Sessions** (the logs and tunnels), **Backups**, **Recovery**, **Server
+    and updates**. The admin page (`Pane::Admin`) is gone.
+  - Browser tests: the helpers open Settings (`open_settings`, `admin`,
+    `skin`, `sync_now`); `w12_dialogs.py` covers Settings.

@@ -563,9 +563,17 @@ pub(crate) fn TwoFactorDialog() -> impl IntoView {
         });
     };
     let done = Callback::new(move |()| close());
+    // Each time it opens, from the start (Esc closes it without `close`).
+    Effect::new(move |_| {
+        if ctx.two_factor_open.get() {
+            problem.set(None);
+            code.set(String::new());
+            step.set(Step::Password);
+        }
+    });
     view! {
         <Show when=move || ctx.two_factor_open.get()>
-            <div class="overlay" role="dialog" aria-modal="true" aria-labelledby="two-factor-title">
+            <div class="overlay over-dialogs" role="dialog" aria-modal="true" aria-labelledby="two-factor-title">
                 <section class="card dialog">
                     {move || match step.get() {
                         Step::Password => view! {

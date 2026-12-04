@@ -39,15 +39,15 @@ with Browser(1100, 700) as b:
     b.wait("!document.querySelector('.signin-anim')", "a click to end it")
     print("1 Molten pour played over the vault; a click ended it")
 
-    b.settings("Account\u2026")
+    b.open_settings("Account")
     b.wait("document.querySelector('#signin-animation') && !document.querySelector('#signin-animation').disabled",
-           "the Account dialog")
+           "Settings, Account")
     first = b.js("document.querySelector('#signin-animation option').innerText")
     assert first == "Server default (Molten pour)", first
     pick(b, "torn_open")
     b.wait("!document.querySelector('#signin-animation').disabled", "the choice saved")
     b.shot("w9-2-account.png")
-    b.click(".dialog button", "Close")
+    b.close_settings()
     print("2 chose Torn open in Account")
 
     unlock(b)
@@ -68,22 +68,22 @@ with Browser(1100, 700) as b:
     print("4 the choice is kept on the account")
 
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
-    b.settings("Account\u2026")
-    b.wait("!document.querySelector('#signin-animation').disabled", "the Account dialog")
+    b.open_settings("Account")
+    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, Account")
     pick(b, "off")
     b.wait("!document.querySelector('#signin-animation').disabled", "Off saved")
-    b.click(".dialog button", "Close")
+    b.close_settings()
     unlock(b)
     b.js("new Promise(r => setTimeout(r, 400))", await_promise=True)
     assert b.js(ANIM) == "", "played with Off"
     print("5 Off: nothing plays")
 
     # Back to the server's default, then reduced motion: nothing plays.
-    b.settings("Account\u2026")
-    b.wait("!document.querySelector('#signin-animation').disabled", "the Account dialog")
+    b.open_settings("Account")
+    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, Account")
     pick(b, "")
     b.wait("!document.querySelector('#signin-animation').disabled", "the default saved")
-    b.click(".dialog button", "Close")
+    b.close_settings()
     b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
     unlock(b)
     b.js("new Promise(r => setTimeout(r, 400))", await_promise=True)

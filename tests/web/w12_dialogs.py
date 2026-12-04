@@ -4,7 +4,10 @@ subtitle, tabs, segmented controls and footer; the inherited credential's
 card and Edit folder opening folder settings over the editor, Esc closing
 only the top one; Rename… with Enter; the app's confirm dialog instead of
 the browser's (Cancel keeps the folder, Delete deletes it); the saved
-credentials' table with the editor over it; and workspace settings."""
+credentials' table with the editor over it; and Settings (0.4.1, part 4):
+the menu with the server's sections for an admin, rows with the control
+on the right, the skin buttons, the interface and terminal sizes and the
+lock time kept in this browser, Esc closing it, and on a phone."""
 import json
 import os
 import sys
@@ -142,19 +145,57 @@ with Browser(1400, 900) as b:
     b.wait("!document.querySelector('.modal')", "Done")
     print("5 the credentials' table; a row opens its editor over it")
 
-    # Workspace settings.
-    b.settings("Workspace settings…")
-    b.dialog("Lab", "workspace settings")
-    assert texts(b, ".modal-tab") == ["General", "Terminal", "Advanced", "Sync"], texts(b, ".modal-tab")
-    assert b.js("window.__top().querySelector('.modal-subtitle').innerText") == "Workspace settings"
+    # Settings: the gear menu's Settings… opens them.
+    b.open_settings("General")
+    assert rect(b, ".modal.settings")[0] == 980, rect(b, ".modal.settings")
+    nav = b.js("[...document.querySelectorAll('.settings-nav > *')].map(x => x.textContent.trim())")
+    assert nav == ["General", "Appearance", "Account", "Workspace", "Server", "Users and invites", "Features",
+                   "Sessions", "Backups", "Recovery", "Server and updates"], nav
+    labels = b.js("[...document.querySelectorAll('.setting-label')].map(x => x.innerText)")
+    assert labels[:3] == ["Lock after inactivity", "Sync", "Unlock with a passkey"], labels
+    # The control on the right of its label.
+    lr = b.js("(() => { const r = document.querySelector('.setting-row');"
+              " return [r.querySelector('.setting-text').getBoundingClientRect().right,"
+              " r.querySelector('.setting-control').getBoundingClientRect().left]; })()")
+    assert lr[0] <= lr[1], lr
+    assert texts(b, ".modal-foot button") == ["Done"], texts(b, ".modal-foot button")
+    b.js("(() => { const s = document.querySelector('#lock-after'); s.value = '30';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    assert b.js("localStorage.getItem('opnterm.lock-minutes')") == "30"
+    b.shot("w12-6-settings.png")
+    print("6 Settings: the menu with the server's sections, rows with the control on the right; the lock time kept")
+
+    # Appearance: skin buttons and the sizes.
+    b.open_settings("Appearance")
+    skins = b.js("[...document.querySelectorAll('.skin-choice')].map(x => x.innerText)")
+    assert "Default Dark" in skins and "Steampunk" in skins, skins
+    b.js("document.querySelector('.skin-choice[data-skin=\"default-dark\"]').click()")
+    b.wait("getComputedStyle(document.body).backgroundColor == 'rgb(28, 32, 38)'", "Default Dark")
+    size = "parseFloat(getComputedStyle(document.body).fontSize)"
+    assert b.js(size) == 13, b.js(size)
+    b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '16';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    b.wait(size + " == 16", "the interface size")
+    b.js("(() => { const s = document.querySelector('#terminal-size'); s.value = '18';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    assert b.js("localStorage.getItem('opnterm.terminal-size')") == "18"
+    b.shot("w12-7-appearance.png")
+    b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    b.wait(size + " == 13", "the default size again")
+    print("7 Appearance: a skin button, the interface size (and back), the terminal size")
+
+    # Workspace: the defaults and the conflicts; a server section; Esc.
+    b.open_settings("Workspace")
+    assert texts(b, ".ws-defaults .modal-tab") == ["General", "Terminal", "Advanced"]
     assert b.js("window.__segval('Credential')"), "no credential choice"
-    b.js("window.__tab('Sync')")
-    b.wait("!!document.querySelector('.workspace-settings .sync-state')?.offsetParent", "the Sync tab")
-    b.shot("w12-6-workspace.png")
-    b.cancel()
-    b.wait("!document.querySelector('.modal')", "closed")
-    print("6 workspace settings: General, Terminal, Advanced, Sync")
-    b.assert_clean("7")
+    assert b.js("document.querySelector('.conflicts-group')?.innerText.includes('No conflicts.')")
+    b.admin("Server and updates")
+    b.wait("document.querySelector('#server-version')?.innerText.startsWith('OpnTerm server')", "the version")
+    escape(b)
+    b.wait("!document.querySelector('.modal')", "Esc to close Settings")
+    print("8 Workspace: defaults and conflicts; Server and updates; Esc closes Settings")
+    b.assert_clean("9")
 
 with Browser(390, 844, mobile=True, scale=2) as b:
     b.open()
@@ -164,8 +205,13 @@ with Browser(390, 844, mobile=True, scale=2) as b:
     w = rect(b, ".modal.host-editor")[0]
     assert w <= 390 - 16, w
     assert b.js("document.documentElement.scrollWidth") <= 390
-    b.shot("w12-7-phone.png")
+    b.shot("w12-8-phone.png")
     b.cancel()
     b.wait("!document.querySelector('.modal')", "closed")
-    print("8 a phone: the editor fits the screen")
-    b.assert_clean("9")
+    b.open_settings("Account")
+    assert rect(b, ".modal.settings")[0] <= 390 - 16, rect(b, ".modal.settings")
+    assert b.js("document.documentElement.scrollWidth") <= 390
+    b.shot("w12-9-phone-settings.png")
+    b.close_settings()
+    print("10 a phone: the editor and Settings fit the screen")
+    b.assert_clean("11")

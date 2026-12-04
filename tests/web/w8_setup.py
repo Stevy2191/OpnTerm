@@ -112,39 +112,38 @@ with Browser(1100, 800) as b:
 
     # Changing the master password in the browser.
     NEW = "changed test master password"
-    b.settings("Account\u2026")
-    b.wait("!!document.querySelector('#account-title')", "the account dialog")
-    b.click(".dialog button", "Change master password\u2026")
+    b.open_settings("Account")
+    b.click(".modal.settings button", "Change\u2026")
     b.wait("!!document.querySelector('.account-form')", "the password form")
     for i, v in enumerate([PASSWORD, NEW, NEW + " typo"]):
         fill(b, ".account-form input[type=password]", v, i)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    err = b.wait("document.querySelector('.dialog .err')?.innerText", "the mismatch")
+    err = b.wait("document.querySelector('.modal.settings .err')?.innerText", "the mismatch")
     print("10 a mistyped new password:", err)
     for i, v in enumerate(["not the password at all", NEW, NEW]):
         fill(b, ".account-form input[type=password]", v, i)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    err = b.wait("document.querySelector('.dialog .err')?.innerText", "the wrong password", 60)
+    err = b.wait("document.querySelector('.modal.settings .err')?.innerText", "the wrong password", 60)
     assert "current master password" in err, err
     for i, v in enumerate([PASSWORD, NEW, NEW]):
         fill(b, ".account-form input[type=password]", v, i)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    ok = b.wait("document.querySelector('.dialog p.ok')?.innerText", "the password changed", 90)
+    ok = b.wait("document.querySelector('.modal.settings p.ok')?.innerText", "the password changed", 90)
     assert ok.startswith("Master password changed"), ok
     print("11 a wrong current password refused; changed:", ok.split(".")[0])
 
     # Turning two-factor off: the password and a code.
-    b.click(".dialog button", "Turn off\u2026")
+    b.click(".modal.settings button", "Turn off\u2026")
     b.wait("!!document.querySelector('.account-form')", "the two-factor form")
     fill(b, ".account-form input[type=password]", NEW)
     # A recovery code works too (a fresh time-based code may share the step
     # used to sign in, which the server refuses to reuse).
     fill(b, ".account-form input[autocomplete=one-time-code]", recovery_code)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    b.wait("document.querySelector('.dialog p.ok')?.innerText == 'Two-factor sign-in is off.'", "two-factor off", 60)
-    b.wait("!![...document.querySelectorAll('.dialog button')].find(x => x.innerText == 'Set up two-factor')",
+    b.wait("document.querySelector('.modal.settings p.ok')?.innerText == 'Two-factor sign-in is off.'", "two-factor off", 60)
+    b.wait("!![...document.querySelectorAll('.modal.settings button')].find(x => x.innerText == 'Set up\u2026')",
            "the set-up button back")
-    b.click(".dialog button", "Close")
+    b.close_settings()
     print("12 two-factor turned off in the browser, with a recovery code")
 
     # Signing in again: the old password no longer works, the new one does,
@@ -212,22 +211,11 @@ with Browser(1100, 800) as b:
             document.querySelector('form button[type=submit]').click(); })()"""
              % (json.dumps(email), json.dumps(pw)))
 
-    def admin_tab(name):
-        # The area may still be loading (it starts on Users): wait, then
-        # click until the tab shows.
-        b.wait("document.querySelector('.admin')?.dataset.busy == 'false'", "the admin area", 60)
-        for _ in range(20):
-            b.click(".admin-tabs button", name)
-            if b.js(f"document.querySelector('.admin-tabs .seg.current')?.innerText == {json.dumps(name)}"):
-                return
-            b.js("new Promise(r => setTimeout(r, 200))", await_promise=True)
-        raise AssertionError("the %s tab did not open" % name)
+    admin_tab = b.admin
 
     sign_in_as(EMAIL, THIRD)
     b.wait("!!document.querySelector('.sidebar')", "the vault", 60)
     b.js("window.confirm = () => true")
-    b.settings("Server admin\u2026")
-    b.wait(f"{H1} == 'Server admin'", "the admin area")
     admin_tab("Recovery")
     state = b.wait("document.querySelector('#recovery-state')?.innerText", "the recovery state", 30)
     assert state.startswith("Off."), state
@@ -286,8 +274,6 @@ with Browser(1100, 800) as b:
     sign_in_as(EMAIL, THIRD)
     b.wait("!!document.querySelector('.sidebar')", "the admin's vault", 60)
     b.js("window.confirm = () => true")
-    b.settings("Server admin\u2026")
-    b.wait(f"{H1} == 'Server admin'", "the admin area")
     admin_tab("Recovery")
     b.wait("document.querySelectorAll('#recovery-requests button.approve').length == 1", "the request", 30)
     assert PERSON in b.js("document.querySelector('#recovery-requests').innerText")

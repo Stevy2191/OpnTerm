@@ -29,8 +29,8 @@ pub(crate) enum Dialog {
         id: Option<FolderId>,
         parent: Option<FolderId>,
     },
-    /// Workspace settings; `sync` opens them on the Sync tab (conflicts).
-    Workspace { sync: bool },
+    /// Settings (the section in `Ctx::settings_at`).
+    Settings,
     /// The saved credentials.
     Credentials,
     /// The credential editor: a credential, or a new one.
@@ -137,12 +137,8 @@ impl Ctx {
     /// Opens `d` over the dialogs already open (an open one comes to the top).
     pub(crate) fn open(&self, d: Dialog) {
         self.menu.set(None);
-        let same = |x: &Dialog| match (x, &d) {
-            (Dialog::Workspace { .. }, Dialog::Workspace { .. }) => true,
-            _ => *x == d,
-        };
         self.dialogs.update(|s| {
-            s.retain(|x| !same(x));
+            s.retain(|x| *x != d);
             s.push(d);
         });
     }
@@ -379,6 +375,9 @@ pub(crate) fn Dialogs() -> impl IntoView {
         }
         if shown.get_untracked().is_some() {
             answer(false);
+        } else if ctx.two_factor_open.get_untracked() {
+            // Two-factor set-up, over Settings.
+            ctx.two_factor_open.set(false);
         } else if let Some(top) = ctx.dialogs.get_untracked().last().copied() {
             ctx.close(top);
         }

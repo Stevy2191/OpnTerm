@@ -219,30 +219,26 @@ pub fn UnlockWithPasskey() -> impl IntoView {
     }
 }
 
-/// Setting the passkey up or turning it off (from the header).
+/// Setting the passkey up or turning it off: a row in Settings, General.
 #[component]
-pub fn PasskeyDialog() -> impl IntoView {
+pub fn PasskeySetting() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let pw: NodeRef<leptos::html::Input> = NodeRef::new();
     let working = RwSignal::new(false);
     let problem: RwSignal<Option<String>> = RwSignal::new(None);
-    // What the browser says about PRF, asked each time the dialog opens.
+    // The set-up form, under the row.
+    let open = RwSignal::new(false);
+    // What the browser says about PRF.
     let prf_support: RwSignal<Option<bool>> = RwSignal::new(None);
-    Effect::new(move |_| {
-        if ctx.passkey_open.get() && js_available() {
-            leptos::task::spawn_local(async move {
-                let v = JsFuture::from(js_prf_support())
-                    .await
-                    .ok()
-                    .and_then(|v| v.as_bool());
-                let _ = prf_support.try_set(v);
-            });
-        }
-    });
-    let close = move || {
-        problem.set(None);
-        ctx.passkey_open.set(false);
-    };
+    if js_available() {
+        leptos::task::spawn_local(async move {
+            let v = JsFuture::from(js_prf_support())
+                .await
+                .ok()
+                .and_then(|v| v.as_bool());
+            let _ = prf_support.try_set(v);
+        });
+    }
     let set_up = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(input) = pw.get() else { return };
@@ -304,8 +300,11 @@ pub fn PasskeyDialog() -> impl IntoView {
                 Ok(rec) => {
                     browser::save(STORE_KEY, &rec.to_json()).await;
                     ctx.passkey.set(Some(rec));
+                    let _ = open.try_set(false);
                 }
-                Err(e) => problem.set(Some(e)),
+                Err(e) => {
+                    let _ = problem.try_set(Some(e));
+                }
             }
         });
     };
@@ -323,87 +322,97 @@ pub fn PasskeyDialog() -> impl IntoView {
             .get()
             .filter(|r| me.is_none_or(|id| id == r.user))
     };
+    let label = "Unlock with a passkey";
     view! {
-        <Show when=move || ctx.passkey_open.get()>
-            <div class="overlay" role="dialog" aria-modal="true" aria-labelledby="passkey-title">
-                <section class="card dialog passkey">
-                    <h2 id="passkey-title">"Unlock with a passkey"</h2>
-                    {move || match on_here() {
-                        Some(rec) => view! {
-                            <p>
-                                {format!(
-                                    "On in this browser since {}. The passkey unlocks OpnTerm \
-                                     here and signs you in after the page reloads; two-factor \
-                                     sign-in still applies.",
-                                    browser::local_time(rec.created_ms),
-                                )}
+        {move || match on_here() {
+            Some(rec) => crate::settings::row(
+                label,
+                Some(format!(
+                    "On in this browser since {}. The passkey unlocks OpnTerm here and signs \
+                     you in after the page reloads; two-factor sign-in still applies. Turning \
+                     it off removes the keys this browser keeps; the passkey itself stays in \
+                     your passkey manager under \u{201c}OpnTerm\u{201d}.",
+                    browser::local_time(rec.created_ms),
+                )),
+                view! {
+                    <button type="button" class="secondary danger-text passkey-off" on:click=turn_off>
+                        "Turn off"
+                    </button>
+                },
+            )
+            .into_any(),
+            None if !js_available() => crate::settings::row(
+                label,
+                Some(
+                    "This browser cannot use passkeys here. They need a current browser and \
+                     the page on https:// (or on localhost)."
+                        .to_string(),
+                ),
+                (),
+            )
+            .into_any(),
+            None => view! {
+                {crate::settings::row(
+                    label,
+                    Some(
+                        "Use a passkey (your fingerprint, face or PIN on this device, or a \
+                         security key) instead of typing your master password in this browser: \
+                         to unlock, and to sign in after the page reloads."
+                            .to_string(),
+                    ),
+                    view! {
+                        <button
+                            type="button"
+                            class="secondary passkey-set-up"
+                            disabled=move || open.get()
+                            on:click=move |_| {
+                                problem.set(None);
+                                open.set(true);
+                            }
+                        >
+                            "Set up\u{2026}"
+                        </button>
+                    },
+                )}
+                <Show when=move || open.get()>
+                    <div class="setting-more passkey">
+                        <p class="caption">
+                            "This browser keeps your keys encrypted so that only the passkey \
+                             can open them; the server gets nothing new. Signing out removes \
+                             them. Your master password keeps working, here and on your other \
+                             devices. Two-factor sign-in still applies. Only set this up on a \
+                             device you trust: anyone who can use the passkey can open your \
+                             vault here."
+                        </p>
+                        <p class="caption">{WHICH_PASSKEYS}</p>
+                        <Show when=move || prf_support.get() == Some(false)>
+                            <p class="banner warn" role="note">
+                                "This browser says it can't give passkeys the PRF feature, so \
+                                 setting one up will most likely fail. A current Chrome, Edge \
+                                 or Safari can."
                             </p>
-                            <p class="muted small">
-                                "Turning it off removes the keys this browser keeps. The \
-                                 passkey itself stays in your passkey manager under \u{201c}OpnTerm\u{201d}; \
-                                 you can delete it there."
-                            </p>
+                        </Show>
+                        <form on:submit=set_up>
+                            <label>
+                                "Master password (to confirm)"
+                                <input type="password" autocomplete="current-password" required node_ref=pw />
+                            </label>
                             <div class="actions">
-                                <button type="button" class="danger" on:click=turn_off>"Turn off"</button>
-                                <span class="spacer"></span>
-                                <button type="button" class="secondary" on:click=move |_| close()>"Close"</button>
+                                <button type="submit" class="primary" disabled=move || working.get()>
+                                    {move || if working.get() { "Waiting for the passkey\u{2026}" } else { "Set up a passkey" }}
+                                </button>
+                                <button type="button" class="secondary" on:click=move |_| open.set(false)>
+                                    "Cancel"
+                                </button>
                             </div>
-                        }
-                        .into_any(),
-                        None if !js_available() => view! {
-                            <p>
-                                "This browser cannot use passkeys here. They need a current \
-                                 browser and the page on https:// (or on localhost)."
-                            </p>
-                            <div class="actions">
-                                <span class="spacer"></span>
-                                <button type="button" class="secondary" on:click=move |_| close()>"Close"</button>
-                            </div>
-                        }
-                        .into_any(),
-                        None => view! {
-                            <p>
-                                "Use a passkey (your fingerprint, face or PIN on this device, or a \
-                                 security key) instead of typing your master password in this \
-                                 browser: to unlock, and to sign in after the page reloads. \
-                                 Two-factor sign-in still applies."
-                            </p>
-                            <p class="muted small">
-                                "This browser keeps your keys encrypted so that only the passkey \
-                                 can open them; the server gets nothing new. Signing out removes \
-                                 them. Your master password keeps working, here and on your \
-                                 other devices. Only set this up on a device you trust: \
-                                 anyone who can use the passkey can open your vault here."
-                            </p>
-                            <p class="muted small">{WHICH_PASSKEYS}</p>
-                            <Show when=move || prf_support.get() == Some(false)>
-                                <p class="banner warn" role="note">
-                                    "This browser says it can't give passkeys the PRF feature, so \
-                                     setting one up will most likely fail. A current Chrome, Edge \
-                                     or Safari can."
-                                </p>
-                            </Show>
-                            <form on:submit=set_up>
-                                <label>
-                                    "Master password (to confirm)"
-                                    <input type="password" autocomplete="current-password" required node_ref=pw />
-                                </label>
-                                <div class="actions">
-                                    <button type="submit" disabled=move || working.get()>
-                                        {move || if working.get() { "Waiting for the passkey\u{2026}" } else { "Set up a passkey" }}
-                                    </button>
-                                    <span class="spacer"></span>
-                                    <button type="button" class="secondary" on:click=move |_| close()>"Cancel"</button>
-                                </div>
-                            </form>
-                        }
-                        .into_any(),
-                    }}
-                    <Show when=move || problem.get().is_some()>
-                        <p class="err" role="alert">{move || problem.get()}</p>
-                    </Show>
-                </section>
-            </div>
+                        </form>
+                    </div>
+                </Show>
+            }
+            .into_any(),
+        }}
+        <Show when=move || problem.get().is_some()>
+            <p class="err" role="alert">{move || problem.get()}</p>
         </Show>
     }
 }

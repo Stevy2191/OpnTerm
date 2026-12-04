@@ -14,7 +14,6 @@ use crate::app::{Ctx, Sel};
 use crate::modal::{Ask, Dialog, Parts, Renaming, ask_then, modal, segments};
 use crate::text::{
     conflict_reason_text, delete_credential_text, delete_folder_text, delete_text, restore_label,
-    unsynced_note,
 };
 use leptos::html;
 use leptos::prelude::*;
@@ -50,7 +49,7 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
     match d {
         Dialog::Host { id, folder } => view! { <HostEditor id=id folder=folder /> }.into_any(),
         Dialog::Folder { id, parent } => view! { <FolderEditor id=id parent=parent /> }.into_any(),
-        Dialog::Workspace { sync } => view! { <WorkspaceSettings sync=sync /> }.into_any(),
+        Dialog::Settings => view! { <crate::settings::SettingsDialog /> }.into_any(),
         Dialog::Credentials => view! { <Credentials /> }.into_any(),
         Dialog::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
         Dialog::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
@@ -2114,41 +2113,58 @@ fn Rename(what: Renaming) -> impl IntoView {
     .into_any()
 }
 
-/// Workspace settings: its defaults (General, Terminal, Advanced), and
-/// sync, the server's sessions key and the conflict notices (Sync).
+/// Settings, Workspace: the current workspace's defaults (General,
+/// Terminal, Advanced, saved with their own button), the server's sessions
+/// key, and the conflict notices.
 #[component]
-fn WorkspaceSettings(sync: bool) -> impl IntoView {
+pub(crate) fn WorkspaceSection() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let me = Dialog::Workspace { sync };
-    let Some((ws, name, defaults)) = ctx.with_ws(|w| {
-        (
-            w.id(),
-            w.name().to_string(),
-            w.workspace_ref().defaults.clone(),
-        )
+    // Built again for another workspace (not for every change in this one).
+    let ws = Memo::new(move |_| ctx.workspace_id());
+    move || match ws.get() {
+        Some(ws) => view! { <WorkspaceDefaults ws=ws /> }.into_any(),
+        None => view! { <p class="muted">"No workspace is open."</p> }.into_any(),
+    }
+}
+
+#[component]
+fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let Some((name, defaults)) = untrack(|| {
+        ctx.with_workspace(ws, |w| {
+            (w.name().to_string(), w.workspace_ref().defaults.clone())
+        })
     }) else {
-        return locked(me);
+        return view! { <p class="muted">"The vault is locked."</p> }.into_any();
     };
     let settings = Settings::new(&defaults);
+    let defaults = StoredValue::new(defaults);
     let error = RwSignal::new(None::<String>);
+    let saved = RwSignal::new(false);
     let saving = RwSignal::new(false);
-    let tab = RwSignal::new(if sync { 3 } else { 0 });
+    let tab = RwSignal::new(0);
     let inh = inheritance(ctx, Signal::derive(|| Layer::Workspace));
     let kind = Kind::Workspace;
-    let save = move || {
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
         if saving.get_untracked() {
             return;
         }
         error.set(None);
-        let d = match settings.build(&defaults, ws) {
+        saved.set(false);
+        let d = match defaults.with_value(|old| settings.build(old, ws)) {
             Ok(d) => d,
             Err(e) => return error.set(Some(e)),
         };
         saving.set(true);
+        let kept = d.clone();
         ctx.change(Change::Defaults(ws, Box::new(d)), move |r| {
             let _ = saving.try_set(false);
             match r {
-                Ok(()) => ctx.close(me),
+                Ok(()) => {
+                    let _ = defaults.try_update_value(|d| *d = kept);
+                    let _ = saved.try_set(true);
+                }
                 Err(e) => {
                     let _ = error.try_set(Some(format!("Not saved: {e}.")));
                 }
@@ -2165,7 +2181,6 @@ fn WorkspaceSettings(sync: bool) -> impl IntoView {
         })
         .unwrap_or_default()
     };
-    let unsynced = move || ctx.with_vault(|v| unsynced_note(v.pending)).flatten();
     let act = move |c: Change| {
         ctx.change(c, move |r| {
             if let Err(e) = r {
@@ -2174,23 +2189,49 @@ fn WorkspaceSettings(sync: bool) -> impl IntoView {
         })
     };
     let general = view! {
-        <p class="caption">"Every folder and host in this workspace gets these unless it sets its own."</p>
         {credential_fields(ctx, settings, inh, kind)}
     };
-    let sync_tab = view! {
-        <div class="field-group">
-            <span class="caption-head">"Sync"</span>
-            <p class="muted sync-state">
-                {move || unsynced().unwrap_or_else(|| "Everything is synced.".into())}
+    const TABS: [&str; 3] = ["General", "Terminal", "Advanced"];
+    view! {
+        <form class="ws-defaults" on:submit=save>
+            <p class="caption">
+                {format!("{name}: every folder and host in this workspace gets these unless it sets its own.")}
             </p>
-            <div class="actions">
-                <button type="button" class="secondary" on:click=move |_| leptos::task::spawn_local(ctx.sync())>
-                    "Sync now"
-                </button>
+            <div class="modal-tabs" role="tablist">
+                {TABS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, label)| view! {
+                        <button
+                            type="button"
+                            role="tab"
+                            class="modal-tab"
+                            class:current=move || tab.get() == i
+                            aria-selected=move || (tab.get() == i).to_string()
+                            on:click=move |_| tab.set(i)
+                        >
+                            {*label}
+                        </button>
+                    })
+                    .collect_view()}
             </div>
-        </div>
+            {panel(0, tab, general)}
+            {panel(1, tab, terminal_fields(settings, inh, kind))}
+            {panel(2, tab, advanced_fields(ctx, settings, inh, kind))}
+            <Show when=move || error.get().is_some()>
+                <p class="err" role="alert">{move || error.get()}</p>
+            </Show>
+            <div class="actions">
+                <button type="submit" class="primary" disabled=move || saving.get()>
+                    {move || if saving.get() { "Saving\u{2026}" } else { "Save defaults" }}
+                </button>
+                <Show when=move || saved.get()>
+                    <span class="ok" role="status">"Saved."</span>
+                </Show>
+            </div>
+        </form>
         <SessionsKey />
-        <div class="field-group">
+        <div class="field-group conflicts-group">
             <span class="caption-head">{move || format!("Conflicts ({})", notices().len())}</span>
             <Show
                 when=move || !notices().is_empty()
@@ -2235,37 +2276,7 @@ fn WorkspaceSettings(sync: bool) -> impl IntoView {
                 </ul>
             </Show>
         </div>
-    };
-    let body = view! {
-        {panel(0, tab, general)}
-        {panel(1, tab, terminal_fields(settings, inh, kind))}
-        {panel(2, tab, advanced_fields(ctx, settings, inh, kind))}
-        {panel(3, tab, sync_tab)}
-    };
-    modal(Parts {
-        title: Signal::derive(move || name.clone()),
-        subtitle: Some(Signal::derive(|| "Workspace settings".to_string())),
-        tabs: Some((&["General", "Terminal", "Advanced", "Sync"], tab)),
-        actions: None,
-        width: 640,
-        class: "workspace-settings",
-        body: body.into_any(),
-        error: Some(error),
-        left: None,
-        save: Some((
-            Signal::derive(move || {
-                if saving.get() {
-                    "Saving\u{2026}".to_string()
-                } else {
-                    "Save".to_string()
-                }
-            }),
-            saving.into(),
-        )),
-        on_save: Rc::new(save),
-        on_close: Rc::new(move || ctx.close(me)),
-        fixed: true,
-    })
+    }
     .into_any()
 }
 

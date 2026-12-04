@@ -35,18 +35,11 @@ with Browser(1500, 950) as b:
     b.call("Page.addScriptToEvaluateOnNewDocument", source=PANES_JS)
     b.open()
     b.sign_in()
-    b.js("document.querySelector('.side-foot .settings').click()")
-    skins = b.wait("[...document.querySelectorAll('.menu select.skin option')].map(o => o.text)", "the skin picker")
+    b.open_settings("Appearance")
+    skins = b.js("[...document.querySelectorAll('.skin-choice')].map(o => o.innerText.trim())")
     assert {"Match system", "Default Dark", "Default Light", "Steampunk"} <= set(skins), skins
-    b.js("document.querySelector('.menu-backdrop').click()")
-
-    def skin(key):
-        # The skin picker is in the Settings button's menu.
-        b.js("document.querySelector('.side-foot .settings').click()")
-        b.wait("!!document.querySelector('.menu select.skin')", "the skin picker")
-        b.js("(() => { const s = document.querySelector('.menu select.skin'); s.value = %s;"
-             " s.dispatchEvent(new Event('change', {bubbles: true})); })()" % json.dumps(key))
-        b.js("document.querySelector('.menu-backdrop').click()")
+    b.close_settings()
+    skin = b.skin
 
     skin("default-dark")
     assert b.js("getComputedStyle(document.body).backgroundColor") == "rgb(28, 32, 38)"
@@ -196,6 +189,7 @@ with Browser(1500, 950) as b:
     b.open()
     assert b.js("document.documentElement.style.getPropertyValue('--bg')") == "#1a110a"
     b.sign_in()
-    b.js("document.querySelector('.side-foot .settings').click()")
-    assert b.wait("document.querySelector('.menu select.skin')?.value", "the skin picker") == "steampunk"
+    b.open_settings("Appearance")
+    assert b.js("document.querySelector('.skin-choice.current')?.dataset.skin") == "steampunk"
+    b.close_settings()
     print("11 the skin is kept after a reload")
