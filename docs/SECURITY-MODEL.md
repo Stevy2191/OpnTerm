@@ -78,6 +78,17 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   useless without your master password or recovery key.
 - **OpnTerm refuses weak settings.** If a server asks for weaker password hashing
   than OpnTerm's default, the app stops before sending anything.
+- **Forgot master password (from 0.4.0).** A server account's recovery key sets a new
+  master password, in the app or the web page, before sign-in. The server keeps a copy
+  of your account key sealed by the recovery key (useless without the key, which is
+  256 bits; an address without an account gets a decoy) and a hash of a proof derived
+  from the account key. The recovery key opens the sealed copy on your device, which
+  sends the proof and the new password's derived key; the server never sees the
+  recovery key, the account key or either password. Two-factor still applies, every
+  session ends, and you get a new recovery key (the old one stops working). Accounts
+  made before 0.4.0 can use their recovery key once they have signed in or unlocked
+  with the master password after the server was updated; that step needs the
+  password-derived key, so an access token alone cannot plant a recovery check.
 - **Two-factor sign-in** with an authenticator app (TOTP), plus 10 one-time recovery
   codes. The server stores the two-factor secrets encrypted with its own secret key,
   and recovery codes only as hashes.

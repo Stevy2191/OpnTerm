@@ -201,6 +201,7 @@ fn session() -> SharedSession {
             email: "me@example.com".into(),
             is_admin: false,
             totp_enabled: false,
+            recovery_enrolled: None,
         },
         access_token: Secret::from(ACCESS),
         access_expires_at: u64::MAX / 2,

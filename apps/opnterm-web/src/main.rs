@@ -26,6 +26,8 @@ mod look;
 #[cfg(target_arch = "wasm32")]
 mod passkey;
 #[cfg(target_arch = "wasm32")]
+mod recover;
+#[cfg(target_arch = "wasm32")]
 mod running;
 #[cfg(target_arch = "wasm32")]
 mod snippets;

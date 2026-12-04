@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
 
+mod account_recovery;
 mod aead;
 mod autolock;
 mod header;
@@ -11,6 +12,7 @@ mod server;
 #[cfg(feature = "test-util")]
 pub mod test_util;
 
+pub use account_recovery::{RecoveryAuth, Reset, SEALED_ACCOUNT_KEY_LEN, open_with_recovery};
 pub use aead::{item_aad, open, seal};
 pub use autolock::{AutoLock, SleepDetector};
 pub use header::{PasswordUnlocker, UnlockedVault, Unlocker, VaultHeader, create_vault};

@@ -74,6 +74,28 @@ fn device_name(s: &str) -> String {
     }
 }
 
+/// The stored form of a recovery enrollment: the SHA-256 of the proof (it is
+/// a 256-bit key, so a plain hash is enough) and the sealed account key.
+pub(super) fn recovery_row(
+    r: &opnterm_proto::RecoveryEnrollRequest,
+) -> Result<(Vec<u8>, Vec<u8>), AppError> {
+    if r.recovery_auth.len() != 32 {
+        return Err(AppError::bad_request("recovery_auth must be 32 bytes"));
+    }
+    if r.sealed.len() != crate::crypto::SEALED_LEN {
+        return Err(AppError::bad_request("sealed has the wrong length"));
+    }
+    Ok((recovery_hash(&r.recovery_auth), r.sealed.0.clone()))
+}
+
+pub(super) fn recovery_hash(proof: &B64) -> Vec<u8> {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(b"opnterm recovery auth v1");
+    h.update(&proof.0);
+    h.finalize().to_vec()
+}
+
 pub(super) fn auth_key(b: &B64) -> Result<Zeroizing<Vec<u8>>, AppError> {
     if b.len() != 32 {
         return Err(AppError::bad_request("auth_key must be 32 bytes"));
@@ -133,6 +155,8 @@ struct NewUser {
     setup_token: Option<String>,
     invite_token: Option<String>,
     device_name: String,
+    /// The recovery proof's hash and the sealed account key.
+    recovery: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 /// A bad setup or invite token: counts as a failure for the address.
@@ -151,6 +175,7 @@ pub async fn register(
     let email = normalize_email(&req.email).ok_or(AppError::bad_request("invalid email"))?;
     let key = auth_key(&req.auth_key)?;
     validate_vault_fields(&req.salt, &req.kdf, &req.vault_header)?;
+    let recovery = req.recovery.as_ref().map(recovery_row).transpose()?;
     // Authorize before Argon2, so requests without a valid setup token,
     // invite or open registration cost no hashing. Nothing is consumed here;
     // the transaction below checks again.
@@ -183,6 +208,7 @@ pub async fn register(
         setup_token: req.setup_token,
         invite_token: req.invite_token,
         device_name: device_name(&req.device_name),
+        recovery,
     };
     let sessions = state.sessions_key.is_some();
     let (user, started) = state
@@ -291,12 +317,15 @@ fn create_user(
         new_server_defaults(&tx, sessions_key)?;
     }
     let server_sessions = db::get_setting(&tx, crate::sessions::NEW_ACCOUNTS_SETTING)?;
+    let recovery = new.recovery;
     let id = uuid::Uuid::new_v4();
     let uid = id.to_string();
+    let (recovery_hash, recovery_sealed) = recovery.clone().unzip();
     tx.execute(
         "INSERT INTO users (id, email, auth_hash, kdf_salt, kdf_m, kdf_t, kdf_p, vault_header,
-                            totp_enabled, is_admin, created, disabled, server_sessions)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11)",
+                            totp_enabled, is_admin, created, disabled, server_sessions,
+                            recovery_hash, recovery_sealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11, ?12, ?13)",
         params![
             uid,
             new.email,
@@ -308,7 +337,9 @@ fn create_user(
             new.vault_header,
             is_admin,
             now,
-            server_sessions
+            server_sessions,
+            recovery_hash,
+            recovery_sealed
         ],
     )?;
     let started = if db::get_setting(&tx, "require_2fa")? {
@@ -329,6 +360,7 @@ fn create_user(
         email: new.email,
         is_admin,
         totp_enabled: false,
+        recovery_enrolled: Some(recovery.is_some()),
     };
     Ok((user, started))
 }
@@ -505,6 +537,7 @@ pub(super) fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> 
             email: r.get(1)?,
             is_admin: r.get(2)?,
             totp_enabled: r.get(3)?,
+            recovery_enrolled: Some(r.get(6)?),
         },
         auth_hash: r.get(4)?,
         disabled: r.get(5)?,
@@ -512,7 +545,8 @@ pub(super) fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> 
 }
 
 pub(super) const USER_COLUMNS: &str =
-    "u.id, u.email, u.is_admin, u.totp_enabled, u.auth_hash, u.disabled";
+    "u.id, u.email, u.is_admin, u.totp_enabled, u.auth_hash, u.disabled,
+     u.recovery_hash IS NOT NULL";
 
 pub(super) fn user_by_id(c: &Connection, uid: &str) -> Result<Option<UserRow>, AppError> {
     Ok(c.query_row(

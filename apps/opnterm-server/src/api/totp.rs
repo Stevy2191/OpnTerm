@@ -25,7 +25,7 @@ const RECOVERY_SALT_LEN: usize = 16;
 const RECOVERY_ROW_LEN: usize = RECOVERY_SALT_LEN + 32;
 
 /// A verified second factor, applied to the database only on success.
-enum Factor {
+pub(super) enum Factor {
     /// The matched time step (stored for replay protection).
     Totp(i64),
     /// The rowid of the matched, unused recovery code.
@@ -33,12 +33,12 @@ enum Factor {
 }
 
 /// What is needed to check a user's second factor.
-struct TotpState {
+pub(super) struct TotpState {
     sealed: Vec<u8>,
     last_step: Option<i64>,
 }
 
-fn totp_state(c: &Connection, uid: &str) -> Result<Option<TotpState>, AppError> {
+pub(super) fn totp_state(c: &Connection, uid: &str) -> Result<Option<TotpState>, AppError> {
     let row: Option<(bool, Option<Vec<u8>>, Option<i64>)> = c
         .query_row(
             "SELECT totp_enabled, totp_secret, totp_last_step FROM users WHERE id = ?1",
@@ -54,7 +54,7 @@ fn totp_state(c: &Connection, uid: &str) -> Result<Option<TotpState>, AppError> 
 
 /// Check a TOTP code (±1 step, newer than the last accepted one) or an unused
 /// recovery code. Nothing is written here.
-async fn verify_factor(
+pub(super) async fn verify_factor(
     state: &State,
     uid: &str,
     ts: &TotpState,
@@ -107,7 +107,7 @@ async fn verify_factor(
 
 /// Record a verified factor; `totp_invalid` if a concurrent request used the
 /// same step or code first.
-fn apply_factor(c: &Connection, uid: &str, f: &Factor) -> Result<(), AppError> {
+pub(super) fn apply_factor(c: &Connection, uid: &str, f: &Factor) -> Result<(), AppError> {
     let n = match f {
         Factor::Totp(step) => c.execute(
             "UPDATE users SET totp_last_step = ?2

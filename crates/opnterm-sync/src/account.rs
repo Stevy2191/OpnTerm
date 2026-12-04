@@ -127,6 +127,11 @@ impl SharedSession {
         self.lock().user.totp_enabled = on;
     }
 
+    async fn set_recovery_enrolled(&self) {
+        let _guard = self.0.refresh.lock().await;
+        self.lock().user.recovery_enrolled = Some(true);
+    }
+
     /// Notes a sign-out answer.
     pub(crate) fn note<R>(&self, r: Result<R, SyncError>) -> Result<R, SyncError> {
         if let Err(e) = &r
@@ -264,9 +269,41 @@ pub async fn change_password<T: Transport>(
     }
 }
 
+/// Lets the server check this account's recovery key later, for accounts
+/// made before 0.4.0, when the vault was just unlocked with the master
+/// password (`auth` comes from the same Argon2 run, `proof` is
+/// `vault.recovery_auth()`). Does nothing when the
+/// server already says it can; best effort otherwise (an older server, or
+/// no connection: tried again at the next unlock).
+pub async fn enroll_recovery_key<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    proof: &opnterm_vault::RecoveryAuth,
+    header: &VaultHeader,
+    auth: &AuthKey,
+) {
+    if shared.user().recovery_enrolled == Some(true) || !header.is_server() {
+        return;
+    }
+    let req = opnterm_proto::AccountRecoveryRequest {
+        current_auth_key: b64(auth),
+        recovery_auth: B64(proof.as_bytes().to_vec()),
+        sealed: B64(header.by_recovery.clone()),
+    };
+    let Ok(access) = fresh_access(client, shared).await else {
+        return;
+    };
+    if shared
+        .note(client.enroll_recovery(access.expose(), &req).await)
+        .is_ok()
+    {
+        shared.set_recovery_enrolled().await;
+    }
+}
+
 /// The server refused the request for a reason it named (a 4xx answer):
 /// it did not apply it.
-fn definite(e: &SyncError) -> bool {
+pub(crate) fn definite(e: &SyncError) -> bool {
     match e {
         SyncError::Api(a) => {
             !matches!(a.code, ErrorCode::Internal | ErrorCode::Unknown)

@@ -20,6 +20,7 @@ mod flows;
 pub mod level2;
 pub mod merge;
 pub mod pin;
+mod recover;
 pub mod server_run;
 #[cfg(feature = "test-util")]
 pub mod testing;
@@ -31,9 +32,9 @@ pub use account::{
     admin_reset_two_factor, admin_server_sessions_log, admin_set_backup, admin_set_disabled,
     admin_set_server_sessions, admin_set_settings, admin_settings, admin_update_status,
     admin_users, change_password, confirm_two_factor, disable_two_factor, end_server_session,
-    fresh_access, hand_off, pull_items, push_items, relay_ticket, running_server_sessions,
-    server_session_ticket, server_sessions, set_account_preferences, sign_out,
-    start_server_session, start_two_factor, withdraw_handoff,
+    enroll_recovery_key, fresh_access, hand_off, pull_items, push_items, relay_ticket,
+    running_server_sessions, server_session_ticket, server_sessions, set_account_preferences,
+    sign_out, start_server_session, start_two_factor, withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use client::ServerClient;
@@ -53,6 +54,7 @@ pub use flows::{
 };
 pub use level2::store_credential;
 pub use merge::{Merged, merge};
+pub use recover::reset_with_recovery_key;
 #[cfg(not(target_arch = "wasm32"))]
 pub use transport::HttpTransport;
 pub use transport::{MAX_RESPONSE, Method, Transport, needs_version_header, request_timeout_secs};

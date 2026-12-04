@@ -229,6 +229,13 @@ CREATE INDEX metrics_samples_host ON metrics_samples(user_id, host, at_ms);
     "
 ALTER TABLE users ADD COLUMN signin_animation TEXT;
 ",
+    // 9: resetting a forgotten password with the personal recovery key: a
+    // hash of the account's recovery proof, and the account key sealed by
+    // the recovery key (both NULL until the account's client enrolls).
+    "
+ALTER TABLE users ADD COLUMN recovery_hash BLOB;
+ALTER TABLE users ADD COLUMN recovery_sealed BLOB;
+",
 ];
 
 /// The newest schema version this server knows.
@@ -471,21 +478,18 @@ mod tests {
         let path = dir.path().join("x.db");
         {
             let c = Connection::open(&path).unwrap();
-            c.pragma_update(None, "user_version", 9).unwrap();
+            c.pragma_update(None, "user_version", 99).unwrap();
             assert!(
-                MIGRATIONS.len() < 9,
+                MIGRATIONS.len() < 99,
                 "raise this to a version past the newest"
             );
         }
         let before = std::fs::read(&path).unwrap();
         let e = open(dir.path(), &path).err().unwrap();
-        assert!(matches!(
-            e,
-            DbError::NewerFormat {
-                found: 9,
-                supported: 8
-            }
-        ));
+        assert!(
+            matches!(e, DbError::NewerFormat { found: 99, supported } if supported as usize == MIGRATIONS.len()),
+            "{e}"
+        );
         assert!(e.to_string().contains("newer"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(!dir.path().join("x.db-wal").exists());
@@ -500,7 +504,7 @@ mod tests {
             c.pragma_update(None, "journal_mode", "WAL").unwrap();
             c.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
                 .unwrap();
-            c.pragma_update(None, "user_version", 9).unwrap();
+            c.pragma_update(None, "user_version", 99).unwrap();
         } // last connection closed: WAL checkpointed, -wal/-shm removed
         let wal = dir.path().join("x.db-wal");
         let shm = dir.path().join("x.db-shm");
@@ -510,7 +514,7 @@ mod tests {
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         let e = open(dir.path(), &path).err().unwrap();
-        assert!(matches!(e, DbError::NewerFormat { found: 9, .. }), "{e}");
+        assert!(matches!(e, DbError::NewerFormat { found: 99, .. }), "{e}");
         assert!(!wal.exists(), "-wal created");
         assert!(!shm.exists(), "-shm created");
         assert_eq!(std::fs::read(&path).unwrap(), before);

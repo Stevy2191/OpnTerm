@@ -626,9 +626,13 @@ project's own.
 - **Keep registration closed** and use invite links. Open registration has no limit on
   how many accounts one address can create, and sign-up says when an email already has
   an account.
-- **A forgotten master password can't be recovered** for a server workspace yet: in
-  this release the recovery key shown when you created the account can't be used to
-  unlock it (it does unlock Local workspaces). Account recovery is planned (phase 3.4).
+- **A forgotten master password** is reset with the recovery key shown when the
+  account was created: on the server's web page, **Sign in > Forgot master password?**
+  (with a two-factor code if it is on). Every session ends and a new recovery key is
+  shown once. Accounts made before 0.4.0 can do this once they have signed in or
+  unlocked with their master password after the server was updated. Without the
+  recovery key a forgotten password can't be reset: the server can't read the vault.
+  See [Security model](SECURITY-MODEL.md).
 - The server is **AGPL-3.0-or-later** (see
   [apps/opnterm-server/LICENSE](../apps/opnterm-server/LICENSE)): if you run a modified
   version for others, you must offer them its source.

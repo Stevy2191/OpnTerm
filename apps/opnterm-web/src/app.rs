@@ -99,6 +99,8 @@ pub(crate) enum Pane {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     SignIn,
+    /// A new master password, set with the recovery key.
+    Forgot,
     /// Creating an account: first set-up, an invite, or open registration.
     Create,
     /// The new account's recovery key, shown once.
@@ -127,6 +129,8 @@ pub(crate) struct Ctx {
     pub(crate) busy: RwSignal<bool>,
     pub(crate) error: RwSignal<Option<String>>,
     note: RwSignal<Option<String>>,
+    /// Shown on the sign-in screen (after a password reset).
+    pub(crate) signin_note: RwSignal<Option<String>>,
     pub(crate) email: RwSignal<String>,
     /// Bumped whenever the decrypted vault changes.
     pub(crate) rev: RwSignal<u64>,
@@ -182,6 +186,7 @@ impl Ctx {
             busy: RwSignal::new(false),
             error: RwSignal::new(None),
             note: RwSignal::new(None),
+            signin_note: RwSignal::new(None),
             email: RwSignal::new(String::new()),
             rev: RwSignal::new(0),
             workspace: RwSignal::new(None),
@@ -284,6 +289,7 @@ impl Ctx {
 
     /// Signed in: use the stored items, show the vault, then sync.
     pub(crate) async fn signed_in(self, mut a: Account) {
+        self.signin_note.set(None);
         let key = cache_key(a.user().id);
         if let Some(c) = browser::load(&key)
             .await
@@ -676,6 +682,7 @@ pub fn App() -> impl IntoView {
             </Show>
             {move || match ctx.screen.get() {
                 Screen::SignIn => view! { <SignIn /> }.into_any(),
+                Screen::Forgot => view! { <crate::recover::ForgotPassword /> }.into_any(),
                 Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),
                 Screen::Recovery => view! { <crate::join::RecoveryKey /> }.into_any(),
                 Screen::Code => view! { <Code /> }.into_any(),
@@ -744,6 +751,9 @@ fn SignIn() -> impl IntoView {
     view! {
         <section class="card narrow">
             <h1>"Sign in"</h1>
+            <Show when=move || ctx.signin_note.get().is_some()>
+                <p class="note" role="status" id="signin-note">{move || ctx.signin_note.get()}</p>
+            </Show>
             <crate::passkey::SignInWithPasskey />
             <p
                 class="status"
@@ -770,6 +780,17 @@ fn SignIn() -> impl IntoView {
                 </label>
                 <button type="submit" disabled=move || ctx.busy.get()>
                     {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
+                </button>
+                <button
+                    type="button"
+                    class="link"
+                    on:click=move |_| {
+                        ctx.error.set(None);
+                        ctx.signin_note.set(None);
+                        ctx.screen.set(Screen::Forgot);
+                    }
+                >
+                    "Forgot master password?"
                 </button>
             </form>
             <Show

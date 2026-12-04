@@ -35,6 +35,13 @@ pub enum SyncError {
     /// The account's password was changed on another computer: the header
     /// cached here is out of date. Sign in again with the new password.
     PasswordChangedElsewhere,
+    /// Not a recovery key (a typo: its checksum does not match).
+    RecoveryKeyInvalid,
+    /// The recovery key does not open the account of that address.
+    RecoveryKeyWrong,
+    /// Two-factor is on: the reset needs a code from the app or a
+    /// recovery code too.
+    TwoFactorCodeNeeded,
     /// The server's answer did not make sense.
     Protocol(String),
     /// A synced item was written by a newer OpnTerm (a format this app
@@ -132,6 +139,17 @@ impl SyncError {
             Self::TwoFactorLocked => {
                 "This server requires two-factor sign-in, so it cannot be turned off.".into()
             }
+            Self::RecoveryKeyInvalid => "That is not a recovery key. Check it for typos: it \
+                 has 53 letters and digits in groups of 4."
+                .into(),
+            Self::RecoveryKeyWrong => "That recovery key does not open the account with this \
+                 email address. Check both. (An account that has not signed in since its \
+                 server was updated to OpnTerm 0.4.0 cannot use its recovery key yet; ask the \
+                 server\u{2019}s admin.)"
+                .into(),
+            Self::TwoFactorCodeNeeded => "Two-factor sign-in is on for this account: enter a \
+                 code from your authenticator app, or one of your recovery codes."
+                .into(),
             Self::Protocol(_) => {
                 "The server sent an answer OpnTerm does not understand. Is this an OpnTerm \
                  server?"

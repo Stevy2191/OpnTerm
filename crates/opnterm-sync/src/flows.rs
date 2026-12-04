@@ -235,6 +235,10 @@ pub async fn create_account_with<T: Transport>(
         setup_token,
         invite_token,
         device_name: device_name.to_string(),
+        recovery: Some(opnterm_proto::RecoveryEnrollRequest {
+            recovery_auth: B64(vault.recovery_auth().as_bytes().to_vec()),
+            sealed: B64(header.by_recovery.clone()),
+        }),
     };
     let res = client.register(&req).await?;
     let next = match res {
@@ -395,12 +399,40 @@ async fn finish<T: Transport>(
             } else {
                 return Err(SyncError::PasswordChangedElsewhere);
             };
+            let mut session = session;
+            if session.user.recovery_enrolled == Some(false) {
+                enroll_recovery(client, &mut session, &vault, &header, &keys.auth).await;
+            }
             Ok(SignedIn {
                 vault,
                 header,
                 session,
             })
         }
+    }
+}
+
+/// Lets the server check this account's recovery key later (accounts made
+/// before 0.4.0). Best effort: a failure leaves it for the next sign-in.
+async fn enroll_recovery<T: Transport>(
+    client: &ServerClient<T>,
+    session: &mut Session,
+    vault: &UnlockedVault,
+    header: &VaultHeader,
+    auth: &AuthKey,
+) {
+    let req = opnterm_proto::AccountRecoveryRequest {
+        current_auth_key: auth_b64(auth),
+        recovery_auth: B64(vault.recovery_auth().as_bytes().to_vec()),
+        sealed: B64(header.by_recovery.clone()),
+    };
+    // Refused or not reached: tried again at the next sign-in.
+    if client
+        .enroll_recovery(session.access_token.expose(), &req)
+        .await
+        .is_ok()
+    {
+        session.user.recovery_enrolled = Some(true);
     }
 }
 

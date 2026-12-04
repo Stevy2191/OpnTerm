@@ -6,6 +6,7 @@ pub(crate) mod admin;
 mod auth;
 mod backup;
 mod info;
+mod recovery;
 mod sync;
 mod totp;
 pub(crate) mod update;
@@ -39,6 +40,12 @@ pub fn router(state: State) -> Router {
         .route(paths::LOGOUT, post(auth::logout))
         .route(paths::ACCOUNT_VAULT, get(account::vault))
         .route(paths::ACCOUNT_PASSWORD, post(account::change_password))
+        .route(
+            paths::ACCOUNT_RECOVERY,
+            axum::routing::put(recovery::enroll),
+        )
+        .route(paths::RECOVERY_START, post(recovery::start))
+        .route(paths::RECOVERY_RESET, post(recovery::reset))
         .route(
             paths::ACCOUNT_PREFERENCES,
             get(account::preferences).put(account::set_preferences),

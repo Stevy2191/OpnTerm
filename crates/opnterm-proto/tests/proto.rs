@@ -23,6 +23,7 @@ fn user() -> UserInfo {
         email: "a@b.c".into(),
         is_admin: true,
         totp_enabled: false,
+        recovery_enrolled: None,
     }
 }
 fn tokens() -> Tokens {
@@ -149,7 +150,40 @@ fn roundtrip_every_type() {
         setup_token: Some("s".into()),
         invite_token: None,
         device_name: "mac".into(),
+        recovery: Some(RecoveryEnrollRequest {
+            recovery_auth: b(32),
+            sealed: b(72),
+        }),
     });
+    rt(AccountRecoveryRequest {
+        current_auth_key: b(32),
+        recovery_auth: b(32),
+        sealed: b(72),
+    });
+    rt(RecoveryStartRequest {
+        email: "a@b.c".into(),
+    });
+    rt(RecoveryStartResponse { sealed: b(72) });
+    rt(RecoveryResetRequest {
+        email: "a@b.c".into(),
+        recovery_auth: b(32),
+        new_auth_key: b(32),
+        new_salt: b(16),
+        new_kdf: kdf(),
+        new_vault_header: b(50),
+        new_sealed: b(72),
+        totp_code: Some("123456".into()),
+    });
+    // Older peers neither send nor expect the new fields.
+    let old: RegisterRequest = serde_json::from_value(serde_json::json!({
+        "email": "a@b.c", "auth_key": "AAAA", "salt": "AAAA",
+        "kdf": {"m_kib": 65536, "t": 3, "p": 1}, "vault_header": "AAAA",
+        "setup_token": null, "invite_token": null, "device_name": "mac"
+    }))
+    .unwrap();
+    assert_eq!(old.recovery, None);
+    let u = serde_json::to_value(user()).unwrap();
+    assert!(u.get("recovery_enrolled").is_none(), "{u}");
     rt(LoginRequest {
         email: "a@b.c".into(),
         auth_key: b(32),

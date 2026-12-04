@@ -23,6 +23,13 @@ pub mod paths {
     pub const LOGOUT: &str = "/v1/logout";
     pub const ACCOUNT_VAULT: &str = "/v1/account/vault";
     pub const ACCOUNT_PASSWORD: &str = "/v1/account/password";
+    /// `PUT`: what the server needs to check a recovery key later
+    /// ([`crate::RecoveryEnrollRequest`]).
+    pub const ACCOUNT_RECOVERY: &str = "/v1/account/recovery";
+    /// `POST`, before sign-in: the account key sealed by the recovery key.
+    pub const RECOVERY_START: &str = "/v1/recovery/start";
+    /// `POST`, before sign-in: a new master password, with the recovery key.
+    pub const RECOVERY_RESET: &str = "/v1/recovery/reset";
     pub const TOTP_SETUP: &str = "/v1/account/totp/setup";
     pub const TOTP_CONFIRM: &str = "/v1/account/totp/confirm";
     pub const TOTP_DISABLE: &str = "/v1/account/totp/disable";
@@ -244,6 +251,58 @@ pub struct RegisterRequest {
     pub setup_token: Option<String>,
     pub invite_token: Option<String>,
     pub device_name: String,
+    /// For resetting the password with the recovery key later (older
+    /// clients leave it out; they are enrolled at their next sign-in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryEnrollRequest>,
+}
+
+/// What lets the server check a recovery key: the proof
+/// `HKDF(account key, "opnterm recovery auth")` (stored as a hash) and the
+/// account key sealed by the recovery key (the header's `by_recovery`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryEnrollRequest {
+    pub recovery_auth: B64,
+    pub sealed: B64,
+}
+
+/// `PUT /v1/account/recovery`: enrolls (or renews) the recovery check,
+/// re-authenticated with the current auth key, so an access token alone
+/// cannot plant one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountRecoveryRequest {
+    pub current_auth_key: B64,
+    pub recovery_auth: B64,
+    pub sealed: B64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryStartRequest {
+    pub email: String,
+}
+
+/// The account key sealed by the recovery key; for an address without an
+/// account (or one not enrolled yet) a decoy that no key opens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryStartResponse {
+    pub sealed: B64,
+}
+
+/// A new master password set with the recovery key. All sessions end; the
+/// person signs in again (with two-factor, if on).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryResetRequest {
+    pub email: String,
+    pub recovery_auth: B64,
+    pub new_auth_key: B64,
+    pub new_salt: B64,
+    pub new_kdf: KdfParamsWire,
+    pub new_vault_header: B64,
+    /// The account key sealed by the new recovery key.
+    pub new_sealed: B64,
+    /// Needed when two-factor is on: a code from the app or a recovery code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -295,6 +354,10 @@ pub struct UserInfo {
     pub email: String,
     pub is_admin: bool,
     pub totp_enabled: bool,
+    /// Whether the server can check this account's recovery key; `None`
+    /// from servers before 0.4.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_enrolled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

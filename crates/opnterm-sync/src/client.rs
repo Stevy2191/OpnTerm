@@ -200,6 +200,52 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    /// Enrolls the recovery check of the signed-in account.
+    pub async fn enroll_recovery(
+        &self,
+        access: &str,
+        req: &opnterm_proto::AccountRecoveryRequest,
+    ) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Put,
+                paths::ACCOUNT_RECOVERY,
+                Some(to_value(req)?),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Before sign-in: the account key sealed by the recovery key (or a
+    /// decoy).
+    pub async fn recovery_start(
+        &self,
+        email: &str,
+    ) -> Result<opnterm_proto::RecoveryStartResponse, SyncError> {
+        let body = to_value(&opnterm_proto::RecoveryStartRequest {
+            email: email.to_string(),
+        })?;
+        self.call(Method::Post, paths::RECOVERY_START, Some(body), None)
+            .await
+    }
+
+    /// Before sign-in: a new master password, with the recovery proof.
+    pub async fn recovery_reset(
+        &self,
+        req: &opnterm_proto::RecoveryResetRequest,
+    ) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Post,
+                paths::RECOVERY_RESET,
+                Some(to_value(req)?),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
     /// With a sign-in challenge (`req.challenge`) and no bearer, or with a
     /// bearer and `req.current_auth_key`.
     pub async fn totp_setup(

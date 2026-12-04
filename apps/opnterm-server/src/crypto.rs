@@ -39,6 +39,10 @@ pub fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
+/// Length of a sealed account key (`opnterm_vault::SEALED_ACCOUNT_KEY_LEN`;
+/// tests/recovery.rs checks they match).
+pub const SEALED_LEN: usize = 72;
+
 /// Keys derived from `OPNTERM_SECRET_KEY` with HKDF-SHA256.
 pub struct ServerKeys {
     /// Seals TOTP secrets at rest.
@@ -73,6 +77,17 @@ impl ServerKeys {
         mac.update(normalized_email.as_bytes());
         let out = mac.finalize().into_bytes();
         out[..16].try_into().expect("16 of 32 bytes")
+    }
+
+    /// Deterministic decoy for the recovery start of an email without an
+    /// account (or not enrolled): as long as a sealed account key, opened by
+    /// no recovery key.
+    pub fn fake_sealed(&self, normalized_email: &str) -> Vec<u8> {
+        let mut out = vec![0u8; SEALED_LEN];
+        Hkdf::<Sha256>::new(Some(b"opnterm recovery decoy"), self.prelogin.as_ref())
+            .expand(normalized_email.as_bytes(), &mut out)
+            .expect("72 bytes is a valid HKDF-SHA256 output length");
+        out
     }
 
     pub fn sign_access(&self, claims: &AccessClaims) -> String {

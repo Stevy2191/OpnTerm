@@ -297,13 +297,18 @@ pub(crate) fn RecoveryKey() -> impl IntoView {
             None => ctx.screen.set(Screen::SignIn),
         }
     };
+    // After "Forgot master password" (no new account waiting): the new key.
+    let after_reset = ctx.created.with_value(Option::is_none);
     view! {
         <section class="card narrow">
-            <h1>"Save your recovery key"</h1>
+            <h1>{if after_reset { "Save your new recovery key" } else { "Save your recovery key" }}</h1>
             <p>
                 "If you forget your master password, this key is the only way back into your \
                  account. Nobody, not even the server's admin, can reset it. It is shown only now."
             </p>
+            {after_reset.then(|| view! {
+                <p>"Your old recovery key no longer works."</p>
+            })}
             <p class="mono recovery-key" id="recovery-key">{key}</p>
             <div class="actions">
                 <button type="button" class="secondary" on:click=copy>"Copy"</button>

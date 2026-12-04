@@ -165,10 +165,41 @@ with Browser(1100, 800) as b:
     b.wait("!!document.querySelector('.vault')", "the vault with the new password", 60)
     print("13 the old password refused (%s); the new one signs in" % err.split(".")[0])
 
+    # Forgot master password: the recovery key from step 3 sets a new one.
+    THIRD = "third test master password"
+    b.click("header button", "Sign out")
+    b.wait(f"{H1} == 'Sign in'", "signed out")
+    b.click("button", "Forgot master password?")
+    b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
+    fill(b, "input[type=email]", EMAIL)
+    fill(b, "input[type=password]", "AAAA-" + key[5:], 0)
+    fill(b, "input[type=password]", THIRD, 1)
+    fill(b, "input[type=password]", THIRD, 2)
+    b.js("document.querySelector('form button[type=submit]').click()")
+    err = b.wait("document.querySelector('.banner.err')?.innerText", "a wrong recovery key refused", 60)
+    fill(b, "input[type=password]", key, 0)
+    fill(b, "input[type=password]", THIRD, 1)
+    fill(b, "input[type=password]", THIRD, 2)
+    b.js("document.querySelector('form button[type=submit]').click()")
+    b.wait(f"{H1} == 'Save your new recovery key'", "the new recovery key", 90)
+    new_key = b.js("document.querySelector('#recovery-key').innerText")
+    assert re.fullmatch(r"[0-9A-Z]{4}(-[0-9A-Z]{1,4}){13}", new_key) and new_key != key, new_key
+    b.js("document.querySelector('label.check input').click()")
+    b.click("button", "Continue")
+    b.wait(f"{H1} == 'Sign in'", "back to sign in")
+    note = b.js("document.querySelector('#signin-note')?.innerText")
+    assert "reset" in note, note
+    sign_in(NEW)
+    b.wait("document.querySelector('.banner.err')?.innerText", "the old password refused", 60)
+    sign_in(THIRD)
+    b.wait("!!document.querySelector('.vault')", "the vault after the reset", 60)
+    print("14 a wrong recovery key refused (%s); reset with the right one, a new key shown, signed in"
+          % err.split(".")[0])
+
     # The server has its admin now: its address shows the sign-in.
     b.call("Page.navigate", url=f"{URL}/")
     b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
-    print("14 set-up is over: the address shows Sign in")
+    print("15 set-up is over: the address shows Sign in")
     # The one console error: the 401 of the old password, typed on purpose.
     b.assert_clean("set-up", expected=["401 (Unauthorized)"])
 print("w8_setup passed")

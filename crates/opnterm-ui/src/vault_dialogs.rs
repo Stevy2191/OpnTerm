@@ -487,6 +487,9 @@ pub struct UnlockDialog {
     pending: Option<UnlockedVault>,
     /// A server workspace: no recovery-key unlock yet.
     server: bool,
+    /// A server workspace's sign-in key from the unlock's Argon2 run, for
+    /// enrolling its recovery key (accounts made before 0.4.0).
+    auth: std::sync::Arc<std::sync::Mutex<Option<opnterm_vault::AuthKey>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -541,6 +544,7 @@ impl UnlockDialog {
             confirm,
             pending: None,
             server,
+            auth: Default::default(),
             _subs: subs,
         }
     }
@@ -574,7 +578,16 @@ impl UnlockDialog {
             self.flow.unlock_result(Err(VaultError::Malformed));
             return;
         };
-        let rx = offload(cx, move || header.unlock(pw.expose()));
+        let auth = self.auth.clone();
+        let rx = offload(cx, move || {
+            if !header.is_server() {
+                return header.unlock(pw.expose());
+            }
+            // The same single Argon2 run also gives the sign-in key.
+            let (vault, key) = header.unlock_server(pw.expose())?;
+            *auth.lock().unwrap_or_else(|p| p.into_inner()) = Some(key);
+            Ok(vault)
+        });
         self.await_unlock(rx, false, cx);
     }
 
@@ -592,6 +605,27 @@ impl UnlockDialog {
         };
         let rx = offload(cx, move || header.unlock_with_recovery(&key));
         self.await_unlock(rx, true, cx);
+    }
+
+    /// Lets the server check this account's recovery key later, if it
+    /// cannot yet (accounts made before 0.4.0). In the background; nothing
+    /// is shown, and it is tried again at the next unlock if it fails.
+    fn enroll_recovery(&self, vault: &UnlockedVault, cx: &mut Context<Self>) {
+        let Some(auth) = self.auth.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+            return;
+        };
+        let Some(header) = self.header(cx) else {
+            return;
+        };
+        let proof = vault.recovery_auth();
+        let _ = crate::server_sessions::session_call(
+            &self.data,
+            self.workspace,
+            cx,
+            move |client, shared| async move {
+                opnterm_sync::enroll_recovery_key(&client, &shared, &proof, &header, &auth).await
+            },
+        );
     }
 
     fn await_unlock(
@@ -614,6 +648,7 @@ impl UnlockDialog {
                     }
                     Ok(vault) => {
                         let ws = this.workspace;
+                        this.enroll_recovery(&vault, cx);
                         let unlocked = this.data.update(cx, |d, cx| {
                             let r = d.unlock_with(ws, vault);
                             cx.notify();
