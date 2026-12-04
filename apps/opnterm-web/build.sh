@@ -54,6 +54,19 @@ mkdir -p "$OUT/vendor"
 cp "$HERE"/vendor/xterm.mjs "$HERE"/vendor/addon-fit.mjs "$HERE"/vendor/xterm.css \
   "$HERE"/vendor/LICENSE-xterm "$HERE"/vendor/LICENSE-addon-fit "$OUT/vendor/"
 
+# Every script and stylesheet is asked for as `name?v=<version>`, the version
+# being a hash of the build's files: a proxy that caches scripts (Nginx Proxy
+# Manager's "Cache Assets") or a browser can then never pair a new module
+# with old JavaScript after an update. The same build gives the same version.
+V="$(cd "$OUT" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+for f in index.html main.js term.js; do
+  sed -i.bak "s/__V__/$V/g" "$OUT/$f" && rm "$OUT/$f.bak"
+done
+if grep -rl "__V__" "$OUT" >/dev/null; then
+  echo "a __V__ placeholder was left in the bundle" >&2
+  exit 1
+fi
+
 SIZE_KB=$(( $(gzip -9 -c "$OUT/pkg/opnterm-web_bg.wasm" | wc -c) / 1024 ))
 echo "web client: $(du -k "$OUT/pkg/opnterm-web_bg.wasm" | cut -f1) KiB, ${SIZE_KB} KiB gzipped (budget ${BUDGET_KB} KiB)"
 if [ "$SIZE_KB" -gt "$BUDGET_KB" ]; then

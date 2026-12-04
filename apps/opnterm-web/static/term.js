@@ -2,8 +2,8 @@
 // The terminal widget (xterm.js), as the app (Rust) uses it: one call to
 // open a terminal in an element, and a handle to write to it.
 import './csp-shim.js';
-import { Terminal } from './vendor/xterm.mjs';
-import { FitAddon } from './vendor/addon-fit.mjs';
+import { Terminal } from './vendor/xterm.mjs?v=__V__';
+import { FitAddon } from './vendor/addon-fit.mjs?v=__V__';
 
 const encoder = new TextEncoder();
 
