@@ -41,7 +41,7 @@ It builds on what exists:
 | 4. Device type and OS | #27 | Done | 2026-12-03 · 28b0201 · Stevy2191 (Claude) |
 | 5. Remember networks and devices: new, gone, changed | #29 | Done | 2026-12-03 · 22e358f · LordSodomiser (Claude), from Stevy2191's start |
 | 6. Watch a network and alert | #30 | Not started | |
-| 7. Discovery on the server (opt-in, admin-only) | — | Not started | |
+| 7. Discovery on the server | #68 | Moved to `2026-12-04-web-on-its-own.md` (0.4.2), parts 4 to 6 | |
 
 ### Changes to the plan
 
@@ -50,6 +50,12 @@ It builds on what exists:
   - **SMB OS string: not read.** Modern Windows turns SMB1 off, and SMB2 gives the OS version only after a hand-built NTLMSSP exchange. The rule table keeps its `smb` matcher, but nothing feeds it yet.
   - **Ping TTL: macOS only.** macOS hands the IP header to unprivileged ICMP sockets; Linux does not, and reading the TTL there needs `IP_RECVTTL` and control-message parsing in unsafe code.
   - **HTTPS page titles: not fetched.** That would need TLS that accepts any certificate. Only plain HTTP (ports 80 and 8080) is asked for its `Server` header, title and login realm; a redirect to HTTPS still gives its `Server` header.
+- 2026-12-04 (owner): part 7 is built in the 0.4.2 plan
+  (`2026-12-04-web-on-its-own.md`), parts 4 to 6, after Panopticon in the
+  owner's Abyssal Arsenal: discovery, inventory and topology run from the
+  server itself. It is **on by default**, not opt-in, and admins can let
+  members use it or not. The app's own scans (parts 1 to 6 here) are
+  unchanged.
 - 2026-12-03 (part 5): the network identity and when a scan is remembered.
   - **No Wi-Fi name on macOS.** macOS gives the Wi-Fi name (SSID) only to apps with Location Services permission, and redacts it in the command-line tools (`networksetup`, `ipconfig`, `wdutil` without sudo). Asking for location access to name a network is not worth it, so macOS networks are known by subnet and gateway MAC only. Linux reads the name with `iwgetid`, else NetworkManager (`nmcli`).
   - **Only finished scans of one network this computer is on are remembered.** A stopped scan would show devices as gone, and a routed or VPN range has no gateway MAC to know it by. Scans that cover more than one network are not remembered either. The network bar says why.
