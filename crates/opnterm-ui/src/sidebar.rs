@@ -923,6 +923,11 @@ impl SidebarView {
             (MenuItem::Edit, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 self.edit_host(w, Some(h), None, cx)
             }
+            (MenuItem::Duplicate, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                let (data, modals) = (self.data.clone(), self.modals.clone());
+                let view = cx.new(|cx| HostEditor::duplicate(data, modals, w, h, cx));
+                self.modals.update(cx, |m, cx| m.show(view, cx));
+            }
             (MenuItem::Rename, MenuTarget::Node(w, n)) => self.rename(w, n, cx),
             (MenuItem::Delete, MenuTarget::Node(w, n)) => self.delete(w, n, cx),
             (MenuItem::FolderSettings, MenuTarget::Node(w, NodeRef::Folder(f))) => {
@@ -1789,6 +1794,7 @@ enum MenuItem {
     StartTunnels,
     StopTunnels,
     Edit,
+    Duplicate,
     Rename,
     Delete,
     FolderSettings,
@@ -2122,6 +2128,7 @@ fn tunnel_glyph(mark: ForwardMark, theme: &Theme) -> Option<AnyElement> {
 fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
     vec![
         (MenuItem::Edit, "Edit host\u{2026}".into()),
+        (MenuItem::Duplicate, "Duplicate\u{2026}".into()),
         (MenuItem::NewHost, s.get("new_host", false).into()),
         (
             MenuItem::Rename,

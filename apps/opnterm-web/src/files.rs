@@ -1093,8 +1093,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                             let (files, folders) = dropped(&ev);
                             if folders > 0 {
                                 fx.error.set(Some(
-                                    "Folders cannot be uploaded from the browser; drop the files \
-                                     in them, or use the OpnTerm app."
+                                    "Folders are not uploaded from the browser: a dropped folder \
+                                     is not a file the page can read and send. Drop the files in \
+                                     it instead."
                                         .into(),
                                 ));
                             }

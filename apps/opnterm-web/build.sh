@@ -10,15 +10,17 @@
 # binaryen) is used when installed.
 #
 # Fails when the gzipped module is bigger than WEB_SIZE_BUDGET_KB (default
-# 1728, raised from 1536 for the server sessions screens, then from 1664 for the
-# Dashboard and host metrics pages), so size creep shows
+# 1856, raised from 1536 for the server sessions screens, from 1664 for the
+# Dashboard and host metrics pages, from 1728 for the SSH config reader and
+# workspace import and export, then from 1792 for the host editor's
+# algorithm sets, terminal settings and tunnels), so size creep shows
 # up in CI. CI measures it without wasm-opt; the server image runs wasm-opt.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 OUT="${1:-$ROOT/dist/web}"
-BUDGET_KB="${WEB_SIZE_BUDGET_KB:-1728}"
+BUDGET_KB="${WEB_SIZE_BUDGET_KB:-1856}"
 
 cd "$ROOT"
 WANT="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"

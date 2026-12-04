@@ -10,6 +10,7 @@ pub const API_VERSION: u32 = 1;
 /// Sent by the client on every /v1 request except GET /v1/info.
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 
+pub mod discovery;
 pub mod level2;
 pub mod server_sessions;
 
@@ -112,6 +113,51 @@ pub mod paths {
     /// `GET`: the latest status and metrics the server collected, with
     /// what needs attention (`opnterm_metrics::api::ServerMetrics`).
     pub const METRICS: &str = "/v1/metrics";
+
+    /// `GET`: discovery on this server ([`super::discovery::Status`]).
+    pub const DISCOVERY: &str = "/v1/discovery";
+    /// `GET` recent scans; `POST` a [`super::discovery::ScanRequest`].
+    pub const DISCOVERY_SCANS: &str = "/v1/discovery/scans";
+    /// `GET`: the remembered networks.
+    pub const DISCOVERY_NETWORKS: &str = "/v1/discovery/networks";
+    /// `GET` the scheduled scans; `POST` a new one.
+    pub const DISCOVERY_SCHEDULES: &str = "/v1/discovery/schedules";
+    /// `GET`: who scanned what (admins).
+    pub const ADMIN_DISCOVERY_LOG: &str = "/v1/admin/discovery/log";
+
+    /// `GET ?after=N` a scan's events; `DELETE`: stop it.
+    pub fn discovery_scan(id: impl std::fmt::Display) -> String {
+        format!("/v1/discovery/scans/{id}")
+    }
+
+    /// `GET` its devices; `PUT` a name; `DELETE`: forget it.
+    pub fn discovery_network(id: i64) -> String {
+        format!("/v1/discovery/networks/{id}")
+    }
+
+    /// `PUT` a [`super::discovery::DeviceEdit`]; `DELETE`: forget it.
+    pub fn discovery_device(network: i64, key: &str) -> String {
+        let key: String = key
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        format!("/v1/discovery/networks/{network}/devices/{key}")
+    }
+
+    /// `PUT` a [`super::discovery::ScheduleRequest`]; `DELETE` it.
+    pub fn discovery_schedule(id: impl std::fmt::Display) -> String {
+        format!("/v1/discovery/schedules/{id}")
+    }
+
+    /// `PUT` a [`super::server_sessions::AllowRequest`] (admins).
+    pub fn admin_user_discovery(id: impl std::fmt::Display) -> String {
+        format!("/v1/admin/users/{id}/discovery")
+    }
 
     /// `PUT` a [`super::level2::StoreRequest`]: keep the host's credential;
     /// `DELETE`: forget it (and its tunnels, schedules and metrics).
@@ -586,6 +632,9 @@ pub struct AdminSettings {
     /// `None` as for the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_sessions_new_accounts: Option<bool>,
+    /// Network discovery's switches. `None` as for the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<discovery::Settings>,
 }
 
 /// The sign-in animation when nobody chose one.
@@ -633,6 +682,10 @@ pub struct AdminUser {
     /// An admin allowed the account to use server sessions.
     #[serde(default)]
     pub server_sessions: bool,
+    /// An admin allowed the account to use network discovery (admins
+    /// always may).
+    #[serde(default)]
+    pub discovery: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

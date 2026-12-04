@@ -5314,6 +5314,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "opnterm-discovery"
+version = "0.4.1"
+dependencies = [
+ "chrono",
+ "opnterm-core",
+ "opnterm-proto",
+ "opnterm-scan",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "opnterm-highlight"
 version = "0.4.1"
 dependencies = [
@@ -5428,8 +5442,10 @@ dependencies = [
  "hmac 0.13.0",
  "nix 0.31.4",
  "opnterm-core",
+ "opnterm-discovery",
  "opnterm-metrics",
  "opnterm-proto",
+ "opnterm-scan",
  "opnterm-ssh",
  "opnterm-state",
  "opnterm-sync",
@@ -5444,6 +5460,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "socket2",
  "subtle",
  "tempfile",
  "tokio",
@@ -5489,6 +5506,7 @@ dependencies = [
  "dirs 5.0.1",
  "minisign-verify",
  "opnterm-core",
+ "opnterm-discovery",
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",
@@ -5496,13 +5514,11 @@ dependencies = [
  "opnterm-sync",
  "opnterm-vault",
  "qrcode",
- "regex",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
- "toml 0.8.23",
  "uuid",
 ]
 
@@ -5574,6 +5590,7 @@ dependencies = [
  "gpui",
  "opnterm-connect",
  "opnterm-core",
+ "opnterm-discovery",
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",

@@ -9,8 +9,8 @@ pub mod collector;
 pub mod copied_note;
 pub use opnterm_core::credentials;
 pub mod dashboard;
-pub mod device_kind;
-pub mod discovery;
+pub use opnterm_discovery::device_kind;
+pub use opnterm_discovery::discovery;
 pub mod files;
 pub mod folder_settings;
 pub mod fonts;
@@ -29,7 +29,7 @@ pub mod profiles;
 pub mod prompts;
 pub mod reconnect;
 pub mod recover_flow;
-pub mod scan_import;
+pub use opnterm_discovery::scan_import;
 pub mod scrollbar;
 pub mod server_flow;
 pub mod settings;
@@ -38,7 +38,7 @@ pub mod snippets {
     //! Moved to `opnterm-core` (the web client shares it).
     pub use opnterm_core::snippets::*;
 }
-pub mod ssh_config;
+pub use opnterm_core::ssh_config;
 pub mod ssh_config_import;
 pub mod status;
 pub mod sync_driver;
@@ -47,13 +47,12 @@ pub mod tabs {
     pub use opnterm_core::tabs::*;
 }
 pub mod throughput;
+pub use opnterm_core::export_flow as transfer;
 pub use opnterm_core::tmux;
-pub mod transfer;
 pub mod tunnels;
 pub mod unlock;
 pub mod update;
 pub mod vault_flow;
-pub mod workspace_names;
 pub use account::*;
 pub use app_backup::*;
 pub use appdata::*;
@@ -70,6 +69,7 @@ pub use forwards::*;
 pub use host_draft::*;
 pub use library::*;
 pub use line_edit::*;
+pub use opnterm_core::workspace_names;
 pub use paths::*;
 pub use prefs::*;
 pub use profile_edit::*;

@@ -8,7 +8,7 @@ use opnterm_core::export::Selection;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::folder_chain;
 use opnterm_core::model::{DeviceProfile, Folder, Host, SortMode};
-use opnterm_core::order::{NodeRef, OrderKey, sorted_children};
+use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
 
 use crate::sidebar::{DropError, DropPlan, plan_drop};
@@ -37,28 +37,7 @@ pub fn new_folder(
     })
 }
 
-/// The key for a new folder (`folder`) or host placed after the last one of
-/// its kind in `parent`.
-pub fn next_order_key(
-    snap: &WorkspaceSnapshot,
-    parent: Option<FolderId>,
-    folder: bool,
-) -> OrderKey {
-    let last = if folder {
-        snap.folders
-            .iter()
-            .filter(|f| f.parent == parent)
-            .map(|f| &f.order_key)
-            .max()
-    } else {
-        snap.hosts
-            .iter()
-            .filter(|h| h.folder == parent)
-            .map(|h| &h.order_key)
-            .max()
-    };
-    OrderKey::between(last, None)
-}
+pub use opnterm_core::repo::next_order_key;
 
 /// Where a dragged row lands relative to the row under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,21 +273,4 @@ pub fn export_selection(node: NodeRef) -> Selection {
     }
 }
 
-/// A file name for an export of `name`: unsafe characters replaced, with
-/// the `.opnterm` extension.
-pub fn export_file_name(name: &str) -> String {
-    let safe: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe = safe.trim_matches('.').trim();
-    let safe = if safe.is_empty() { "export" } else { safe };
-    format!("{safe}.opnterm")
-}
+pub use opnterm_core::export_flow::export_file_name;

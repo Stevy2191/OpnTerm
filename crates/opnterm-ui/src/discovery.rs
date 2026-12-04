@@ -60,7 +60,7 @@ use opnterm_scan::{
 };
 use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
-    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset, WebPage,
+    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset,
     apply_overrides, browser_urls, can_wake, connect_host, device_id, export_csv, export_file_name,
     export_json, host_from_device, kind_text, mac_counts, parse_ports, parse_targets,
     port_list_text, ports_text, rtt_text, service_name, suggested_protocol, time_text, view_rows,
@@ -862,7 +862,7 @@ impl DiscoveryView {
     /// of every port tried (not one from the middle of the sweep).
     fn upsert(&mut self, d: Device, now: i64, complete: bool) -> bool {
         let probed: &[u16] = if complete { &self.probing } else { &[] };
-        let mut d = discovered(d, now, probed);
+        let mut d = opnterm_discovery::discovery::from_scan(d, now, probed);
         match self.index.get(&d.ip()) {
             Some(&i) => {
                 self.devices[i].merge(d, now);
@@ -1803,58 +1803,6 @@ fn open_host(kind: ConnectKind, w: WorkspaceId, h: HostId, cx: &mut Context<Disc
         ConnectKind::Files => SidebarEvent::OpenFiles(w, h),
         _ => SidebarEvent::OpenHost(w, h),
     });
-}
-
-/// The table's view of a device the scanner found, seen at `now`.
-fn discovered(d: Device, now: i64, probed: &[u16]) -> DiscoveredDevice {
-    let upnp = d.upnp.clone().unwrap_or_default();
-    DiscoveredDevice {
-        addr: Some(d.addr),
-        name: d.best_name().map(str::to_string),
-        host_names: d.host_names(),
-        names: d
-            .names
-            .into_iter()
-            .map(|(source, name)| (source.label().to_string(), name))
-            .collect(),
-        services: d.services,
-        upnp_model: upnp.model(),
-        upnp_manufacturer: upnp.manufacturer,
-        upnp_type: upnp.device_type,
-        workgroup: d.workgroup,
-        sys_descr: d.sys_descr,
-        ping: d.ping,
-        rtt_us: d
-            .rtt
-            .map(|t| t.as_micros().min(u128::from(u64::MAX)) as u64),
-        open_ports: d.open_ports,
-        mac: d.mac.map(|m| m.to_string()),
-        vendor: d.vendor.map(|v| v.to_string()),
-        arp_only: d.arp_only,
-        first_seen: now,
-        last_seen: now,
-        answering: true,
-        ssh_banner: d.ssh_banner,
-        ssh_port: d.ssh_port,
-        probed: probed.to_vec(),
-        web: d
-            .http
-            .into_iter()
-            .map(|h| WebPage {
-                port: h.port,
-                server: h.server,
-                title: h.title,
-                realm: h.realm,
-            })
-            .collect(),
-        ttl: d.ttl,
-        // Guessed and overridden by the view (`upsert`).
-        guess: Default::default(),
-        user_name: None,
-        user_kind: None,
-        user_notes: None,
-        guessed_from: 0,
-    }
 }
 
 /// The colour of a device's type icon.

@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""No "use the OpnTerm app" dead ends (0.4.2, part 3), with a backup made
+by the app's code (tests/web/fixtures/dead-ends.opnbackup): a host whose
+saved credential was deleted offers Choose a credential, which opens its
+editor there; a changed host key is replaced from the page; a custom SSH
+algorithm set made in the app is edited in the Advanced tab (and checked:
+one of each kind); the Terminal tab's settings are edited and kept; and
+the Forwarding tab shows the server's tunnels for the host, with New
+tunnel."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cdp import VISIBLE, Browser  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BACKUP = os.path.join(HERE, "fixtures", "dead-ends.opnbackup")
+PASSPHRASE = "dead ends passphrase"
+ACTIVE = VISIBLE + "[0]"
+
+
+def connect(b, name):
+    b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
+
+
+def wait_screen(b, text, what, timeout=30):
+    b.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes(%s)" % json.dumps(text),
+           what, timeout)
+
+
+def trust_if_asked(b):
+    b.wait("document.querySelector('.dialog')?.innerText.includes('First connection') "
+           "|| (" + ACTIVE + "?.querySelector('.xterm-rows')?.innerText || '').includes('$')",
+           "the host key or the prompt", 30)
+    if b.js("!!document.querySelector('.dialog')"):
+        b.click(".dialog button", "Trust and connect")
+
+
+def edit(b, name, tab=None):
+    b.row_menu(name, "Edit…")
+    b.dialog(name)
+    if tab:
+        b.js("window.__tab(%s)" % json.dumps(tab))
+
+
+def chosen(b, label):
+    return b.js("window.__label(%s).querySelector('select').selectedOptions[0]?.text" % json.dumps(label))
+
+
+def checked(b, alg):
+    return b.js("document.getElementById(%s).checked" % json.dumps("alg-" + alg))
+
+
+def closed(b, what):
+    b.wait("!document.querySelector('.modal')", what)
+
+
+with Browser(1300, 900) as b:
+    b.open()
+    b.sign_in()
+
+    # The app's backup: two workspaces.
+    b.open_settings("General")
+    b.js("document.querySelector('.modal.settings .restore').click()")
+    b.dialog("Restore from a backup")
+    b.set_files("#restore-file", [BACKUP])
+    b.wait("!!document.querySelector('#restore-passphrase')", "the passphrase step")
+    b.js("window.__set('Passphrase', %s)" % json.dumps(PASSPHRASE))
+    b.save()
+    b.wait("!!document.querySelector('#restore-rows')", "the backup's workspaces", 60)
+    b.save()
+    b.wait("window.__top()?.querySelector('p.ok')?.innerText == '2 workspaces restored.'", "the restore", 30)
+    b.save()
+    b.close_settings()
+    for name in ("cred-gone", "old-switch", "old-key"):
+        b.wait("!!window.__row(%s)" % json.dumps(name), name)
+    print("1 the app's backup restored: Dead ends and Key changed")
+
+    # A deleted credential: Choose a credential opens the host's editor.
+    edit(b, "cred-gone")
+    b.cancel()
+    closed(b, "the editor closed")
+    b.js("document.querySelector('.side-foot .ghost').click()")
+    b.dialog("Saved credentials")
+    b.js("[...document.querySelectorAll('.cred-row')].find(r => r.innerText.includes('Soon gone')).click()")
+    b.dialog("Edit credential")
+    b.js("window.__asked = []")
+    b.click(".modal button", "Delete…")
+    asked = b.wait("window.__asked[0]", "the question")
+    assert "used by 1 host" in asked, asked
+    b.wait("window.__top()?.querySelector('.modal-title')?.innerText == 'Saved credentials' "
+           "&& ![...document.querySelectorAll('.cred-row')].some(r => r.innerText.includes('Soon gone'))",
+           "the credential deleted")
+    b.save()
+    closed(b, "the list closed")
+    connect(b, "cred-gone")
+    b.wait("document.querySelector('.banner.err')?.innerText.includes('was deleted')", "the error")
+    text = b.js("document.querySelector('.banner.err').innerText")
+    assert "OpnTerm app" not in text, text
+    fix = b.js("document.querySelector('.banner.err .fix')?.innerText")
+    assert fix == "Choose a credential", fix
+    b.shot("w17-1-deleted-credential.png")
+    b.js("document.querySelector('.banner.err .fix').click()")
+    b.dialog("cred-gone", "the host editor")
+    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "General"
+    assert not b.js("!!document.querySelector('.banner.err')")
+    b.js("window.__seg('Credential', 'Saved credential')")
+    b.wait("!!window.__label('Saved credential')", "the credential choice")
+    b.js("window.__pick('Saved credential', 'Fixture login')")
+    b.save()
+    closed(b, "the host saved")
+    connect(b, "cred-gone")
+    trust_if_asked(b)
+    wait_screen(b, "$", "the prompt")
+    print("2 a deleted credential: the error says so, Choose a credential, and it connects")
+
+    # A changed host key: replaced from the page.
+    connect(b, "old-key")
+    b.wait("document.querySelector('.dialog')?.innerText.includes('Keep saved key')", "the changed key")
+    assert "OpnTerm app" not in b.js("document.querySelector('.dialog').innerText")
+    b.shot("w17-2-changed-key.png")
+    b.click(".dialog button", "Replace saved key…")
+    b.wait("[...document.querySelectorAll('.dialog button')].some(x => x.innerText == 'Replace and connect')",
+           "the second click")
+    b.click(".dialog button", "Replace and connect")
+    wait_screen(b, "$", "the prompt")
+    print("3 a changed host key replaced in the browser, and it connects")
+
+    # A custom algorithm set from the app: the fixture refuses it, and it
+    # is edited here.
+    connect(b, "old-switch")
+    wait_screen(b, "in common", "no key exchange in common")
+    assert "OpnTerm app" not in b.js(ACTIVE + ".querySelector('.xterm-rows').innerText")
+    edit(b, "old-switch", "Advanced")
+    assert chosen(b, "SSH algorithms") == "Choose each one", chosen(b, "SSH algorithms")
+    assert b.js("document.getElementById('alg-legacy').checked")
+    assert checked(b, "diffie-hellman-group1-sha1") and not checked(b, "curve25519-sha256")
+    assert checked(b, "ssh-ed25519") and checked(b, "hmac-sha1")
+    b.shot("w17-3-algorithms.png")
+    # Nothing left for key exchange: refused.
+    b.js("document.getElementById('alg-diffie-hellman-group1-sha1').click()")
+    b.save()
+    b.wait("window.__top().querySelector('.err')?.innerText.includes('one key exchange algorithm')",
+           "one of each kind")
+    b.js("document.getElementById('alg-curve25519-sha256').click()")
+    b.save()
+    closed(b, "the set saved")
+    edit(b, "old-switch", "Advanced")
+    assert checked(b, "curve25519-sha256") and not checked(b, "diffie-hellman-group1-sha1")
+    # Legacy off: the legacy ones are off and can't be ticked.
+    b.js("document.getElementById('alg-legacy').click()")
+    assert not checked(b, "hmac-sha1")
+    assert b.js("document.getElementById('alg-hmac-sha1').disabled")
+    b.cancel()
+    closed(b, "the editor closed")
+    connect(b, "old-switch")
+    trust_if_asked(b)
+    wait_screen(b, "$", "the prompt")
+    print("4 a custom algorithm set made in the app, edited in the Advanced tab, connects")
+
+    # The Terminal tab.
+    edit(b, "old-key", "Terminal")
+    b.js("window.__set('Scrollback (lines)', 'lots')")
+    b.save()
+    b.wait("window.__top().querySelector('.err')?.innerText.startsWith('Scrollback must be')", "a bad number")
+    b.js("window.__set('Scrollback (lines)', '4000'); window.__set('Font size (pt)', '15')")
+    b.js("window.__seg('Session logging', 'On'); window.__seg('Fill the sudo password', 'Off')")
+    b.save()
+    closed(b, "the terminal settings saved")
+    edit(b, "old-key", "Terminal")
+    assert b.js("window.__label('Scrollback (lines)').querySelector('input').value") == "4000"
+    assert b.js("window.__label('Font size (pt)').querySelector('input').value") == "15"
+    assert b.js("window.__segval('Session logging')") == "On"
+    assert b.js("window.__segval('Fill the sudo password')") == "Off"
+    b.shot("w17-4-terminal.png")
+    b.cancel()
+    closed(b, "the editor closed")
+    print("5 scrollback, font size, logging and sudo filling edited in the browser")
+
+    # The Forwarding tab: tunnels on the server need the credential kept
+    # there; then New tunnel.
+    edit(b, "cred-gone", "Forwarding")
+    b.wait("window.__top().innerText.includes('A tunnel needs this host')", "what a tunnel needs")
+    b.js("window.__tab('Advanced')")
+    b.js("window.__pick('Run sessions on the server', 'Credential kept on the server')")
+    b.save()
+    closed(b, "kept on the server")
+    # The server's sessions key, seen first in Settings (as in the apps).
+    b.menu(".ws-head", "Workspace settings\u2026")
+    b.wait("document.querySelector('.modal.settings')?.innerText.includes('Remembered on this computer')",
+           "the sessions key", 30)
+    b.close_settings()
+    connect(b, "cred-gone")
+    wait_screen(b, "$", "the prompt on the server")
+    edit(b, "cred-gone", "Forwarding")
+    b.wait("!!document.querySelector('#new-tunnel')", "New tunnel", 30)
+    b.js("(() => { const i = document.querySelector('#new-tunnel'); i.value = 'not an address';"
+         "i.dispatchEvent(new Event('input', {bubbles: true})) })()")
+    b.click(".modal button", "New tunnel")
+    b.wait("document.querySelector('.tunnel-error')?.innerText.includes('host:port')", "a bad address")
+    b.js("(() => { const i = document.querySelector('#new-tunnel'); i.value = '127.0.0.1:22';"
+         "i.dispatchEvent(new Event('input', {bubbles: true})) })()")
+    b.click(".modal button", "New tunnel")
+    b.wait("[...document.querySelectorAll('.host-tunnels .tunnel')].some(t => t.innerText.includes('127.0.0.1:22'))",
+           "the tunnel", 30)
+    b.shot("w17-5-tunnels.png")
+    b.click(".host-tunnels button", "Remove")
+    b.wait("document.querySelectorAll('.host-tunnels .tunnel').length == 0", "the tunnel removed", 30)
+    b.cancel()
+    closed(b, "the editor closed")
+    print("6 the Forwarding tab: a tunnel on the server added and removed")
+
+    b.sync_now()
+    b.assert_clean("7")
+print("w17_dead_ends passed")

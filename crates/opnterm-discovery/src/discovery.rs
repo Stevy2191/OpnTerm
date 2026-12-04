@@ -124,6 +124,60 @@ pub struct WebPage {
     pub realm: Option<String>,
 }
 
+#[cfg(feature = "scan")]
+/// The table's view of a device the scanner found, seen at `now`, after a
+/// scan that tried `probed`.
+pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> DiscoveredDevice {
+    let upnp = d.upnp.clone().unwrap_or_default();
+    DiscoveredDevice {
+        addr: Some(d.addr),
+        name: d.best_name().map(str::to_string),
+        host_names: d.host_names(),
+        names: d
+            .names
+            .into_iter()
+            .map(|(source, name)| (source.label().to_string(), name))
+            .collect(),
+        services: d.services,
+        upnp_model: upnp.model(),
+        upnp_manufacturer: upnp.manufacturer,
+        upnp_type: upnp.device_type,
+        workgroup: d.workgroup,
+        sys_descr: d.sys_descr,
+        ping: d.ping,
+        rtt_us: d
+            .rtt
+            .map(|t| t.as_micros().min(u128::from(u64::MAX)) as u64),
+        open_ports: d.open_ports,
+        mac: d.mac.map(|m| m.to_string()),
+        vendor: d.vendor.map(|v| v.to_string()),
+        arp_only: d.arp_only,
+        first_seen: now,
+        last_seen: now,
+        answering: true,
+        ssh_banner: d.ssh_banner,
+        ssh_port: d.ssh_port,
+        probed: probed.to_vec(),
+        web: d
+            .http
+            .into_iter()
+            .map(|h| WebPage {
+                port: h.port,
+                server: h.server,
+                title: h.title,
+                realm: h.realm,
+            })
+            .collect(),
+        ttl: d.ttl,
+        // Guessed and overridden by the view (`upsert`).
+        guess: Default::default(),
+        user_name: None,
+        user_kind: None,
+        user_notes: None,
+        guessed_from: 0,
+    }
+}
+
 impl DiscoveredDevice {
     /// Its address (devices always have one; `Option` only for `Default`).
     pub fn ip(&self) -> Ipv4Addr {

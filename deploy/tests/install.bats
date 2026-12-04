@@ -473,6 +473,83 @@ exit 0'
     diff <(compose_yml "") "$REPO/deploy/compose.yml"
 }
 
+@test "compose_yml for discovery: host networking, and NET_RAW only with capture" {
+    run compose_yml "" host no
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^    network_mode: host$' <<<"$output")" = 2 ]
+    [[ $output != *"    ports:"* ]]
+    [[ $output == *'OPNTERM_PORT: "${OPNTERM_PORT:-8740}"'* ]]
+    [[ $output == *'OPNTERM_BIND: "${OPNTERM_HTTP_BIND:-0.0.0.0}"'* ]]
+    [[ $output == *"OPNTERM_DISCOVERY_NETWORK: host"* ]]
+    [[ $output == *'OPNTERM_TUNNELS_LOOPBACK_ONLY: "true"'* ]]
+    [[ $output != *"NET_RAW"* ]]
+    [ "$(grep -c 'no-new-privileges:true' <<<"$output")" = 2 ]
+    # Never a published range with host networking.
+    run compose_yml 21100-21109 host no
+    [[ $output != *"21100-21109"* ]]
+    run compose_yml "" host yes
+    [[ $output == *$'    cap_drop:\n      - ALL\n    cap_add:\n      - NET_RAW\n    healthcheck:'* ]]
+    [[ $output == *'OPNTERM_DISCOVERY_CAPTURE: "true"'* ]]
+    # Lifted for the server only; Caddy keeps it.
+    [ "$(grep -c 'no-new-privileges:true' <<<"$output")" = 1 ]
+    diff <(compose_yml "" bridge no) "$REPO/deploy/compose.yml"
+}
+
+@test "caddyfile points at the server on this machine with host networking" {
+    run caddyfile term.example.net
+    [[ $output == *"reverse_proxy opnterm-server:8740"* ]]
+    run caddyfile term.example.net 127.0.0.1:8741
+    [[ $output == *"reverse_proxy 127.0.0.1:8741"* ]]
+}
+
+@test "--discovery-network host: host networking, kept on upgrades; --capture yes adds NET_RAW" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --proxy caddy --domain term.example.net --dir "$dir" --discovery-network host
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_DISCOVERY_NETWORK=host' "$dir/.env"
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=false' "$dir/.env"
+    diff "$dir/compose.yml" <(compose_yml "" host no)
+    grep -q 'reverse_proxy 127.0.0.1:8740' "$dir/Caddyfile"
+    [[ $output == *"host networking, so network discovery sees this network fully"* ]]
+    # Re-run: kept.
+    run main --yes --dir "$dir" --no-pull
+    [ "$status" -eq 0 ]
+    diff "$dir/compose.yml" <(compose_yml "" host no)
+    run main --yes --dir "$dir" --no-pull --capture yes
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=true' "$dir/.env"
+    diff "$dir/compose.yml" <(compose_yml "" host yes)
+    [[ $output == *"listen for ARP and DHCP"* ]]
+    # Back to Docker's network: capture goes with it.
+    run main --yes --dir "$dir" --no-pull --discovery-network bridge
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=false' "$dir/.env"
+    grep -q 'reverse_proxy opnterm-server:8740' "$dir/Caddyfile"
+    cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
+}
+
+@test "discovery options are checked, and host networking refuses published ports" {
+    run parse_args --discovery-network macvlan
+    [ "$status" -eq 2 ]
+    run parse_args --capture maybe
+    [ "$status" -eq 2 ]
+    run parse_args --discovery-network bridge --capture yes
+    [ "$status" -eq 2 ]
+    [[ $output == *"--capture yes needs --discovery-network host"* ]]
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$dir" --publish-ports 21100-21109
+    [ "$status" -eq 0 ]
+    run main --yes --dir "$dir" --no-pull --discovery-network host
+    [ "$status" -eq 2 ]
+    [[ $output == *"published tunnel ports (21100-21109) need Docker's network"* ]]
+    grep -qx 'OPNTERM_DISCOVERY_NETWORK=bridge' "$dir/.env"
+}
+
 @test "a first install records its choices: own proxy and nothing published by default" {
     stub_docker_ok
     as_root() { :; }
@@ -698,7 +775,7 @@ exit 0'
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     mkdir -p "$BATS_TEST_TMPDIR/srv/docker"
     cd "$BATS_TEST_TMPDIR/srv/docker"
-    answers "" 1 "" http://term.example.net https://term.example.net/ ""
+    answers "" 1 "" http://term.example.net https://term.example.net/ "" ""
     run run_main
     echo "$output"
     cat "$ASKED"
@@ -708,7 +785,7 @@ exit 0'
     [[ $output == *"Enter the https:// address your proxy serves"* ]]
     [[ $output == *"This will:"*"create $dir with compose.yml"* ]]
     [[ $output != *"trust forwarded"* && $output != *"Where does your proxy run?"* ]]
-    [ "$(grep -c . "$ASKED")" = 6 ]
+    [ "$(grep -c . "$ASKED")" = 7 ]
     [ "$(sed -n 1p "$ASKED")" = "Install folder" ]
     grep -q 'Port for the server' "$ASKED"
     grep -q 'Continue? \[Y/n\]' "$ASKED"
@@ -725,7 +802,7 @@ exit 0'
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     local dir=$BATS_TEST_TMPDIR/inst
-    answers "$dir" 1 "" https://term.example.net 2 192.168.1.20 ""
+    answers "$dir" 1 "" https://term.example.net 2 192.168.1.20 "" ""
     run run_main --advanced
     echo "$output"
     cat "$ASKED"
@@ -740,11 +817,11 @@ exit 0'
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     local dir=$BATS_TEST_TMPDIR/inst
-    answers "$dir" 3 8800 y
+    answers "$dir" 3 8800 "" y
     run run_main
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(grep -c . "$ASKED")" = 4 ]
+    [ "$(grep -c . "$ASKED")" = 5 ]
     grep -qx 'OPNTERM_PORT=8800' "$dir/.env"
     grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8800' "$dir/.env"
 }
@@ -755,7 +832,7 @@ exit 0'
     fake_ss 8740
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     local dir=$BATS_TEST_TMPDIR/inst
-    answers "$dir" 3 "" ""
+    answers "$dir" 3 "" "" ""
     run run_main
     echo "$output"
     [ "$status" -eq 0 ]
@@ -767,7 +844,7 @@ exit 0'
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     local dir=$BATS_TEST_TMPDIR/inst
-    answers "$dir" 2 localhost term.example.net ""
+    answers "$dir" 2 localhost term.example.net "" ""
     run run_main
     echo "$output"
     [ "$status" -eq 0 ]
@@ -778,12 +855,42 @@ exit 0'
     grep -qx 'term.example.net {' "$dir/Caddyfile"
 }
 
+@test "interactive: discovery's questions, host networking and then passive capture" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 3 "" 1 y ""
+    run run_main
+    echo "$output"
+    cat "$ASKED"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Let discovery see this network fully?"* ]]
+    [[ $output == *"Listen for devices passively (needs extra network rights)?"* ]]
+    grep -qx 'OPNTERM_DISCOVERY_NETWORK=host' "$dir/.env"
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=true' "$dir/.env"
+    diff "$dir/compose.yml" <(compose_yml "" host yes)
+    # --reconfigure: the answers are the defaults.
+    answers "" "" "" "" ""
+    run run_main --dir "$dir" --no-pull --reconfigure
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=true' "$dir/.env"
+    # Docker's network asks nothing about capture.
+    answers "" "" 2 ""
+    run run_main --dir "$dir" --no-pull --reconfigure
+    [ "$status" -eq 0 ]
+    run grep -c 'Listen passively' "$ASKED"
+    [ "$output" = 0 ]
+    cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
+}
+
 @test "interactive: answering no at the summary writes nothing" {
     stub_docker_ok
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     local dir=$BATS_TEST_TMPDIR/inst
-    answers "$dir" 3 "" n
+    answers "$dir" 3 "" "" n
     run run_main
     [ "$status" -eq 1 ]
     [[ $output == *"This will:"* && $output == *"nothing was changed"* ]]
@@ -806,7 +913,7 @@ exit 0'
     [ "$(abs_dir /)" = / ]
     [ "$(HOME=/home/u abs_dir '~/x')" = /home/u/x ]
     # The current folder has another app's compose.yml: asked again.
-    answers . opnterm 3 "" ""
+    answers . opnterm 3 "" "" ""
     run run_main
     echo "$output"
     [ "$status" -eq 0 ]
@@ -857,7 +964,7 @@ exit 0'
     as_root() { :; }
     fake_ss 9000
     local dir=$BATS_TEST_TMPDIR/custom
-    answers "$dir" 3 9000 9001 ""
+    answers "$dir" 3 9000 9001 "" ""
     run run_main --advanced
     echo "$output"
     cat "$ASKED"
@@ -898,18 +1005,18 @@ exit 0'
     grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
     # --reconfigure: the current answers are the defaults; the trusted
     # proxies are kept (asked only with --advanced).
-    answers "" "" "" ""
+    answers "" "" "" "" ""
     run run_main --dir "$dir" --no-pull --reconfigure
     echo "$output"
     cat "$ASKED"
     [ "$status" -eq 0 ]
-    [ "$(grep -c . "$ASKED")" = 4 ]
+    [ "$(grep -c . "$ASKED")" = 5 ]
     grep -q 'Port for the server' "$ASKED"
     grep -qx 'OPNTERM_PROXY=own' "$dir/.env"
     grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
     grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
     # Switch to the local network.
-    answers 3 "" ""
+    answers 3 "" "" ""
     run run_main --dir "$dir" --no-pull --reconfigure
     [ "$status" -eq 0 ]
     grep -qx 'OPNTERM_PROXY=http' "$dir/.env"
@@ -1037,6 +1144,18 @@ install_for_helper() {
     grep -qx 'OPNTERM_TUNNELS_PUBLISHED_PORTS=21100' "$DIR/.env"
     # Only the good publish restarted the server.
     [ "$(grep -c ' up -d' "$STUB_LOG")" = 1 ]
+}
+
+@test "helper publish refuses with host networking" {
+    stub_docker_ok
+    as_root() { :; }
+    DIR=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --dir "$DIR" --discovery-network host
+    [ "$status" -eq 0 ]
+    run "$DIR/opnterm-server" publish 21100
+    [ "$status" -eq 2 ]
+    [[ $output == *"runs with host networking"* ]]
+    diff "$DIR/compose.yml" <(compose_yml "" host no)
 }
 
 @test "helper upgrade re-runs the installer non-interactively" {

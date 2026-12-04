@@ -379,6 +379,9 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     },
                 )
             }));
+            out.push(act("Duplicate\u{2026}", move || {
+                open_in(ctx, ws, Dialog::Duplicate(h))
+            }));
             out.push(act("Copy address", move || ctx.copy(h, CopyWhat::Address)));
             if d.username.is_some() {
                 out.push(act("Copy username", move || {
@@ -434,6 +437,13 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 )
             }),
             Item::Line,
+            act(format!("{}\u{2026}", word_now("import")), move || {
+                open_in(ctx, ws, Dialog::Import(Some(f)))
+            }),
+            act("Import SSH config\u{2026}", move || {
+                open_in(ctx, ws, Dialog::ImportSsh(Some(f)))
+            }),
+            Item::Line,
             act("Rename\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Rename(Renaming::Folder(ws, f)))
             }),
@@ -464,6 +474,16 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 ctx.workspace.set(Some(ws));
                 ctx.settings(Section::Workspace);
                 leave_drawer(ctx);
+            }),
+            Item::Line,
+            act(format!("{}\u{2026}", word_now("import")), move || {
+                open_in(ctx, ws, Dialog::Import(None))
+            }),
+            act("Export workspace\u{2026}", move || {
+                open_in(ctx, ws, Dialog::Export)
+            }),
+            act("Import SSH config\u{2026}", move || {
+                open_in(ctx, ws, Dialog::ImportSsh(None))
             }),
         ],
         Target::Snippet(ws, id) => vec![

@@ -54,6 +54,11 @@ async fn call(target: &JsValue, method: &str, args: &Array) -> Result<JsValue, J
     JsFuture::from(p).await
 }
 
+/// A download over [`MEMORY_CAP`] where the browser can't stream.
+const LARGE_DOWNLOAD: &str = "The file is too large to download in this browser: it can't write \
+                              a file as it arrives, so the whole file is kept in memory first, \
+                              up to 256 MiB. Chrome and Edge write as it arrives, without a limit.";
+
 impl Saver {
     /// Asks where to save `name` (`size` bytes, when known). Call it
     /// straight from the click: the browser shows its picker only then.
@@ -62,8 +67,9 @@ impl Saver {
         if !can_stream() {
             if size.is_some_and(|s| s > MEMORY_CAP) {
                 return Err(format!(
-                    "{name} is too large to download in this browser (the limit is 256 MiB). \
-                     Use Chrome or Edge, or the OpnTerm app."
+                    "{name} is too large to download in this browser: it can't write a file \
+                     as it arrives, so the whole file is kept in memory first, up to 256 MiB. \
+                     Chrome and Edge write as it arrives, without a limit."
                 ));
             }
             return Ok(Some(Saver::Memory {
@@ -107,9 +113,7 @@ impl Saver {
             Saver::Memory { parts, size, .. } => {
                 *size += bytes.len() as u64;
                 if *size > MEMORY_CAP {
-                    return Err("The file is too large to download in this browser (the \
-                                limit is 256 MiB). Use Chrome or Edge, or the OpnTerm app."
-                        .into());
+                    return Err(LARGE_DOWNLOAD.into());
                 }
                 parts.push(&Uint8Array::from(bytes));
                 Ok(())
@@ -133,6 +137,12 @@ impl Saver {
             let _ = call(&w, "abort", &Array::new()).await;
         }
     }
+}
+
+/// Hands `bytes` (a file made in the tab, such as an export) to the
+/// browser as the download `name`.
+pub fn save_bytes(name: &str, bytes: &[u8]) -> Result<(), String> {
+    save_blob(name, &Array::of1(&Uint8Array::from(bytes)))
 }
 
 /// Hands `parts` to the browser as the download `name`.

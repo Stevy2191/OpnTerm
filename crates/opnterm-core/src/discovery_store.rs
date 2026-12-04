@@ -26,24 +26,7 @@ pub const DISCOVERY_SINCE: u32 = 5;
 /// How long a write waits for the other connection's write to finish.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A remembered network.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NetworkRow {
-    pub id: i64,
-    /// Its subnet: `192.168.1.0/24`.
-    pub subnet: String,
-    /// The MAC address of its gateway (lower case), when known.
-    pub gateway_mac: Option<String>,
-    /// The Wi-Fi network's name, when known.
-    pub wifi: Option<String>,
-    /// The user's name for it.
-    pub name: Option<String>,
-    /// Milliseconds since the epoch.
-    pub first_seen: i64,
-    pub last_seen: i64,
-    /// How many devices are remembered on it.
-    pub devices: usize,
-}
+pub use crate::discovery_types::NetworkRow;
 
 /// A connection to the store for Discovery data (see the module docs).
 pub struct DiscoveryDb {

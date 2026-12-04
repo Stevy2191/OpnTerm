@@ -589,7 +589,7 @@ pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, p
     let p = match planned {
         Some(Ok(p)) => p,
         Some(Err(e)) => {
-            ctx.error.set(Some(e.to_string()));
+            ctx.plan_error(workspace, &e);
             return;
         }
         None => {
@@ -832,7 +832,7 @@ pub fn attach_running(
     let p = match planned {
         Some(Ok(p)) => p,
         Some(Err(e)) => {
-            ctx.error.set(Some(e.to_string()));
+            ctx.plan_error(workspace, &e);
             return;
         }
         None => {

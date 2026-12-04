@@ -9,7 +9,7 @@ use opnterm_core::model::{Host, HostSettings, Protocol};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::WorkspaceSnapshot;
 
-use crate::library::next_order_key;
+use opnterm_core::repo::next_order_key;
 
 /// A device the scan found (the UI converts the scanner's result into this).
 #[derive(Clone, Debug, PartialEq, Eq)]

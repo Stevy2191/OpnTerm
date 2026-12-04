@@ -2,9 +2,6 @@
 //! Host editor glue: credential mode, inheritable text fields, the
 //! inherited-credential card, and what a connection needs.
 
-use std::fmt::Display;
-use std::str::FromStr;
-
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::inherit::{
     EffectiveSettings, ResolvedCredential, Source, folder_chain, resolve, source_label,
@@ -50,45 +47,10 @@ impl CredentialMode {
     }
 }
 
-/// A number field holds something that is not an accepted number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidNumber;
-
-/// Parses an inheritable field: empty text inherits.
-pub fn parse_inheritable<T: FromStr>(text: &str) -> Result<Inheritable<T>, InvalidNumber> {
-    let t = text.trim();
-    if t.is_empty() {
-        return Ok(Inheritable::Inherit);
-    }
-    t.parse().map(Inheritable::Value).map_err(|_| InvalidNumber)
-}
-
-/// Text for an inheritable field: empty when inherited.
-pub fn inheritable_text<T: Display>(v: &Inheritable<T>) -> String {
-    match v {
-        Inheritable::Inherit => String::new(),
-        Inheritable::Value(v) => v.to_string(),
-    }
-}
-
-/// Scrollback lines accepted by the editor.
-pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<u32> = 0..=1_000_000;
-/// Terminal font sizes accepted by the editor (points).
-pub const FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 6.0..=72.0;
-
-pub fn parse_scrollback(text: &str) -> Result<Inheritable<u32>, InvalidNumber> {
-    match parse_inheritable::<u32>(text)? {
-        Inheritable::Value(v) if !SCROLLBACK_RANGE.contains(&v) => Err(InvalidNumber),
-        v => Ok(v),
-    }
-}
-
-pub fn parse_font_size(text: &str) -> Result<Inheritable<f32>, InvalidNumber> {
-    match parse_inheritable::<f32>(text)? {
-        Inheritable::Value(v) if !FONT_SIZE_RANGE.contains(&v) => Err(InvalidNumber),
-        v => Ok(v),
-    }
-}
+pub use opnterm_core::forms::{
+    FONT_SIZE_RANGE, InvalidNumber, SCROLLBACK_RANGE, inheritable_text, parse_font_size,
+    parse_inheritable, parse_scrollback,
+};
 
 /// The host as the form currently describes it, without validation, for
 /// inheritance hints and "Test connection". An unparseable port falls back

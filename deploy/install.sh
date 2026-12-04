@@ -43,6 +43,8 @@ OPT_PUBLISH=""
 OPT_ADVANCED=0
 OPT_RECONFIGURE=0
 OPT_TRUSTED=""
+OPT_DISCOVERY=""
+OPT_CAPTURE=""
 
 # The ports the server's tunnels listen on inside the container when
 # OPNTERM_TUNNELS_PORTS is not set (never published on this host).
@@ -80,6 +82,16 @@ Asked on a first install unless given (nothing is written before you confirm):
   --domain NAME domain for --proxy caddy, e.g. term.example.net
   --port N      port for the server on this machine (default 8740, or the
                 next free one; with Caddy asked only with --advanced)
+  --discovery-network host|bridge
+                host = let network discovery see this network fully: the
+                server runs with host networking (Linux), so scans find MAC
+                addresses, manufacturers and Bonjour names, and it hears
+                devices announce themselves; bridge = Docker's own network
+                (the default): scans find addresses, ports and some names
+  --capture yes|no
+                with host networking: also listen for ARP and DHCP to notice
+                devices between scans. Its small capture helper needs the
+                NET_RAW right (the server itself never gets it). Default no
 
 Defaults, asked only with --advanced:
   --trusted-proxies LIST|docker|private
@@ -143,7 +155,7 @@ die() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies)
+            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies | --discovery-network | --capture)
                 [[ $# -ge 2 && -n $2 ]] || die 2 "$1 needs a value (see --help)"
                 case $1 in
                     --dir) OPT_DIR=$2 ;;
@@ -156,10 +168,12 @@ parse_args() {
                     --domain) OPT_DOMAIN=$2 ;;
                     --publish-ports) OPT_PUBLISH=$2 ;;
                     --trusted-proxies) OPT_TRUSTED=$2 ;;
+                    --discovery-network) OPT_DISCOVERY=$2 ;;
+                    --capture) OPT_CAPTURE=$2 ;;
                 esac
                 shift 2
                 ;;
-            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=*)
+            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=* | --discovery-network=* | --capture=*)
                 local name=${1%%=*} value=${1#*=}
                 [[ -n $value ]] || die 2 "$name needs a value (see --help)"
                 parse_args "$name" "$value"
@@ -199,6 +213,17 @@ parse_args() {
         local) OPT_PROXY=http ;;
         *) die 2 "--proxy must be own, caddy or local, got '$OPT_PROXY'" ;;
     esac
+    case $OPT_DISCOVERY in
+        "" | host | bridge) ;;
+        *) die 2 "--discovery-network must be host or bridge, got '$OPT_DISCOVERY'" ;;
+    esac
+    case $OPT_CAPTURE in
+        "" | yes | no) ;;
+        *) die 2 "--capture must be yes or no, got '$OPT_CAPTURE'" ;;
+    esac
+    if [[ $OPT_CAPTURE == yes && $OPT_DISCOVERY == bridge ]]; then
+        die 2 "--capture yes needs --discovery-network host"
+    fi
     case $OPT_TRUSTED in
         "" | docker | private) ;;
         *)
@@ -453,6 +478,42 @@ ask_proxy() {
             3) echo http && return 0 ;;
         esac
         say "Enter 1, 2 or 3."
+    done
+}
+
+# ask_discovery DEFAULT(host|bridge) -> host or bridge
+ask_discovery() {
+    local answer default=2
+    [[ ${1:-} != host ]] || default=1
+    say ""
+    say "Let discovery see this network fully?"
+    say "  1) Yes: run the server with host networking (Linux), so scans find MAC addresses,"
+    say "     manufacturers and Bonjour names, and devices that announce themselves are heard"
+    say "  2) No: keep it on Docker's own network (scans find addresses, ports and some names)"
+    while true; do
+        answer=$(ask "Choice" "$default") || return 1
+        case $answer in
+            1) echo host && return 0 ;;
+            2) echo bridge && return 0 ;;
+        esac
+        say "Enter 1 or 2."
+    done
+}
+
+# ask_capture DEFAULT(yes|no) -> yes or no
+ask_capture() {
+    local answer default=${1:-no}
+    say ""
+    say "Listen for devices passively (needs extra network rights)?"
+    say "  The server's small capture helper hears ARP and DHCP, so devices are noticed between"
+    say "  scans. It needs the NET_RAW right; the server itself never gets it."
+    while true; do
+        answer=$(ask "Listen passively? [y/n]" "${default:0:1}") || return 1
+        case ${answer,,} in
+            y | yes) echo yes && return 0 ;;
+            n | no) echo no && return 0 ;;
+        esac
+        say "Enter y or n."
     done
 }
 
@@ -812,14 +873,65 @@ ensure_sessions_key() {
     say "Generated a server sessions key (OPNTERM_SESSIONS_KEY in $file). Keep a copy apart from your backups."
 }
 
-# compose_yml [RANGE]: the compose file. Without RANGE identical to
+# compose_yml [RANGE [NETWORK [CAPTURE]]]: the compose file. Without RANGE,
+# with NETWORK bridge (or none) and no CAPTURE identical to
 # deploy/compose.yml (a test checks this), so curl | bash works without the
 # repository; with RANGE it also publishes those ports for tunnels (the
-# helper writes the same lines; a test checks that too).
+# helper writes the same lines; a test checks that too). NETWORK host runs
+# the server (and Caddy) with host networking for network discovery: no
+# ports are published, the server listens on OPNTERM_PORT of this machine
+# (on OPNTERM_HTTP_BIND) and tunnels on 127.0.0.1 only; published tunnels
+# need Docker's network. CAPTURE yes adds NET_RAW for the capture helper,
+# whose file capability no-new-privileges would refuse.
 compose_yml() {
-    compose_base | awk -v r="${1:-}" '
+    compose_base | awk -v r="${1:-}" -v host="${2:-}" -v cap="${3:-}" '
+        /^  [a-z]/ { svc = $1 }
+        host == "host" && /^    ports:$/ {
+            skip = 1
+            if (svc == "opnterm-server:") {
+                print "    # Host networking (install.sh: \"Let discovery see this network fully\"):"
+                print "    # the server listens on OPNTERM_PORT of this machine itself."
+            } else {
+                print "    # Host networking, as the server: Caddy reaches it on 127.0.0.1."
+            }
+            print "    network_mode: host"
+            next
+        }
+        skip && /^      / { next }
+        { skip = 0 }
+        host == "host" && index($0, "# Inside the container the server always listens on 8740") { next }
+        host == "host" && index($0, "# data in /data; OPNTERM_PORT in .env is the port published") {
+            print "      # The server keeps its data in /data and listens on OPNTERM_PORT, on"
+            print "      # OPNTERM_HTTP_BIND (127.0.0.1 behind the bundled Caddy)."
+            next
+        }
+        host == "host" && index($0, "OPNTERM_PORT: \"8740\"") {
+            print "      OPNTERM_PORT: \"${OPNTERM_PORT:-8740}\""
+            print "      OPNTERM_BIND: \"${OPNTERM_HTTP_BIND:-0.0.0.0}\""
+            print "      OPNTERM_DISCOVERY_NETWORK: host"
+            print "      # Tunnels listen on this machine itself: on 127.0.0.1 only."
+            print "      OPNTERM_TUNNELS_LOOPBACK_ONLY: \"true\""
+            next
+        }
+        cap == "yes" && svc == "opnterm-server:" && /^    security_opt:$/ {
+            getline
+            print "    # Passive capture (install.sh): the capture helper gets NET_RAW from a file"
+            print "    # capability, which no-new-privileges would refuse. The server has none."
+            next
+        }
+        cap == "yes" && svc == "opnterm-server:" && /^      - ALL$/ {
+            print
+            print "    cap_add:"
+            print "      - NET_RAW"
+            next
+        }
+        cap == "yes" && index($0, "OPNTERM_BACKUP_DIR: /backups") {
+            print
+            print "      OPNTERM_DISCOVERY_CAPTURE: \"true\""
+            next
+        }
         { print }
-        r != "" && index($0, "OPNTERM_PORT:-8740}:8740") {
+        r != "" && host != "host" && index($0, "OPNTERM_PORT:-8740}:8740") {
             print "      # Tunnels an admin publishes (OPNTERM_TUNNELS_PUBLISHED_PORTS in .env;"
             print "      # \"opnterm-server publish\" writes this line). Nothing listens until then."
             print "      - \"" r ":" r "\""
@@ -901,13 +1013,14 @@ volumes:
 COMPOSE
 }
 
-# caddyfile DOMAIN: the Caddyfile for the bundled Caddy.
+# caddyfile DOMAIN [UPSTREAM]: the Caddyfile for the bundled Caddy; UPSTREAM
+# is 127.0.0.1:PORT with host networking.
 caddyfile() {
     cat <<CADDY
 # Written by install.sh (re-run it to change the domain). Caddy gets and renews
 # a Let's Encrypt certificate for this domain by itself.
 $1 {
-    reverse_proxy opnterm-server:8740
+    reverse_proxy ${2:-opnterm-server:8740}
 }
 CADDY
 }
@@ -1122,6 +1235,9 @@ published() {
 
 cmd_publish() {
     [[ $# -eq 1 ]] || die 2 "usage: opnterm-server publish PORT|A-B"
+    if grep -q '^    network_mode: host$' "$YML"; then
+        die 2 "the server runs with host networking (for network discovery), so tunnels listen on 127.0.0.1 of this machine and are not published. To publish them, re-run install.sh --reconfigure and keep discovery on Docker's network."
+    fi
     parse_ports "$1" || die 2 "'$1' is not a port or a range like 21100-21109 (1024 to 65535)"
     local lo=$LO hi=$HI cur clo=0 chi=-1 nlo nhi range p port tunnels used
     cur=$(published)
@@ -1948,6 +2064,32 @@ main() {
         trusted=$(docker_gateway "$dir")
     fi
 
+    # 4. Network discovery: host networking (asked; kept on upgrades), and
+    # with it passive capture (asked; off by default).
+    local network=$OPT_DISCOVERY capture=$OPT_CAPTURE cur_network cur_capture
+    cur_network=$(env_get "$env" OPNTERM_DISCOVERY_NETWORK)
+    [[ $cur_network == host ]] || cur_network=bridge
+    cur_capture=no
+    [[ $(env_get "$env" OPNTERM_DISCOVERY_CAPTURE) != true ]] || cur_capture=yes
+    if [[ -z $network ]]; then
+        if ((ask_all)); then
+            network=$(ask_discovery "$cur_network")
+        else
+            network=$cur_network
+        fi
+    fi
+    if [[ $network == host ]]; then
+        if [[ -z $capture ]]; then
+            if ((ask_all)); then
+                capture=$(ask_capture "$cur_capture")
+            else
+                capture=$cur_capture
+            fi
+        fi
+    else
+        capture=no
+    fi
+
     # Ports for published tunnels: kept (set by "opnterm-server publish"), or
     # --publish-ports from older installs' scripts. Never asked.
     local publish tunnels
@@ -1956,6 +2098,9 @@ main() {
         [[ $publish != none ]] || publish=""
     else
         publish=$(env_get "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS)
+    fi
+    if [[ -n $publish && $network == host ]]; then
+        die 2 "published tunnel ports ($publish) need Docker's network, and discovery was given host networking. Unpublish them first ($dir/$HELPER unpublish), or keep discovery on Docker's network (--discovery-network bridge)."
     fi
     if [[ -n $publish ]]; then
         valid_range "$publish" ||
@@ -2008,6 +2153,12 @@ main() {
     if [[ $proxy == own && -n $trusted ]]; then
         say "  - trust forwarded visitor addresses from $(describe_trusted "$trusted")"
     fi
+    if [[ $network == host ]]; then
+        say "  - run it with host networking, so network discovery sees this network fully"
+        if [[ $capture == yes ]]; then
+            say "  - let its capture helper listen for ARP and DHCP (the NET_RAW right)"
+        fi
+    fi
     if ((!upgrade)); then
         say "  - add the $HELPER command (publishing tunnel ports, status, upgrades)"
     fi
@@ -2029,6 +2180,12 @@ main() {
         ensure_sessions_key "$env"
         env_set "$env" OPNTERM_PROXY "$proxy"
         env_set "$env" OPNTERM_TUNNELS_PUBLISHED_PORTS "$publish"
+        env_set "$env" OPNTERM_DISCOVERY_NETWORK "$network"
+        if [[ $capture == yes ]]; then
+            env_set "$env" OPNTERM_DISCOVERY_CAPTURE true
+        else
+            env_set "$env" OPNTERM_DISCOVERY_CAPTURE false
+        fi
         if [[ $proxy == caddy ]]; then
             env_set "$env" COMPOSE_PROFILES caddy
             env_set "$env" OPNTERM_HTTP_BIND 127.0.0.1
@@ -2042,10 +2199,12 @@ main() {
             *) env_set "$env" OPNTERM_TRUSTED_PROXIES "$trusted" ;;
         esac
     )
-    compose_yml "$publish" >"$dir/compose.yml.new"
+    compose_yml "$publish" "$network" "$capture" >"$dir/compose.yml.new"
     mv -f "$dir/compose.yml.new" "$dir/compose.yml"
     if [[ $proxy == caddy ]]; then
-        caddyfile "$domain" >"$dir/Caddyfile.new"
+        local upstream=""
+        [[ $network != host ]] || upstream=127.0.0.1:$port
+        caddyfile "$domain" "$upstream" >"$dir/Caddyfile.new"
         mv -f "$dir/Caddyfile.new" "$dir/Caddyfile"
     elif ((upgrade)); then
         # Caddy chosen before, not now: stop it.

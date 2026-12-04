@@ -53,6 +53,21 @@ pub fn overlay(old: &Value, new: Value) -> Value {
     }
 }
 
+/// Overwrites every string in `v` (and its keys' values) with zeros, then
+/// drops it: for a `Value` that held secrets (a decrypted export or backup
+/// on its way to or from the model).
+pub fn wipe(mut v: Value) {
+    fn go(v: &mut Value) {
+        match v {
+            Value::String(s) => zeroize::Zeroize::zeroize(s),
+            Value::Array(a) => a.iter_mut().for_each(go),
+            Value::Object(m) => m.values_mut().for_each(go),
+            _ => {}
+        }
+    }
+    go(&mut v);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,5 +100,13 @@ mod tests {
         let old = json!({"c": {"Own": {"id": 1, "extra": 2}}});
         let new = json!({"c": {"Own": {"id": 3}}});
         assert_eq!(overlay(&old, new.clone()), new);
+    }
+
+    #[test]
+    fn wipe_walks_every_kind_of_value() {
+        let v = serde_json::json!({"a": ["secret", {"b": "key"}], "n": 1});
+        // Only checks it walks every kind of value without panicking: the
+        // zeroing itself is the zeroize crate's.
+        wipe(v);
     }
 }

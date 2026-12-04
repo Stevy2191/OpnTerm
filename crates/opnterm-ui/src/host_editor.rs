@@ -152,6 +152,34 @@ impl HostEditor {
             Some(h) => HostForm::from_host(h),
             None => HostForm::new_in(folder),
         };
+        Self::with_form(data, modals, workspace, base, form, cx)
+    }
+
+    /// "Duplicate…": the editor of a new host copying `host` (nothing is
+    /// saved until Save).
+    pub fn duplicate(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        host: HostId,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let form = data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map_or_else(|| HostForm::new_in(None), HostForm::duplicate_of);
+        Self::with_form(data, modals, workspace, None, form, cx)
+    }
+
+    fn with_form(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        base: Option<Host>,
+        form: HostForm,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let own = match &form.settings.credential {
             CredentialChoice::Own(c) => Some(CredentialDraft::from_credential(c)),
             _ => None,

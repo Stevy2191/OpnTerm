@@ -12,10 +12,17 @@ publish = false
 name = "opnterm-server"
 path = "src/main.rs"
 
+# The passive ARP and DHCP capture (OPNTERM_DISCOVERY_CAPTURE): the only
+# part that needs NET_RAW, given to this small program alone (setcap in the
+# Dockerfile), never to the server.
+[[bin]]
+name = "opnterm-capture"
+path = "src/bin/opnterm-capture.rs"
+
 [dependencies]
 opnterm-proto = { path = "../../crates/opnterm-proto", features = ["seal"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "matched-path", "query", "ws"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "fs", "io-util", "time", "process"] }
 rusqlite.workspace = true
 argon2.workspace = true
 hkdf.workspace = true
@@ -40,6 +47,11 @@ opnterm-core = { path = "../../crates/opnterm-core", default-features = false }
 opnterm-metrics = { path = "../../crates/opnterm-metrics" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh", default-features = false, features = ["client", "ring"] }
 opnterm-telnet = { path = "../../crates/opnterm-telnet" }
+# Network discovery: the app's scanner, type guess and inventory.
+opnterm-scan = { path = "../../crates/opnterm-scan" }
+opnterm-discovery = { path = "../../crates/opnterm-discovery", features = ["scan", "proto"] }
+# The passive Bonjour listener's socket (address reuse, multicast).
+socket2 = { version = "0.6", features = ["all"] }
 alacritty_terminal.workspace = true
 bytes.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }

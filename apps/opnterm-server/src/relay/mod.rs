@@ -145,7 +145,7 @@ impl Drop for Slot {
 
 impl Relay {
     pub fn new(config: RelayConfig, shutdown: watch::Receiver<bool>) -> Relay {
-        let own = policy::own_networks();
+        let own = policy::own_networks(!config.host_network);
         Relay {
             policy: policy::Policy::new(&config, own),
             config,
@@ -154,6 +154,12 @@ impl Relay {
             buckets: Mutex::new(HashMap::new()),
             shutdown,
         }
+    }
+
+    /// Why the relay would not connect to `ip`, if it would not
+    /// (discovery scans only what the relay may reach).
+    pub(crate) fn refuses(&self, ip: std::net::IpAddr) -> Option<String> {
+        self.policy.refuses(ip)
     }
 
     /// Turns true when the server starts stopping.

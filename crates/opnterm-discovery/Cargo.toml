@@ -1,0 +1,26 @@
+[package]
+name = "opnterm-discovery"
+description = "OpnTerm network discovery: device types, scan results and the inventory, shared by the app, the server and the web page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# Converts the scanner's results (opnterm-scan, which needs a network stack).
+scan = ["dep:opnterm-scan"]
+# Devices as the server's discovery API sends them (opnterm-proto).
+proto = ["dep:opnterm-proto"]
+
+[dependencies]
+opnterm-core = { path = "../opnterm-core", default-features = false }
+opnterm-scan = { path = "../opnterm-scan", optional = true }
+opnterm-proto = { path = "../opnterm-proto", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+# The device-type rules (data/device-rules.toml).
+regex = "1"
+toml = "0.8"

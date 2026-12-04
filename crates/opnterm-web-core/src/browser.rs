@@ -144,6 +144,17 @@ pub fn confirm(question: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Today's date here, as `2026-12-04` (backup file names).
+pub fn local_date() -> String {
+    let d = js_sys::Date::new_0();
+    format!(
+        "{:04}-{:02}-{:02}",
+        d.get_full_year(),
+        d.get_month() + 1,
+        d.get_date()
+    )
+}
+
 /// "14:05" (or the browser's way of writing a time) for `ms` since the
 /// epoch, in local time.
 pub fn local_time(ms: i64) -> String {
@@ -167,4 +178,16 @@ pub async fn read_text_file(file: &web_sys::File) -> Result<String, String> {
         .ok()
         .and_then(|v| v.as_string())
         .ok_or_else(|| "The browser could not read that file.".to_string())
+}
+
+/// The bytes of a file the user picked, up to `max` bytes (an SSH config
+/// or an exported workspace).
+pub async fn read_file(file: &web_sys::File, max: f64) -> Result<Vec<u8>, String> {
+    if file.size() > max {
+        return Err(format!("{} is too large to import.", file.name()));
+    }
+    let buf = JsFuture::from(file.array_buffer())
+        .await
+        .map_err(|_| format!("The browser could not read {}.", file.name()))?;
+    Ok(js_sys::Uint8Array::new(&buf).to_vec())
 }

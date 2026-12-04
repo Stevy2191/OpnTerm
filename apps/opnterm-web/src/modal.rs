@@ -39,6 +39,18 @@ pub(crate) enum Dialog {
     Snippet(Option<SnippetId>),
     /// Rename… from a host's or folder's menu.
     Rename(Renaming),
+    /// Duplicate…: the host editor with a copy of this host.
+    Duplicate(HostId),
+    /// Import SSH config…, into the workspace or a folder of it.
+    ImportSsh(Option<FolderId>),
+    /// Import… (an `.opnterm` file), into the workspace or a folder of it.
+    Import(Option<FolderId>),
+    /// Export workspace….
+    Export,
+    /// Back up OpnTerm….
+    Backup,
+    /// Restore from backup….
+    Restore,
 }
 
 /// What Rename… renames.

@@ -446,7 +446,7 @@ pub fn host_details(ws: &WorkspaceView, id: HostId) -> Option<HostDetails> {
         Some(CredentialKind::VaultPassword { .. } | CredentialKind::VaultKey { .. }) => {
             "a credential whose secret is not saved"
         }
-        Some(CredentialKind::Agent { .. }) => "the SSH agent (the apps only)",
+        Some(CredentialKind::Agent { .. }) => "the SSH agent (not from a web page)",
         Some(CredentialKind::AskEveryTime) | None => "asks every time",
     };
     let sign_in = match &cred {

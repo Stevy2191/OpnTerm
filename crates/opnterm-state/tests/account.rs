@@ -316,6 +316,7 @@ fn admin_rows_hide_disabling_yourself() {
             disabled: false,
             created_at: 1_764_460_800, // 2025-11-30 UTC
             server_sessions: false,
+            discovery: false,
         },
         AdminUser {
             id: them,
@@ -325,6 +326,7 @@ fn admin_rows_hide_disabling_yourself() {
             disabled: true,
             created_at: 1_764_547_200,
             server_sessions: false,
+            discovery: false,
         },
     ];
     let rows = admin_rows(&users, me);

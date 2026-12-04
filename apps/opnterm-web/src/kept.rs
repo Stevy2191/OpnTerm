@@ -527,3 +527,155 @@ pub fn KeptOnServer() -> impl IntoView {
         </Show>
     }
 }
+
+/// A host's tunnels on the server, in its editor's Forwarding tab: a web
+/// page can't listen on a port, so a tunnel on the server stands in for a
+/// port forward. Each one is changed at once (not with the editor's Save).
+#[component]
+pub fn HostTunnels(host: HostId) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let state = RwSignal::new(None::<Result<(bool, Vec<Tunnel>), String>>);
+    let error = RwSignal::new(None::<String>);
+    let input = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let load = move || {
+        let Some(net) = net(ctx) else { return };
+        leptos::task::spawn_local(async move {
+            let _ = state.try_set(Some(server::host_tunnels(&net, host.0).await));
+        });
+    };
+    load();
+    if let Ok(h) = set_interval_with_handle(load, Duration::from_millis(5_000)) {
+        on_cleanup(move || h.clear());
+    }
+    let forwards = move || -> Vec<TunnelForward> {
+        state.with_untracked(|s| match s {
+            Some(Ok((_, list))) => list
+                .iter()
+                .map(|t| TunnelForward {
+                    to_host: t.to_host.clone(),
+                    to_port: t.to_port,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+    };
+    let set = move |f: Vec<TunnelForward>| {
+        let Some(net) = net(ctx) else { return };
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let r = server::set_tunnels(&net, host.0, f).await;
+            let _ = busy.try_set(false);
+            let _ = error.try_set(r.err());
+            load();
+        });
+    };
+    let add = move || match TunnelForward::parse(&input.get_untracked()) {
+        Ok(t) => {
+            let mut f = forwards();
+            if f.contains(&t) {
+                error.set(Some(format!("There is a tunnel to {} already.", t.text())));
+                return;
+            }
+            f.push(t);
+            input.set(String::new());
+            error.set(None);
+            set(f);
+        }
+        Err(e) => error.set(Some(e)),
+    };
+    let body = move || {
+        match state.get() {
+        None => view! { <p class="muted small">"Asking the server\u{2026}"</p> }.into_any(),
+        Some(Err(e)) => view! {
+            <p class="muted small">{format!("The server\u{2019}s tunnels can\u{2019}t be shown: {e}")}</p>
+        }
+        .into_any(),
+        Some(Ok((false, _))) => view! {
+            <p class="caption">
+                "A tunnel needs this host\u{2019}s credential kept on the server, which signs in \
+                 with it. In the Advanced tab, set Run sessions on the server to Credential kept \
+                 on the server, save, and connect once; then add tunnels here."
+            </p>
+        }
+        .into_any(),
+        Some(Ok((true, list))) => {
+            let rows = list
+                .into_iter()
+                .map(|t| {
+                    let gone = TunnelForward {
+                        to_host: t.to_host.clone(),
+                        to_port: t.to_port,
+                    };
+                    let label = gone.text();
+                    view! {
+                        <li class="tunnel">
+                            <span class="mono">{label}</span>
+                            <span class="muted small">{tunnel_text(&t)}</span>
+                            <button
+                                type="button"
+                                class="secondary"
+                                prop:disabled=move || busy.get()
+                                on:click=move |_| {
+                                    let mut f = forwards();
+                                    f.retain(|x| *x != gone);
+                                    set(f);
+                                }
+                            >
+                                "Remove"
+                            </button>
+                        </li>
+                    }
+                })
+                .collect_view();
+            view! {
+                <ul class="tunnels host-tunnels">{rows}</ul>
+                <div class="new-tunnel">
+                    <input
+                        type="text"
+                        class="mono-input"
+                        id="new-tunnel"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="host:port, e.g. db.lan:5432"
+                        aria-label="New tunnel to host:port"
+                        prop:value=move || input.get()
+                        on:input=move |e| input.set(event_target_value(&e))
+                        on:keydown=move |e| {
+                            if e.key() == "Enter" {
+                                // Not the editor's Save.
+                                e.prevent_default();
+                                add();
+                            }
+                        }
+                    />
+                    <button
+                        type="button"
+                        class="secondary"
+                        prop:disabled=move || busy.get()
+                        on:click=move |_| add()
+                    >
+                        "New tunnel"
+                    </button>
+                </div>
+            }
+            .into_any()
+        }
+    }
+    };
+    view! {
+        <div class="field-group">
+            <h3>"Tunnels on the server"</h3>
+            <p class="caption">
+                "The server listens on a port of its own and carries each connection through this \
+                 host to the address you give, like a port forward. Containers on the server\u{2019}s \
+                 Docker network reach that port; an admin can publish it. Tunnels change at once, \
+                 without Save."
+            </p>
+            {body}
+            <Show when=move || error.get().is_some()>
+                <p class="tunnel-error" role="alert">{move || error.get()}</p>
+            </Show>
+        </div>
+    }
+}

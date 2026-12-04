@@ -273,6 +273,54 @@ CREATE TABLE recovery_requests (
 );
 CREATE INDEX recovery_requests_user ON recovery_requests(user_id);
 ",
+    // 11: network discovery: who may scan, the networks scans found (each
+    // owned by the account whose scan found it) and their devices (the
+    // inventory's record and the last details seen, as JSON), scheduled
+    // scans, and the admin's log of who scanned what.
+    "
+ALTER TABLE users ADD COLUMN discovery INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE discovery_networks (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    subnet TEXT NOT NULL,
+    gateway_mac TEXT,
+    wifi TEXT,
+    name TEXT,
+    first_seen INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE INDEX discovery_networks_owner ON discovery_networks(owner);
+CREATE TABLE discovery_devices (
+    network INTEGER NOT NULL REFERENCES discovery_networks(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    record TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY (network, key)
+);
+CREATE TABLE discovery_schedules (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    targets TEXT NOT NULL,
+    ports TEXT,
+    every_minutes INTEGER NOT NULL,
+    enabled INTEGER NOT NULL,
+    next_run INTEGER,
+    last_run INTEGER,
+    created INTEGER NOT NULL
+);
+CREATE TABLE discovery_log (
+    id INTEGER PRIMARY KEY,
+    scan TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    targets TEXT NOT NULL,
+    started INTEGER NOT NULL,
+    ended INTEGER,
+    found INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL,
+    scheduled INTEGER NOT NULL
+);
+",
 ];
 
 /// The newest schema version this server knows.
@@ -434,6 +482,16 @@ impl Db {
             tracing::warn!("WAL checkpoint failed: {e}");
         }
     }
+}
+
+/// A yes/no setting that is on until an admin turns it off.
+pub fn get_setting_or(conn: &Connection, key: &str, default: bool) -> Result<bool, AppError> {
+    let v: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(v.map_or(default, |v| v == "true"))
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> Result<bool, AppError> {

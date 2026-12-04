@@ -33,6 +33,7 @@
 
 pub mod account;
 pub mod anim;
+pub mod backup;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 pub mod cache;
@@ -42,6 +43,7 @@ pub mod editing;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 pub mod filetree;
+pub mod import;
 pub mod join;
 pub mod keys;
 pub mod lock;

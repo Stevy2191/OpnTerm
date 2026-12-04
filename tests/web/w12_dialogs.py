@@ -152,7 +152,7 @@ with Browser(1400, 900) as b:
     assert nav == ["General", "Appearance", "Account", "Workspace", "Server", "Users and invites", "Features",
                    "Sessions", "Backups", "Recovery", "Server and updates"], nav
     labels = b.js("[...document.querySelectorAll('.setting-label')].map(x => x.innerText)")
-    assert labels[:3] == ["Lock after inactivity", "Sync", "Unlock with a passkey"], labels
+    assert labels[:4] == ["Lock after inactivity", "Sync", "Backup", "Unlock with a passkey"], labels
     # The control on the right of its label.
     lr = b.js("(() => { const r = document.querySelector('.setting-row');"
               " return [r.querySelector('.setting-text').getBoundingClientRect().right,"

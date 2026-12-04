@@ -424,6 +424,26 @@ pub async fn kept(net: &Net) -> Result<Kept, String> {
     })
 }
 
+/// A host's tunnels on the server, for its Forwarding tab: whether the
+/// server keeps its credential (a tunnel needs it), and the tunnels.
+pub async fn host_tunnels(
+    net: &Net,
+    host: Uuid,
+) -> Result<(bool, Vec<opnterm_proto::level2::Tunnel>), String> {
+    use opnterm_sync::level2 as l2;
+    let (c, s) = (&net.client, &net.shared);
+    let msg = |e: opnterm_sync::SyncError| e.user_message();
+    let kept = l2::stored_credentials(c, s)
+        .await
+        .map_err(msg)?
+        .credentials
+        .iter()
+        .any(|k| k.host == host);
+    let mut tunnels = l2::tunnels(c, s).await.map_err(msg)?.tunnels;
+    tunnels.retain(|t| t.host == host);
+    Ok((kept, tunnels))
+}
+
 /// Deletes the credential kept for `host`, with everything using it.
 pub async fn forget(net: &Net, host: Uuid) -> Result<(), String> {
     opnterm_sync::level2::forget_credential(&net.client, &net.shared, host)

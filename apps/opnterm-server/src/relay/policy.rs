@@ -116,10 +116,13 @@ fn embedded_v4(ip: IpAddr) -> Option<IpAddr> {
 /// This server's own addresses, and in a container also the networks they
 /// are on (the container's private networks, where other services of the
 /// same deployment live). On the host itself only the addresses: their
-/// networks are usually the LAN the user wants to reach.
-pub fn own_networks() -> Vec<Cidr> {
-    let in_container = std::path::Path::new("/.dockerenv").exists()
-        || std::path::Path::new("/run/.containerenv").exists();
+/// networks are usually the LAN the user wants to reach. So too for a
+/// container with host networking (`container_networks` false): its
+/// networks are the machine's.
+pub fn own_networks(container_networks: bool) -> Vec<Cidr> {
+    let in_container = container_networks
+        && (std::path::Path::new("/.dockerenv").exists()
+            || std::path::Path::new("/run/.containerenv").exists());
     let mut out = Vec::new();
     for (addr, prefix) in interface_addresses() {
         if addr.is_loopback() {

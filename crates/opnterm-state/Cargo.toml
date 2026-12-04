@@ -14,6 +14,9 @@ opnterm-metrics = { path = "../opnterm-metrics" }
 opnterm-vault = { path = "../opnterm-vault" }
 opnterm-highlight = { path = "../opnterm-highlight" }
 opnterm-proto = { path = "../opnterm-proto" }
+# Discovery: device types, scan results and the inventory (shared with the
+# server and the web page).
+opnterm-discovery = { path = "../opnterm-discovery" }
 opnterm-sync = { path = "../opnterm-sync" }
 # Skins restored from a backup obey the .opnskin package rules.
 opnterm-skin = { path = "../opnterm-skin" }
@@ -29,9 +32,6 @@ chrono.workspace = true
 minisign-verify = "0.3"
 # Approvals (proxy commands, forwards) are remembered by their SHA-256.
 sha2 = "0.11.2"
-# The Discovery tab's device-type rules (data/device-rules.toml).
-regex = "1"
-toml = "0.8"
 
 [dev-dependencies]
 tempfile = "3"

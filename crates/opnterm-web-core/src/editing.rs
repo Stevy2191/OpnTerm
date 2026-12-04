@@ -46,6 +46,16 @@ pub struct Inherited {
     pub metrics_value: bool,
     /// "Modern only (App default)".
     pub algorithms: String,
+    /// The policy itself (where a custom set starts from).
+    pub algorithms_value: opnterm_core::algorithms::AlgorithmPolicy,
+    /// "5000 lines (App default)".
+    pub scrollback: String,
+    /// "Skin default (App default)" or "14 pt (From folder “Lab”)".
+    pub font_size: String,
+    /// "Off (App default)".
+    pub log_session: String,
+    /// "On (App default)".
+    pub sudo_autofill: String,
 }
 
 /// What a host's SSH algorithm choice is, in words.
@@ -56,7 +66,42 @@ pub fn algorithms_label(p: &opnterm_core::algorithms::AlgorithmPolicy) -> &'stat
     } else if *p == AlgorithmPolicy::with_legacy() {
         "Also older ones"
     } else {
-        "A custom set (made in the apps)"
+        "A custom set"
+    }
+}
+
+fn on_off(on: bool, from: String) -> String {
+    format!("{} ({from})", if on { "On" } else { "Off" })
+}
+
+/// Why a custom algorithm set can't be saved: a kind with nothing on.
+pub fn algorithms_problem(p: &opnterm_core::algorithms::AlgorithmPolicy) -> Option<String> {
+    use opnterm_core::algorithms::{AlgKind, SshAlgorithm};
+    let on = p.effective();
+    [
+        AlgKind::Kex,
+        AlgKind::HostKey,
+        AlgKind::Cipher,
+        AlgKind::Mac,
+    ]
+    .into_iter()
+    .find(|k| !on.iter().any(|a: &SshAlgorithm| a.kind() == *k))
+    .map(|k| {
+        format!(
+            "Turn on at least one {} algorithm: a connection needs one of each kind.",
+            algorithm_kind_name(k)
+        )
+    })
+}
+
+/// "key exchange", "host key", "cipher" or "MAC".
+pub fn algorithm_kind_name(k: opnterm_core::algorithms::AlgKind) -> &'static str {
+    use opnterm_core::algorithms::AlgKind;
+    match k {
+        AlgKind::Kex => "key exchange",
+        AlgKind::HostKey => "host key",
+        AlgKind::Cipher => "cipher",
+        AlgKind::Mac => "MAC",
     }
 }
 
@@ -147,6 +192,19 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
             algorithms_label(&e.algorithms.value),
             from(&e.algorithms.source)
         ),
+        algorithms_value: e.algorithms.value.clone(),
+        scrollback: format!(
+            "{} lines ({})",
+            e.scrollback.value,
+            from(&e.scrollback.source)
+        ),
+        font_size: if e.font_size.source == opnterm_core::inherit::Source::App {
+            format!("Skin default ({})", from(&e.font_size.source))
+        } else {
+            format!("{} pt ({})", e.font_size.value, from(&e.font_size.source))
+        },
+        log_session: on_off(e.log_session.value, from(&e.log_session.source)),
+        sudo_autofill: on_off(e.sudo_autofill.value, from(&e.sudo_autofill.source)),
     }
 }
 
@@ -353,6 +411,7 @@ mod tests {
         lab.defaults.credential = CredentialChoice::Saved(admin.id);
         lab.defaults.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(10))));
         lab.defaults.tmux = Inheritable::Value(true);
+        lab.defaults.font_size = Inheritable::Value(15.0);
         WorkspaceView {
             networks: Vec::new(),
             workspace: Some(Workspace {
@@ -408,6 +467,36 @@ mod tests {
         );
         let f = inherited(&w, Layer::Folder { parent: None });
         assert_eq!(f.jump, "Direct connection (App default)");
+
+        // The Terminal tab's settings.
+        assert_eq!(i.font_size, "15 pt (From folder \u{201c}Lab\u{201d})");
+        assert_eq!(top.font_size, "Skin default (App default)");
+        assert!(
+            top.scrollback.ends_with(" lines (App default)"),
+            "{}",
+            top.scrollback
+        );
+        assert!(top.log_session.ends_with("(App default)"));
+        assert!(top.sudo_autofill.ends_with("(App default)"));
+    }
+
+    #[test]
+    fn a_custom_algorithm_set_needs_one_of_each_kind() {
+        use opnterm_core::algorithms::{AlgorithmPolicy, SshAlgorithm};
+        assert_eq!(algorithms_problem(&AlgorithmPolicy::modern()), None);
+        let mut p = AlgorithmPolicy::modern();
+        p.enabled.remove(&SshAlgorithm::HmacSha2_256Etm);
+        p.enabled.remove(&SshAlgorithm::HmacSha2_256);
+        // HMAC-SHA1 is on, but legacy is off: no MAC is left.
+        p.enabled.insert(SshAlgorithm::HmacSha1);
+        assert!(
+            algorithms_problem(&p)
+                .unwrap()
+                .contains("one MAC algorithm")
+        );
+        p.legacy_enabled = true;
+        assert_eq!(algorithms_problem(&p), None);
+        assert_eq!(algorithms_label(&p), "A custom set");
     }
 
     #[test]

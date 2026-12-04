@@ -15,6 +15,9 @@
 //!   `Include` inside a `Host` block only applies to the hosts that block
 //!   matches (its own `Host` lines included).
 //!
+//! The web page reads only the file picked ([`read_ssh_config_text`]): its
+//! `Include` lines are listed in the notes, not followed.
+//!
 //! Each alias named on a `Host` line without wildcards becomes one host.
 //! `Match` blocks are skipped (their conditions need a live connection),
 //! and the result says so.
@@ -22,7 +25,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use opnterm_core::forward::{PortForward, validate_forwards};
+use crate::forward::{PortForward, validate_forwards};
 
 /// Includes nested deeper than this are not read (OpenSSH uses 16 too).
 const MAX_INCLUDE_DEPTH: usize = 16;
@@ -91,12 +94,25 @@ struct Reader<'a> {
     match_blocks: usize,
     /// Files being read (to stop include loops).
     open: Vec<PathBuf>,
+    /// Whether `Include` reads files (not in a browser).
+    files: bool,
 }
 
 /// Reads `path` (normally `~/.ssh/config`) and the files it includes.
 /// `home` is the user's home folder (for `~`, `%d` and relative includes).
 pub fn read_ssh_config(path: &Path, home: &Path, local_user: &str) -> std::io::Result<SshConfig> {
     let text = read_limited(path)?;
+    Ok(read(&text, Some(path), home, local_user))
+}
+
+/// Reads a config from its text alone, as the web page does with the file
+/// someone picked: `Include` lines are not followed, and the notes name
+/// them.
+pub fn read_ssh_config_text(text: &str, home: &Path, local_user: &str) -> SshConfig {
+    read(text, None, home, local_user)
+}
+
+fn read(text: &str, path: Option<&Path>, home: &Path, local_user: &str) -> SshConfig {
     let mut r = Reader {
         home,
         blocks: vec![Block {
@@ -108,9 +124,10 @@ pub fn read_ssh_config(path: &Path, home: &Path, local_user: &str) -> std::io::R
         guards: Vec::new(),
         notes: Vec::new(),
         match_blocks: 0,
-        open: vec![path.to_path_buf()],
+        open: path.map(Path::to_path_buf).into_iter().collect(),
+        files: path.is_some(),
     };
-    r.read_text(&text, 0);
+    r.read_text(text, 0);
     if r.match_blocks > 0 {
         r.notes.push(format!(
             "{} skipped: their conditions can only be checked while connecting.",
@@ -126,7 +143,7 @@ pub fn read_ssh_config(path: &Path, home: &Path, local_user: &str) -> std::io::R
         .filter(|(a, guards)| guards.iter().all(|g| applies(g, a)))
         .filter_map(|(a, _)| resolve(&r.blocks, a, home, local_user, &mut notes))
         .collect();
-    Ok(SshConfig { hosts, notes })
+    SshConfig { hosts, notes }
 }
 
 fn read_limited(path: &Path) -> std::io::Result<String> {
@@ -182,6 +199,14 @@ impl Reader<'_> {
     }
 
     fn include(&mut self, patterns: &[String], depth: usize) {
+        if !self.files {
+            self.notes.push(format!(
+                "Include {} was not read: the web page reads only the file you picked. \
+                 Import that file on its own to add its hosts.",
+                patterns.join(" ")
+            ));
+            return;
+        }
         if depth + 1 > MAX_INCLUDE_DEPTH {
             self.notes
                 .push("Includes nested too deeply were not read.".to_string());

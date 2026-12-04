@@ -251,6 +251,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
+            discovery: None,
         },
     )
     .await
@@ -293,6 +294,7 @@ async fn admin_with(s: &Server) {
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
+            discovery: None,
         };
         // The server always says where server sessions stand (off here).
         let got = admin_set_settings(&c, &shared, &want).await.unwrap();
@@ -306,6 +308,8 @@ async fn admin_with(s: &Server) {
                 update_check: Some(false),
                 // No sessions key here, so a new server leaves them off.
                 server_sessions_new_accounts: Some(false),
+                // And discovery's switches (on, not shared, no schedules).
+                discovery: Some(Default::default()),
                 ..want
             }
         );

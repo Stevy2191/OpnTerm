@@ -43,10 +43,10 @@ traffic graphs.
 |---|---|---|
 | Plan written | Done | 2026-12-04 · LordSodomiser (Claude) |
 | Owner answers to the questions below | Done | 2026-12-04 · see the commit · LordSodomiser (Claude), the owner's answers |
-| 1: getting hosts in: SSH config import, workspace export and import, Duplicate host | Not started | |
-| 2: back up and restore in the browser | Not started | |
-| 3: no "use the OpnTerm app" dead ends (#66) | Not started | |
-| 4: discovery on the server: the scan, its settings and limits | Not started | |
+| 1: getting hosts in: SSH config import, workspace export and import, Duplicate host | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 2: back up and restore in the browser | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 3: no "use the OpnTerm app" dead ends (#66) | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 4: discovery on the server: the scan, its settings and limits | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 5: discovery in the web page: the Discovery tab and the inventory | Not started | |
 | 6: topology: switches, LLDP and CDP neighbours, where each device is plugged in | Not started | |
 | 7: the browser-only lifecycle test, docs and screenshots | Not started | |
@@ -327,3 +327,92 @@ Panopticon's Topology page, for networks with managed switches.
   scheduled scans and the passive capture are switched, the installer asks
   about Docker networking, switch secrets are encrypted at rest, and
   Panopticon code stays in the server. See the questions above.
+- 2026-12-04, part 1 done. The SSH config reader and the import rows and
+  plan moved from `opnterm-state` to `opnterm-core` (`ssh_config`,
+  `ssh_config_import`), with the export dialogs' texts (`export_flow`, the
+  old `opnterm-state::transfer`). The app keeps the same paths through
+  re-exports. `export` builds for the browser too: `plan_import` works out
+  what an import writes without the app's store, and `apply_import_mapped`
+  saves that plan. In the browser, `Include` lines are listed and not
+  followed, and key files cannot be read, so imported hosts ask for the
+  password (the dialog says which keys to add under Credentials). The page
+  also asks for the user name for hosts with no `User` line, which `ssh`
+  would take from the computer. Import… is in the workspace's and a
+  folder's menu, as in the app; from the workspace's menu it can also go
+  into a new workspace. The app's host menu has Duplicate… too
+  (`HostForm::duplicate_of`). The web size budget went from 1728 to
+  1792 KiB (the bundle is 1731 KiB): the export file is now read and
+  written through `serde_json::Value`, as the page reads records, which
+  saved 30 KiB of the growth.
+- 2026-12-04, part 2 done. The restore rules the app and the page share
+  (new names with " (restored)", the plan's notes, the passphrase check,
+  the error texts) moved from `opnterm-state::app_backup` to
+  `opnterm-core::backup_flow`, and workspace names to
+  `opnterm-core::workspace_names`; the app keeps the same paths. `backup`
+  builds for the browser. Back up OpnTerm… and Restore from backup… are a
+  "Backup" row in Settings > General. The page's backup holds every
+  workspace of the account (they are all server workspaces, unlike the
+  app's, which holds only Local ones), so the app restores it as Local
+  workspaces. The restore screen also lets you untick a workspace. The
+  backup's settings are left out with the profiles and skins. Exports and
+  backups are written through `serde_json::Value`, which is wiped
+  (`opnterm_core::json::wipe`) once written, so no copy of a secret stays
+  in memory.
+- 2026-12-04, part 3 done. A changed host key was already handled in the
+  browser (Replace saved key…, then Replace and connect), so that row
+  needed only its test. When a host can't be opened, the error banner
+  offers the fix: **Choose a credential** (a deleted credential, or the
+  SSH agent) opens the host editor on General, and **Choose a jump host**
+  (a proxy command) opens it on Advanced (`connect::PlanFix`). The
+  failing host may be a jump host, so the button names that host. Serial,
+  RDP and VNC say why they can't open. SSH algorithms has a fourth choice,
+  **Choose each one**: the app's Allow legacy algorithms and the four
+  kinds' checkboxes, with at least one of each kind. The Terminal tab
+  edits scrollback, font size, session logging and filling the sudo
+  password for the apps. The page's own terminal still keeps 5000 lines
+  and the skin's font size, and does not log or fill sudo passwords; the
+  tab says so. The number parsers moved from `opnterm-state::host_draft`
+  to `opnterm-core::forms`. The Forwarding tab shows the server's tunnels
+  for an SSH host, with **New tunnel** and Remove, which change at once.
+  A host whose credential the server does not keep is told how to set
+  that up. The browser test is `w17_dead_ends`, with an app-made backup
+  (`tests/web/fixtures/dead-ends.opnbackup`). Its tunnel step needs server
+  sessions, so the test seed turns them on when
+  `OPNTERM_SEED_SERVER_SESSIONS` is set, and `run.sh` sets that and a
+  sessions key for this test only. The web size budget went from 1792 to
+  1856 KiB (the bundle is 1796 KiB).
+- 2026-12-04, part 4 done. The app's discovery logic (device types and
+  their rules, the found device, targets and ports, the inventory, scan
+  import) moved from `opnterm-state` to a new crate, `opnterm-discovery`,
+  so the server and the page share it; `opnterm-state` re-exports it and
+  keeps saving to the app's store, and `NetworkRow` moved to
+  `opnterm-core::discovery_types`. The scanner's device becomes the
+  table's with `discovery::from_scan` (feature `scan`, the old
+  `opnterm-ui` code), and `wire` (feature `proto`) converts it to and from
+  the API's `opnterm_proto::discovery::Device`. The server's
+  `discovery` module follows a scan through an event cursor
+  (`GET /v1/discovery/scans/{id}?after=N`, polled) rather than a stream,
+  keeps running and recent scans in memory for an hour, and remembers a
+  finished scan per network: the server's own subnet that holds the
+  address, else the subnet typed, else its /24, matched by subnet and
+  gateway MAC as the app does. A network belongs to the account whose scan
+  found it; without Shared inventory, a scan is matched only against its
+  own account's networks (an admin's too). Addresses and ports the relay
+  refuses are left out of a scan, and the answer says how many; a scan
+  with none left is refused. Passive sightings mark devices already
+  remembered (by address, or by MAC for a DHCP request with no address);
+  they never add one. The DHCP parameter list is not kept, since the
+  device-type rules have nothing to match it with yet. The ARP and DHCP
+  capture is a separate program, `opnterm-capture`, with the one file
+  capability; the server reads its lines, so the server process never
+  holds `NET_RAW`. In capture mode the installer also lifts
+  `no-new-privileges` for the server's container, without which the file
+  capability is not granted. With host networking the server listens on
+  `OPNTERM_PORT` of the machine (new `OPNTERM_BIND`, 127.0.0.1 behind the
+  bundled Caddy, which runs with host networking too), tunnels listen on
+  127.0.0.1 only, published tunnels are refused, and the relay refuses
+  only the machine's own addresses, not its networks. The admin's settings
+  carry `discovery` (Network discovery, Shared inventory, Scheduled
+  scans), users carry `discovery` (Allow discovery), and the log is
+  `/v1/admin/discovery/log`. Database migration 11. The tests are
+  `apps/opnterm-server/tests/discovery.rs` and new `install.bats` cases.

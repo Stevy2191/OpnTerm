@@ -19,6 +19,7 @@ use opnterm_web_core::FetchTransport;
 use opnterm_web_core::account::{SignInStep, WebAccount, finish_sign_in, start_sign_in};
 use opnterm_web_core::browser;
 use opnterm_web_core::cache::ItemCache;
+use opnterm_web_core::connect::{PlanError, PlanFix};
 use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
@@ -108,6 +109,12 @@ pub(crate) struct Ctx {
     pub(crate) screen: RwSignal<Screen>,
     pub(crate) busy: RwSignal<bool>,
     pub(crate) error: RwSignal<Option<String>>,
+    /// A button for the error showing now (the text it belongs to, so a
+    /// later error never shows it): opens the host editor where the fix
+    /// is.
+    pub(crate) error_fix: RwSignal<Option<(String, WorkspaceId, PlanFix)>>,
+    /// The tab the next host editor opens on (then back to General).
+    pub(crate) editor_tab: StoredValue<usize>,
     /// A short note in the status bar ("Address copied").
     pub(crate) note: RwSignal<Option<String>>,
     /// Shown on the sign-in screen (after a password reset).
@@ -167,6 +174,40 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
+    /// Shows why `host` can't be opened, with the fix's button if there
+    /// is one.
+    pub(crate) fn plan_error(self, ws: WorkspaceId, e: &PlanError) {
+        let text = e.to_string();
+        self.error_fix.set(e.fix().map(|f| (text.clone(), ws, f)));
+        self.error.set(Some(text));
+    }
+
+    /// The fix for the error showing now.
+    fn fix_now(self) -> Option<(WorkspaceId, PlanFix)> {
+        let error = self.error.get()?;
+        self.error_fix
+            .get()
+            .filter(|(text, ..)| *text == error)
+            .map(|(_, ws, f)| (ws, f))
+    }
+
+    /// Opens the host editor where `fix` is.
+    fn open_fix(self, ws: WorkspaceId, fix: PlanFix) {
+        self.error.set(None);
+        self.editor_tab.set_value(match fix {
+            PlanFix::Credential(_) => 0,
+            PlanFix::ConnectThrough(_) => 3,
+        });
+        crate::frame::open_in(
+            self,
+            ws,
+            crate::modal::Dialog::Host {
+                id: Some(fix.host()),
+                folder: None,
+            },
+        );
+    }
+
     fn new() -> Self {
         Ctx {
             account: StoredValue::new_local(None),
@@ -182,6 +223,8 @@ impl Ctx {
             screen: RwSignal::new(Screen::SignIn),
             busy: RwSignal::new(false),
             error: RwSignal::new(None),
+            error_fix: RwSignal::new(None),
+            editor_tab: StoredValue::new(0),
             note: RwSignal::new(None),
             signin_note: RwSignal::new(None),
             email: RwSignal::new(String::new()),
@@ -435,6 +478,30 @@ impl Ctx {
         });
     }
 
+    /// Makes several changes at once (an import): all or none.
+    pub(crate) fn change_all(
+        self,
+        changes: Vec<Change>,
+        done: impl FnOnce(Result<(), String>) + 'static,
+    ) {
+        leptos::task::spawn_local(async move {
+            let Some(mut a) = self.take_when_free().await else {
+                done(Err("The page is busy. Try again.".into()));
+                return;
+            };
+            let res = a.change_all(changes, browser::unix_ms());
+            let stored = res
+                .is_ok()
+                .then(|| (cache_key(a.user().id), a.cache().to_json()));
+            self.put_back(a);
+            if let Some((key, json)) = stored {
+                browser::save(&key, &json).await;
+                self.sync_soon();
+            }
+            done(res);
+        });
+    }
+
     /// A host's Metrics, in its own tab (opened once per host).
     pub(crate) fn show_metrics(self, h: HostId) {
         self.metrics_tabs.update(|t| {
@@ -632,6 +699,15 @@ pub fn App() -> impl IntoView {
                     <Show when=move || ctx.error.get().is_some()>
                         <p class="banner err" role="alert">
                             {move || ctx.error.get()}
+                            {move || ctx.fix_now().map(|(ws, fix)| view! {
+                                <button
+                                    type="button"
+                                    class="secondary fix"
+                                    on:click=move |_| ctx.open_fix(ws, fix)
+                                >
+                                    {fix.label()}
+                                </button>
+                            })}
                             <button
                                 type="button"
                                 class="link"

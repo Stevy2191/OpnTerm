@@ -58,6 +58,29 @@ pub struct WorkspaceSnapshot {
     pub networks: Vec<crate::network::Network>,
 }
 
+/// The key for a new folder (`folder`) or host placed after the last one of
+/// its kind in `parent`.
+pub fn next_order_key(
+    snap: &WorkspaceSnapshot,
+    parent: Option<crate::ids::FolderId>,
+    folder: bool,
+) -> crate::order::OrderKey {
+    let last = if folder {
+        snap.folders
+            .iter()
+            .filter(|f| f.parent == parent)
+            .map(|f| &f.order_key)
+            .max()
+    } else {
+        snap.hosts
+            .iter()
+            .filter(|h| h.folder == parent)
+            .map(|h| &h.order_key)
+            .max()
+    };
+    crate::order::OrderKey::between(last, None)
+}
+
 #[cfg(feature = "sqlite")]
 pub struct WorkspaceRepo<'a> {
     pub store: &'a Store,

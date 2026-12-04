@@ -3,7 +3,7 @@
 //! `opnterm-server` entry point: environment -> Config, logging, run.
 
 use opnterm_server::Config;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 fn main() {
     // Files we create (database, -wal/-shm, journals) are private to this user.
@@ -32,7 +32,7 @@ fn main() {
         Err(e) => fail(&format!("cannot start the runtime: {e}")),
     };
     let result = rt.block_on(async {
-        let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port));
+        let addr = SocketAddr::from((config.bind, config.port));
         let listener = tokio::net::TcpListener::bind(addr)
             .await
             .map_err(|e| format!("cannot listen on {addr}: {e}"))?;

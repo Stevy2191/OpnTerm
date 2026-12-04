@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Export and import dialogs: options, error texts, and the import steps
 //! (file → passphrase if needed → preview → conflict policy → apply).
+//! Shared by the app and the web page.
 
-use opnterm_core::export::{
-    ConflictPolicy, ExportBundle, ExportError, ExportOptions, ImportPreview, read_export,
+use crate::export::{
+    ConflictPolicy, ExportBundle, ExportError, ExportOptions, ImportPreview, MIN_PASSPHRASE_CHARS,
+    read_export,
 };
-use opnterm_core::repo::WorkspaceSnapshot;
-use opnterm_core::secret::Secret;
-
-use crate::unlock::{PasswordIssue, check_new_password};
+use crate::repo::WorkspaceSnapshot;
+use crate::secret::Secret;
 
 /// Shown for an export file from a newer OpnTerm.
 pub const NEWER_FORMAT_TEXT: &str =
@@ -39,16 +39,37 @@ pub fn export_options(
     if !include_secrets {
         return Ok(ExportOptions::default());
     }
-    match check_new_password(passphrase, confirm) {
-        Ok(()) => Ok(ExportOptions {
-            include_secrets: true,
-            passphrase: Some(Secret::from(passphrase.to_string())),
-        }),
-        Err(PasswordIssue::TooShort { min }) => {
-            Err(format!("The passphrase needs at least {min} characters."))
-        }
-        Err(PasswordIssue::Mismatch) => Err("The passphrases do not match.".into()),
+    if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
+        return Err(format!(
+            "The passphrase needs at least {MIN_PASSPHRASE_CHARS} characters."
+        ));
     }
+    if passphrase != confirm {
+        return Err("The passphrases do not match.".into());
+    }
+    Ok(ExportOptions {
+        include_secrets: true,
+        passphrase: Some(Secret::from(passphrase.to_string())),
+    })
+}
+
+/// A file name for an export of `name`: unsafe characters replaced, with
+/// the `.opnterm` extension.
+pub fn export_file_name(name: &str) -> String {
+    let safe: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = safe.trim_matches('.').trim();
+    let safe = if safe.is_empty() { "export" } else { safe };
+    format!("{safe}.opnterm")
 }
 
 /// Whether to ask before writing over `path`. The native save panel asks
@@ -275,7 +296,7 @@ impl ImportFlow {
         self.busy = false;
         match result {
             Ok(bundle) => {
-                self.preview = Some(opnterm_core::export::preview_import(&bundle, existing));
+                self.preview = Some(crate::export::preview_import(&bundle, existing));
                 self.bundle = Some(bundle);
                 self.bytes.clear();
                 self.error = None;

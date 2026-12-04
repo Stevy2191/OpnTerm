@@ -687,7 +687,9 @@ fn admin_endpoints_require_admin() {
             &json!({"registration_open": false, "require_2fa": false,
                     "server_sessions": {"per_session": false, "stored": false},
                     "server_sessions_new_accounts": false,
-                    "signin_animation": "molten_pour", "update_check": false})
+                    "signin_animation": "molten_pour", "update_check": false,
+                    "discovery": {"enabled": true, "shared_inventory": false,
+                                  "scheduled_scans": false}})
         )
     );
     let (st, v) = s.put_auth("/v1/admin/settings", &a, &settings);
@@ -696,6 +698,8 @@ fn admin_endpoints_require_admin() {
     want["signin_animation"] = json!("molten_pour");
     want["update_check"] = json!(false);
     want["server_sessions_new_accounts"] = json!(false);
+    want["discovery"] =
+        json!({"enabled": true, "shared_inventory": false, "scheduled_scans": false});
     assert_eq!((st, &v), (200, &want));
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["registration_open"], true);
@@ -741,6 +745,7 @@ fn invite_flow_end_to_end() {
             [
                 "created_at",
                 "disabled",
+                "discovery",
                 "email",
                 "id",
                 "is_admin",

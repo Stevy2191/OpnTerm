@@ -52,6 +52,7 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
             c,
             crate::sessions::NEW_ACCOUNTS_SETTING,
         )?),
+        discovery: Some(crate::discovery::read_settings(c)?),
     })
 }
 
@@ -121,6 +122,9 @@ pub async fn put_settings(
             if let Some(a) = &req.signin_animation {
                 put(ANIMATION_SETTING, a)?;
             }
+            if let Some(d) = &req.discovery {
+                crate::discovery::save_settings(&tx, d)?;
+            }
             let s = read_settings(&tx, web)?;
             tx.commit()?;
             Ok(s)
@@ -141,6 +145,9 @@ pub async fn put_settings(
                 .live
                 .end_level(level, "an admin turned server sessions off");
         }
+    }
+    if let Some(d) = &s.discovery {
+        crate::discovery::settings_changed(&state, d);
     }
     // Level 2 off: everything kept is deleted (credentials, tunnels,
     // schedules and their runs, metrics).
@@ -199,8 +206,8 @@ pub async fn list_users(
         .db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT id, email, is_admin, totp_enabled, disabled, created, server_sessions
-                 FROM users ORDER BY created, rowid",
+                "SELECT id, email, is_admin, totp_enabled, disabled, created, server_sessions,
+                 discovery FROM users ORDER BY created, rowid",
             )?;
             let rows = st.query_map([], |r| {
                 Ok((
@@ -213,6 +220,7 @@ pub async fn list_users(
                         disabled: r.get(4)?,
                         created_at: r.get(5)?,
                         server_sessions: r.get(6)?,
+                        discovery: r.get(7)?,
                     },
                 ))
             })?;
@@ -278,6 +286,7 @@ pub async fn set_disabled(
             .live
             .end_user(&id_for_handoffs, "the account was disabled");
         crate::sessions::stored::forget_user(&state, &id_for_handoffs).await?;
+        crate::discovery::forget_user(&state, &id_for_handoffs);
     }
     tracing::info!("account {}", if disabled { "disabled" } else { "enabled" });
     Ok(Json(Empty {}))

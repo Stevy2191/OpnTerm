@@ -539,6 +539,21 @@ textarea {
 textarea.mono { font-family: var(--mono); font-size: calc(12px * var(--z)); }
 textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 label.file input { padding: 4px; }
+/* Import SSH config: one row per host, as in the app. */
+.config-rows {
+  list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.config-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; }
+.config-row + .config-row { border-top: 1px solid var(--border); }
+.config-row label.check { flex: 1; min-width: 0; align-items: flex-start; }
+.config-row label.check input { margin-top: 3px; }
+.config-host { display: flex; flex-direction: column; min-width: 0; }
+.config-line { display: flex; gap: 8px; min-width: 0; }
+.config-line .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.config-found { margin: 0; }
+.setting-buttons { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.backup-list { margin: 0; padding-left: 18px; }
 .notices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .notices li {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
@@ -1061,3 +1076,21 @@ button.secondary.current { background: var(--selected); }
   color: color-mix(in srgb, var(--parchment-text) 80%, transparent);
 }
 [data-card=slab] .snippet { border-radius: 3px; background: linear-gradient(180deg, var(--card), var(--bg)); }
+.content > .banner button.fix { flex: none; white-space: nowrap; padding: 3px 10px; }
+/* The host editor's custom SSH algorithm set, as in the app. */
+.alg-set { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.alg-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; }
+.alg-group { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.alg-group legend {
+  padding: 0; margin-bottom: 4px; font-size: calc(11px * var(--z)); font-weight: 600;
+  text-transform: uppercase; color: var(--muted);
+}
+.modal .alg-set label.check.muted { color: var(--muted); }
+.alg-set .mono { font-size: calc(12px * var(--z)); overflow-wrap: anywhere; }
+.host-tunnels { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.host-tunnels .tunnel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.host-tunnels .tunnel button { margin-left: auto; padding: 3px 10px; }
+.new-tunnel { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.new-tunnel input { flex: 1; min-width: 0; }
+.new-tunnel button { flex: none; }
+.tunnel-error { color: var(--err); margin: 6px 0 0; }

@@ -79,6 +79,8 @@ Options, for scripts or a second run:
 | `--domain NAME` | Domain for `--proxy caddy` |
 | `--dir PATH` | Install folder (asked on a first install, offering `opnterm/` in the current folder; `/opt/opnterm` with `--yes`) |
 | `--port N` | Port on this machine (asked on a first install; default 8740, or the next free one) |
+| `--discovery-network host\|bridge` | Asked on a first install: "Let discovery see this network fully?" `host` runs the server (and the bundled Caddy) with host networking (Linux), so [network discovery](#network-discovery) finds MAC addresses, manufacturers and Bonjour names; `bridge` (the default) keeps Docker's own network. Kept on a re-run |
+| `--capture yes\|no` | With host networking, asked next: "Listen for devices passively?" `yes` lets the capture helper hear ARP and DHCP between scans; it needs the `NET_RAW` right (default `no`) |
 | `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
 | `--advanced` | Also ask which proxy addresses to trust (and the port on an upgrade or with Caddy) |
 | `--reconfigure` | On an existing install, ask the questions again |
@@ -137,6 +139,7 @@ takes effect at once with no restart.
 | Server sessions (level 1) and kept credentials (level 2) | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
 | Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
 | Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
+| Network discovery on or off, Shared inventory, Scheduled scans, who may scan | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
 | Backups: on or off, when, where (this machine's folder or an SFTP server), the backup key | Restoring a backup (`--restore`) |
 | Publishing and unpublishing tunnels | Changing the sessions key (`OPNTERM_SESSIONS_KEY_PREVIOUS`) |
 
@@ -699,6 +702,62 @@ project's own.
   port, time; never a credential or what a session shows), kept for 90 days or
   10,000 entries and included in backups. An admin reads it through the API
   (`/v1/admin/server-sessions-log`).
+
+## Network discovery
+
+The web page's Discovery tab scans from the server, with the same scanner, device
+types and inventory as the apps' Discovery. It is on by default for admins; an admin
+allows it for others (**Allow discovery** on an account) and has three switches:
+**Network discovery** (off: nobody scans), **Shared inventory** (off: each account
+sees the networks its own scans found, admins see everyone's; on: everyone allowed
+sees and adds to all of them) and **Scheduled scans** (off: no schedule runs).
+
+- **What it may scan** is what the relay may reach: the
+  [relay settings](#relay-settings) (`OPNTERM_RELAY_ALLOW`, `OPNTERM_RELAY_DENY`,
+  `OPNTERM_RELAY_PORTS`) apply to every address and port of a scan, and what they
+  refuse is left out (the scan says how many). A disabled account can't scan.
+- **One scan at a time** per account, and three at once on the server. A scan
+  covers at most `OPNTERM_DISCOVERY_MAX_ADDRESSES` addresses (1024, a /22).
+- **What is kept.** A finished scan is remembered per network, as in the apps: new,
+  changed and gone devices, the names, types and notes people give them, and when
+  each was first and last seen. A network is the server's own subnet that holds the
+  address, else the subnet typed in the scan, else the address's /24. The inventory
+  is in the database, so backups include it. Running scans are in memory only.
+- **On Docker's network** (the default) the server reaches your LAN through
+  Docker's NAT: scans find addresses, open ports, ping, and the names DNS, NetBIOS,
+  SNMP and UPnP give, but no MAC addresses or manufacturers, and Bonjour does not
+  cross the NAT. **With host networking** (`install.sh --discovery-network host`)
+  the server is on the machine's own networks: it finds MAC addresses and
+  manufacturers too, and listens for Bonjour announcements between scans, which
+  mark remembered devices as heard. The server then listens on `OPNTERM_PORT` of
+  the machine itself (on 127.0.0.1 behind the bundled Caddy, which runs with host
+  networking too), tunnels on the server listen on 127.0.0.1 only, and tunnels
+  can't be published. The relay then refuses only the machine's own addresses,
+  not the networks they are on.
+- **Passive capture** (`install.sh --capture yes`, host networking only): a small
+  helper, `opnterm-capture`, hears ARP and DHCP requests (not in promiscuous
+  mode), so devices are noticed between scans, with the hostname and vendor a DHCP
+  request gives. It is the only part that opens a raw socket. The image gives it,
+  and only it, the `NET_RAW` file capability; the installer adds `NET_RAW` to the
+  container and lifts `no-new-privileges` for the server's container (Caddy keeps
+  it). The server itself runs without any capability. Without them the helper
+  can't open its socket, the server logs why, and capture shows as off.
+- **Scheduled scans**, when an admin turned them on: up to 20 per account, every
+  15 minutes to once a day. A schedule whose account may no longer scan waits, and
+  runs again once it may.
+- **The log.** Each scan (who, which range, when, how many devices found, how it
+  ended, and whether a schedule ran it) is logged; never names, banners or what a
+  device said. An admin reads it through the API (`/v1/admin/discovery/log`); it
+  keeps a year or 10,000 scans.
+- **Settings**, in `.env` (`install.sh` sets the first two):
+
+  | Variable | Default | |
+  |---|---|---|
+  | `OPNTERM_DISCOVERY_NETWORK` | `bridge` | `host` when the container has host networking |
+  | `OPNTERM_DISCOVERY_CAPTURE` | `false` | run the passive ARP and DHCP capture (needs `host` and `NET_RAW`) |
+  | `OPNTERM_DISCOVERY_MAX_ADDRESSES` | `1024` | the most addresses one scan covers (1 to 1024) |
+  | `OPNTERM_DISCOVERY` | `true` | `false` turns discovery off whatever the admin settings say |
+  | `OPNTERM_BIND` | all addresses | the address the server listens on (host networking: `OPNTERM_HTTP_BIND`) |
 
 ## Good to know
 

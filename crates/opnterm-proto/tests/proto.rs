@@ -43,6 +43,7 @@ fn admin_user() -> AdminUser {
         disabled: false,
         created_at: 1,
         server_sessions: true,
+        discovery: false,
     }
 }
 
@@ -258,6 +259,7 @@ fn roundtrip_every_type() {
         signin_animation: None,
         update_check: None,
         server_sessions_new_accounts: None,
+        discovery: None,
     });
     rt(AdminSettings {
         registration_open: true,
@@ -270,6 +272,7 @@ fn roundtrip_every_type() {
         signin_animation: None,
         update_check: None,
         server_sessions_new_accounts: None,
+        discovery: None,
     });
     // Older peers neither send nor expect the field.
     let old: AdminSettings =

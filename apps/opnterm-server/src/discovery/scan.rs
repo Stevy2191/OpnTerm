@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Scans: started by a person or a schedule, run with the app's scanner,
+//! followed by the page through an event cursor
+//! (`GET /v1/discovery/scans/{id}?after=N`), and remembered in the
+//! inventory when they finish. Kept in memory: a restart forgets running
+//! and recent scans (the inventory and the log stay).
+
+use super::{Access, MAX_RUNNING, access, store};
+use crate::api::{ApiJson, AuthUser, State};
+use crate::error::AppError;
+use axum::Json;
+use axum::extract::{Path, Query, State as S};
+use opnterm_discovery::discovery::{DiscoveredDevice, from_scan, parse_ports, parse_targets};
+use opnterm_discovery::wire::to_wire;
+use opnterm_proto::discovery::{
+    Device, ScanEvents, ScanInfo, ScanList, ScanRequest, ScanResult, ScanStarted, ScanState,
+};
+use opnterm_proto::{Empty, ErrorCode};
+use opnterm_scan::{Community, Network, ScanEvent, ScanOptions};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+/// How long a finished scan can still be followed.
+const KEEP_FINISHED_MS: i64 = 60 * 60 * 1000;
+/// Finished scans kept per account.
+const KEEP_PER_ACCOUNT: usize = 10;
+/// An SNMP community string longer than this is refused.
+const MAX_COMMUNITY: usize = 64;
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// What a scan has seen so far.
+struct Progress {
+    state: ScanState,
+    ended_ms: Option<i64>,
+    done: u32,
+    total: u32,
+    /// The event counter: each change to a device takes the next number.
+    seq: u64,
+    devices: HashMap<Ipv4Addr, (u64, DiscoveredDevice)>,
+    /// What the inventory said about each, once remembered.
+    remembered: HashMap<Ipv4Addr, Device>,
+    result: Option<ScanResult>,
+    /// Why it was stopped, when it was.
+    stopped: Option<&'static str>,
+}
+
+/// One scan.
+pub struct Scan {
+    pub id: Uuid,
+    pub owner: String,
+    pub owner_is_admin: bool,
+    pub email: String,
+    pub targets: String,
+    pub scheduled: bool,
+    pub started_ms: i64,
+    progress: Mutex<Progress>,
+    /// Told when it is to stop.
+    stopping: tokio::sync::Notify,
+}
+
+impl Scan {
+    fn running(&self) -> bool {
+        lock(&self.progress).state == ScanState::Running
+    }
+
+    fn info(&self, a: &Access) -> ScanInfo {
+        let p = lock(&self.progress);
+        ScanInfo {
+            id: self.id,
+            targets: self.targets.clone(),
+            state: p.state,
+            started_ms: self.started_ms,
+            ended_ms: p.ended_ms,
+            done: p.done,
+            total: p.total,
+            found: p.devices.values().filter(|(_, d)| d.answering).count() as u32,
+            scheduled: self.scheduled,
+            email: (self.owner != a.uid).then(|| self.email.clone()),
+            mine: self.owner == a.uid,
+        }
+    }
+
+    /// The device's state as the page sees it.
+    fn wire(p: &Progress, ip: Ipv4Addr, d: &DiscoveredDevice) -> Device {
+        p.remembered.get(&ip).cloned().unwrap_or_else(|| to_wire(d))
+    }
+
+    fn events(&self, a: &Access, after: u64) -> ScanEvents {
+        let info = self.info(a);
+        let p = lock(&self.progress);
+        let mut changed: Vec<(&Ipv4Addr, &(u64, DiscoveredDevice))> =
+            p.devices.iter().filter(|(_, (s, _))| *s > after).collect();
+        changed.sort_by_key(|(ip, _)| **ip);
+        ScanEvents {
+            info,
+            next: p.seq,
+            devices: changed
+                .into_iter()
+                .map(|(ip, (_, d))| Self::wire(&p, *ip, d))
+                .collect(),
+            result: p.result.clone(),
+        }
+    }
+
+    fn update(&self, d: DiscoveredDevice) {
+        let mut p = lock(&self.progress);
+        p.seq += 1;
+        let seq = p.seq;
+        let ip = d.ip();
+        match p.devices.get_mut(&ip) {
+            Some((s, old)) => {
+                *s = seq;
+                old.merge(d, now_ms());
+            }
+            None => {
+                let mut d = d;
+                d.refresh_guess();
+                p.devices.insert(ip, (seq, d));
+            }
+        }
+    }
+
+    /// Stops it (it ends as Stopped). False when it was not running.
+    fn stop(&self, why: &'static str) -> bool {
+        let mut p = lock(&self.progress);
+        if p.state != ScanState::Running {
+            return false;
+        }
+        if p.stopped.is_none() {
+            p.stopped = Some(why);
+            // Kept until the runner waits for it, if it is not waiting yet.
+            self.stopping.notify_one();
+        }
+        true
+    }
+}
+
+/// The scans running and recently finished.
+#[derive(Default)]
+pub struct Scans {
+    map: Mutex<HashMap<Uuid, Arc<Scan>>>,
+}
+
+impl Scans {
+    fn visible(&self, a: &Access) -> Vec<Arc<Scan>> {
+        let mut v: Vec<Arc<Scan>> = lock(&self.map)
+            .values()
+            .filter(|s| a.sees(&s.owner))
+            .cloned()
+            .collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.started_ms));
+        v
+    }
+
+    /// The running scans `a` can see.
+    pub fn running_for(&self, a: &Access) -> Vec<ScanInfo> {
+        self.visible(a)
+            .iter()
+            .filter(|s| s.running())
+            .map(|s| s.info(a))
+            .collect()
+    }
+
+    fn get(&self, id: Uuid, a: &Access) -> Option<Arc<Scan>> {
+        lock(&self.map)
+            .get(&id)
+            .filter(|s| a.sees(&s.owner))
+            .cloned()
+    }
+
+    /// Stops the running scans `f` picks.
+    pub fn stop_where(&self, f: impl Fn(&Scan) -> bool, why: &'static str) -> usize {
+        let all: Vec<Arc<Scan>> = lock(&self.map).values().cloned().collect();
+        all.iter().filter(|s| f(s) && s.stop(why)).count()
+    }
+
+    /// Adds `scan` unless its account already runs one or the server runs
+    /// [`MAX_RUNNING`]; forgets old finished scans.
+    fn add(&self, scan: Arc<Scan>) -> Result<(), &'static str> {
+        let mut m = lock(&self.map);
+        let now = now_ms();
+        m.retain(|_, s| {
+            let p = lock(&s.progress);
+            p.ended_ms.is_none_or(|e| now - e < KEEP_FINISHED_MS)
+        });
+        let mut mine: Vec<(i64, Uuid)> = m
+            .values()
+            .filter(|s| s.owner == scan.owner && !s.running())
+            .map(|s| (s.started_ms, s.id))
+            .collect();
+        if mine.len() >= KEEP_PER_ACCOUNT {
+            mine.sort();
+            for (_, id) in &mine[..=mine.len() - KEEP_PER_ACCOUNT] {
+                m.remove(id);
+            }
+        }
+        let running: Vec<&Arc<Scan>> = m.values().filter(|s| s.running()).collect();
+        if running.iter().any(|s| s.owner == scan.owner) {
+            return Err("a scan of yours is already running: stop it or wait for it to finish");
+        }
+        if running.len() >= MAX_RUNNING {
+            return Err(
+                "the server is running as many scans as it allows: try again in a few minutes",
+            );
+        }
+        m.insert(scan.id, scan);
+        Ok(())
+    }
+}
+
+/// The networks typed as subnets (`192.168.1.0/24`) in a scan's targets.
+fn typed_networks(targets: &str) -> Vec<Network> {
+    targets
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter_map(|e| {
+            let (a, p) = e.trim().split_once('/')?;
+            Network::new(a.parse().ok()?, p.parse().ok()?)
+        })
+        .collect()
+}
+
+/// The network a scanned address is remembered in: the server's own
+/// network that holds it (the narrowest), else the narrowest subnet typed
+/// that holds it, else its /24.
+pub(crate) fn network_of(ip: Ipv4Addr, own: &[Network], typed: &[Network]) -> Network {
+    let best = |list: &[Network]| {
+        list.iter()
+            .filter(|n| n.contains(ip) && n.prefix() >= 16)
+            .max_by_key(|n| n.prefix())
+            .copied()
+    };
+    best(own)
+        .or_else(|| best(typed))
+        .unwrap_or_else(|| Network::new(ip, 24).expect("24 is a valid prefix"))
+}
+
+/// What a scan will cover, after the relay's rules.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub addresses: Vec<Ipv4Addr>,
+    pub ports: Vec<u16>,
+    pub left_out: u32,
+}
+
+/// Checks a scan request: the addresses and ports, the size limit, and
+/// what the relay may reach.
+pub(crate) fn plan(
+    req: &ScanRequest,
+    max: u32,
+    refuses: impl Fn(Ipv4Addr) -> bool,
+    port_allowed: impl Fn(u16) -> bool,
+) -> Result<Plan, AppError> {
+    let all = parse_targets(&req.targets).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?;
+    if all.len() > max as usize {
+        return Err(AppError::Told(
+            ErrorCode::BadRequest,
+            format!(
+                "That is {} addresses. This server scans at most {max} at a time.",
+                all.len()
+            ),
+        ));
+    }
+    let ports = match req
+        .ports
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        None => opnterm_scan::DEFAULT_PORTS.to_vec(),
+        Some(p) => parse_ports(p).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?,
+    };
+    let ports: Vec<u16> = ports.into_iter().filter(|p| port_allowed(*p)).collect();
+    if ports.is_empty() {
+        return Err(AppError::Api(
+            ErrorCode::RelayRefused,
+            "the server's admin does not allow connections to any of these ports",
+        ));
+    }
+    let total = all.len();
+    let addresses: Vec<Ipv4Addr> = all.into_iter().filter(|a| !refuses(*a)).collect();
+    if addresses.is_empty() {
+        return Err(AppError::Api(
+            ErrorCode::RelayRefused,
+            "the server may not reach any of these addresses (its relay rules)",
+        ));
+    }
+    Ok(Plan {
+        left_out: (total - addresses.len()) as u32,
+        addresses,
+        ports,
+    })
+}
+
+/// Starts a scan for `a`.
+pub(crate) async fn start(
+    state: &State,
+    a: &Access,
+    req: ScanRequest,
+    scheduled: bool,
+) -> Result<ScanStarted, AppError> {
+    if req
+        .snmp_community
+        .as_ref()
+        .is_some_and(|c| c.len() > MAX_COMMUNITY)
+    {
+        return Err(AppError::bad_request("the SNMP community is too long"));
+    }
+    let relay = state.relay.clone();
+    let p = plan(
+        &req,
+        state.discovery.config.max_addresses,
+        |ip| relay.refuses(IpAddr::V4(ip)).is_some(),
+        |port| relay.config.port_allowed(port),
+    )?;
+    let scan = Arc::new(Scan {
+        id: Uuid::new_v4(),
+        owner: a.uid.clone(),
+        owner_is_admin: a.is_admin,
+        email: a.email.clone(),
+        targets: req.targets.trim().to_string(),
+        scheduled,
+        started_ms: now_ms(),
+        progress: Mutex::new(Progress {
+            state: ScanState::Running,
+            ended_ms: None,
+            done: 0,
+            total: p.addresses.len() as u32,
+            seq: 0,
+            devices: HashMap::new(),
+            remembered: HashMap::new(),
+            result: None,
+            stopped: None,
+        }),
+        stopping: tokio::sync::Notify::new(),
+    });
+    state
+        .discovery
+        .scans
+        .add(scan.clone())
+        .map_err(|e| AppError::Api(ErrorCode::BadRequest, e))?;
+    let (id, who, targets, started) = (
+        scan.id.to_string(),
+        a.clone(),
+        scan.targets.clone(),
+        scan.started_ms,
+    );
+    if let Err(e) = state
+        .db
+        .call(move |c| super::log_start(c, &id, &who, &targets, started, scheduled))
+        .await
+    {
+        lock(&state.discovery.scans.map).remove(&scan.id);
+        return Err(e);
+    }
+    let answer = ScanStarted {
+        id: scan.id,
+        total: p.addresses.len() as u32,
+        left_out: p.left_out,
+    };
+    let opts = ScanOptions {
+        ports: p.ports.clone(),
+        snmp: req
+            .snmp_community
+            .filter(|c| !c.trim().is_empty())
+            .map(Community),
+        ..Default::default()
+    };
+    tracing::info!(
+        "discovery scan started: {} addresses{}",
+        p.addresses.len(),
+        if scheduled { " (scheduled)" } else { "" }
+    );
+    tokio::spawn(run(state.clone(), a.clone(), scan, p, opts));
+    Ok(answer)
+}
+
+/// Runs the scan, then remembers what it found.
+async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOptions) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let task = tokio::spawn(opnterm_scan::scan(plan.addresses.clone(), opts, tx));
+    let mut finished = None;
+    loop {
+        let ev = tokio::select! {
+            ev = rx.recv() => ev,
+            () = scan.stopping.notified() => None,
+        };
+        let Some(ev) = ev else { break };
+        let now = now_ms();
+        match ev {
+            ScanEvent::Progress { done, total } => {
+                let mut p = lock(&scan.progress);
+                p.done = done as u32;
+                p.total = total as u32;
+            }
+            ScanEvent::Answered(d) | ScanEvent::Updated(d) => {
+                scan.update(from_scan(*d, now, &plan.ports));
+            }
+            ScanEvent::Found { devices } => {
+                for d in devices {
+                    scan.update(from_scan(d, now, &plan.ports));
+                }
+            }
+            ScanEvent::Finished {
+                devices,
+                ping_available,
+                refusals_ignored,
+            } => {
+                for d in devices.iter().cloned() {
+                    scan.update(from_scan(d, now, &plan.ports));
+                }
+                let found: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
+                finished = Some((found, ping_available, refusals_ignored));
+                break;
+            }
+        }
+    }
+    task.abort();
+    let id = scan.id.to_string();
+    let Some((found, ping_available, refusals_ignored)) = finished else {
+        // Stopped (or the scanner ended without finishing).
+        let why = {
+            let mut p = lock(&scan.progress);
+            p.state = ScanState::Stopped;
+            p.ended_ms = Some(now_ms());
+            p.stopped
+        };
+        let ended = now_ms();
+        let found = scan.info(&a).found;
+        let _ = state
+            .db
+            .call(move |c| super::log_end(c, &id, ended, found, "stopped"))
+            .await;
+        tracing::info!(
+            "discovery scan stopped: {}",
+            why.unwrap_or("it ended early")
+        );
+        return;
+    };
+    // The devices this scan found (the scanner's final list).
+    let devices: Vec<DiscoveredDevice> = {
+        let p = lock(&scan.progress);
+        let mut v: Vec<DiscoveredDevice> = p
+            .devices
+            .iter()
+            .filter(|(ip, _)| found.contains(ip))
+            .map(|(_, (_, d))| d.clone())
+            .collect();
+        v.sort_by_key(DiscoveredDevice::ip);
+        v
+    };
+    let typed = typed_networks(&scan.targets);
+    let scanned = plan.addresses.clone();
+    let probed = plan.ports.clone();
+    let remembered = store::remember_scan(&state, &a, devices, scanned, typed, probed).await;
+    let ended = now_ms();
+    let (result, outcome, decorated) = match remembered {
+        Ok(r) => (
+            ScanResult {
+                ping_available,
+                refusals_ignored,
+                summary: r.summary,
+                networks: r.networks,
+                gone: r.gone,
+                error: None,
+            },
+            "finished",
+            r.devices,
+        ),
+        Err(e) => {
+            tracing::warn!("discovery: could not remember a scan: {e}");
+            (
+                ScanResult {
+                    ping_available,
+                    refusals_ignored,
+                    summary: vec![
+                        "This scan was not remembered: the server could not save it.".into(),
+                    ],
+                    networks: Vec::new(),
+                    gone: Vec::new(),
+                    error: Some("the server could not save the scan".into()),
+                },
+                "not remembered",
+                Vec::new(),
+            )
+        }
+    };
+    let count = {
+        let mut p = lock(&scan.progress);
+        p.seq += 1;
+        let seq = p.seq;
+        for d in decorated {
+            if let Ok(ip) = d.addr.parse::<Ipv4Addr>() {
+                if let Some((s, _)) = p.devices.get_mut(&ip) {
+                    *s = seq;
+                }
+                p.remembered.insert(ip, d);
+            }
+        }
+        p.state = ScanState::Finished;
+        p.ended_ms = Some(ended);
+        p.result = Some(result);
+        found.len() as u32
+    };
+    let _ = state
+        .db
+        .call(move |c| super::log_end(c, &id, ended, count, outcome))
+        .await;
+    tracing::info!("discovery scan finished: {count} devices");
+}
+
+/// `POST /v1/discovery/scans`.
+pub async fn create(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<ScanRequest>,
+) -> Result<Json<ScanStarted>, AppError> {
+    let a = access(&state, &user).await?;
+    Ok(Json(start(&state, &a, req, false).await?))
+}
+
+/// `GET /v1/discovery/scans`: running and recent scans, newest first.
+pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScanList>, AppError> {
+    let a = access(&state, &user).await?;
+    Ok(Json(ScanList {
+        scans: state
+            .discovery
+            .scans
+            .visible(&a)
+            .iter()
+            .map(|s| s.info(&a))
+            .collect(),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+pub struct After {
+    #[serde(default)]
+    after: u64,
+}
+
+fn scan_id(id: &str) -> Result<Uuid, AppError> {
+    Uuid::parse_str(id).map_err(|_| AppError::code(ErrorCode::NotFound))
+}
+
+/// `GET /v1/discovery/scans/{id}?after=N`.
+pub async fn events(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<After>,
+) -> Result<Json<ScanEvents>, AppError> {
+    let a = access(&state, &user).await?;
+    let scan = state
+        .discovery
+        .scans
+        .get(scan_id(&id)?, &a)
+        .ok_or(AppError::code(ErrorCode::NotFound))?;
+    Ok(Json(scan.events(&a, q.after)))
+}
+
+/// `DELETE /v1/discovery/scans/{id}`: stops it.
+pub async fn stop(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Empty>, AppError> {
+    let a = access(&state, &user).await?;
+    let scan = state
+        .discovery
+        .scans
+        .get(scan_id(&id)?, &a)
+        .ok_or(AppError::code(ErrorCode::NotFound))?;
+    scan.stop("stopped by a person");
+    Ok(Json(Empty {}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn net(s: &str) -> Network {
+        let (a, p) = s.split_once('/').unwrap();
+        Network::new(a.parse().unwrap(), p.parse().unwrap()).unwrap()
+    }
+
+    fn req(targets: &str, ports: Option<&str>) -> ScanRequest {
+        ScanRequest {
+            targets: targets.into(),
+            ports: ports.map(str::to_string),
+            snmp_community: None,
+        }
+    }
+
+    #[test]
+    fn where_an_address_is_remembered() {
+        let ip: Ipv4Addr = "192.168.1.20".parse().unwrap();
+        let own = [
+            net("192.168.0.0/16"),
+            net("192.168.1.0/24"),
+            net("10.0.0.0/8"),
+        ];
+        assert_eq!(network_of(ip, &own, &[]), net("192.168.1.0/24"));
+        assert_eq!(
+            network_of(ip, &[], &[net("192.168.0.0/22")]),
+            net("192.168.0.0/22")
+        );
+        // Too wide to be one network: its /24.
+        assert_eq!(
+            network_of(ip, &[], &[net("192.0.0.0/8")]),
+            net("192.168.1.0/24")
+        );
+        assert_eq!(
+            typed_networks("192.168.0.0/22, 10.0.0.5-10.0.0.9 bad/xx"),
+            vec![net("192.168.0.0/22")]
+        );
+    }
+
+    #[test]
+    fn the_relay_rules_limit_a_scan() {
+        let p = plan(
+            &req("10.0.0.1-10.0.0.4", Some("22, 80, 443")),
+            1024,
+            |ip| ip == Ipv4Addr::new(10, 0, 0, 1),
+            |port| port != 80,
+        )
+        .unwrap();
+        assert_eq!(p.addresses.len(), 3);
+        assert_eq!(p.left_out, 1);
+        assert_eq!(p.ports, vec![22, 443]);
+        let e = plan(&req("10.0.0.1", None), 1024, |_| true, |_| true).unwrap_err();
+        assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
+        let e = plan(&req("10.0.0.1", Some("80")), 1024, |_| false, |p| p != 80).unwrap_err();
+        assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
+    }
+
+    #[test]
+    fn the_size_limit() {
+        let e = plan(&req("10.0.0.0/24", None), 100, |_| false, |_| true).unwrap_err();
+        match e {
+            AppError::Told(ErrorCode::BadRequest, m) => assert!(m.contains("at most 100"), "{m}"),
+            e => panic!("{e:?}"),
+        }
+        let e = plan(&req("not an address", None), 100, |_| false, |_| true).unwrap_err();
+        assert!(matches!(e, AppError::Told(ErrorCode::BadRequest, _)));
+        let e = plan(&req("10.0.0.1", Some("0")), 100, |_| false, |_| true).unwrap_err();
+        assert!(matches!(e, AppError::Told(ErrorCode::BadRequest, _)));
+    }
+}

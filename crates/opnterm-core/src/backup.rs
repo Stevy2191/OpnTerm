@@ -176,8 +176,11 @@ pub fn write_backup(backup: &AppBackup, passphrase: &str) -> Result<Vec<u8>, Bac
     if passphrase.chars().count() < MIN_PASSPHRASE_CHARS {
         return Err(BackupError::PassphraseTooShort);
     }
-    let json =
-        Zeroizing::new(serde_json::to_vec(backup).map_err(|e| BackupError::Json(e.to_string()))?);
+    // Through a `Value`, as the web page writes records (see `export`).
+    let value = serde_json::to_value(backup).map_err(|e| BackupError::Json(e.to_string()))?;
+    let json = serde_json::to_vec(&value).map(Zeroizing::new);
+    crate::json::wipe(value);
+    let json = json.map_err(|e| BackupError::Json(e.to_string()))?;
     let mut out = header(backup.format.major, backup.format.minor);
     // The 13-byte header is authenticated: changing it fails to decrypt.
     let sealed = seal_with_passphrase_aad(passphrase, &out, &json);
@@ -237,15 +240,27 @@ pub fn read_backup(bytes: &[u8], passphrase: &str) -> Result<AppBackup, BackupEr
     struct Head {
         format: BackupVersion,
     }
-    let head: Head = serde_json::from_slice(&json).map_err(|e| BackupError::Json(e.to_string()))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&json).map_err(|e| BackupError::Json(e.to_string()))?;
+    let head = Head::deserialize(&value);
+    let head: Head = match head {
+        Ok(h) => h,
+        Err(e) => {
+            crate::json::wipe(value);
+            return Err(BackupError::Json(e.to_string()));
+        }
+    };
     if head.format.major > BACKUP_MAJOR {
+        crate::json::wipe(value);
         return Err(BackupError::NewerMajor {
             found: head.format.major,
             supported: BACKUP_MAJOR,
         });
     }
+    // `from_value` moves the strings into the backup: the `Value` keeps no
+    // copy of a secret.
     let backup: AppBackup =
-        serde_json::from_slice(&json).map_err(|e| BackupError::Json(e.to_string()))?;
+        serde_json::from_value(value).map_err(|e| BackupError::Json(e.to_string()))?;
     if let Some(w) = backup
         .workspaces
         .iter()

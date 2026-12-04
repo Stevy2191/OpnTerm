@@ -6,7 +6,9 @@ use crate::model::{
 };
 use crate::network::Network;
 use crate::order::OrderKey;
-use crate::repo::{KnownHostEntry, WorkspaceRepo, WorkspaceSnapshot};
+#[cfg(feature = "sqlite")]
+use crate::repo::WorkspaceRepo;
+use crate::repo::{KnownHostEntry, WorkspaceSnapshot};
 use crate::secret::Secret;
 use crate::store::StoreError;
 use opnterm_vault::{VaultError, open_with_passphrase, seal_with_passphrase};
@@ -147,7 +149,12 @@ pub fn export(
         None => None,
     };
     let bundle = export_bundle(snapshot, selection, opts.include_secrets);
-    let json = serde_json::to_vec(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
+    // Through a `Value`, as the web page writes records: one serializer
+    // for the model in its bundle, not two.
+    let value = serde_json::to_value(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
+    let json = serde_json::to_vec(&value);
+    crate::json::wipe(value);
+    let json = json.map_err(|e| ExportError::Json(e.to_string()))?;
 
     let mut out = Vec::with_capacity(HEADER_LEN + json.len());
     out.extend_from_slice(MAGIC);
@@ -322,7 +329,12 @@ pub fn read_export(bytes: &[u8], passphrase: Option<&str>) -> Result<ExportBundl
         payload.to_vec()
     };
     let bundle: ExportBundle =
-        serde_json::from_slice(&json).map_err(|e| ExportError::Json(e.to_string()))?;
+        // Through a `Value`, as the web page reads records (see `export`).
+        // (`from_value` moves the strings into the bundle, so the `Value`
+        // leaves no copy of a secret behind.)
+        serde_json::from_slice::<serde_json::Value>(&json)
+            .and_then(serde_json::from_value)
+            .map_err(|e| ExportError::Json(e.to_string()))?;
     if bundle.format > FORMAT_VERSION {
         return Err(ExportError::NewerFormat {
             found: bundle.format,
@@ -339,7 +351,7 @@ pub enum ConflictPolicy {
     KeepBoth,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportPreview {
     pub folders: usize,
     pub hosts: usize,
@@ -449,6 +461,7 @@ fn same_snippet(a: &Snippet, b: &Snippet) -> bool {
 /// Imports `bundle`. Host keys from the file are trusted only with
 /// `trust_host_keys`: a file can come from anyone, and a trusted key means
 /// OpnTerm connects without asking. Existing pins are never changed.
+#[cfg(feature = "sqlite")]
 pub fn apply_import(
     bundle: ExportBundle,
     repo: &WorkspaceRepo,
@@ -504,14 +517,31 @@ impl ImportMaps {
     }
 }
 
-/// [`apply_import`], also returning where the records went.
-pub fn apply_import_mapped(
+/// What an import writes, worked out against `existing` (workspace
+/// `ws`'s records) without saving anything: the app saves it to its store
+/// ([`apply_import_mapped`]), the web page as changes that sync.
+#[derive(Clone, Debug, Default)]
+pub struct ImportPlan {
+    pub preview: ImportPreview,
+    pub maps: ImportMaps,
+    /// In the order to save them.
+    pub networks: Vec<Network>,
+    pub folders: Vec<Folder>,
+    pub credentials: Vec<Credential>,
+    pub hosts: Vec<Host>,
+    pub snippets: Vec<Snippet>,
+    pub known_hosts: Vec<KnownHostEntry>,
+}
+
+/// The records [`apply_import_mapped`] saves, and where they went.
+pub fn plan_import(
     bundle: ExportBundle,
-    repo: &WorkspaceRepo,
+    existing: &WorkspaceSnapshot,
+    ws: crate::ids::WorkspaceId,
     target_folder: Option<FolderId>,
     policy: ConflictPolicy,
     trust_host_keys: bool,
-) -> Result<(ImportPreview, ImportMaps), ExportError> {
+) -> Result<ImportPlan, ExportError> {
     // Bundles from a file were checked when read; one handed over another
     // way (a backup) is checked here too.
     if bundle.format > FORMAT_VERSION {
@@ -520,8 +550,8 @@ pub fn apply_import_mapped(
             supported: FORMAT_VERSION,
         });
     }
-    let existing = repo.snapshot()?;
-    let preview = preview_import(&bundle, &existing);
+    let preview = preview_import(&bundle, existing);
+    let mut plan = ImportPlan::default();
     let conflict_of: HashMap<HostId, HostId> = preview.conflicts.iter().copied().collect();
     // Where each imported host ends up: the host it replaces or is skipped
     // for, else a new one. "Connect through" settings follow this map.
@@ -537,7 +567,6 @@ pub fn apply_import_mapped(
         })
         .collect();
     let existing_hosts: HashSet<HostId> = existing.hosts.iter().map(|h| h.id).collect();
-    let ws = repo.workspace;
 
     let cred_map: HashMap<CredentialId, CredentialId> = bundle
         .credentials
@@ -616,7 +645,7 @@ pub fn apply_import_mapped(
         let mut n = n.clone();
         n.id = id;
         n.workspace = ws;
-        repo.save_network(&n)?;
+        plan.networks.push(n);
     }
 
     // Existing children of the target folder: new top-level items go after them.
@@ -649,14 +678,14 @@ pub fn apply_import_mapped(
             }
         };
         fix_settings(&mut f.defaults);
-        repo.save_folder(&f)?;
+        plan.folders.push(f);
     }
 
     for c in &bundle.credentials {
         let mut c = c.clone();
         c.id = cred_map[&c.id];
         c.workspace = ws;
-        repo.save_credential(&c)?;
+        plan.credentials.push(c);
     }
 
     let stripped: HashSet<CredentialId> = bundle.needs_secret.iter().copied().collect();
@@ -717,7 +746,7 @@ pub fn apply_import_mapped(
                 }
             }
         }
-        repo.save_host(&h)?;
+        plan.hosts.push(h);
     }
 
     let mut last_snippet_key: Option<OrderKey> =
@@ -733,22 +762,62 @@ pub fn apply_import_mapped(
         let k = OrderKey::between(last_snippet_key.as_ref(), None);
         last_snippet_key = Some(k.clone());
         s.order_key = k;
-        repo.save_snippet(&s)?;
+        plan.snippets.push(s);
     }
 
     // Never overwrite an existing pin, and add none for a host that
     // already has one: only keys for hosts with no pin are added.
     if trust_host_keys {
-        for k in classify_pins(&bundle.known_hosts, &existing.known_hosts).0 {
-            repo.save_known_host(k)?;
-        }
+        plan.known_hosts = classify_pins(&bundle.known_hosts, &existing.known_hosts)
+            .0
+            .into_iter()
+            .cloned()
+            .collect();
     }
-    Ok((
-        preview,
-        ImportMaps {
-            credentials: cred_map,
-            hosts: host_map,
-            networks: network_map,
-        },
-    ))
+    plan.preview = preview;
+    plan.maps = ImportMaps {
+        credentials: cred_map,
+        hosts: host_map,
+        networks: network_map,
+    };
+    Ok(plan)
+}
+
+/// [`apply_import`], also returning where the records went.
+#[cfg(feature = "sqlite")]
+pub fn apply_import_mapped(
+    bundle: ExportBundle,
+    repo: &WorkspaceRepo,
+    target_folder: Option<FolderId>,
+    policy: ConflictPolicy,
+    trust_host_keys: bool,
+) -> Result<(ImportPreview, ImportMaps), ExportError> {
+    let existing = repo.snapshot()?;
+    let plan = plan_import(
+        bundle,
+        &existing,
+        repo.workspace,
+        target_folder,
+        policy,
+        trust_host_keys,
+    )?;
+    for n in &plan.networks {
+        repo.save_network(n)?;
+    }
+    for f in &plan.folders {
+        repo.save_folder(f)?;
+    }
+    for c in &plan.credentials {
+        repo.save_credential(c)?;
+    }
+    for h in &plan.hosts {
+        repo.save_host(h)?;
+    }
+    for s in &plan.snippets {
+        repo.save_snippet(s)?;
+    }
+    for k in &plan.known_hosts {
+        repo.save_known_host(k)?;
+    }
+    Ok((plan.preview, plan.maps))
 }

@@ -47,7 +47,8 @@ FROM web-${WEB_SOURCE} AS web-chosen
 
 FROM ${RUST_IMAGE} AS builder
 # musl-dev: C headers and static libc for the bundled SQLite (rusqlite "bundled").
-RUN apk add --no-cache musl-dev
+# libcap-setcap: gives the capture helper its one file capability (below).
+RUN apk add --no-cache musl-dev libcap-setcap
 WORKDIR /src
 COPY . .
 # The host triple on rust:alpine is <arch>-unknown-linux-musl, which links
@@ -57,7 +58,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p opnterm-server \
  && install -D -m 0755 target/release/opnterm-server /out/opnterm-server \
+ && install -D -m 0755 target/release/opnterm-capture /out/opnterm-capture \
  && ! ldd /out/opnterm-server 2>/dev/null | grep -q '=>' \
+ && ! ldd /out/opnterm-capture 2>/dev/null | grep -q '=>' \
+ && setcap cap_net_raw+ep /out/opnterm-capture \
  && mkdir -p /out/data
 
 FROM ${RUNTIME_IMAGE}
@@ -66,6 +70,12 @@ LABEL org.opencontainers.image.title="opnterm-server" \
       org.opencontainers.image.source="https://github.com/Stevy2191/OpnTerm" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later"
 COPY --from=builder /out/opnterm-server /usr/local/bin/opnterm-server
+# Network discovery's passive ARP and DHCP capture (OPNTERM_DISCOVERY_CAPTURE).
+# Its NET_RAW file capability (BuildKit's COPY keeps it) works only when the
+# container may have NET_RAW and no-new-privileges is off, which install.sh
+# sets up when asked to "listen for devices passively"; the server never runs
+# with it. Otherwise the helper cannot open its socket and capture stays off.
+COPY --from=builder /out/opnterm-capture /usr/local/bin/opnterm-capture
 # Served at /app/ once an admin turns the web client on.
 COPY --from=web-chosen /out/web /usr/share/opnterm-server/web
 # An empty /data owned by the server user, so a fresh named volume is writable.

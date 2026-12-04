@@ -199,6 +199,24 @@ fn General() -> impl IntoView {
                 </button>
             },
         )}
+        {row(
+            "Backup",
+            Some(
+                "One encrypted file with this account\u{2019}s workspaces, made and read in this \
+                 browser."
+                    .to_string(),
+            ),
+            view! {
+                <span class="setting-buttons">
+                    <button type="button" class="secondary back-up" on:click=move |_| ctx.open(Dialog::Backup)>
+                        "Back up OpnTerm\u{2026}"
+                    </button>
+                    <button type="button" class="secondary restore" on:click=move |_| ctx.open(Dialog::Restore)>
+                        "Restore from backup\u{2026}"
+                    </button>
+                </span>
+            },
+        )}
         <crate::passkey::PasskeySetting />
         {row(
             "Plain wording",

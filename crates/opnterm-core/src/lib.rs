@@ -3,13 +3,14 @@
 #[cfg(feature = "sqlite")]
 pub mod accounts;
 pub mod algorithms;
-#[cfg(feature = "sqlite")]
 pub mod backup;
+pub mod backup_flow;
 pub mod credentials;
 #[cfg(feature = "sqlite")]
 pub mod discovery_store;
-#[cfg(feature = "sqlite")]
+pub mod discovery_types;
 pub mod export;
+pub mod export_flow;
 pub mod files;
 pub mod forms;
 pub mod forward;
@@ -31,11 +32,14 @@ pub mod secret;
 pub mod server_session;
 pub mod session;
 pub mod snippets;
+pub mod ssh_config;
+pub mod ssh_config_import;
 pub mod store;
 pub mod sync_store;
 pub mod tabs;
 pub mod tmux;
 pub mod wake;
 pub mod words;
+pub mod workspace_names;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

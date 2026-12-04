@@ -267,6 +267,27 @@ impl<T: Transport> WebAccount<T> {
         Ok(())
     }
 
+    /// Makes several changes at once (an import): all of them, or none if
+    /// one is refused. A new workspace among them can hold the ones after
+    /// it.
+    pub fn change_all(&mut self, changes: Vec<Change>, now_ms: i64) -> Result<(), String> {
+        let vault = self.vault.as_ref().ok_or("the vault is locked")?;
+        let before = self.cache.clone();
+        let mut view = self.view.clone();
+        for change in changes {
+            let new_ws = matches!(change, Change::NewWorkspace(..));
+            if let Err(e) = crate::edit::apply(&mut self.cache, vault, &view, change, now_ms) {
+                self.cache = before;
+                return Err(e);
+            }
+            if new_ws {
+                view = Arc::new(VaultView::decrypt(vault, &self.cache, &self.server_url));
+            }
+        }
+        self.redecrypt();
+        Ok(())
+    }
+
     /// One sync round, as the apps run it: pull every item stored since
     /// the last one (merging into changes made here), then push those
     /// changes. While locked it only pulls, and not at all with changes

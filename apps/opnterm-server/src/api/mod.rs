@@ -12,7 +12,7 @@ mod sync;
 mod totp;
 pub(crate) mod update;
 
-use crate::{AppState, error::AppError, limit, pages, relay, sessions, web};
+use crate::{AppState, discovery, error::AppError, limit, pages, relay, sessions, web};
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Request,
 };
@@ -156,6 +156,40 @@ pub fn router(state: State) -> Router {
         .route(
             "/v1/admin/users/{id}/server-sessions",
             axum::routing::put(sessions::set_allowed),
+        )
+        // Network discovery.
+        .route(paths::DISCOVERY, get(discovery::status))
+        .route(
+            paths::DISCOVERY_SCANS,
+            get(discovery::scan::list).post(discovery::scan::create),
+        )
+        .route(
+            "/v1/discovery/scans/{id}",
+            get(discovery::scan::events).delete(discovery::scan::stop),
+        )
+        .route(paths::DISCOVERY_NETWORKS, get(discovery::store::list))
+        .route(
+            "/v1/discovery/networks/{id}",
+            get(discovery::store::get)
+                .put(discovery::store::rename)
+                .delete(discovery::store::forget),
+        )
+        .route(
+            "/v1/discovery/networks/{id}/devices/{key}",
+            put(discovery::store::edit_device).delete(discovery::store::forget_device),
+        )
+        .route(
+            paths::DISCOVERY_SCHEDULES,
+            get(discovery::schedules::list).post(discovery::schedules::create),
+        )
+        .route(
+            "/v1/discovery/schedules/{id}",
+            put(discovery::schedules::update).delete(discovery::schedules::delete),
+        )
+        .route(paths::ADMIN_DISCOVERY_LOG, get(discovery::read_log))
+        .route(
+            "/v1/admin/users/{id}/discovery",
+            put(discovery::set_allowed),
         )
         .route(
             paths::SYNC_ITEMS,

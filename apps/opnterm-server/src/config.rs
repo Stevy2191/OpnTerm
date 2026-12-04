@@ -49,6 +49,89 @@ pub struct Config {
     /// At start, what is kept sealed to it is sealed again to the new key;
     /// remove the line afterwards.
     pub sessions_key_previous: Option<Zeroizing<[u8; 32]>>,
+    /// `OPNTERM_BIND`: the address to listen on (all of them by default;
+    /// `127.0.0.1` behind a proxy on the same machine, as with host
+    /// networking).
+    pub bind: IpAddr,
+    /// Network discovery (`OPNTERM_DISCOVERY*`).
+    pub discovery: DiscoveryConfig,
+}
+
+/// Network discovery's limits and how the server is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryConfig {
+    /// `OPNTERM_DISCOVERY`: `false` turns discovery off whatever the admin
+    /// settings say.
+    pub enabled: bool,
+    /// `OPNTERM_DISCOVERY_NETWORK`: `bridge` (Docker's default) or `host`
+    /// (host networking: the server sees the machine's networks).
+    pub network: opnterm_proto::discovery::NetworkMode,
+    /// `OPNTERM_DISCOVERY_MAX_ADDRESSES`: the most addresses one scan covers.
+    pub max_addresses: u32,
+    /// `OPNTERM_DISCOVERY_CAPTURE`: run the passive ARP and DHCP capture
+    /// (host networking, and the capture helper needs `NET_RAW`).
+    pub capture: bool,
+}
+
+impl Default for DiscoveryConfig {
+    fn default() -> Self {
+        DiscoveryConfig {
+            enabled: true,
+            network: opnterm_proto::discovery::NetworkMode::Bridge,
+            max_addresses: 1024,
+            capture: false,
+        }
+    }
+}
+
+/// `true`/`false` (and 1/0, yes/no, on/off); `None` when not set.
+fn flag(get: &impl Fn(&str) -> Option<String>, k: &str) -> Result<Option<bool>, String> {
+    match get(k).map(|v| v.trim().to_ascii_lowercase()) {
+        None => Ok(None),
+        Some(v) if v.is_empty() => Ok(None),
+        Some(v) if ["1", "true", "yes", "on"].contains(&v.as_str()) => Ok(Some(true)),
+        Some(v) if ["0", "false", "no", "off"].contains(&v.as_str()) => Ok(Some(false)),
+        Some(v) => Err(format!("{k} must be true or false, got {v:?}")),
+    }
+}
+
+impl DiscoveryConfig {
+    fn from_vars(get: &impl Fn(&str) -> Option<String>) -> Result<DiscoveryConfig, String> {
+        use opnterm_proto::discovery::NetworkMode;
+        let d = DiscoveryConfig::default();
+        let network = match get("OPNTERM_DISCOVERY_NETWORK")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("") | Some("bridge") => NetworkMode::Bridge,
+            Some("host") => NetworkMode::Host,
+            Some(v) => {
+                return Err(format!(
+                    "OPNTERM_DISCOVERY_NETWORK must be bridge or host, got {v:?}"
+                ));
+            }
+        };
+        let max = opnterm_discovery::discovery::MAX_TARGETS as u32;
+        let max_addresses = match get("OPNTERM_DISCOVERY_MAX_ADDRESSES").filter(|s| !s.trim().is_empty()) {
+            None => d.max_addresses,
+            Some(v) => v
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=max).contains(n))
+                .ok_or_else(|| {
+                    format!(
+                        "OPNTERM_DISCOVERY_MAX_ADDRESSES must be a whole number from 1 to {max}, got {v:?}"
+                    )
+                })?,
+        };
+        Ok(DiscoveryConfig {
+            enabled: flag(get, "OPNTERM_DISCOVERY")?.unwrap_or(d.enabled),
+            network,
+            max_addresses,
+            capture: flag(get, "OPNTERM_DISCOVERY_CAPTURE")?.unwrap_or(d.capture),
+        })
+    }
 }
 
 /// Per-account limits of item sync.
@@ -140,6 +223,13 @@ impl Config {
                     .into(),
             );
         }
+        let discovery = DiscoveryConfig::from_vars(&get)?;
+        let bind = match get("OPNTERM_BIND").filter(|s| !s.trim().is_empty()) {
+            None => IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            Some(v) => v.trim().parse::<IpAddr>().map_err(|_| {
+                format!("OPNTERM_BIND must be an IP address such as 127.0.0.1, got {v:?}")
+            })?,
+        };
         let trusted_proxies = match get("OPNTERM_TRUSTED_PROXIES") {
             None => default_trusted_proxies(),
             Some(s) => parse_cidr_list("OPNTERM_TRUSTED_PROXIES", &s)?,
@@ -161,12 +251,17 @@ impl Config {
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_WEB_DIR.into()),
             ),
-            relay: RelayConfig::from_vars(&get)?,
+            relay: RelayConfig {
+                host_network: discovery.network == opnterm_proto::discovery::NetworkMode::Host,
+                ..RelayConfig::from_vars(&get)?
+            },
             sessions: SessionsConfig::from_vars(&get)?,
             test_sftp_key: test_sftp_key(&get),
             test_releases_url: test_releases_url(&get),
             sessions_key,
             sessions_key_previous,
+            bind,
+            discovery,
         })
     }
 
@@ -511,6 +606,10 @@ pub struct RelayConfig {
     /// `OPNTERM_RELAY_RATE_KBPS`: bytes per second per account (both ways
     /// together), in KiB; 0 is no limit.
     pub rate_kib: u64,
+    /// Host networking (`OPNTERM_DISCOVERY_NETWORK=host`): the server's
+    /// networks are the machine's, so only its own addresses are refused,
+    /// not the networks they are on.
+    pub host_network: bool,
 }
 
 impl Default for RelayConfig {
@@ -524,6 +623,7 @@ impl Default for RelayConfig {
             max_total: 200,
             idle_secs: 30 * 60,
             rate_kib: 0,
+            host_network: false,
         }
     }
 }
@@ -573,6 +673,7 @@ impl RelayConfig {
             idle_secs: number("OPNTERM_RELAY_IDLE_MINUTES", d.idle_secs / 60, 1)?
                 .saturating_mul(60),
             rate_kib: number("OPNTERM_RELAY_RATE_KBPS", d.rate_kib, 0)?,
+            host_network: false,
         })
     }
 
@@ -656,6 +757,38 @@ mod tests {
         assert_eq!(c.sync_quota.max_bytes, 200 * 1024 * 1024);
         assert_eq!(c.relay, RelayConfig::default());
         assert_eq!(c.sessions, SessionsConfig::default());
+        assert_eq!(c.discovery, DiscoveryConfig::default());
+        assert_eq!(c.bind, IpAddr::from([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn discovery_settings() {
+        use opnterm_proto::discovery::NetworkMode;
+        let c = cfg(&[
+            ("OPNTERM_DISCOVERY", "false"),
+            ("OPNTERM_DISCOVERY_NETWORK", "host"),
+            ("OPNTERM_DISCOVERY_MAX_ADDRESSES", "256"),
+            ("OPNTERM_DISCOVERY_CAPTURE", "yes"),
+            ("OPNTERM_BIND", "127.0.0.1"),
+        ])
+        .unwrap();
+        assert!(!c.discovery.enabled);
+        assert_eq!(c.discovery.network, NetworkMode::Host);
+        assert_eq!(c.discovery.max_addresses, 256);
+        assert!(c.discovery.capture);
+        assert!(c.relay.host_network);
+        assert_eq!(c.bind, IpAddr::from([127, 0, 0, 1]));
+        for (k, v) in [
+            ("OPNTERM_DISCOVERY", "maybe"),
+            ("OPNTERM_DISCOVERY_NETWORK", "macvlan"),
+            ("OPNTERM_DISCOVERY_MAX_ADDRESSES", "0"),
+            ("OPNTERM_DISCOVERY_MAX_ADDRESSES", "2048"),
+            ("OPNTERM_DISCOVERY_CAPTURE", "2"),
+            ("OPNTERM_BIND", "localhost"),
+        ] {
+            let e = cfg(&[(k, v)]).unwrap_err();
+            assert!(e.contains(k), "{e}");
+        }
     }
 
     #[test]

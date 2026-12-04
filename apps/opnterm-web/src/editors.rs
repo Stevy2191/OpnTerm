@@ -18,9 +18,10 @@ use crate::text::{
 use leptos::html;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
-use opnterm_web_core::core::algorithms::AlgorithmPolicy;
+use opnterm_web_core::core::algorithms::{AlgKind, AlgorithmPolicy, SshAlgorithm};
 use opnterm_web_core::core::credentials::{CredentialDraft, SignInKind, private_key_label};
 use opnterm_web_core::core::forms::HostForm;
+use opnterm_web_core::core::forms::{inheritable_text, parse_font_size, parse_scrollback};
 use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::model::{
     Credential, CredentialChoice, DeviceProfile, Folder, HostSettings, Inheritable, Protocol,
@@ -29,8 +30,8 @@ use opnterm_web_core::core::model::{
 use opnterm_web_core::core::order::OrderKey;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{
-    Inherited, Layer, check_jump, credential_choices, credential_rows, folder_contents,
-    folder_paths, inherited, jump_targets, next_order_key, next_snippet_key,
+    Inherited, Layer, algorithms_problem, check_jump, credential_choices, credential_rows,
+    folder_contents, folder_paths, inherited, jump_targets, next_order_key, next_snippet_key,
 };
 use opnterm_web_core::look;
 use std::rc::Rc;
@@ -54,6 +55,16 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
         Dialog::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
         Dialog::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
         Dialog::Rename(r) => view! { <Rename what=r /> }.into_any(),
+        Dialog::Duplicate(of) => view! { <HostEditor id=None folder=None copy=of /> }.into_any(),
+        Dialog::ImportSsh(folder) => {
+            view! { <crate::importing::SshConfigDialog folder=folder /> }.into_any()
+        }
+        Dialog::Import(folder) => {
+            view! { <crate::importing::ImportDialog folder=folder /> }.into_any()
+        }
+        Dialog::Export => view! { <crate::importing::ExportDialog /> }.into_any(),
+        Dialog::Backup => view! { <crate::backups::BackupDialog /> }.into_any(),
+        Dialog::Restore => view! { <crate::backups::RestoreDialog /> }.into_any(),
     }
 }
 
@@ -89,7 +100,7 @@ fn gone(me: Dialog, what: &'static str) -> AnyView {
     notice(me, "Not found", text)
 }
 
-fn locked(me: Dialog) -> AnyView {
+pub(crate) fn locked(me: Dialog) -> AnyView {
     notice(me, "Locked", "The vault is locked.")
 }
 
@@ -134,9 +145,18 @@ struct Settings {
     server: RwSignal<String>,
     /// "inherit", "on" or "off".
     metrics: RwSignal<String>,
-    /// "inherit", "modern", "legacy" or "custom" (a set made in the apps,
-    /// kept as it is).
+    /// "inherit", "modern", "legacy" or "custom" (each one chosen).
     algorithms: RwSignal<String>,
+    /// The custom set (used when `algorithms` is "custom").
+    alg_set: RwSignal<AlgorithmPolicy>,
+    /// Lines, or empty to inherit.
+    scrollback: RwSignal<String>,
+    /// Points, or empty to inherit.
+    font_size: RwSignal<String>,
+    /// "inherit", "on" or "off".
+    log: RwSignal<String>,
+    /// "inherit", "on" or "off".
+    sudo: RwSignal<String>,
 }
 
 fn tri_value(v: &Inheritable<bool>) -> &'static str {
@@ -257,6 +277,14 @@ impl Settings {
             server: RwSignal::new(server_value(&s.server_sessions).into()),
             metrics: RwSignal::new(tri_value(&s.metrics).into()),
             algorithms: RwSignal::new(algorithms_value(&s.algorithms).into()),
+            alg_set: RwSignal::new(match &s.algorithms {
+                Inheritable::Value(p) => p.clone(),
+                Inheritable::Inherit => AlgorithmPolicy::modern(),
+            }),
+            scrollback: RwSignal::new(inheritable_text(&s.scrollback)),
+            font_size: RwSignal::new(inheritable_text(&s.font_size)),
+            log: RwSignal::new(tri_value(&s.log_session).into()),
+            sudo: RwSignal::new(tri_value(&s.sudo_autofill).into()),
         }
     }
 
@@ -312,10 +340,21 @@ impl Settings {
         out.algorithms = match self.algorithms.get_untracked().as_str() {
             "modern" => Inheritable::Value(AlgorithmPolicy::modern()),
             "legacy" => Inheritable::Value(AlgorithmPolicy::with_legacy()),
-            // A custom set stays as it was.
-            "custom" => base.algorithms.clone(),
+            "custom" => {
+                let p = self.alg_set.get_untracked();
+                if let Some(e) = algorithms_problem(&p) {
+                    return Err(e);
+                }
+                Inheritable::Value(p)
+            }
             _ => Inheritable::Inherit,
         };
+        out.scrollback = parse_scrollback(&self.scrollback.get_untracked())
+            .map_err(|_| "Scrollback must be a whole number of lines, up to 1000000.")?;
+        out.font_size = parse_font_size(&self.font_size.get_untracked())
+            .map_err(|_| "Font size must be a number from 6 to 72.")?;
+        out.log_session = tri_of(&self.log.get_untracked());
+        out.sudo_autofill = tri_of(&self.sudo.get_untracked());
         Ok(out)
     }
 
@@ -555,18 +594,59 @@ fn credential_fields(
     }
 }
 
-/// The Terminal tab: Start in tmux, and what the apps keep.
+/// The Terminal tab: scrollback, font size, session logging, tmux and
+/// filling the sudo password, as in the app.
 fn terminal_fields(s: Settings, inh: Memo<Option<Inherited>>, kind: Kind) -> impl IntoView {
+    let word = kind.inherit_word();
+    let hint = move |pick: fn(&Inherited) -> String| {
+        move || {
+            format!(
+                "{word}: {}",
+                inh.get().map(|i| pick(&i)).unwrap_or_default()
+            )
+        }
+    };
     view! {
+        <div class="row2">
+            <label>
+                "Scrollback (lines)"
+                <input
+                    type="text"
+                    inputmode="numeric"
+                    class="mono-input"
+                    autocomplete="off"
+                    placeholder=hint(|i| i.scrollback.clone())
+                    prop:value=move || s.scrollback.get()
+                    on:input=move |ev| s.scrollback.set(event_target_value(&ev))
+                />
+            </label>
+            <label>
+                "Font size (pt)"
+                <input
+                    type="text"
+                    inputmode="decimal"
+                    class="mono-input"
+                    autocomplete="off"
+                    placeholder=hint(|i| i.font_size.clone())
+                    prop:value=move || s.font_size.get()
+                    on:input=move |ev| s.font_size.set(event_target_value(&ev))
+                />
+            </label>
+        </div>
+        <p class="caption">"Empty fields inherit."</p>
+        {segments("Session logging", s.log, tri_options(inh, kind, |i| i.log_session.clone()), &[], None, None)}
         {segments("Start in tmux (SSH)", s.tmux, tri_options(inh, kind, |i| i.tmux.clone()), &[], None, None)}
         <p class="caption">
             "Each tab attaches to its own tmux session, or makes one, so programs keep running \
              after a disconnect and Reconnect brings you back. Without tmux on the server you get \
              the normal shell."
         </p>
+        {segments("Fill the sudo password", s.sudo, tri_options(inh, kind, |i| i.sudo_autofill.clone()), &[], None, None)}
         <p class="caption">
-            "Scrollback, font size, session logging and filling the sudo password are set in the \
-             apps; saving here keeps them."
+            "The apps use all of these. This page\u{2019}s terminal keeps 5000 lines and the \
+             skin\u{2019}s font size, and does not write logs or fill sudo passwords: a web page \
+             can\u{2019}t save a log file as you type, and sudo filling reads the screen in the \
+             app."
         </p>
     }
 }
@@ -659,7 +739,6 @@ fn advanced_fields(
             None => s.server.set("stored".into()),
         }
     });
-    let custom_algorithms = s.algorithms.get_untracked() == "custom";
     let algorithm_options = move || {
         let i = inh.get().map(|i| i.algorithms).unwrap_or_default();
         let mut v = vec![
@@ -670,14 +749,24 @@ fn advanced_fields(
                 "Also older ones (less secure)".to_string(),
             ),
         ];
-        if custom_algorithms {
-            v.push((
-                "custom".to_string(),
-                "A custom set (made in the apps)".to_string(),
-            ));
-        }
+        v.push(("custom".to_string(), "Choose each one".to_string()));
         v
     };
+    // Choosing each one starts from what was chosen before.
+    Effect::new(move |prev: Option<String>| {
+        let now = s.algorithms.get();
+        if now == "custom" && prev.as_ref().is_some_and(|p| p != "custom") {
+            let start = match prev.as_deref() {
+                Some("legacy") => AlgorithmPolicy::with_legacy(),
+                Some("inherit") => inh
+                    .get_untracked()
+                    .map_or_else(AlgorithmPolicy::modern, |i| i.algorithms_value),
+                _ => AlgorithmPolicy::modern(),
+            };
+            s.alg_set.set(start);
+        }
+        now
+    });
     view! {
         <div class="field-group">
             {segments(
@@ -740,7 +829,96 @@ fn advanced_fields(
                      hosts that need them."
                 </p>
             </Show>
+            <Show when=move || s.algorithms.get() == "custom">
+                {algorithm_set(s.alg_set)}
+            </Show>
         </div>
+    }
+}
+
+/// The custom algorithm set: Allow legacy algorithms, then each kind's
+/// algorithms, as in the app.
+fn algorithm_set(set: RwSignal<AlgorithmPolicy>) -> impl IntoView {
+    let legacy = move || set.with(|p| p.legacy_enabled);
+    let group = move |kind: AlgKind| {
+        let rows = SshAlgorithm::ALL
+            .into_iter()
+            .filter(|a| a.kind() == kind)
+            .map(|a| {
+                let off = move || a.is_legacy() && !legacy();
+                view! {
+                    <label class="check" class:muted=off>
+                        <input
+                            type="checkbox"
+                            id=format!("alg-{}", a.name())
+                            prop:disabled=off
+                            prop:checked=move || set.with(|p| p.enabled.contains(&a)) && !off()
+                            on:change=move |ev| {
+                                let on = event_target_checked(&ev);
+                                set.update(|p| {
+                                    if on {
+                                        p.enabled.insert(a);
+                                    } else {
+                                        p.enabled.remove(&a);
+                                    }
+                                });
+                            }
+                        />
+                        <span class="mono">{a.name().trim_end_matches("@openssh.com")}</span>
+                        {a.is_legacy().then(|| view! { <span class="pill warn">"legacy"</span> })}
+                    </label>
+                }
+            })
+            .collect_view();
+        view! {
+            <fieldset class="alg-group">
+                <legend>{algorithm_kind_title(kind)}</legend>
+                {rows}
+            </fieldset>
+        }
+    };
+    view! {
+        <div class="alg-set">
+            <label class="check">
+                <input
+                    type="checkbox"
+                    id="alg-legacy"
+                    prop:checked=legacy
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        set.update(|p| {
+                            p.legacy_enabled = on;
+                            if on {
+                                // Turning legacy on turns the legacy set on.
+                                p.enabled
+                                    .extend(SshAlgorithm::ALL.into_iter().filter(|a| a.is_legacy()));
+                            }
+                        });
+                    }
+                />
+                "Allow legacy algorithms"
+            </label>
+            <p class="caption">
+                "For old switches and routers that can\u{2019}t speak modern SSH. Less secure, \
+                 so only turn it on for hosts that need it."
+            </p>
+            <div class="alg-groups">
+                {group(AlgKind::Kex)}
+                {group(AlgKind::HostKey)}
+                {group(AlgKind::Cipher)}
+                {group(AlgKind::Mac)}
+            </div>
+        </div>
+    }
+}
+
+/// "Key exchange", "Host key", "Ciphers" or "MACs" (the app's titles).
+fn algorithm_kind_title(k: AlgKind) -> &'static str {
+    match k {
+        AlgKind::Kex => "Key exchange",
+        AlgKind::HostKey => "Host key",
+        AlgKind::Cipher => "Ciphers",
+        AlgKind::Mac => "MACs",
     }
 }
 
@@ -800,18 +978,35 @@ fn panel(i: usize, shown: RwSignal<usize>, body: impl IntoView + 'static) -> imp
 }
 
 #[component]
-fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView {
+fn HostEditor(
+    id: Option<HostId>,
+    folder: Option<FolderId>,
+    /// Duplicate…: a new host copying this one.
+    #[prop(optional)]
+    copy: Option<HostId>,
+) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let me = Dialog::Host { id, folder };
-    let Some((ws, base)) = ctx.with_ws(|w| (w.id(), id.and_then(|i| w.host(i).cloned()))) else {
+    let me = match copy {
+        Some(of) => Dialog::Duplicate(of),
+        None => Dialog::Host { id, folder },
+    };
+    let Some((ws, base, copied)) = ctx.with_ws(|w| {
+        (
+            w.id(),
+            id.and_then(|i| w.host(i).cloned()),
+            copy.and_then(|c| opnterm_web_core::import::duplicate(w, c)),
+        )
+    }) else {
         return locked(me);
     };
-    if id.is_some() && base.is_none() {
+    if (id.is_some() && base.is_none()) || (copy.is_some() && copied.is_none()) {
         return gone(me, "host");
     }
-    let form = base
-        .as_ref()
-        .map_or_else(|| HostForm::new_in(folder), HostForm::from_host);
+    let form = match (&base, copied) {
+        (_, Some(f)) => f,
+        (Some(b), None) => HostForm::from_host(b),
+        (None, None) => HostForm::new_in(folder),
+    };
     let host_id = base.as_ref().map_or_else(HostId::new, |b| b.id);
     let name = RwSignal::new(form.name.clone());
     let address = RwSignal::new(form.address.clone());
@@ -822,7 +1017,9 @@ fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView {
     let settings = Settings::new(&form.settings);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let tab = RwSignal::new(0usize);
+    // Opened from an error's fix: on its tab, once.
+    let tab = RwSignal::new(ctx.editor_tab.get_value());
+    ctx.editor_tab.set_value(0);
     let folder_now = Signal::derive(move || parse_id(&in_folder.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Host {
         id: host_id,
@@ -997,16 +1194,28 @@ fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView {
     };
     let forwarding = view! {
         <p class="caption">
-            "Forwards start when a terminal tab to this host connects and stop when it closes. \
-             They are edited in the apps; saving here keeps them."
+            "Port forwards start in the apps when a terminal tab to this host connects. A web page \
+             can\u{2019}t listen on a port, so here a tunnel on the OpnTerm server stands in for \
+             one."
         </p>
         <p class="muted">
             {match forwards {
-                0 => "This host has no port forwards.".to_string(),
-                1 => "This host has 1 port forward.".to_string(),
-                n => format!("This host has {n} port forwards."),
+                0 => "This host has no port forwards for the apps.".to_string(),
+                1 => "This host has 1 port forward for the apps; saving here keeps it.".to_string(),
+                n => format!("This host has {n} port forwards for the apps; saving here keeps them."),
             }}
         </p>
+        {match base.as_ref().map(|b| (b.id, b.protocol)) {
+            Some((id, Protocol::Ssh)) => view! { <crate::kept::HostTunnels host=id /> }.into_any(),
+            Some(_) => view! {
+                <p class="caption">"Tunnels go through SSH hosts only."</p>
+            }
+            .into_any(),
+            None => view! {
+                <p class="caption">"Save the host first; then tunnels on the server can be added here."</p>
+            }
+            .into_any(),
+        }}
     };
     let body = view! {
         {panel(0, tab, general)}

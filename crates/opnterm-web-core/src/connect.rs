@@ -116,38 +116,81 @@ pub enum PlanError {
     /// Serial, RDP, VNC: named.
     Protocol(&'static str),
     NoPort,
-    /// Signs in with the SSH agent (named host).
-    Agent(String),
-    /// Uses a proxy command (named host).
-    ProxyCommand(String),
-    /// Its saved credential was deleted (named host).
-    MissingCredential(String),
+    /// Signs in with the SSH agent (the host, and its name).
+    Agent(HostId, String),
+    /// Uses a proxy command (the host, and its name).
+    ProxyCommand(HostId, String),
+    /// Its saved credential was deleted (the host, and its name).
+    MissingCredential(HostId, String),
     Jump(String),
+}
+
+/// What the page offers next to a [`PlanError`]: the host editor, open
+/// where the fix is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanFix {
+    /// The General tab's Credential (a deleted credential, the SSH agent).
+    Credential(HostId),
+    /// The Advanced tab's Connect through (a proxy command).
+    ConnectThrough(HostId),
+}
+
+impl PlanFix {
+    /// The button's words.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Credential(_) => "Choose a credential",
+            Self::ConnectThrough(_) => "Choose a jump host",
+        }
+    }
+
+    pub fn host(self) -> HostId {
+        match self {
+            Self::Credential(h) | Self::ConnectThrough(h) => h,
+        }
+    }
+}
+
+impl PlanError {
+    /// The fix the page can open, if there is one.
+    pub fn fix(&self) -> Option<PlanFix> {
+        match self {
+            Self::Agent(h, _) | Self::MissingCredential(h, _) => Some(PlanFix::Credential(*h)),
+            Self::ProxyCommand(h, _) => Some(PlanFix::ConnectThrough(*h)),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoHost => f.write_str("This host is no longer in the vault."),
+            Self::Protocol("Serial") => f.write_str(
+                "Serial hosts can't be opened in the browser: the page connects through the \
+                 OpnTerm server, which can't reach a serial port on this computer.",
+            ),
             Self::Protocol(p) => write!(
                 f,
-                "{p} connections can't be opened in the browser. Use the OpnTerm app."
+                "{p} hosts can't be opened in the browser: the web page has a terminal, not a \
+                 remote desktop viewer."
             ),
             Self::NoPort => f.write_str("This host has no port."),
-            Self::Agent(h) => write!(
+            Self::Agent(_, h) => write!(
                 f,
-                "{h} signs in with an SSH agent, which a browser can't reach. Give it a saved \
-                 key or password, or use the OpnTerm app."
+                "{h} signs in with an SSH agent, which runs on a computer and which a web page \
+                 has no way to reach. Give {h} a saved key or password instead."
             ),
-            Self::ProxyCommand(h) => write!(
+            Self::ProxyCommand(_, h) => write!(
                 f,
-                "{h} connects through a proxy command, which can't run in a browser. Use the \
-                 OpnTerm app, or a jump host instead."
+                "{h} connects through a proxy command, a program run on a computer, which a web \
+                 page can't run. Connect through a jump host instead: a saved SSH host that \
+                 reaches {h}."
             ),
-            Self::MissingCredential(h) => write!(
+            Self::MissingCredential(_, h) => write!(
                 f,
-                "The saved credential {h} signs in with was deleted. Edit the host and choose \
-                 another (or make a new one there)."
+                "The saved credential {h} signs in with was deleted. Choose another, or make a \
+                 new one."
             ),
             Self::Jump(e) => write!(f, "Can't connect through a jump host: {e}."),
         }
@@ -162,7 +205,7 @@ fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
 fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
     Ok(match &eff.credential.value {
         ResolvedCredential::MissingSaved(_) => {
-            return Err(PlanError::MissingCredential(host.name.clone()));
+            return Err(PlanError::MissingCredential(host.id, host.name.clone()));
         }
         ResolvedCredential::AskEveryTime => Login::Ask { username: None },
         ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) if c.kind.secret_missing() => {
@@ -183,7 +226,9 @@ fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
                 pem: private_key.clone(),
                 passphrase: passphrase.clone(),
             },
-            CredentialKind::Agent { .. } => return Err(PlanError::Agent(host.name.clone())),
+            CredentialKind::Agent { .. } => {
+                return Err(PlanError::Agent(host.id, host.name.clone()));
+            }
             CredentialKind::AskEveryTime => Login::Ask { username: None },
         },
     })
@@ -194,7 +239,7 @@ fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
 fn hop(ws: &WorkspaceView, host: &Host, ssh: bool, direct: bool) -> Result<Hop, PlanError> {
     let eff = settings(ws, host);
     if direct && eff.proxy_command.value.is_some() {
-        return Err(PlanError::ProxyCommand(host.name.clone()));
+        return Err(PlanError::ProxyCommand(host.id, host.name.clone()));
     }
     Ok(Hop {
         name: host.name.clone(),
@@ -237,8 +282,8 @@ pub fn plan(
     let mut notes = Vec::new();
     if ssh && !host.settings.forwards.is_empty() {
         notes.push(
-            "Port forwards are not started in the browser (a web page can't open ports). \
-             Use the OpnTerm app for them."
+            "Port forwards are not started in the browser: a web page can't listen on a port. \
+             A tunnel on the OpnTerm server can stand in for one: see the host's Forwarding tab."
                 .to_string(),
         );
     }
@@ -458,7 +503,7 @@ mod tests {
         host_mut(&mut w, agent).settings.credential = c;
         assert_eq!(
             plan(&w, agent, &[]).unwrap_err(),
-            PlanError::Agent("agent".into())
+            PlanError::Agent(agent, "agent".into())
         );
 
         let proxied = add_host(&mut w, "proxied", Protocol::Ssh);
@@ -466,7 +511,7 @@ mod tests {
             Inheritable::Value(Some("nc %h %p".into()));
         assert_eq!(
             plan(&w, proxied, &[]).unwrap_err(),
-            PlanError::ProxyCommand("proxied".into())
+            PlanError::ProxyCommand(proxied, "proxied".into())
         );
 
         let serial = add_host(&mut w, "console", Protocol::Serial);
@@ -482,9 +527,21 @@ mod tests {
             CredentialChoice::Saved(CredentialId::new());
         assert_eq!(
             plan(&w, missing, &[]).unwrap_err(),
-            PlanError::MissingCredential("gone".into())
+            PlanError::MissingCredential(missing, "gone".into())
         );
         assert_eq!(plan(&w, HostId::new(), &[]).unwrap_err(), PlanError::NoHost);
+
+        // Each says why, never "use the app", and offers the fix it can.
+        let fix = |h| plan(&w, h, &[]).unwrap_err().fix();
+        assert_eq!(fix(agent), Some(PlanFix::Credential(agent)));
+        assert_eq!(fix(missing), Some(PlanFix::Credential(missing)));
+        assert_eq!(fix(proxied), Some(PlanFix::ConnectThrough(proxied)));
+        assert_eq!(fix(serial), None);
+        assert_eq!(PlanFix::Credential(agent).label(), "Choose a credential");
+        for h in [agent, proxied, serial, rdp, missing] {
+            let text = plan(&w, h, &[]).unwrap_err().to_string();
+            assert!(!text.contains("OpnTerm app"), "{text}");
+        }
 
         // Forwards are left out, with a note.
         let fwd = add_host(&mut w, "fwd", Protocol::Ssh);

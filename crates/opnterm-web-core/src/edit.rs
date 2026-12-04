@@ -16,6 +16,7 @@ use crate::view::VaultView;
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::json::overlay;
 use opnterm_core::model::{Credential, CredentialChoice, Folder, Host, HostSettings, Snippet};
+use opnterm_core::network::Network;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::store::{RECORD_FORMAT, RecordKind, StoreError};
 use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKinds};
@@ -201,6 +202,8 @@ pub enum Change {
     Folder(Box<Folder>),
     Credential(Box<Credential>),
     Snippet(Box<Snippet>),
+    /// A WireGuard network from an imported file (never a device's key).
+    Network(Box<Network>),
     KnownHost(WorkspaceId, KnownHostEntry),
     /// The workspace's defaults (what folders and hosts inherit).
     Defaults(WorkspaceId, Box<HostSettings>),
@@ -279,6 +282,10 @@ pub fn apply(
         Change::Snippet(s) => {
             check_ws(view, s.workspace, s.workspace)?;
             put(cache, s.workspace, RecordKind::Snippet, s.id.0, json(&*s)?)
+        }
+        Change::Network(n) => {
+            check_ws(view, n.workspace, n.workspace)?;
+            put(cache, n.workspace, RecordKind::Network, n.id.0, json(&*n)?)
         }
         Change::KnownHost(ws, k) => {
             check_ws(view, ws, ws)?;

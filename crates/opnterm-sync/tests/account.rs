@@ -373,6 +373,7 @@ async fn admin_calls() {
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
+            discovery: None,
         }
     );
     let s = admin_set_settings(
@@ -386,6 +387,7 @@ async fn admin_calls() {
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
+            discovery: None,
         },
     )
     .await
