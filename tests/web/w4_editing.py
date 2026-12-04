@@ -184,6 +184,9 @@ with Browser(1300, 900) as a:
 
     # A folder and a credential made from the host editor: it stays open,
     # with what was typed, and chooses them.
+    def chosen(t, label):
+        return t.js("window.__label(%s).querySelector('select').selectedOptions[0]?.text" % json.dumps(label))
+
     def heading_text(t):
         return t.js("document.querySelector('.details h2')?.innerText")
 
@@ -210,10 +213,18 @@ with Browser(1300, 900) as a:
     assert heading_text(a) == "New host", heading_text(a)
     assert a.js("window.__label('Name').querySelector('input').value") == "inline-made"
     assert a.js("window.__label('Address').querySelector('input').value") == "127.0.0.1"
+    a.js("window.__pick('SSH algorithms', 'Also older ones')")
+    a.js("window.__pick('Collect metrics', 'On')")
     submit(a)
     heading(a, "inline-made", "the host saved")
     assert "Inline lab" in str(rows(a)), rows(a)
-    print("11 folder and credential made inside the host editor, with the typed fields kept")
+    # The settings the apps used to own are kept and shown again.
+    a.click(".details .actions button", "Edit")
+    heading(a, "Edit host", "the host editor again")
+    assert chosen(a, "SSH algorithms").startswith("Also older ones"), chosen(a, "SSH algorithms")
+    assert chosen(a, "Collect metrics") == "On", chosen(a, "Collect metrics")
+    a.click(".details button", "Cancel")
+    print("11 folder and credential made inside the host editor, typed fields kept; algorithms and metrics saved")
 
     # Dashboard from anywhere: the header button.
     a.click("header button", "Dashboard")

@@ -282,7 +282,10 @@ pub fn apply(
         }
         Change::KnownHost(ws, k) => {
             check_ws(view, ws, ws)?;
-            put(cache, ws, RecordKind::KnownHost, Uuid::new_v4(), json(&k)?)
+            // A replaced key updates the record of its host, port and key
+            // type (as the apps do); a new one gets a random id.
+            let id = known_host_id(cache, vault, ws, &k).unwrap_or_else(Uuid::new_v4);
+            put(cache, ws, RecordKind::KnownHost, id, json(&k)?)
         }
         Change::NewWorkspace(ws, name) => {
             let name = name.trim();
@@ -382,6 +385,37 @@ fn ancestors(view: &VaultView, ws: WorkspaceId, start: FolderId) -> Vec<FolderId
         cur = w.folders.iter().find(|f| f.id == id).and_then(|f| f.parent);
     }
     out
+}
+
+/// The record in `ws` that keeps the key of `k`'s host, port and key type.
+fn known_host_id(
+    cache: &ItemCache,
+    vault: &UnlockedVault,
+    ws: WorkspaceId,
+    k: &KnownHostEntry,
+) -> Option<Uuid> {
+    let ids: HashSet<Uuid> = cache
+        .items
+        .keys()
+        .chain(cache.pending.keys())
+        .copied()
+        .collect();
+    ids.into_iter().find(|id| {
+        let Some(env) = cache.current(id).and_then(|i| open(vault, *id, i).ok()) else {
+            return false;
+        };
+        env.workspace == ws.0
+            && !env.deleted
+            && RecordKind::parse(&env.kind) == Some(RecordKind::KnownHost)
+            && env
+                .payload
+                .and_then(|p| serde_json::from_value::<KnownHostEntry>(p).ok())
+                .is_some_and(|e| {
+                    e.host.eq_ignore_ascii_case(&k.host)
+                        && e.port == k.port
+                        && e.algorithm == k.algorithm
+                })
+    })
 }
 
 fn readable(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<Envelope, ChangeError> {
@@ -626,6 +660,47 @@ mod tests {
             .insert(id, (1, s.revision, envelope::seal(vault, id, 1, &env)));
         d.round(vault, s);
         d
+    }
+
+    #[test]
+    fn a_replaced_host_key_updates_its_record() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut d = seeded(&v, &mut s);
+        let key = |host: &str, alg: &str, fp: &str| KnownHostEntry {
+            host: host.into(),
+            port: 22,
+            algorithm: alg.into(),
+            fingerprint_sha256: fp.into(),
+        };
+        d.change(
+            &v,
+            Change::KnownHost(WS, key("box.lan", "ssh-ed25519", "SHA256:old")),
+            1,
+        )
+        .unwrap();
+        d.change(
+            &v,
+            Change::KnownHost(WS, key("box.lan", "ssh-rsa", "SHA256:rsa")),
+            2,
+        )
+        .unwrap();
+        d.round(&v, &mut s);
+        // The changed key, from another device's spelling of the host.
+        d.change(
+            &v,
+            Change::KnownHost(WS, key("BOX.lan", "ssh-ed25519", "SHA256:new")),
+            3,
+        )
+        .unwrap();
+        d.round(&v, &mut s);
+        let mut known: Vec<String> = d.view(&v).workspaces[0]
+            .known_hosts
+            .iter()
+            .map(|k| format!("{} {}", k.algorithm, k.fingerprint_sha256))
+            .collect();
+        known.sort();
+        assert_eq!(known, ["ssh-ed25519 SHA256:new", "ssh-rsa SHA256:rsa"]);
     }
 
     #[test]

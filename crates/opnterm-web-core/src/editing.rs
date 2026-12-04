@@ -40,6 +40,22 @@ pub struct Inherited {
     pub server_sessions: String,
     /// The value itself (to ask before handing the server more).
     pub server_sessions_value: opnterm_core::model::ServerSessions,
+    /// "On (From folder “Lab”)".
+    pub metrics: String,
+    /// "Modern only (App default)".
+    pub algorithms: String,
+}
+
+/// What a host's SSH algorithm choice is, in words.
+pub fn algorithms_label(p: &opnterm_core::algorithms::AlgorithmPolicy) -> &'static str {
+    use opnterm_core::algorithms::AlgorithmPolicy;
+    if *p == AlgorithmPolicy::modern() {
+        "Modern only"
+    } else if *p == AlgorithmPolicy::with_legacy() {
+        "Also older ones"
+    } else {
+        "A custom set (made in the apps)"
+    }
 }
 
 fn credential_text(c: &Sourced<ResolvedCredential>, from: String) -> String {
@@ -118,6 +134,16 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
             from(&e.server_sessions.source)
         ),
         server_sessions_value: e.server_sessions.value,
+        metrics: format!(
+            "{} ({})",
+            if e.metrics.value { "On" } else { "Off" },
+            from(&e.metrics.source)
+        ),
+        algorithms: format!(
+            "{} ({})",
+            algorithms_label(&e.algorithms.value),
+            from(&e.algorithms.source)
+        ),
     }
 }
 

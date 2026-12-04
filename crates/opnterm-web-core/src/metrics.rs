@@ -299,9 +299,9 @@ pub fn container_text(state: ContainerState) -> String {
 }
 
 /// What the page says when the server has no figures for a host.
-pub const NOT_CHECKED_TEXT: &str = "The server does not check this host. In the desktop app, \
-    keep its credential on the server (server sessions) with Collect metrics on, and its \
-    status and metrics show here.";
+pub const NOT_CHECKED_TEXT: &str = "The server does not check this host. Edit the host (or its \
+    folder), set Run sessions on the server to Credential kept on the server and Collect \
+    metrics to On, and its status and metrics show here.";
 
 /// "just now", "3 min ago", "2 h ago", "yesterday", "5 days ago".
 pub fn age_text(ms: i64) -> String {

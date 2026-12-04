@@ -146,8 +146,8 @@ impl std::fmt::Display for PlanError {
             ),
             Self::MissingCredential(h) => write!(
                 f,
-                "The saved credential {h} signs in with was deleted. Choose another in the \
-                 OpnTerm app."
+                "The saved credential {h} signs in with was deleted. Edit the host and choose \
+                 another (or make a new one there)."
             ),
             Self::Jump(e) => write!(f, "Can't connect through a jump host: {e}."),
         }

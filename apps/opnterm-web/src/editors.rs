@@ -16,6 +16,7 @@ use crate::text::{
 use leptos::html;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
+use opnterm_web_core::core::algorithms::AlgorithmPolicy;
 use opnterm_web_core::core::credentials::{CredentialDraft, SignInKind, private_key_label};
 use opnterm_web_core::core::forms::HostForm;
 use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
@@ -70,6 +71,36 @@ struct Settings {
     device_kept: StoredValue<Option<String>>,
     /// "inherit", "off", "per_session" or "stored".
     server: RwSignal<String>,
+    /// "inherit", "on" or "off".
+    metrics: RwSignal<String>,
+    /// "inherit", "modern", "legacy" or "custom" (a set made in the apps,
+    /// kept as it is).
+    algorithms: RwSignal<String>,
+}
+
+fn tri_value(v: &Inheritable<bool>) -> &'static str {
+    match v {
+        Inheritable::Inherit => "inherit",
+        Inheritable::Value(true) => "on",
+        Inheritable::Value(false) => "off",
+    }
+}
+
+fn tri_of(s: &str) -> Inheritable<bool> {
+    match s {
+        "on" => Inheritable::Value(true),
+        "off" => Inheritable::Value(false),
+        _ => Inheritable::Inherit,
+    }
+}
+
+fn algorithms_value(v: &Inheritable<AlgorithmPolicy>) -> &'static str {
+    match v {
+        Inheritable::Inherit => "inherit",
+        Inheritable::Value(p) if *p == AlgorithmPolicy::modern() => "modern",
+        Inheritable::Value(p) if *p == AlgorithmPolicy::with_legacy() => "legacy",
+        Inheritable::Value(_) => "custom",
+    }
 }
 
 fn server_value(v: &Inheritable<ServerSessions>) -> &'static str {
@@ -145,6 +176,8 @@ impl Settings {
             device: RwSignal::new(device),
             device_kept: StoredValue::new(device_kept),
             server: RwSignal::new(server_value(&s.server_sessions).into()),
+            metrics: RwSignal::new(tri_value(&s.metrics).into()),
+            algorithms: RwSignal::new(algorithms_value(&s.algorithms).into()),
         }
     }
 
@@ -185,11 +218,7 @@ impl Settings {
                 parse_id(id).ok_or("Choose a host to connect through.")?,
             ))),
         };
-        out.tmux = match self.tmux.get_untracked().as_str() {
-            "on" => Inheritable::Value(true),
-            "off" => Inheritable::Value(false),
-            _ => Inheritable::Inherit,
-        };
+        out.tmux = tri_of(&self.tmux.get_untracked());
         let device = self.device.get_untracked();
         out.device_profile = match device.as_str() {
             "auto" => Inheritable::Value(DeviceProfile::Auto),
@@ -200,6 +229,14 @@ impl Settings {
             },
         };
         out.server_sessions = server_of(&self.server.get_untracked());
+        out.metrics = tri_of(&self.metrics.get_untracked());
+        out.algorithms = match self.algorithms.get_untracked().as_str() {
+            "modern" => Inheritable::Value(AlgorithmPolicy::modern()),
+            "legacy" => Inheritable::Value(AlgorithmPolicy::with_legacy()),
+            // A custom set stays as it was.
+            "custom" => base.algorithms.clone(),
+            _ => Inheritable::Inherit,
+        };
         Ok(out)
     }
 
@@ -335,6 +372,33 @@ fn SettingsFields(
             .unwrap_or(ServerSessions::Off),
     };
     let server_note = move || effective(&settings.server.get()).explanation().to_string();
+    let metrics_options = move || {
+        let i = inh.get().map(|i| i.metrics).unwrap_or_default();
+        vec![
+            ("inherit".to_string(), format!("{inherit_word}: {i}")),
+            ("on".to_string(), "On".to_string()),
+            ("off".to_string(), "Off".to_string()),
+        ]
+    };
+    let custom_algorithms = settings.algorithms.get_untracked() == "custom";
+    let algorithm_options = move || {
+        let i = inh.get().map(|i| i.algorithms).unwrap_or_default();
+        let mut v = vec![
+            ("inherit".to_string(), format!("{inherit_word}: {i}")),
+            ("modern".to_string(), "Modern only".to_string()),
+            (
+                "legacy".to_string(),
+                "Also older ones (less secure)".to_string(),
+            ),
+        ];
+        if custom_algorithms {
+            v.push((
+                "custom".to_string(),
+                "A custom set (made in the apps)".to_string(),
+            ));
+        }
+        v
+    };
     let s = settings;
     view! {
         <fieldset>
@@ -391,6 +455,14 @@ fn SettingsFields(
             {choice("Connect through", s.jump, jump_options)}
             {choice("Start in tmux", s.tmux, tmux_options)}
             {choice("Device type (highlighting)", s.device, device_options)}
+            {choice("SSH algorithms", s.algorithms, algorithm_options)}
+            <Show when=move || s.algorithms.get() == "legacy">
+                <p class="muted small">
+                    "Older algorithms (such as ssh-rsa with SHA-1, CBC ciphers and HMAC-SHA1) \
+                     let old switches and routers connect, but are weaker. Allow them only for \
+                     hosts that need them."
+                </p>
+            </Show>
         </fieldset>
         <fieldset>
             <legend>"Server sessions"</legend>
@@ -429,6 +501,12 @@ fn SettingsFields(
                 </select>
             </label>
             <p class="muted small">{server_note}</p>
+            {choice("Collect metrics", s.metrics, metrics_options)}
+            <p class="muted small">
+                "Status, CPU, memory, disk and Docker on the Dashboard. The server checks a \
+                 host when this is on and Run sessions on the server is set to Credential \
+                 kept on the server."
+            </p>
         </fieldset>
     }
 }

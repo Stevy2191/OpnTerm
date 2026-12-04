@@ -178,8 +178,8 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                 {move || {
                     let n = dash().map_or(0, |d| d.not_checked);
                     format!(
-                        "{n} {} not checked by the server: keep the credential on the server \
-                         with Collect metrics on (desktop app) to see them here.",
+                        "{n} {} not checked by the server: in the host editor, keep the \
+                         credential on the server with Collect metrics on to see them here.",
                         if n == 1 { "host is" } else { "hosts are" }
                     )
                 }}

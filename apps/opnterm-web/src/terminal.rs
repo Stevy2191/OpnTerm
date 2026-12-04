@@ -12,7 +12,7 @@
 use crate::app::Ctx;
 use crate::files::FilesView;
 use crate::look::{Look, palette, term_theme};
-use crate::text::{connecting_line, host_key_text, telnet_warning};
+use crate::text::{connecting_line, host_key_changed_text, host_key_text, telnet_warning};
 use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use leptos::prelude::*;
@@ -28,7 +28,7 @@ use opnterm_web_core::look::Lines;
 use opnterm_web_core::panes::{self, Rect};
 use opnterm_web_core::proto::server_sessions::Kind;
 use opnterm_web_core::server::{self, StartOutcome};
-use opnterm_web_core::session::{self, Ask, Event, Net, Session};
+use opnterm_web_core::session::{self, Ask, ChangedKey, Event, Net, Session};
 use opnterm_web_core::ssh::known_hosts::HostKeyStatus;
 use opnterm_web_core::sync::server_run::fallback_note;
 use std::cell::RefCell;
@@ -175,6 +175,11 @@ pub enum Question {
     },
     Telnet {
         host: String,
+    },
+    /// The host shows another key than the saved one.
+    HostKeyChanged {
+        hop: String,
+        changed: ChangedKey,
     },
 }
 
@@ -486,6 +491,14 @@ impl Ask for PageAsk {
             algorithm,
             fingerprint,
             other_key_types,
+        });
+        Box::pin(async move { rx.await.unwrap_or(false) })
+    }
+
+    fn host_key_changed(&self, hop: &str, changed: ChangedKey) -> LocalBoxFuture<'static, bool> {
+        let rx = self.terms.yes_no(Question::HostKeyChanged {
+            hop: hop.to_string(),
+            changed,
         });
         Box::pin(async move { rx.await.unwrap_or(false) })
     }
@@ -1385,6 +1398,45 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
                 <div class="actions">
                     <button on:click=move |_| say_yes(true)>"Trust and connect"</button>
                     <button class="secondary" on:click=move |_| say_yes(false)>"Cancel"</button>
+                </div>
+            }
+            .into_any()
+        }
+        Question::HostKeyChanged { hop, changed } => {
+            // Replacing takes a second, deliberate click (as in the apps).
+            let confirming = RwSignal::new(false);
+            let (title, text) = host_key_changed_text(
+                &hop,
+                &changed.host,
+                changed.port,
+                &changed.algorithm,
+                &changed.expected,
+                &changed.got,
+            );
+            view! {
+                <h2 class="warn">{title}</h2>
+                {text
+                    .into_iter()
+                    .map(|(l, mono)| view! { <p class:mono=mono>{l}</p> })
+                    .collect_view()}
+                <Show when=move || confirming.get()>
+                    <p><strong>
+                        "Replace the saved key only if you know why it changed. OpnTerm will \
+                         trust the new key from now on, on all your devices, and connect."
+                    </strong></p>
+                </Show>
+                <div class="actions">
+                    <button on:click=move |_| say_yes(false)>"Keep saved key"</button>
+                    <Show
+                        when=move || confirming.get()
+                        fallback=move || view! {
+                            <button class="secondary" on:click=move |_| confirming.set(true)>
+                                "Replace saved key\u{2026}"
+                            </button>
+                        }
+                    >
+                        <button class="danger" on:click=move |_| say_yes(true)>"Replace and connect"</button>
+                    </Show>
                 </div>
             }
             .into_any()

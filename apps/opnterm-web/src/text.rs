@@ -136,6 +136,34 @@ pub fn host_key_text(
     }
 }
 
+/// The changed-host-key warning: the title, and its lines (true: shown in
+/// monospace).
+pub fn host_key_changed_text(
+    hop: &str,
+    host: &str,
+    port: u16,
+    algorithm: &str,
+    expected: &str,
+    got: &str,
+) -> (String, Vec<(String, bool)>) {
+    let at = address_text(host, Some(port));
+    (
+        format!("The host key of {hop} has changed"),
+        vec![
+            (
+                format!(
+                    "{at} sent a different {algorithm} key than the one you trusted before. Someone \
+                     may be intercepting the connection, or the host was reinstalled. OpnTerm \
+                     did not connect."
+                ),
+                false,
+            ),
+            (format!("Saved key: {expected}"), true),
+            (format!("New key: {got}"), true),
+        ],
+    )
+}
+
 /// Asked before a Telnet connection straight from the relay.
 pub fn telnet_warning(host: &str) -> (String, Vec<String>) {
     (
@@ -277,6 +305,16 @@ mod tests {
         );
         assert_eq!(title, "web shows a different kind of key");
         assert!(lines[0].starts_with("OpnTerm trusts a ssh-ed25519 key for [fe80::1]:2222"));
+        let (title, lines) =
+            host_key_changed_text("web", "web.lan", 22, "ssh-ed25519", "SHA256:a", "SHA256:b");
+        assert_eq!(title, "The host key of web has changed");
+        assert!(
+            lines[0]
+                .0
+                .starts_with("web.lan:22 sent a different ssh-ed25519 key")
+        );
+        assert_eq!(lines[1], ("Saved key: SHA256:a".to_string(), true));
+        assert_eq!(lines[2], ("New key: SHA256:b".to_string(), true));
         assert!(telnet_warning("switch").1[0].contains("switch"));
         assert_eq!(
             connecting_line("db", "10.0.0.5", 22, &[]),

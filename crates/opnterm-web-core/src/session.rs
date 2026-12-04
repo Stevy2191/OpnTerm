@@ -48,6 +48,9 @@ const TICK_MS: u32 = 250;
 pub trait Ask {
     /// A host key not seen before (only [`HostKeyStatus::Unknown`]): trust it?
     fn host_key(&self, hop: &str, status: HostKeyStatus) -> LocalBoxFuture<'static, bool>;
+    /// The host shows another key than the one trusted for it: replace the
+    /// saved key with `changed.got` and connect?
+    fn host_key_changed(&self, hop: &str, changed: ChangedKey) -> LocalBoxFuture<'static, bool>;
     /// A username and password for `hop` (`None`: cancelled).
     fn login(
         &self,
@@ -117,10 +120,24 @@ trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 type Stream = Box<dyn Io>;
 
+/// A host key that differs from the one saved for its host, port and key
+/// type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedKey {
+    pub host: String,
+    pub port: u16,
+    pub algorithm: String,
+    /// The saved key's fingerprint.
+    pub expected: String,
+    /// The fingerprint the host shows now.
+    pub got: String,
+}
+
 // ----- questions, from russh's Send world to the page -----
 
 enum Question {
     HostKey(String, HostKeyStatus, oneshot::Sender<bool>),
+    HostKeyChanged(String, ChangedKey, oneshot::Sender<bool>),
     Keyboard {
         hop: String,
         name: String,
@@ -191,6 +208,22 @@ impl Prompter for Bridge {
     }
 }
 
+impl Bridge {
+    /// Asks whether to replace a changed host key (not part of russh's
+    /// prompter: the handler asks it itself).
+    fn confirm_changed_key(&self, changed: ChangedKey) -> BoxFuture<'static, bool> {
+        let (reply, rx) = oneshot::channel();
+        let sent =
+            self.tx
+                .unbounded_send(Question::HostKeyChanged(self.hop.clone(), changed, reply));
+        let asking = Asking::new(&self.in_prompt);
+        Box::pin(async move {
+            let _asking = asking;
+            sent.is_ok() && rx.await.unwrap_or(false)
+        })
+    }
+}
+
 /// Answers russh's questions with the page's [`Ask`], one at a time.
 fn answer_questions(ask: Rc<dyn Ask>, mut rx: mpsc::UnboundedReceiver<Question>) {
     wasm_bindgen_futures::spawn_local(async move {
@@ -198,6 +231,9 @@ fn answer_questions(ask: Rc<dyn Ask>, mut rx: mpsc::UnboundedReceiver<Question>)
             match q {
                 Question::HostKey(hop, status, reply) => {
                     let _ = reply.send(ask.host_key(&hop, status).await);
+                }
+                Question::HostKeyChanged(hop, changed, reply) => {
+                    let _ = reply.send(ask.host_key_changed(&hop, changed).await);
                 }
                 Question::Keyboard {
                     hop,
@@ -276,7 +312,27 @@ impl client::Handler for Handler {
         };
         let decision = match check(&self.known_hosts, &self.host, self.port, &key) {
             HostKeyStatus::Trusted => Decision::Trusted,
-            HostKeyStatus::Mismatch { expected, got } => Decision::Mismatch { expected, got },
+            HostKeyStatus::Mismatch { expected, got } => {
+                // Asked as the apps ask: keep the saved key (no connection)
+                // or replace it and connect.
+                let changed = ChangedKey {
+                    host: self.host.to_lowercase(),
+                    port: self.port,
+                    algorithm: key.algorithm().to_string(),
+                    expected: expected.clone(),
+                    got: got.clone(),
+                };
+                if self.prompter.confirm_changed_key(changed.clone()).await {
+                    Decision::NewlyTrusted(KnownHostEntry {
+                        host: changed.host,
+                        port: changed.port,
+                        algorithm: changed.algorithm,
+                        fingerprint_sha256: changed.got,
+                    })
+                } else {
+                    Decision::Mismatch { expected, got }
+                }
+            }
             status @ HostKeyStatus::Unknown { .. } => {
                 let HostKeyStatus::Unknown {
                     host,
@@ -341,16 +397,17 @@ pub(crate) fn ssh_error(hop: &str, e: SshError) -> String {
     match e {
         SshError::HostKeyMismatch { expected, got } => format!(
             "The host key of {hop} has changed (expected {expected}, got {got}). Someone \
-             may be intercepting the connection, or the host was reinstalled. Check with its \
-             admin; to accept the new key, remove the old one in the OpnTerm app."
+             may be intercepting the connection, or the host was reinstalled. OpnTerm kept \
+             the saved key and did not connect; to trust the new key, connect again and \
+             choose Replace saved key."
         ),
         SshError::HostKeyRejected => format!("The host key of {hop} was not trusted."),
         SshError::AuthFailed => {
             format!("{hop} refused the sign-in: check the username, password or key.")
         }
         SshError::NoCommonAlgorithm(k) => format!(
-            "{hop} and OpnTerm have no {k} algorithm in common. Allow more algorithms for \
-             the host in the OpnTerm app."
+            "{hop} and OpnTerm have no {k} algorithm in common. If it is an older device, \
+             edit the host and set SSH algorithms to Also older ones."
         ),
         SshError::Disconnected => format!("{hop} closed the connection."),
         SshError::Io(e) => format!("{hop}: {e}"),
