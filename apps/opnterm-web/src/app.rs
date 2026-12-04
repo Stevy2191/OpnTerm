@@ -171,6 +171,9 @@ pub(crate) struct Ctx {
     pub(crate) account_open: RwSignal<bool>,
     /// The admin area shows in place of the hosts (admins only).
     pub(crate) admin_open: RwSignal<bool>,
+    /// Admin recovery is on and this account is not enrolled: tell the
+    /// person (then enroll).
+    pub(crate) admin_notice: RwSignal<Option<opnterm_web_core::sync::AdminRecoveryNotice>>,
 }
 
 impl Ctx {
@@ -212,6 +215,7 @@ impl Ctx {
             prefs: RwSignal::new(None),
             account_open: RwSignal::new(false),
             admin_open: RwSignal::new(false),
+            admin_notice: RwSignal::new(None),
         }
     }
 
@@ -369,7 +373,7 @@ impl Ctx {
         }
     }
 
-    async fn sign_out(self) {
+    pub(crate) async fn sign_out(self) {
         let Some(mut a) = self.take() else {
             // Busy syncing: sign out when it is back.
             if matches!(self.screen.get_untracked(), Screen::Vault | Screen::Locked) {
@@ -610,6 +614,9 @@ pub fn App() -> impl IntoView {
         ctx.account
             .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
     };
+    // A memo: putting the account back after a sync (or any work) bumps
+    // `rev`; the admin area must not be rebuilt (and lose its tab) for that.
+    let admin_shown = Memo::new(move |_| ctx.admin_open.get() && is_admin());
     let terminal_shown = move || in_vault() && terms.active.get().is_some();
     view! {
         <div class="page" class:wide=terminal_shown>
@@ -688,7 +695,7 @@ pub fn App() -> impl IntoView {
                 Screen::Code => view! { <Code /> }.into_any(),
                 Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
                 Screen::Locked => view! { <Locked /> }.into_any(),
-                Screen::Vault if terms.active.get().is_none() && ctx.admin_open.get() && is_admin() => {
+                Screen::Vault if terms.active.get().is_none() && admin_shown.get() => {
                     view! { <crate::admin::AdminArea /> }.into_any()
                 }
                 Screen::Vault if terms.active.get().is_none() => view! { <Vault /> }.into_any(),
@@ -705,6 +712,7 @@ pub fn App() -> impl IntoView {
             <Questions />
             <crate::passkey::PasskeyDialog />
             <crate::join::TwoFactorDialog />
+            <crate::recover::AdminRecoveryNoticeDialog />
             <crate::welcome::AccountDialog />
             <crate::welcome::SignInAnimation />
             <footer class="muted">

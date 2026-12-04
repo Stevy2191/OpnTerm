@@ -12,6 +12,8 @@
 //!   sessions end.
 //!
 //! The server never sees the recovery key, the account key or a password.
+//! A one-time code from an admin (admin recovery, `admin_recovery.rs`) opens
+//! `handoff` in the start answer and then resets the same way.
 
 use super::auth::{auth_key, recovery_hash, recovery_row, revoke_sessions, validate_vault_fields};
 use super::totp::{apply_factor, totp_state, verify_factor};
@@ -91,23 +93,27 @@ pub async fn start(
 ) -> Result<Json<RecoveryStartResponse>, AppError> {
     let email = normalize(&req.email).ok_or(AppError::bad_request("invalid email"))?;
     let lookup = email.clone();
-    let sealed: Option<Vec<u8>> = state
+    let (sealed, handoff): (Option<Vec<u8>>, Option<Vec<u8>>) = state
         .db
         .call(move |c| {
             limit::reserve(c, &[Key::Prelogin(ip)], now())?;
-            Ok(c.query_row(
-                "SELECT recovery_sealed FROM users
-                 WHERE email = ?1 AND recovery_hash IS NOT NULL AND disabled = 0",
-                [&lookup],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten())
+            let sealed = c
+                .query_row(
+                    "SELECT recovery_sealed FROM users
+                     WHERE email = ?1 AND recovery_hash IS NOT NULL AND disabled = 0",
+                    [&lookup],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok((sealed, super::admin_recovery::handoff(c, &lookup)?))
         })
         .await?;
     let sealed = sealed.unwrap_or_else(|| state.keys.fake_sealed(&email));
+    let handoff = handoff.unwrap_or_else(|| state.keys.fake_handoff(&email));
     Ok(Json(RecoveryStartResponse {
         sealed: B64(sealed),
+        handoff: Some(B64(handoff)),
     }))
 }
 
@@ -235,6 +241,8 @@ pub async fn reset(
             }
             revoke_sessions(&tx, &uid, None)?;
             tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&uid])?;
+            // A code an admin made is used up by any reset.
+            super::admin_recovery::used(&tx, &uid)?;
             limit::release(&tx, &reserved)?;
             limit::clear_account(&tx, &email)?;
             tx.commit()?;

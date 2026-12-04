@@ -3,6 +3,7 @@
 
 mod account;
 pub(crate) mod admin;
+mod admin_recovery;
 mod auth;
 mod backup;
 mod info;
@@ -18,7 +19,7 @@ use axum::extract::{
 use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use opnterm_proto::{API_VERSION, API_VERSION_HEADER, ErrorCode, paths, sync_limits};
 use serde::de::DeserializeOwned;
@@ -46,6 +47,27 @@ pub fn router(state: State) -> Router {
         )
         .route(paths::RECOVERY_START, post(recovery::start))
         .route(paths::RECOVERY_RESET, post(recovery::reset))
+        .route(paths::RECOVERY_REQUEST, post(admin_recovery::request))
+        .route(
+            paths::ACCOUNT_ADMIN_RECOVERY,
+            get(admin_recovery::account_status).put(admin_recovery::enroll),
+        )
+        .route(paths::ADMIN_RECOVERY, get(admin_recovery::status))
+        .route(
+            paths::ADMIN_RECOVERY_IDENTITY,
+            put(admin_recovery::identity),
+        )
+        .route(paths::ADMIN_RECOVERY_ENABLE, post(admin_recovery::enable))
+        .route(paths::ADMIN_RECOVERY_DISABLE, post(admin_recovery::disable))
+        .route(paths::ADMIN_RECOVERY_GRANT, post(admin_recovery::grant))
+        .route(
+            "/v1/admin/recovery/requests/{id}/approve",
+            post(admin_recovery::approve),
+        )
+        .route(
+            "/v1/admin/recovery/requests/{id}/deny",
+            post(admin_recovery::deny),
+        )
         .route(
             paths::ACCOUNT_PREFERENCES,
             get(account::preferences).put(account::set_preferences),

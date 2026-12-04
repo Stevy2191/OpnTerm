@@ -200,6 +200,123 @@ with Browser(1100, 800) as b:
     b.call("Page.navigate", url=f"{URL}/")
     b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
     print("15 set-up is over: the address shows Sign in")
+
+    # Admin account recovery: off until the admin turns it on (with the
+    # master password); an invited person is told, with the key's
+    # fingerprint, before taking part; they forget everything and ask; the
+    # admin approves and gets a one-time code; the code sets a new password.
+    def sign_in_as(email, pw):
+        b.js("""(() => { const e = document.querySelector('input[type=email]');
+            e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
+            document.querySelector('input[type=password]').value = %s;
+            document.querySelector('form button[type=submit]').click(); })()"""
+             % (json.dumps(email), json.dumps(pw)))
+
+    def admin_tab(name):
+        # The area may still be loading (it starts on Users): wait, then
+        # click until the tab shows.
+        b.wait("document.querySelector('.admin')?.dataset.busy == 'false'", "the admin area", 60)
+        for _ in range(20):
+            b.click(".admin-tabs button", name)
+            if b.js(f"document.querySelector('.admin-tabs .seg.current')?.innerText == {json.dumps(name)}"):
+                return
+            b.js("new Promise(r => setTimeout(r, 200))", await_promise=True)
+        raise AssertionError("the %s tab did not open" % name)
+
+    sign_in_as(EMAIL, THIRD)
+    b.wait("!!document.querySelector('.vault')", "the vault", 60)
+    b.js("window.confirm = () => true")
+    b.click("header button", "Admin")
+    b.wait(f"{H1} == 'Server admin'", "the admin area")
+    admin_tab("Recovery")
+    state = b.wait("document.querySelector('#recovery-state')?.innerText", "the recovery state", 30)
+    assert state.startswith("Off."), state
+    fill(b, "#admin-recovery input[type=password]", "not the password at all")
+    b.js("document.querySelector('#recovery-enable').click()")
+    err = b.wait("document.querySelector('.banner.err')?.innerText", "a wrong password refused", 60)
+    fill(b, "#admin-recovery input[type=password]", THIRD)
+    b.js("document.querySelector('#recovery-enable').click()")
+    state = b.wait("(document.querySelector('#recovery-state')?.innerText || '').startsWith('On.') && "
+                   "document.querySelector('#recovery-state').innerText", "recovery on", 90)
+    assert "1 of 1 accounts" in state, state
+    fp = b.js("document.querySelector('#recovery-fingerprint').innerText")
+    assert re.fullmatch(r"([0-9A-F]{4} ){7}[0-9A-F]{4}", fp), fp
+    b.wait("!document.querySelector('.signin-anim')", "the animation to end", 30)
+    b.shot("w8-5-recovery-on.png")
+    print("16 admin recovery: a wrong password refused (%s); on, fingerprint %s"
+          % (err.split(".")[0], fp))
+
+    admin_tab("Invites")
+    b.js("document.querySelector('#create-invite').click()")
+    invite = b.wait("document.querySelector('#invite-web')?.value", "the invite link")
+    b.click("header button", "Sign out")
+    b.wait(f"{H1} == 'Sign in'", "signed out")
+    PERSON = "person@example.com"
+    PERSON_PW = "the invited person's password"
+    b.call("Page.navigate", url=invite)
+    b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
+    fill(b, "input[type=email]", PERSON)
+    fill(b, "input[type=password]", PERSON_PW, 0)
+    fill(b, "input[type=password]", PERSON_PW, 1)
+    b.js("document.querySelector('form button[type=submit]').click()")
+    b.wait(f"{H1} == 'Save your recovery key'", "the person's recovery key", 60)
+    b.js("document.querySelector('label.check input').click()")
+    b.click("button", "Continue")
+    told = b.wait("document.querySelector('#admin-notice')?.innerText", "the admin recovery notice", 30)
+    assert "can read your vault" in told, told
+    assert b.js("document.querySelector('#admin-notice-fingerprint').innerText") == fp
+    b.wait("!document.querySelector('.signin-anim')", "the animation to end", 30)
+    b.shot("w8-6-notice.png")
+    b.js("document.querySelector('#admin-notice-ok').click()")
+    b.wait("!document.querySelector('#admin-notice')", "the notice closing", 30)
+    b.js("document.querySelector('.dialog button.secondary')?.click()")
+    print("17 the invited person was told, with the same fingerprint, and takes part")
+
+    b.click("header button", "Sign out")
+    b.wait(f"{H1} == 'Sign in'", "signed out")
+    b.click("button", "Forgot master password?")
+    b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
+    fill(b, "input[type=email]", PERSON)
+    b.js("document.querySelector('#ask-admin').click()")
+    asked = b.wait("document.querySelector('#ask-admin-note')?.innerText", "the request sent")
+    print("18 asked an admin:", asked.split(".")[0])
+
+    b.click("button", "Back to sign in")
+    b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
+    sign_in_as(EMAIL, THIRD)
+    b.wait("!!document.querySelector('.vault')", "the admin's vault", 60)
+    b.js("window.confirm = () => true")
+    b.click("header button", "Admin")
+    b.wait(f"{H1} == 'Server admin'", "the admin area")
+    admin_tab("Recovery")
+    b.wait("document.querySelectorAll('#recovery-requests button.approve').length == 1", "the request", 30)
+    assert PERSON in b.js("document.querySelector('#recovery-requests').innerText")
+    assert "2 of 2 accounts" in b.js("document.querySelector('#recovery-state').innerText")
+    b.js("document.querySelector('#recovery-requests button.approve').click()")
+    code = b.wait("document.querySelector('#recovery-code p.mono')?.innerText", "the one-time code", 60)
+    assert re.fullmatch(r"[0-9A-Z]{4}(-[0-9A-Z]{1,4}){13}", code), code
+    b.wait("!document.querySelector('.signin-anim')", "the animation to end", 30)
+    b.shot("w8-7-code.png")
+    print("19 the admin approved: a one-time code")
+
+    b.click("header button", "Sign out")
+    b.wait(f"{H1} == 'Sign in'", "signed out")
+    b.click("button", "Forgot master password?")
+    b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
+    RESTORED = "the person's password after recovery"
+    fill(b, "input[type=email]", PERSON)
+    fill(b, "input[type=password]", code, 0)
+    fill(b, "input[type=password]", RESTORED, 1)
+    fill(b, "input[type=password]", RESTORED, 2)
+    b.js("document.querySelector('form button[type=submit]').click()")
+    b.wait(f"{H1} == 'Save your new recovery key'", "the new recovery key", 90)
+    b.js("document.querySelector('label.check input').click()")
+    b.click("button", "Continue")
+    b.wait(f"{H1} == 'Sign in'", "back to sign in")
+    sign_in_as(PERSON, RESTORED)
+    b.wait("!!document.querySelector('.vault')", "the person's vault after recovery", 60)
+    assert not b.js("!!document.querySelector('#admin-notice')"), "told twice"
+    print("20 the code set a new password; signed in, not told again")
     # The one console error: the 401 of the old password, typed on purpose.
     b.assert_clean("set-up", expected=["401 (Unauthorized)"])
 print("w8_setup passed")

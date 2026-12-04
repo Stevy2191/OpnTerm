@@ -68,6 +68,7 @@ pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
             play_chosen(ctx);
             crate::join::offer_two_factor(ctx);
         }
+        crate::recover::check_admin_notice(ctx, shared).await;
     });
 }
 
@@ -75,6 +76,9 @@ pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
 pub(crate) fn after_unlock(ctx: Ctx) {
     crate::app::recheck_server(ctx);
     play_chosen(ctx);
+    if let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) {
+        leptos::task::spawn_local(crate::recover::check_admin_notice(ctx, shared));
+    }
 }
 
 /// Forgets the settings (signed out).
@@ -83,6 +87,7 @@ pub(crate) fn forget(ctx: Ctx) {
     ctx.anim.set(None);
     ctx.account_open.set(false);
     ctx.admin_open.set(false);
+    ctx.admin_notice.set(None);
 }
 
 /// A key ends the animation (and still does what it does).

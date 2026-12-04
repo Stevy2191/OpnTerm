@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod account_recovery;
+pub mod admin_recovery;
 mod aead;
 mod autolock;
 mod header;

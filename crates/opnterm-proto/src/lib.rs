@@ -30,6 +30,24 @@ pub mod paths {
     pub const RECOVERY_START: &str = "/v1/recovery/start";
     /// `POST`, before sign-in: a new master password, with the recovery key.
     pub const RECOVERY_RESET: &str = "/v1/recovery/reset";
+    /// `POST` before sign-in: ask the server's admins to restore access
+    /// ([`crate::RecoveryStartRequest`]; the answer never says whether
+    /// anything happened).
+    pub const RECOVERY_REQUEST: &str = "/v1/recovery/request";
+    /// `GET`/`PUT`: admin recovery for the signed-in account
+    /// ([`crate::AccountAdminRecovery`], [`crate::AdminEscrowRequest`]).
+    pub const ACCOUNT_ADMIN_RECOVERY: &str = "/v1/account/admin-recovery";
+    /// `GET` (admins): [`crate::AdminRecoveryStatus`].
+    pub const ADMIN_RECOVERY: &str = "/v1/admin/recovery";
+    /// `PUT` (admins): the admin's own identity ([`crate::AdminIdentityKeys`]).
+    pub const ADMIN_RECOVERY_IDENTITY: &str = "/v1/admin/recovery/identity";
+    /// `POST` (admins): turn admin recovery on ([`crate::AdminRecoveryEnable`]).
+    pub const ADMIN_RECOVERY_ENABLE: &str = "/v1/admin/recovery/enable";
+    /// `POST` (admins): turn it off ([`crate::AdminRecoveryDisable`]).
+    pub const ADMIN_RECOVERY_DISABLE: &str = "/v1/admin/recovery/disable";
+    /// `POST` (admins holding the key): give it to another admin
+    /// ([`crate::AdminRecoveryGrant`]).
+    pub const ADMIN_RECOVERY_GRANT: &str = "/v1/admin/recovery/grant";
     pub const TOTP_SETUP: &str = "/v1/account/totp/setup";
     pub const TOTP_CONFIRM: &str = "/v1/account/totp/confirm";
     pub const TOTP_DISABLE: &str = "/v1/account/totp/disable";
@@ -289,6 +307,116 @@ pub struct RecoveryStartRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecoveryStartResponse {
     pub sealed: B64,
+    /// The account key sealed by a one-time code an admin made (admin
+    /// recovery), or a decoy of the same length. Opened like `sealed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<B64>,
+}
+
+/// `GET /v1/account/admin-recovery`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AccountAdminRecovery {
+    /// An admin turned admin recovery on.
+    pub on: bool,
+    /// The server's recovery public key (X25519), while on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<B64>,
+    /// This account's key is sealed to it.
+    pub enrolled: bool,
+}
+
+/// `PUT /v1/account/admin-recovery`: the account key sealed to the
+/// server's recovery public key, after the person was told. The recovery
+/// proof shows it is this account's key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminEscrowRequest {
+    /// The public key it was sealed to (must still be the server's).
+    pub public_key: B64,
+    pub escrow: B64,
+    pub recovery_auth: B64,
+}
+
+/// An admin's own X25519 identity: the public key, and the private key
+/// sealed by the admin's account key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminIdentityKeys {
+    pub public_key: B64,
+    pub sealed: B64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminRecoveryEnable {
+    pub current_auth_key: B64,
+    pub public_key: B64,
+    /// The private key sealed to this admin's identity.
+    pub grant: B64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminRecoveryDisable {
+    pub current_auth_key: B64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminRecoveryGrant {
+    pub user_id: Uuid,
+    pub grant: B64,
+}
+
+/// An admin who has an identity but not the recovery key yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminWithoutKey {
+    pub user_id: Uuid,
+    pub email: String,
+    pub public_key: B64,
+}
+
+/// Someone asked the admins to restore their access.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryRequestRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub email: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// `pending`, `approved` (a code is out, until `expires_at`), `denied`,
+    /// `used` or `expired`.
+    pub state: String,
+    /// The account's escrow, while pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escrow: Option<B64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+/// `GET /v1/admin/recovery`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AdminRecoveryStatus {
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<B64>,
+    /// This admin's identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<AdminIdentityKeys>,
+    /// The private key sealed to this admin's identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<B64>,
+    #[serde(default)]
+    pub without_key: Vec<AdminWithoutKey>,
+    /// Accounts whose key is sealed to the public key, of `accounts`.
+    pub enrolled: u32,
+    pub accounts: u32,
+    #[serde(default)]
+    pub requests: Vec<RecoveryRequestRow>,
+}
+
+/// `POST /v1/admin/recovery/requests/{id}/approve`: the account key sealed
+/// by the one-time code, and the account's recovery proof (which the server
+/// compares with the account's).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminRecoveryApprove {
+    pub handoff: B64,
+    pub recovery_auth: B64,
 }
 
 /// A new master password set with the recovery key. All sessions end; the

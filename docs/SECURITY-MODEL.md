@@ -9,7 +9,8 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   (64 MiB memory, 3 passes), and items are sealed with **XChaCha20-Poly1305**.
   Each vault also has a **personal recovery key**, shown once at setup.
 - There is no way to reset a forgotten master password without the recovery key. That
-  is deliberate.
+  is deliberate. (A server account is the one exception, and only if its server's
+  admins turned on admin account recovery and told you: see below.)
 - The vault locks after 15 minutes of inactivity (changeable in Settings), when the
   Mac sleeps or its screen locks (on by default; switch it off in Settings >
   Security), and on request. Locking forgets the keys; open sessions and local
@@ -73,7 +74,8 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   vault, the other proves to the server that you know the password. Only the second
   one is sent, and the server stores only a slow hash of it. It cannot be turned back
   into the vault key or the password.
-- **The server can't read your vault.** It keeps your email, that hash and your
+- **The server can't read your vault** (with admin account recovery on, its admins
+  can: see below). It keeps your email, that hash and your
   encrypted vault header (so another computer can sign in and unlock). The header is
   useless without your master password or recovery key.
 - **OpnTerm refuses weak settings.** If a server asks for weaker password hashing
@@ -89,6 +91,27 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   made before 0.4.0 can use their recovery key once they have signed in or unlocked
   with the master password after the server was updated; that step needs the
   password-derived key, so an access token alone cannot plant a recovery check.
+- **Admin account recovery (from 0.4.0, off by default).** When an admin turns it
+  on, their device makes the server's recovery key pair (X25519). The server keeps
+  the public key and, for each admin, the private key sealed to that admin's own
+  key pair, whose private half is sealed by the admin's account key; admins who hold
+  it pass it on from their own devices. **With it on, admins can read the vault of
+  every account that takes part.** Each person is told, with the public key's
+  fingerprint, at their next sign-in or unlock; only then does their device seal
+  their account key to the public key (an ephemeral X25519 key, HKDF-SHA256,
+  XChaCha20-Poly1305, bound to the account's id). That upload must carry the
+  account's recovery proof, so an access token alone cannot plant one. To restore
+  someone, they ask from the sign-in screen and an admin approves after checking it
+  is them: the admin's device opens the sealed copy and seals the account key under
+  a fresh one-time code (as the personal recovery key does), and the server checks
+  that the copy holds this account's key (by its recovery proof) before keeping it.
+  The person types the code where the recovery key goes; it works once, for 24
+  hours, two-factor still applies, and every session ends. The server never holds a
+  private key or an account key in the clear. **What it does not protect against:**
+  a server that is taken over could hand out its own public key to accounts not yet
+  enrolled; comparing the fingerprint people are shown with the one admins see
+  (Admin > Recovery) catches that. Turning it off deletes the key, every copy and
+  every account's sealed key.
 - **Two-factor sign-in** with an authenticator app (TOTP), plus 10 one-time recovery
   codes. The server stores the two-factor secrets encrypted with its own secret key,
   and recovery codes only as hashes.

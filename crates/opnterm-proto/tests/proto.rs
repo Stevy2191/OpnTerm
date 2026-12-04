@@ -163,7 +163,10 @@ fn roundtrip_every_type() {
     rt(RecoveryStartRequest {
         email: "a@b.c".into(),
     });
-    rt(RecoveryStartResponse { sealed: b(72) });
+    rt(RecoveryStartResponse {
+        sealed: b(72),
+        handoff: Some(b(72)),
+    });
     rt(RecoveryResetRequest {
         email: "a@b.c".into(),
         recovery_auth: b(32),

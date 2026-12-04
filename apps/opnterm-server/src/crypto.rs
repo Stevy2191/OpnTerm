@@ -90,6 +90,16 @@ impl ServerKeys {
         out
     }
 
+    /// As [`Self::fake_sealed`], for the code an admin made (admin
+    /// recovery): another decoy, so the two never match.
+    pub fn fake_handoff(&self, normalized_email: &str) -> Vec<u8> {
+        let mut out = vec![0u8; SEALED_LEN];
+        Hkdf::<Sha256>::new(Some(b"opnterm admin handoff decoy"), self.prelogin.as_ref())
+            .expand(normalized_email.as_bytes(), &mut out)
+            .expect("72 bytes is a valid HKDF-SHA256 output length");
+        out
+    }
+
     pub fn sign_access(&self, claims: &AccessClaims) -> String {
         let json = serde_json::to_vec(claims).expect("claims serialize");
         let payload = URL_SAFE_NO_PAD.encode(json);

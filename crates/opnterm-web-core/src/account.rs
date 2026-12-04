@@ -390,6 +390,56 @@ impl<T: Transport> WebAccount<T> {
             .await
     }
 
+    fn unlocked(&self) -> Result<&UnlockedVault, SyncError> {
+        self.vault
+            .as_ref()
+            .ok_or_else(|| SyncError::Protocol("unlock the vault first".into()))
+    }
+
+    /// Admin recovery: `Some` when the person must be told (it is on and
+    /// this account is not enrolled yet).
+    pub async fn admin_recovery_notice(
+        &self,
+    ) -> Result<Option<opnterm_sync::AdminRecoveryNotice>, SyncError> {
+        opnterm_sync::admin_recovery_notice(&self.client, &self.shared).await
+    }
+
+    /// Enrolls this account in admin recovery, after it was told.
+    pub async fn enroll_admin_recovery(
+        &self,
+        notice: &opnterm_sync::AdminRecoveryNotice,
+    ) -> Result<(), SyncError> {
+        opnterm_sync::enroll_admin_recovery(&self.client, &self.shared, self.unlocked()?, notice)
+            .await
+    }
+
+    /// Admins: the recovery settings (this admin's identity made, the key
+    /// passed on to admins who lack it).
+    pub async fn admin_recovery_prepare(
+        &self,
+    ) -> Result<opnterm_proto::AdminRecoveryStatus, SyncError> {
+        opnterm_sync::admin_recovery_prepare(&self.client, &self.shared, self.unlocked()?).await
+    }
+
+    pub async fn admin_recovery_enable(&self, password: &str) -> Result<(), SyncError> {
+        opnterm_sync::admin_recovery_enable(&self.client, &self.shared, &self.header, password)
+            .await
+    }
+
+    pub async fn admin_recovery_disable(&self, password: &str) -> Result<(), SyncError> {
+        opnterm_sync::admin_recovery_disable(&self.client, &self.shared, &self.header, password)
+            .await
+    }
+
+    /// Approves a request; the one-time code to hand over.
+    pub async fn admin_recovery_approve(
+        &self,
+        request: &opnterm_proto::RecoveryRequestRow,
+    ) -> Result<opnterm_vault::RecoveryKey, SyncError> {
+        opnterm_sync::admin_recovery_approve(&self.client, &self.shared, self.unlocked()?, request)
+            .await
+    }
+
     /// Ends the session on the server. The caller drops the account and its
     /// stored items afterwards, whatever this returns.
     pub async fn sign_out(&self) -> Result<(), SyncError> {

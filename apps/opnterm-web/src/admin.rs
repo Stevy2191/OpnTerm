@@ -33,10 +33,11 @@ enum Tab {
     Backups,
     Logs,
     Tunnels,
+    Recovery,
     Server,
 }
 
-const TABS: [(Tab, &str); 8] = [
+const TABS: [(Tab, &str); 9] = [
     (Tab::Users, "Users"),
     (Tab::Invites, "Invites"),
     (Tab::SignIn, "Sign-in"),
@@ -44,6 +45,7 @@ const TABS: [(Tab, &str); 8] = [
     (Tab::Backups, "Backups"),
     (Tab::Logs, "Logs"),
     (Tab::Tunnels, "Tunnels"),
+    (Tab::Recovery, "Recovery"),
     (Tab::Server, "Server"),
 ];
 
@@ -237,6 +239,7 @@ pub(crate) fn AdminArea() -> impl IntoView {
                 Tab::Backups => view! { <Backups /> }.into_any(),
                 Tab::Logs => view! { <Logs /> }.into_any(),
                 Tab::Tunnels => view! { <Tunnels /> }.into_any(),
+                Tab::Recovery => view! { <Recovery /> }.into_any(),
                 Tab::Server => view! { <ServerInfo /> }.into_any(),
             }}
         </section>
@@ -1257,6 +1260,267 @@ fn Tunnels() -> impl IntoView {
 }
 
 // ----- Server -----
+
+/// Work on the account (taken from the page while it runs); gives the
+/// account back and a note to show.
+type AccountWork = Box<
+    dyn FnOnce(
+        crate::app::Account,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = (crate::app::Account, Result<Option<String>, SyncError>)>>,
+    >,
+>;
+
+/// Admin account recovery: off by default. Its key work (the admin's
+/// identity, passing the key on, opening an escrow) happens in this tab;
+/// the server only stores what is sealed.
+#[component]
+fn Recovery() -> impl IntoView {
+    use opnterm_web_core::proto::{AdminRecoveryStatus, RecoveryRequestRow};
+    let ad = expect_context::<Admin>();
+    let ctx = ad.ctx;
+    let status: RwSignal<Option<AdminRecoveryStatus>> = RwSignal::new(None);
+    // The one-time code just made: (email, code), shown once.
+    let handed: RwSignal<Option<(String, String)>> = RwSignal::new(None);
+    let pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    // Runs `work` with the account (its vault is needed), then reloads.
+    let with_account = move |work: AccountWork| {
+        ad.working.set(true);
+        ad.problem.set(None);
+        ad.note.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(a) = ctx.take_when_free().await else {
+                ad.working.set(false);
+                return;
+            };
+            // Let the page show it is working before a key derivation.
+            browser::sleep_ms(30).await;
+            let (a, res) = work(a).await;
+            let reload = a.admin_recovery_prepare().await;
+            ctx.put_back(a);
+            ad.working.set(false);
+            match res {
+                Ok(note) => ad.note.set(note),
+                Err(e) => ad.problem.set(Some(e.user_message())),
+            }
+            match reload {
+                Ok(s) => status.set(Some(s)),
+                Err(e) => ad.problem.set(Some(e.user_message())),
+            }
+        });
+    };
+    with_account(Box::new(|a| Box::pin(async move { (a, Ok(None)) })));
+    let take_pw = move || {
+        pw.get().map(|i| {
+            let v = zeroize::Zeroizing::new(i.value());
+            i.set_value("");
+            v
+        })
+    };
+    let enable = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(p) = take_pw() else { return };
+        if !browser::confirm(
+            "Turn on admin account recovery?\n\nAdmins of this server will be able to restore \
+             anyone's access, and so to read their vault. Everyone is told at their next \
+             sign-in or unlock before their vault takes part.",
+        ) {
+            return;
+        }
+        with_account(Box::new(move |a| {
+            Box::pin(async move {
+                let r = a.admin_recovery_enable(&p).await;
+                (a, r.map(|()| Some("Admin recovery is on.".to_string())))
+            })
+        }));
+    };
+    let disable = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(p) = take_pw() else { return };
+        if !browser::confirm(
+            "Turn off admin account recovery?\n\nThe recovery key and every account's sealed \
+             copy are deleted, and open requests end. Turning it on again makes a new key.",
+        ) {
+            return;
+        }
+        with_account(Box::new(move |a| {
+            Box::pin(async move {
+                let r = a.admin_recovery_disable(&p).await;
+                (a, r.map(|()| Some("Admin recovery is off.".to_string())))
+            })
+        }));
+    };
+    let approve = move |row: RecoveryRequestRow| {
+        if !browser::confirm(&format!(
+            "Restore access for {}?\n\nOnly if you checked, in person or on a call you \
+             trust, that they asked. You get a one-time code to give them; with it they set \
+             a new master password. It works once, for 24 hours.",
+            row.email
+        )) {
+            return;
+        }
+        with_account(Box::new(move |a| {
+            Box::pin(async move {
+                let r = a.admin_recovery_approve(&row).await;
+                let r = r.map(|code| {
+                    handed.set(Some((row.email.clone(), code.to_display())));
+                    None
+                });
+                (a, r)
+            })
+        }));
+    };
+    let deny = move |id: uuid::Uuid| {
+        ad.act(
+            move |sh| async move { sync::admin_recovery_deny(&client(), &sh, id).await },
+            move |()| {
+                with_account(Box::new(|a| Box::pin(async move { (a, Ok(None)) })));
+            },
+        );
+    };
+    view! {
+        <div class="admin-part" id="admin-recovery">
+            {move || handed.get().map(|(email, code)| {
+                let copy_code = code.clone();
+                view! {
+                    <div class="banner warn" id="recovery-code">
+                        <p>{format!("The one-time code for {email}. Give it to them yourself; it is shown only now:")}</p>
+                        <p class="mono">{code}</p>
+                        <div class="actions">
+                            <button type="button" on:click=move |_| {
+                                let c = copy_code.clone();
+                                leptos::task::spawn_local(async move {
+                                    let _ = browser::copy(&c).await;
+                                });
+                            }>"Copy"</button>
+                            <button type="button" class="secondary" on:click=move |_| handed.set(None)>
+                                "Done"
+                            </button>
+                        </div>
+                    </div>
+                }
+            })}
+            {move || status.get().map(|s| {
+                if !s.on {
+                    view! {
+                        <p id="recovery-state">
+                            "Off. Someone who loses both their master password and their recovery \
+                             key loses their vault: nobody can open it."
+                        </p>
+                        <p class="muted small">
+                            "On: the admins of this server can restore such an account with a \
+                             one-time code, and so can read any enrolled vault. Each person is \
+                             told at their next sign-in or unlock, before their vault takes part. \
+                             Admins approve each request after checking it is really them."
+                        </p>
+                        <form class="account-form" on:submit=enable>
+                            <label>
+                                "Your master password"
+                                <input type="password" autocomplete="current-password" required node_ref=pw />
+                            </label>
+                            <div class="actions">
+                                <button type="submit" id="recovery-enable" disabled=move || ad.working.get()>
+                                    "Turn on admin recovery"
+                                </button>
+                            </div>
+                        </form>
+                    }
+                    .into_any()
+                } else {
+                    let fp = s
+                        .public_key
+                        .as_ref()
+                        .and_then(|k| <[u8; 32]>::try_from(k.as_bytes()).ok())
+                        .map(|k| opnterm_web_core::vault::admin_recovery::fingerprint(&k))
+                        .unwrap_or_default();
+                    let rows = s.requests.clone();
+                    view! {
+                        <p id="recovery-state">
+                            {format!(
+                                "On. {} of {} accounts take part; the others are told and take \
+                                 part at their next sign-in or unlock.",
+                                s.enrolled, s.accounts
+                            )}
+                        </p>
+                        <p class="muted small">"The recovery key's fingerprint (people see it too):"</p>
+                        <p class="mono" id="recovery-fingerprint">{fp}</p>
+                        {s.grant.is_none().then(|| view! {
+                            <p class="banner warn">
+                                "You do not hold the recovery key yet. An admin who holds it passes \
+                                 it on when they open this tab."
+                            </p>
+                        })}
+                        <h2>"Requests"</h2>
+                        {if rows.is_empty() {
+                            view! { <p class="muted" id="recovery-requests">"No requests."</p> }.into_any()
+                        } else {
+                            let can = s.grant.is_some();
+                            view! {
+                                <table class="ftable" id="recovery-requests">
+                                    <thead><tr><th>"Account"</th><th>"Asked"</th><th>"State"</th><th></th></tr></thead>
+                                    <tbody>
+                                        {rows.into_iter().map(|r| {
+                                            let state = match r.state.as_str() {
+                                                "approved" => format!(
+                                                    "Code given, usable until {}",
+                                                    r.expires_at.map(when).unwrap_or_default()
+                                                ),
+                                                "pending" => "Waiting".into(),
+                                                "denied" => "Denied".into(),
+                                                "used" => "Used: password reset".into(),
+                                                "expired" => "Code expired".into(),
+                                                other => other.to_string(),
+                                            };
+                                            let pending = r.state == "pending";
+                                            let open = matches!(r.state.as_str(), "pending" | "approved");
+                                            let id = r.id;
+                                            let row = r.clone();
+                                            view! {
+                                                <tr>
+                                                    <td>{r.email.clone()}</td>
+                                                    <td>{when(r.created_at)}</td>
+                                                    <td>{state}</td>
+                                                    <td>
+                                                        {(pending && can).then(|| {
+                                                            let row = row.clone();
+                                                            view! {
+                                                                <button type="button" class="approve" on:click=move |_| approve(row.clone())>
+                                                                    "Approve\u{2026}"
+                                                                </button>
+                                                            }
+                                                        })}
+                                                        {open.then(|| view! {
+                                                            <button type="button" class="secondary" on:click=move |_| deny(id)>
+                                                                "Deny"
+                                                            </button>
+                                                        })}
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }).collect_view()}
+                                    </tbody>
+                                </table>
+                            }.into_any()
+                        }}
+                        <h2>"Turn off"</h2>
+                        <form class="account-form" on:submit=disable>
+                            <label>
+                                "Your master password"
+                                <input type="password" autocomplete="current-password" required node_ref=pw />
+                            </label>
+                            <div class="actions">
+                                <button type="submit" class="secondary" id="recovery-disable" disabled=move || ad.working.get()>
+                                    "Turn off admin recovery"
+                                </button>
+                            </div>
+                        </form>
+                    }
+                    .into_any()
+                }
+            })}
+        </div>
+    }
+}
 
 #[component]
 fn ServerInfo() -> impl IntoView {

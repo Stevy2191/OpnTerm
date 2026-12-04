@@ -31,10 +31,19 @@ pub async fn reset_with_recovery_key<T: Transport>(
 ) -> Result<RecoveryKey, SyncError> {
     let email = normalize_email(email).ok_or(SyncError::BadEmail)?;
     let key = RecoveryKey::parse(recovery_key).map_err(|_| SyncError::RecoveryKeyInvalid)?;
-    let sealed = client.recovery_start(&email).await?.sealed;
+    let start = client.recovery_start(&email).await?;
     // A wrong key, or a decoy for an address without an account (or one
-    // that was never enrolled), does not open it.
-    let vault = open_with_recovery(sealed.as_bytes(), &key).map_err(|e| match e {
+    // that was never enrolled), does not open it. The key typed is the
+    // personal recovery key, or a one-time code from an admin (admin
+    // recovery), which opens `handoff` instead.
+    let vault = match open_with_recovery(start.sealed.as_bytes(), &key) {
+        Ok(v) => Ok(v),
+        Err(e) => match &start.handoff {
+            Some(h) => open_with_recovery(h.as_bytes(), &key).map_err(|_| e),
+            None => Err(e),
+        },
+    }
+    .map_err(|e| match e {
         VaultError::WrongPassword | VaultError::Tampered | VaultError::Malformed => {
             SyncError::RecoveryKeyWrong
         }

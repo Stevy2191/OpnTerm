@@ -172,7 +172,7 @@ pub async fn fresh_access<T: Transport>(
     }
 }
 
-fn b64(k: &AuthKey) -> B64 {
+pub(crate) fn b64(k: &AuthKey) -> B64 {
     B64(k.as_bytes().to_vec())
 }
 
@@ -185,7 +185,7 @@ fn wrong_password(e: VaultError) -> SyncError {
 
 /// The server refused the current auth key: the password is wrong (or the
 /// header cached here is out of date).
-fn refused_key(e: SyncError) -> SyncError {
+pub(crate) fn refused_key(e: SyncError) -> SyncError {
     match e.code() {
         Some(ErrorCode::InvalidCredentials) => SyncError::WrongPassword,
         _ => e,
@@ -195,7 +195,7 @@ fn refused_key(e: SyncError) -> SyncError {
 /// Checks `password` against the cached header on this device (one Argon2
 /// run) and returns the vault and the current auth key. A wrong password
 /// sends nothing.
-async fn verify_password<T: Transport>(
+pub(crate) async fn verify_password<T: Transport>(
     client: &ServerClient<T>,
     header: &VaultHeader,
     password: &str,

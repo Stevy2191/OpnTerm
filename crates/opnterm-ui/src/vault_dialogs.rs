@@ -699,7 +699,17 @@ impl UnlockDialog {
                             r
                         });
                         match unlocked {
-                            Ok(()) => Ok(()),
+                            Ok(()) => {
+                                if let (true, Some(modals)) = (this.server, this.modals.clone()) {
+                                    crate::recover_dialog::check_admin_recovery(
+                                        this.data.clone(),
+                                        modals,
+                                        ws,
+                                        cx,
+                                    );
+                                }
+                                Ok(())
+                            }
                             Err(e) => {
                                 this.flow.busy = false;
                                 this.flow.error = Some(data_error_text(&e));

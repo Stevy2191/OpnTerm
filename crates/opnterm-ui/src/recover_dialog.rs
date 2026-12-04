@@ -22,13 +22,16 @@ use opnterm_core::secret::Secret;
 use opnterm_state::AppData;
 use opnterm_state::recover_flow::{RecoverFlow, RecoverStep};
 use opnterm_state::vault_flow::recovery_file_text;
-use opnterm_sync::{ServerAddress, SyncError, reset_with_recovery_key};
+use opnterm_sync::{
+    AdminRecoveryNotice, ServerAddress, SyncError, admin_recovery_notice, enroll_admin_recovery,
+    request_admin_recovery, reset_with_recovery_key,
+};
 
-use crate::dialogs::Dismissed;
+use crate::dialogs::{ConfirmDialog, Dismissed};
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
 use crate::server_dialogs::{AddWorkspaceDialog, one_time_box, title};
-use crate::server_sessions::{Client, HeldSecrets, client_for};
+use crate::server_sessions::{Client, HeldSecrets, client_for, session_call};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::vault_dialogs::write_private;
@@ -36,6 +39,71 @@ use crate::widgets::{
     ButtonKind, backdrop, button, caption, checkbox, disabled, error_text, field, modal_footer,
     modal_panel,
 };
+
+/// After a server workspace was unlocked or signed in: if an admin turned
+/// admin recovery on and this account takes no part yet, the person is
+/// told (a dialog in `modals`) and, once they agree, its key is sealed to
+/// the server's recovery key. "Not now" asks again at the next unlock.
+pub fn check_admin_recovery(
+    data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
+    ws: WorkspaceId,
+    cx: &mut App,
+) {
+    let Some(rx) = session_call(&data, ws, cx, |client, shared| async move {
+        admin_recovery_notice(&client, &shared).await
+    }) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(notice))) = rx.recv().await else {
+            return;
+        };
+        cx.update(|cx| show_admin_notice(data, modals, ws, notice, cx));
+    })
+    .detach();
+}
+
+fn show_admin_notice(
+    data: Entity<AppData>,
+    modals: Entity<ModalLayer>,
+    ws: WorkspaceId,
+    notice: AdminRecoveryNotice,
+    cx: &mut App,
+) {
+    let body = format!(
+        "An admin turned on admin account recovery for this server. If you lose both your \
+         master password and your recovery key, an admin can give you a one-time code to set \
+         a new password. That also means the server\u{2019}s admins can read your vault, as \
+         you can.\n\nYour vault\u{2019}s key is sealed to the server\u{2019}s recovery key once \
+         you continue. Its fingerprint, to compare with what your admin sees:\n{}",
+        notice.fingerprint
+    );
+    let view = cx.new(|cx| {
+        ConfirmDialog::new(
+            "Admins of this server can restore your access",
+            body,
+            "I understand",
+            move |cx| {
+                let vault = data
+                    .read(cx)
+                    .account_of(ws)
+                    .and_then(|a| data.read(cx).account_vault(a))
+                    .map(|v| v.duplicate())
+                    .ok_or_else(|| "The workspace is locked.".to_string())?;
+                let n = notice.clone();
+                session_call(&data, ws, cx, move |client, shared| async move {
+                    enroll_admin_recovery(&client, &shared, &vault, &n).await
+                })
+                .ok_or_else(|| "Not signed in to the server.".to_string())?;
+                Ok(())
+            },
+            cx,
+        )
+        .safe()
+    });
+    modals.update(cx, |m, cx| m.show(view, cx));
+}
 
 /// Emitted (with [`AfterReset::Event`]) once the new recovery key was
 /// stored: sign in with this password.
@@ -295,6 +363,44 @@ impl ForgotPasswordDialog {
         cx.emit(Dismissed);
     }
 
+    /// "Ask an admin": a request the server's admins see, if admin
+    /// recovery is on for the account (the answer never says).
+    fn ask_admin(&mut self, cx: &mut Context<Self>) {
+        let email = self.email.read(cx).text().to_string();
+        if email.trim().is_empty() {
+            self.flow.error = Some("Enter your email first.".into());
+            cx.notify();
+            return;
+        }
+        let client = self.client.clone();
+        let rx = spawn_async(
+            cx,
+            async move { request_admin_recovery(&client, &email).await },
+        );
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+            let _ = this.update(cx, |this, cx| {
+                match r {
+                    Ok(()) => {
+                        this.flow.error = None;
+                        this.note = Some(
+                            "Asked. If admin recovery is on for your account, the server\u{2019}s \
+                             admins see your request. Tell one of them it was you; they give you \
+                             a one-time code to type where the recovery key goes."
+                                .into(),
+                        );
+                    }
+                    Err(e) => this.flow.error = Some(e.user_message()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn file_text(&self) -> Option<String> {
         self.new_key.as_ref().map(|k| {
             recovery_file_text(k.expose(), &format!("{} ({})", self.done_email, self.host))
@@ -340,13 +446,13 @@ impl ForgotPasswordDialog {
             .flex_col()
             .gap(px(12.0))
             .child(div().text_color(theme.text_muted).child(
-                "Your recovery key sets a new master password. Your hosts and other items \
-                 stay as they are. Every device is signed out; sign in again with the new \
-                 password.",
+                "Your recovery key, or a one-time code from an admin, sets a new master \
+                 password. Your hosts and other items stay as they are. Every device is \
+                 signed out; sign in again with the new password.",
             ))
             .child(field("Email", self.email.clone(), theme))
             .child(field(
-                "Recovery key",
+                "Recovery key or the admin\u{2019}s code",
                 div()
                     .flex()
                     .flex_row()
@@ -386,7 +492,24 @@ impl ForgotPasswordDialog {
         if self.flow.busy {
             body = body.child(caption("Resetting\u{2026}", theme));
         }
-        body
+        body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(caption(
+                    "No recovery key? If the server\u{2019}s admins turned on admin account \
+                     recovery (you were told), ask them to restore your access.",
+                    theme,
+                ))
+                .child(
+                    div().child(
+                        button("fp-ask-admin", "Ask an admin", ButtonKind::Secondary, theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.ask_admin(cx))),
+                    ),
+                )
+                .children(self.note.clone().map(|n| caption(n, theme))),
+        )
     }
 
     fn new_key_view(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {

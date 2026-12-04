@@ -304,7 +304,8 @@ pub(crate) fn RecoveryKey() -> impl IntoView {
             <h1>{if after_reset { "Save your new recovery key" } else { "Save your recovery key" }}</h1>
             <p>
                 "If you forget your master password, this key is the only way back into your \
-                 account. Nobody, not even the server's admin, can reset it. It is shown only now."
+                 account. Nobody else can reset it, unless this server's admins turn on admin \
+                 account recovery (you would be told). It is shown only now."
             </p>
             {after_reset.then(|| view! {
                 <p>"Your old recovery key no longer works."</p>

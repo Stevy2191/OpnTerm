@@ -236,6 +236,43 @@ ALTER TABLE users ADD COLUMN signin_animation TEXT;
 ALTER TABLE users ADD COLUMN recovery_hash BLOB;
 ALTER TABLE users ADD COLUMN recovery_sealed BLOB;
 ",
+    // 10: admin account recovery (off until an admin turns it on): the
+    // recovery public key, each admin's identity and copy of the private key
+    // (sealed to it), each account's escrow, and the requests (an approved
+    // one holds the account key sealed by a one-time code until it is used
+    // or expires).
+    "
+ALTER TABLE users ADD COLUMN admin_escrow BLOB;
+CREATE TABLE admin_recovery (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    public_key BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL
+);
+CREATE TABLE admin_identities (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    public_key BLOB NOT NULL,
+    sealed BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE admin_recovery_grants (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    grant_box BLOB NOT NULL,
+    granted_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE recovery_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    decided_by TEXT,
+    decided_at INTEGER,
+    handoff BLOB,
+    expires_at INTEGER
+);
+CREATE INDEX recovery_requests_user ON recovery_requests(user_id);
+",
 ];
 
 /// The newest schema version this server knows.

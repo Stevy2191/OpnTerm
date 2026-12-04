@@ -10,6 +10,7 @@
 
 mod account;
 mod address;
+mod admin_recovery;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
 mod client;
@@ -37,6 +38,11 @@ pub use account::{
     set_account_preferences, sign_out, start_server_session, start_two_factor, withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
+pub use admin_recovery::{
+    AdminRecoveryNotice, admin_recovery_approve, admin_recovery_deny, admin_recovery_disable,
+    admin_recovery_enable, admin_recovery_notice, admin_recovery_prepare, enroll_admin_recovery,
+    request_admin_recovery,
+};
 pub use client::ServerClient;
 #[cfg(feature = "store")]
 pub use engine::AccountStore;

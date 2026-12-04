@@ -201,6 +201,27 @@ impl<T: Transport> ServerClient<T> {
     }
 
     /// Enrolls the recovery check of the signed-in account.
+    pub async fn admin_recovery_get<R: serde::de::DeserializeOwned>(
+        &self,
+        access: &str,
+        path: &str,
+    ) -> Result<R, SyncError> {
+        self.call(Method::Get, path, None, Some(access)).await
+    }
+
+    /// `PUT`/`POST` an admin recovery request whose answer is empty.
+    pub async fn admin_recovery_send<B: serde::Serialize>(
+        &self,
+        access: Option<&str>,
+        put: bool,
+        path: &str,
+        body: &B,
+    ) -> Result<(), SyncError> {
+        let m = if put { Method::Put } else { Method::Post };
+        let _: Empty = self.call(m, path, Some(to_value(body)?), access).await?;
+        Ok(())
+    }
+
     pub async fn enroll_recovery(
         &self,
         access: &str,

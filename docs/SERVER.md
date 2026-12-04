@@ -662,10 +662,24 @@ project's own.
   account was created: on the server's web page, **Sign in > Forgot master password?**,
   or in the app, **Forgot master password?** when unlocking the server workspace or
   signing in (with a two-factor code if it is on). Every session ends and a new
-  recovery key is shown once; the app then signs in again with the new password. Accounts made before 0.4.0 can do this once they have signed in or
-  unlocked with their master password after the server was updated. Without the
-  recovery key a forgotten password can't be reset: the server can't read the vault.
-  See [Security model](SECURITY-MODEL.md).
+  recovery key is shown once; the app then signs in again with the new password.
+  Accounts made before 0.4.0 can do this once they have signed in or unlocked with
+  their master password after the server was updated. Without the recovery key a
+  forgotten password can't be reset (the server can't read the vault), unless admin
+  account recovery is on.
+- **Admin account recovery** (from 0.4.0, **off** by default): with it on, the
+  server's admins can restore the access of someone who lost both their master
+  password and their recovery key, and so **can read the vault of every account
+  that takes part**. Turn it on in the web page, **Admin > Recovery**, with your
+  master password. Everyone is told at their next sign-in or unlock (web page or
+  app), with the recovery key's fingerprint, before their vault takes part. Someone
+  locked out presses **Forgot master password? > Ask an admin**; an admin checks it
+  is really them (in person, or on a call you trust), then **Approve** in Admin >
+  Recovery gives a one-time code, usable once within 24 hours, which they type where
+  the recovery key goes. Two-factor still applies (an admin can reset it in
+  Users). Other admins get the key when an admin who holds it opens that tab.
+  Turning it off deletes the key and every account's sealed copy. Each step is
+  logged, with account ids only. See [Security model](SECURITY-MODEL.md).
 - The server is **AGPL-3.0-or-later** (see
   [apps/opnterm-server/LICENSE](../apps/opnterm-server/LICENSE)): if you run a modified
   version for others, you must offer them its source.

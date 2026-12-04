@@ -460,6 +460,12 @@ impl AddWorkspaceDialog {
                     if let Some(a) = self.data.read(cx).account_of(ws) {
                         ServerSessions::insert(a, LiveSession::new(client, session), cx);
                     }
+                    crate::recover_dialog::check_admin_recovery(
+                        self.data.clone(),
+                        self.modals.clone(),
+                        ws,
+                        cx,
+                    );
                 }
                 Err(e) => {
                     self.save_error = Some(e);
@@ -490,6 +496,12 @@ impl AddWorkspaceDialog {
                 if let Some(a) = self.data.read(cx).account_of(ws) {
                     ServerSessions::insert(a, LiveSession::new(client, session), cx);
                 }
+                crate::recover_dialog::check_admin_recovery(
+                    self.data.clone(),
+                    self.modals.clone(),
+                    ws,
+                    cx,
+                );
             }
             Err(e) => {
                 self.save_error = Some(format!(
