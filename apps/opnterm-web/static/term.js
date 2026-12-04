@@ -165,8 +165,17 @@ function highlighter(term) {
 
 // Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes (Ctrl+C and
 // Ctrl+V go to the host, as in a terminal).
+const PAGE_KEYS = ['KeyK', 'KeyD', 'KeyE', 'BracketLeft', 'BracketRight', 'Digit0', 'Comma', 'KeyB', 'KeyL'];
+
 function keys(term) {
   term.attachCustomKeyEventHandler((e) => {
+    // The page's shortcuts (app.rs) are not typed into the terminal.
+    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.code === 'KeyS') {
+      return false;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && PAGE_KEYS.includes(e.code)) {
+      return false;
+    }
     if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) {
       return true;
     }
@@ -196,7 +205,7 @@ globalThis.opntermTerm = {
       cursorBlink: true,
       fontFamily: FALLBACK_FONTS,
       fontSize: (theme && theme.fontSize) || 13,
-      lineHeight: 1.35,
+      lineHeight: 1.65,
       scrollback: 5000,
       theme: xtermTheme(theme),
       // Decorations (highlighting) are proposed API.

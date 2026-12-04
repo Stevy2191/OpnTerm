@@ -130,7 +130,7 @@ with Browser(1500, 950) as b:
     b.wait("window.__screen(2).includes('snip-one-2')", "sent to this tab")
     time.sleep(0.3)
     assert in_panes("snip-one-2") == [False, False, True] and note() == "Sent to 1 tab"
-    b.click("aside.snippets .seg", "All tabs")
+    b.click("aside.snippets .segment", "All")
     b.js("window.__asked = []")
     send("greet", "all")
     b.wait("[0,1,2].every(i => window.__screen(i).includes('snip-all-2'))", "sent to every tab")
@@ -138,14 +138,14 @@ with Browser(1500, 950) as b:
     focus_pane(0)
     b.js("document.querySelector('.tabstrip .tab:not(.page-tab) .tab-name')"
          ".dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}))")
-    b.wait("[...document.querySelectorAll('aside.snippets .seg')].some(s => s.innerText == 'Picked (1)' && !s.disabled)",
+    b.wait("[...document.querySelectorAll('aside.snippets .segment')].some(s => s.innerText == 'Selected (1)' && !s.disabled)",
            "one tab picked")
-    b.click("aside.snippets .seg", "Picked (1)")
+    b.click("aside.snippets .segment", "Selected (1)")
     send("greet", "pick")
     b.wait("window.__screen(0).includes('snip-pick-2')", "sent to the picked tab")
     time.sleep(0.5)
     assert in_panes("snip-pick-2") == [True, False, False]
-    b.js("document.querySelector('aside.snippets label.check input').click()")
+    b.js("document.querySelector('aside.snippets .show-all').click()")
     assert cards() == ["greet", "ios version"], cards()
     print("6 snippets: this tab, all tabs (after asking), a picked tab; Show all")
 

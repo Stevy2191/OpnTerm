@@ -30,14 +30,22 @@ window.__fbtn = (text) => {
   if (!b) throw new Error('no button ' + text);
   b.click();
 };
-window.__rowbtn = (name, text) => {
+const tick = () => new Promise(r => setTimeout(r, 50));
+// A row's action, as a person does it: a double click opens (`text` is the
+// row's name), the right-click menu does the rest.
+window.__rowbtn = async (name, text) => {
   const tr = [...files().querySelectorAll('.ftable tbody tr')]
       .find(r => r.querySelector('.fname').innerText.trim().endsWith(name));
   if (!tr) throw new Error('no row ' + name);
-  const bs = [...tr.querySelectorAll('button')];
-  const b = bs.find(x => x.innerText.trim() === text) || bs.find(x => x.innerText.trim().endsWith(name));
-  if (!b) throw new Error('no ' + text + ' on ' + name);
-  b.click();
+  if (text === name) { tr.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); return; }
+  const r = tr.getBoundingClientRect();
+  tr.dispatchEvent(new MouseEvent('contextmenu',
+      {bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10}));
+  for (let i = 0; i < 40 && !document.querySelector('.file-menu'); i++) await tick();
+  const item = [...document.querySelectorAll('.file-menu .menu-item')]
+      .find(x => x.innerText.trim().replace('…', '') === text);
+  if (!item) throw new Error('no menu item ' + text);
+  item.click();
 };
 window.__name = (value) => {
   const i = files().querySelector('form.naming input');
@@ -98,9 +106,12 @@ with Browser(1300, 900) as b:
         items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the menu")
         b.js("document.querySelector('.menu-backdrop').click()")
         return items
-    path = lambda: b.js(F + ".querySelector('.path input').value")
+    path = lambda: b.js(F + ".querySelector('.files-nav').dataset.path")
     names = lambda: b.js("[...(" + F + "?.querySelectorAll('.ftable tbody .fname') || [])]"
                          ".map(x => { const c = x.cloneNode(true); c.querySelector('.ficon')?.remove(); return c.textContent.trim(); })")
+
+    def rowbtn(name, text):
+        b.js("window.__rowbtn(%s, %s)" % (json.dumps(name), json.dumps(text)), await_promise=True)
 
     def wait_row(name, what, present=True):
         cond = "[..." + F + ".querySelectorAll('.ftable tbody .fname')].some(x => x.innerText.trim().endsWith(%s))" % json.dumps(name)
@@ -117,7 +128,9 @@ with Browser(1300, 900) as b:
     b.wait("document.querySelector('.dialog')?.innerText.includes('First connection')", "the host key question")
     b.click(".dialog button", "Trust and connect")
     b.wait("!!" + F + "?.querySelector('.ftable')", "the listing", 30)
-    assert path() == "/home/opnterm", path()
+    # The path box fills in once the home folder is known (a slow runner
+    # can show the table first).
+    b.wait(F + "?.querySelector('.files-nav')?.dataset.path == '/home/opnterm'", "the home folder", 30)
     assert ".w5-hidden" not in names()
     b.js(F + ".querySelector('label.check input').click()")
     wait_row(".w5-hidden", "hidden files shown")
@@ -128,8 +141,8 @@ with Browser(1300, 900) as b:
     b.js("window.__name('w5')")
     wait_row("w5", "the new folder")
     assert sh("test -d /home/opnterm/w5 && echo yes") == "yes"
-    b.js("window.__rowbtn('w5', 'w5')")
-    b.wait(F + ".querySelector('.path input').value == '/home/opnterm/w5'", "inside w5")
+    rowbtn('w5', 'w5')
+    b.wait(F + ".querySelector('.files-nav').dataset.path == '/home/opnterm/w5'", "inside w5")
     print("3 new folder made and opened")
 
     b.js("window.__drop([new File(['hello from the browser\\n'], 'hello.txt'), new File([window.__bytes(1000, 7)], 'small.bin')])")
@@ -148,26 +161,31 @@ with Browser(1300, 900) as b:
     assert b.js("window.__asked.length") == 1 and sh("cat /home/opnterm/w5/hello.txt") == "replaced"
     print("5 asked before replacing a file")
 
-    b.js("window.__rowbtn('hello.txt', 'Rename')")
+    rowbtn('hello.txt', 'Rename')
     b.wait("!!" + F + ".querySelector('form.naming')", "the rename form")
     b.js("window.__name('greeting.txt')")
     wait_row("greeting.txt", "renamed")
     assert "greeting.txt" in sh("ls /home/opnterm/w5")
-    b.js("window.__rowbtn('greeting.txt', 'Rename')")
+    # The toolbar's Rename works on the selected row.
+    assert b.js(F + ".querySelector('.files-tools button:nth-of-type(4)').disabled"), "Rename with nothing selected"
+    b.js("[..." + F + ".querySelectorAll('.ftable tbody tr')].find(r => r.innerText.includes('greeting.txt')).click()")
+    b.wait("[..." + F + ".querySelectorAll('.files-tools button')].find(x => x.innerText == 'Rename')?.disabled === false",
+           "Rename for the selected row")
+    b.js("window.__fbtn('Rename')")
     b.js("window.__name('a/b')")
     b.wait("!!" + F + ".querySelector('.err')", "the bad-name error")
     b.js("[..." + F + ".querySelectorAll('form.naming button')].find(x => x.innerText == 'Cancel').click()")
     print("6 renamed; a name with a slash refused")
 
     b.js("window.__fakePicker()")
-    b.js("window.__rowbtn('big.bin', 'Download')")
+    rowbtn('big.bin', 'Download')
     b.wait("window.__saved?.closed", "the streamed download", 60)
     got = b.js("""(async () => { const p = window.__saved.parts; let n = 0; for (const c of p) n += c.length;
         const all = new Uint8Array(n); let o = 0; for (const c of p) { all.set(c, o); o += c.length; }
         return await window.__sha(all); })()""", await_promise=True)
     assert got == sha, "the streamed download differs"
     b.js("delete window.showSaveFilePicker")
-    b.js("window.__rowbtn('small.bin', 'Download')")
+    rowbtn('small.bin', 'Download')
     saved = os.path.join(downloads, "small.bin")
     for _ in range(100):
         if os.path.exists(saved) and os.path.getsize(saved) == 1000:
@@ -186,25 +204,26 @@ with Browser(1300, 900) as b:
     b.js("window.__fbtn('Clear finished')")
     print("8 a cancelled upload leaves nothing behind")
 
-    b.js("[..." + F + ".querySelectorAll('.crumbs button')].find(x => x.innerText == 'home').click()")
-    b.wait(F + ".querySelector('.path input').value == '/home'", "the /home crumb")
-    b.js("window.__fbtn('←')")
-    b.wait(F + ".querySelector('.path input').value == '/home/opnterm/w5'", "back")
+    b.js("[..." + F + ".querySelectorAll('.crumbs .crumb')].find(x => x.innerText == 'home').click()")
+    b.wait(F + ".querySelector('.files-nav').dataset.path == '/home'", "the /home crumb")
+    b.js(F + ".querySelector('.nav-back').click()")
+    b.wait(F + ".querySelector('.files-nav').dataset.path == '/home/opnterm/w5'", "back")
     print("9 breadcrumbs and Back")
 
     sh("pkill -u opnterm sftp-server; pkill -u opnterm sshd")
     time.sleep(1)
-    b.js("window.__fbtn('Refresh')")
+    b.js(F + ".querySelector('.nav-refresh').click()")
     b.wait("!!" + F + ".querySelector('.term-bar')", "the disconnected bar", 30)
     b.js("[..." + F + ".querySelectorAll('.term-bar button')].find(x => x.innerText == 'Reconnect').click()")
-    b.wait("!" + F + ".querySelector('.term-bar') && " + F + ".querySelector('.path input')?.value == '/home/opnterm/w5'",
+    b.wait("!" + F + ".querySelector('.term-bar') && " + F + ".querySelector('.files-nav')?.dataset.path == '/home/opnterm/w5'",
            "reconnected to the same folder", 30)
     print("10 a dropped connection; Reconnect returns to the folder")
     b.shot("w5-files.png")
 
-    b.js("window.__fbtn('↑')")
-    b.wait(F + ".querySelector('.path input').value == '/home/opnterm'", "up")
-    b.js("window.__asked = []; window.__rowbtn('w5', 'Delete')")
+    b.js(F + ".querySelector('.nav-up').click()")
+    b.wait(F + ".querySelector('.files-nav').dataset.path == '/home/opnterm'", "up")
+    b.js("window.__asked = []")
+    rowbtn('w5', 'Delete')
     wait_row("w5", "deleted", present=False)
     assert b.js("window.__asked.length") == 1 and sh("test -e /home/opnterm/w5 || echo gone") == "gone"
     print("11 deleted the folder and everything in it, after asking")

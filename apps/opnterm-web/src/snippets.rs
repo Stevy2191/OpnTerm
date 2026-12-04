@@ -76,6 +76,13 @@ pub fn SnippetsPanel() -> impl IntoView {
             .count()
     };
     let picked = move || terms.bench.with(|b| b.selected().len());
+    // The shown terminal's device type, beside the title (as the app's).
+    let profile_label = move || {
+        let id = terms.active.get()?;
+        terms
+            .styling
+            .with(|s| s.get(&id).and_then(|s| s.label.clone()))
+    };
     // Nothing picked any more: back to this tab.
     Effect::new(move || {
         if picked() == 0 && target.get_untracked() == SendTarget::Selected {
@@ -151,8 +158,10 @@ pub fn SnippetsPanel() -> impl IntoView {
         view! {
             <button
                 type="button"
-                class="seg"
+                class="segment"
                 class:current=move || target.get() == t
+                role="radio"
+                aria-checked=move || (target.get() == t).to_string()
                 disabled=move || t == SendTarget::Selected && picked() == 0
                 on:click=move |_| target.set(t)
             >
@@ -162,9 +171,11 @@ pub fn SnippetsPanel() -> impl IntoView {
     };
 
     view! {
-        <aside class="snippets card" aria-label="Snippets">
+        <aside class="snippets" aria-label="Snippets">
             <div class="snippets-head">
-                <h3>"Snippets"</h3>
+                <span class="section-head">"Snippets"</span>
+                <span class="snippets-profile">{profile_label}</span>
+                <span class="spacer"></span>
                 <button
                     type="button"
                     class="icon-btn new-snippet"
@@ -180,13 +191,17 @@ pub fn SnippetsPanel() -> impl IntoView {
                     "+"
                 </button>
             </div>
-            <div class="small muted">"Send to"</div>
-            <div class="segs" role="group" aria-label="Send to">
+            <span class="caption">"Send to"</span>
+            <div
+                class="segments send-to"
+                role="radiogroup"
+                aria-label="Send to"
+                title="Ctrl-click (Cmd-click) tabs to select them"
+            >
                 {segment(SendTarget::ThisTab, "This tab")}
-                {segment(SendTarget::Selected, "Picked")}
-                {segment(SendTarget::All, "All tabs")}
+                {segment(SendTarget::Selected, "Selected")}
+                {segment(SendTarget::All, "All")}
             </div>
-            <p class="muted small hint">"Ctrl-click (Cmd-click) tabs to pick them."</p>
             {move || {
                 asking
                     .get()
@@ -242,7 +257,20 @@ pub fn SnippetsPanel() -> impl IntoView {
                     each=shown
                     key=|s| (s.id, s.name.clone(), s.body.clone())
                     children=move |s| {
-                        let preview = preview_lines(&s.body, 2).join("\n");
+                        // Three lines, as the app's card; "…" when there are more.
+                        let mut lines = preview_lines(&s.body, 3);
+                        if s.body.lines().count() > 3
+                            && let Some(last) = lines.last_mut()
+                        {
+                            last.push_str(" \u{2026}");
+                        }
+                        let vars = placeholders(&s.body);
+                        let asks = (!vars.is_empty()).then(|| {
+                            format!(
+                                "Asks for {}",
+                                vars.iter().map(|v| format!("{{{v}}}")).collect::<Vec<_>>().join(", ")
+                            )
+                        });
                         let one = s.clone();
                         let target = Target::Snippet(s.workspace, s.id);
                         let menu_at = move |x: f64, y: f64| {
@@ -272,11 +300,14 @@ pub fn SnippetsPanel() -> impl IntoView {
                                     >
                                         "\u{22ef}"
                                     </button>
-                                    <button class="secondary" on:click=move |_| send(one.clone())>
+                                    <button class="secondary snippet-send" on:click=move |_| send(one.clone())>
                                         "Send"
                                     </button>
                                 </div>
-                                <pre class="mono small">{preview}</pre>
+                                <div class="snippet-body">
+                                    {lines.into_iter().map(|l| view! { <div>{l}</div> }).collect_view()}
+                                </div>
+                                {asks.map(|a| view! { <div class="snippet-asks">{a}</div> })}
                             </li>
                         }
                     }
@@ -293,18 +324,19 @@ pub fn SnippetsPanel() -> impl IntoView {
                     }}
                 </p>
             </Show>
-            <Show when=move || { hidden() > 0 }>
-                <label class="check small">
-                    <input
-                        type="checkbox"
-                        prop:checked=move || show_all.get()
-                        on:change=move |ev| show_all.set(event_target_checked(&ev))
-                    />
-                    {move || format!("Show all ({} for other devices)", hidden())}
-                </label>
+            <Show when=move || { hidden() > 0 || show_all.get() }>
+                <button type="button" class="link show-all" on:click=move |_| show_all.update(|a| *a = !*a)>
+                    {move || {
+                        if show_all.get() {
+                            "Show only this device\u{2019}s".to_string()
+                        } else {
+                            format!("Show all ({} for other devices)", hidden())
+                        }
+                    }}
+                </button>
             </Show>
             <Show when=move || toast.get().is_some()>
-                <p class="note small" role="status">{move || toast.get().map(|t| t.1)}</p>
+                <p class="note snippets-toast" role="status">{move || toast.get().map(|t| t.1)}</p>
             </Show>
         </aside>
     }

@@ -157,6 +157,8 @@ pub(crate) struct Ctx {
     pub(crate) anim_ticket: StoredValue<u32>,
     /// The person's own settings and the server's defaults (once fetched).
     pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
+    /// The hosts whose Metrics have a tab, in the order they were opened.
+    pub(crate) metrics_tabs: RwSignal<Vec<HostId>>,
     /// The section Settings shows.
     pub(crate) settings_at: RwSignal<crate::settings::Section>,
     /// Admin recovery is on and this account is not enrolled: tell the
@@ -208,6 +210,7 @@ impl Ctx {
             anim_ticket: StoredValue::new(0),
             prefs: RwSignal::new(None),
             settings_at: RwSignal::new(crate::settings::Section::General),
+            metrics_tabs: RwSignal::new(Vec::new()),
             admin_notice: RwSignal::new(None),
         }
     }
@@ -277,6 +280,7 @@ impl Ctx {
 
     fn reset_view(&self) {
         self.pane.set(Pane::Empty);
+        self.metrics_tabs.set(Vec::new());
         self.dialogs.set(Vec::new());
         crate::modal::dismiss_question();
         self.selected.set(None);
@@ -429,6 +433,25 @@ impl Ctx {
             }
             done(res);
         });
+    }
+
+    /// A host's Metrics, in its own tab (opened once per host).
+    pub(crate) fn show_metrics(self, h: HostId) {
+        self.metrics_tabs.update(|t| {
+            if !t.contains(&h) {
+                t.push(h);
+            }
+        });
+        self.pane.set(Pane::Metrics(h));
+        self.terms.show(None);
+    }
+
+    /// Closes a Metrics tab; the Dashboard shows if it was shown.
+    pub(crate) fn close_metrics(self, h: HostId) {
+        self.metrics_tabs.update(|t| t.retain(|x| *x != h));
+        if self.pane.get_untracked() == Pane::Metrics(h) {
+            self.pane.set(Pane::Dashboard);
+        }
     }
 
     /// Syncs in a moment (several quick changes go in one round).
@@ -671,17 +694,46 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// The apps' shortcuts: Ctrl+Shift+K (Cmd+Shift+K) searches the hosts.
+/// The app's shortcuts, with Ctrl+Shift (or Cmd+Shift), as the app has them
+/// on Linux and Windows: K searches the hosts, D and E split right and
+/// down, [ and ] go to the previous and next tab, 0 shows the Dashboard,
+/// comma opens Settings, B hides the sidebar, L locks; Ctrl+Alt+S shows the
+/// snippets. Closing a tab has none: browsers keep Ctrl+Shift+W.
 fn watch_shortcuts(ctx: Ctx) {
+    use opnterm_web_core::core::tabs::SplitDir;
     window_event_listener(leptos::ev::keydown, move |ev| {
         if ctx.screen.get_untracked() != Screen::Vault {
             return;
         }
-        if (ev.ctrl_key() || ev.meta_key()) && ev.shift_key() && ev.key().eq_ignore_ascii_case("k")
-        {
+        let mods = ev.ctrl_key() || ev.meta_key();
+        let code = ev.code();
+        if mods && ev.alt_key() && !ev.shift_key() && code == "KeyS" {
             ev.prevent_default();
-            crate::frame::focus_search(ctx);
+            ctx.terms.snippets_open.update(|o| *o = !*o);
+            return;
         }
+        if !mods || !ev.shift_key() || ev.alt_key() {
+            return;
+        }
+        // Over a dialog only the dialog's keys count.
+        let dialog = !ctx.dialogs.get_untracked().is_empty();
+        match code.as_str() {
+            "KeyK" => crate::frame::focus_search(ctx),
+            _ if dialog => return,
+            "KeyD" => crate::frame::split_active(ctx, SplitDir::Horizontal),
+            "KeyE" => crate::frame::split_active(ctx, SplitDir::Vertical),
+            "BracketLeft" => crate::frame::cycle_tab(ctx, -1),
+            "BracketRight" => crate::frame::cycle_tab(ctx, 1),
+            "Digit0" => {
+                ctx.pane.set(Pane::Dashboard);
+                ctx.terms.show(None);
+            }
+            "Comma" => ctx.settings(crate::settings::Section::General),
+            "KeyB" => ctx.side_open.update(|o| *o = !*o),
+            "KeyL" => ctx.lock(),
+            _ => return,
+        }
+        ev.prevent_default();
     });
 }
 

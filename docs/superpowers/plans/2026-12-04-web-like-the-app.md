@@ -33,7 +33,7 @@ restoring a backup, discovery) is 0.4.2 and is built in this layout.
 | 2: the host tree in the sidebar, row buttons and right-click menus | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 3: dialogs: host editor, folder settings, credentials, snippets, confirmations | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 4: the Settings dialog, with the server's admin sections | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Not started | |
+| 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 6: sign-in, lock and account screens; skin variants and wording | Not started | |
 | 7: phones and tablets; tests, screenshots and docs | Not started | |
 
@@ -235,3 +235,32 @@ explanation on the left and the control on the right, **Done** in the footer.
     and updates**. The admin page (`Pane::Admin`) is gone.
   - Browser tests: the helpers open Settings (`open_settings`, `admin`,
     `skin`, `sync_now`); `w12_dialogs.py` covers Settings.
+- 2026-12-04, part 5:
+  - **Dashboard** is the strip's first tab, always there; a host's
+    **Metrics** opens in a tab of its own after it (one per host, with a
+    close button). Metrics tabs sit with the Dashboard in the page, not in
+    the panes: they cannot be split or dragged into a pane.
+  - **Shortcuts** are the app's Linux and Windows ones on every platform,
+    with Ctrl+Shift or Cmd+Shift: D and E split right and down, [ and ] go to
+    the previous and next tab (the Dashboard and Metrics tabs too), 0 shows
+    the Dashboard, comma opens Settings, B hides the sidebar, L locks, K
+    searches; Ctrl+Alt+S shows the snippets. The terminal does not get
+    them. **Close tab** has no shortcut: browsers keep Ctrl+Shift+W (and
+    Ctrl+W), so the tab's x and its menu close it.
+  - **Terminals:** the line height is 1.65 (the padding was the app's
+    already, from part 1).
+  - **Files:** the app's toolbar (Upload..., Download, New folder, Rename,
+    Delete for the selected row; Show hidden files), the navigation row
+    (Back, Forward, Up, Refresh, breadcrumbs that turn into a path field when
+    the empty part is clicked, Search files..., Sort), the folder tree
+    (which hides) and the list. A row is selected with a click, opened with
+    a double click (a file downloads), and its right-click menu has Open,
+    Download, Rename... and Delete.... The app's **Grid** view, **New file**
+    and **Show this computer** are not on the web page.
+  - **Snippets panel:** the app's 250 px panel: the section header with the
+    terminal's device type and +, **Send to** with This tab, Selected (n)
+    and All, cards with three lines of the commands and "Asks for", and
+    **Show all** as a link. The card's menu button stays for touch screens,
+    shown on hover elsewhere.
+  - Browser tests: `w13_tabs.py` covers the tabs, the shortcuts and the
+    snippets panel; `w5_files.py` uses the row menu and the toolbar.

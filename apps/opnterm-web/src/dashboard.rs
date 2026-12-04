@@ -174,7 +174,7 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                             .unwrap_or_default();
                         view! {
                             <li>
-                                <button class="row host" on:click=move |_| ctx.pane.set(Pane::Metrics(id))>
+                                <button class="row host" on:click=move |_| ctx.show_metrics(id)>
                                     <span class="name">{r.name}</span>
                                     <span class="err small">{format!("{}{since}", r.attention.join(", "))}</span>
                                 </button>
@@ -243,9 +243,9 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                 .map(|(m, p)| format!("Fullest: {m} {p} %"))
         });
         view! {
-            <tr class="dash-row" on:click=move |_| ctx.pane.set(Pane::Metrics(id))>
+            <tr class="dash-row" on:click=move |_| ctx.show_metrics(id)>
                 <td>
-                    <button class="link" on:click=move |_| ctx.pane.set(Pane::Metrics(id))>
+                    <button class="link" on:click=move |_| ctx.show_metrics(id)>
                         {r.name.clone()}
                     </button>
                     <div class="muted small">{r.address.clone()}</div>

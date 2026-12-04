@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 /// The sidebar's button that hides it (and the title bar's that shows it):
 /// a window with its sidebar.
-fn sidebar_icon() -> impl IntoView {
+pub(crate) fn sidebar_icon() -> impl IntoView {
     view! {
         <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
@@ -132,6 +132,13 @@ pub(crate) fn open_in(ctx: Ctx, ws: WorkspaceId, d: Dialog) {
 
 /// Shows a page (not the sessions), closing the sidebar on a phone.
 pub(crate) fn show_page(ctx: Ctx, pane: Pane) {
+    if let Pane::Metrics(h) = pane {
+        ctx.metrics_tabs.update(|t| {
+            if !t.contains(&h) {
+                t.push(h);
+            }
+        });
+    }
     ctx.pane.set(pane);
     ctx.terms.show(None);
     leave_drawer(ctx);
@@ -178,9 +185,7 @@ fn delete_host(ctx: Ctx, ws: WorkspaceId, h: HostId) {
                 if ctx.selected.get_untracked() == Some(Sel::Host(h)) {
                     ctx.selected.set(None);
                 }
-                if ctx.pane.get_untracked() == Pane::Metrics(h) {
-                    ctx.pane.set(Pane::Empty);
-                }
+                ctx.close_metrics(h);
             }
             Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
         })
@@ -245,6 +250,57 @@ fn delete_snippet(ctx: Ctx, ws: WorkspaceId, id: SnippetId) {
 }
 
 /// Opens tab `id`'s host again beside or below it.
+/// Splits the shown session tab's pane (Ctrl+Shift+D, Ctrl+Shift+E).
+pub(crate) fn split_active(ctx: Ctx, dir: SplitDir) {
+    if ctx.terms.phone.get_untracked() {
+        return;
+    }
+    if let Some(id) = ctx.terms.active.get_untracked() {
+        split(ctx, id, dir);
+    }
+}
+
+/// A tab of the title bar's strip.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strip {
+    Dashboard,
+    Metrics(HostId),
+    Session(u32),
+}
+
+/// Shows the strip's next (`step` 1) or previous (-1) tab, round.
+pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
+    let terms = ctx.terms;
+    let one = terms.phone.get_untracked();
+    let pane = terms.bench.with_untracked(|b| b.focused());
+    let (ids, _) = terms
+        .bench
+        .with_untracked(|b| panes::pane_tabs(b, pane, one));
+    let mut strip = vec![Strip::Dashboard];
+    strip.extend(
+        ctx.metrics_tabs
+            .get_untracked()
+            .into_iter()
+            .map(Strip::Metrics),
+    );
+    strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
+    let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
+        (Some(id), _) => Strip::Session(id),
+        (None, Pane::Metrics(h)) => Strip::Metrics(h),
+        (None, _) => Strip::Dashboard,
+    };
+    let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
+    let n = strip.len() as i32;
+    match strip[(at + step).rem_euclid(n) as usize] {
+        Strip::Dashboard => {
+            ctx.pane.set(Pane::Dashboard);
+            terms.show(None);
+        }
+        Strip::Metrics(h) => ctx.show_metrics(h),
+        Strip::Session(id) => terms.show(Some(id)),
+    }
+}
+
 fn split(ctx: Ctx, id: u32, dir: SplitDir) {
     let terms = ctx.terms;
     let Some(t) = terms.tabs.get_untracked().into_iter().find(|t| t.id == id) else {
@@ -1039,19 +1095,21 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 <button
                     type="button"
                     class="tab page-tab"
-                    class:current=page_shown
-                    title="The page; click again for the Dashboard"
+                    class:current=move || page_shown() && !matches!(ctx.pane.get(), Pane::Metrics(_))
+                    title="Dashboard (Ctrl+Shift+0)"
                     on:click=move |_| {
-                        if page_shown() {
-                            ctx.pane.set(Pane::Dashboard);
-                        } else {
-                            terms.show(None);
-                        }
+                        ctx.pane.set(Pane::Dashboard);
+                        terms.show(None);
                     }
                 >
                     {dashboard_icon()}
-                    <span class="tab-title">{move || page_title(ctx)}</span>
+                    <span class="tab-title">"Dashboard"</span>
                 </button>
+                <For
+                    each=move || ctx.metrics_tabs.get()
+                    key=|h| *h
+                    children=move |h| metrics_tab(ctx, h)
+                />
                 <For
                     each=tabs
                     key=|(t, a, s)| (t.id, t.title.clone(), t.state.clone(), *a, *s)
@@ -1077,6 +1135,44 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 "</> Snippets"
             </button>
         </div>
+    }
+}
+
+/// A host's Metrics tab: its name, and a close button.
+fn metrics_tab(ctx: Ctx, h: HostId) -> impl IntoView {
+    let terms = ctx.terms;
+    let name = move || {
+        ctx.with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
+            .flatten()
+            .unwrap_or_else(|| "Metrics".into())
+    };
+    let current = move || terms.active.get().is_none() && ctx.pane.get() == Pane::Metrics(h);
+    view! {
+        <div class="tab metrics-tab" class:current=current>
+            <button type="button" class="tab-name" on:click=move |_| ctx.show_metrics(h)>
+                {metrics_icon()}
+                <span class="tab-title">{name}</span>
+                <span class="tab-badge">"METRICS"</span>
+            </button>
+            <button
+                type="button"
+                class="tab-close"
+                aria-label=move || format!("Close {}", name())
+                on:click=move |_| ctx.close_metrics(h)
+            >
+                "\u{d7}"
+            </button>
+        </div>
+    }
+}
+
+fn metrics_icon() -> impl IntoView {
+    view! {
+        <svg class="ico tab-glyph" viewBox="0 0 11 10" aria-hidden="true">
+            <rect x="0" y="6" width="2.5" height="4" rx="0.5" fill="currentColor" />
+            <rect x="4" y="3" width="2.5" height="7" rx="0.5" fill="currentColor" />
+            <rect x="8" y="0" width="2.5" height="10" rx="0.5" fill="currentColor" />
+        </svg>
     }
 }
 

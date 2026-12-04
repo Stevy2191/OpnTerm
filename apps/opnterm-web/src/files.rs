@@ -135,6 +135,15 @@ struct Fx {
     pumping: StoredValue<bool>,
     next_job: StoredValue<u64>,
     dropping: RwSignal<bool>,
+    /// The chosen entry (by name), as the app's selection.
+    selected: RwSignal<Option<String>>,
+    /// The search field's text.
+    query: RwSignal<String>,
+    show_tree: RwSignal<bool>,
+    /// The path is being typed instead of shown as breadcrumbs.
+    editing_path: RwSignal<bool>,
+    /// The right-click menu: where, and for which entry.
+    menu: RwSignal<Option<(f64, f64, FileEntry)>>,
 }
 
 impl Fx {
@@ -166,6 +175,11 @@ impl Fx {
             pumping: StoredValue::new(false),
             next_job: StoredValue::new(1),
             dropping: RwSignal::new(false),
+            selected: RwSignal::new(None),
+            query: RwSignal::new(String::new()),
+            show_tree: RwSignal::new(true),
+            editing_path: RwSignal::new(false),
+            menu: RwSignal::new(None),
         }
     }
 
@@ -301,6 +315,8 @@ impl Fx {
                     self.path_text.set(path.clone());
                     self.error.set(None);
                     self.naming.set(None);
+                    self.selected.set(None);
+                    self.editing_path.set(false);
                     let missing = self
                         .tree
                         .try_update(|t| t.reveal(&path))
@@ -398,6 +414,27 @@ impl Fx {
                 self.op(move |c| async move { c.remote.rename(&from, &to).await.map_err(|e| e.0) });
             }
             None => {}
+        }
+    }
+
+    /// The chosen entry, if it is still listed.
+    fn chosen(&self) -> Option<FileEntry> {
+        let name = self.selected.get()?;
+        self.entries
+            .with(|e| e.iter().find(|e| e.name == name).cloned())
+    }
+
+    fn start_rename(self, e: &FileEntry) {
+        self.name_text.set(e.name.clone());
+        self.naming.set(Some(Naming::Rename(e.name.clone())));
+    }
+
+    /// Opens a folder, or downloads a file (a double click, Open).
+    fn open(self, e: FileEntry) {
+        if e.kind == FileKind::Folder {
+            self.go(remote_join(&self.cwd.get_untracked(), &e.name), true);
+        } else {
+            self.download(e);
         }
     }
 
@@ -638,7 +675,19 @@ fn modified_text(secs: Option<u64>) -> String {
         .unwrap_or_default()
 }
 
-/// A Files tab: shown when it is the active tab.
+/// "Name ↑", "Size ↓", as the app's sort menu.
+fn sort_label(by: SortBy, ascending: bool) -> String {
+    format!(
+        "{} {}",
+        by.label(),
+        if ascending { "\u{2191}" } else { "\u{2193}" }
+    )
+}
+
+/// A Files tab, as the app's: the toolbar (Upload…, Download, New folder,
+/// Rename, Delete, Show hidden files), the navigation row (Back, Forward,
+/// Up, Refresh, the breadcrumbs, search and sort), the folder tree and the
+/// list, whose rows have a right-click menu.
 #[component]
 pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -646,6 +695,10 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
     let fx = Fx::new(ctx, terms, id, workspace, host);
     fx.connect();
     let picker: NodeRef<leptos::html::Input> = NodeRef::new();
+    let host_name = ctx
+        .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
+        .flatten()
+        .unwrap_or_default();
 
     let closed = move || match fx.phase.get() {
         Phase::Closed(why) => Some(why),
@@ -654,88 +707,97 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
     let ready = move || fx.phase.get() == Phase::Ready;
     let shown = move || {
         let (by, asc) = fx.sort.get();
+        let q = fx.query.get();
         fx.entries
-            .with(|e| shown_entries(e, fx.hidden.get(), "", by, asc))
+            .with(|e| shown_entries(e, fx.hidden.get(), &q, by, asc))
     };
-    let sort_head = move |by: SortBy| {
-        let label = move || {
-            let (cur, asc) = fx.sort.get();
-            match (cur == by, asc) {
-                (false, _) => by.label().to_string(),
-                (true, true) => format!("{} \u{25b4}", by.label()),
-                (true, false) => format!("{} \u{25be}", by.label()),
-            }
-        };
-        view! {
-            <button
-                class="th"
-                on:click=move |_| fx.sort.update(|(cur, asc)| {
-                    if *cur == by {
-                        *asc = !*asc;
-                    } else {
-                        *cur = by;
-                        *asc = true;
-                    }
-                })
-            >
-                {label}
-            </button>
+    let has_one = move || fx.chosen().is_some();
+    let tool_upload = move |_| {
+        if let Some(i) = picker.get() {
+            i.click();
         }
     };
     let row = move |e: FileEntry| {
         let name = e.name.clone();
         let is_folder = e.kind == FileKind::Folder;
-        let open = {
-            let name = name.clone();
-            move |_| fx.go(remote_join(&fx.cwd.get_untracked(), &name), true)
-        };
-        let rename = {
-            let name = name.clone();
-            move |_| {
-                fx.name_text.set(name.clone());
-                fx.naming.set(Some(Naming::Rename(name.clone())));
-            }
-        };
-        let (dl, del) = (e.clone(), e.clone());
         let label = match &e.link_target {
             Some(t) => format!("{name} \u{2192} {t}"),
             None => name.clone(),
         };
+        let selected = {
+            let n = name.clone();
+            move || fx.selected.get().as_deref() == Some(n.as_str())
+        };
+        let (pick, menu_pick, dbl, menu_e) = (name.clone(), name.clone(), e.clone(), e.clone());
         view! {
-            <tr>
+            <tr
+                class="frow"
+                class:selected=selected.clone()
+                aria-selected=move || selected().to_string()
+                on:click=move |_| fx.selected.set(Some(pick.clone()))
+                on:dblclick=move |_| fx.open(dbl.clone())
+                on:contextmenu=move |ev: web_sys::MouseEvent| {
+                    ev.prevent_default();
+                    fx.selected.set(Some(menu_pick.clone()));
+                    fx.menu.set(Some((f64::from(ev.client_x()), f64::from(ev.client_y()), menu_e.clone())));
+                }
+            >
                 <td class="fname">
-                    {if is_folder {
-                        view! {
-                            <button class="link" on:click=open>
-                                <span class="ficon folder" aria-hidden="true"></span>
-                                {label}
-                            </button>
-                        }
-                        .into_any()
-                    } else {
-                        view! {
-                            <span>
-                                <span class="ficon file" aria-hidden="true"></span>
-                                {label}
-                            </span>
-                        }
-                        .into_any()
-                    }}
+                    <span class=if is_folder { "ficon folder" } else { "ficon file" } aria-hidden="true"></span>
+                    <span class="fname-text">{label}</span>
                 </td>
                 <td class="num">{size_text(&e)}</td>
                 <td class="small">{modified_text(e.modified)}</td>
                 <td class="mono small">{mode_text(&e)}</td>
-                <td class="fact">
-                    {(e.kind == FileKind::File).then(|| view! {
-                        <button class="secondary" on:click=move |_| fx.download(dl.clone())>
-                            "Download"
-                        </button>
-                    })}
-                    <button class="secondary" on:click=rename>"Rename"</button>
-                    <button class="danger" on:click=move |_| fx.delete(del.clone())>"Delete"</button>
-                </td>
             </tr>
         }
+    };
+    // The right-click menu of an entry: Open, Download, Rename…, Delete….
+    let item_menu = move || {
+        fx.menu.get().map(|(x, y, e)| {
+            let close = move || fx.menu.set(None);
+            let (open_e, dl_e, ren_e, del_e) = (e.clone(), e.clone(), e.clone(), e.clone());
+            let is_file = e.kind == FileKind::File;
+            view! {
+                <div class="menu-backdrop" on:click=move |_| close() on:contextmenu=move |ev| {
+                    ev.prevent_default();
+                    close();
+                }></div>
+                <div class="menu file-menu" role="menu" style:left=format!("{x}px") style:top=format!("{y}px")>
+                    <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                        close();
+                        fx.open(open_e.clone());
+                    }>"Open"</button>
+                    {is_file.then(|| view! {
+                        <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                            close();
+                            fx.download(dl_e.clone());
+                        }>"Download"</button>
+                    })}
+                    <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                        close();
+                        fx.start_rename(&ren_e);
+                    }>"Rename\u{2026}"</button>
+                    <div class="menu-line" role="separator"></div>
+                    <button type="button" role="menuitem" class="menu-item danger" on:click=move |_| {
+                        close();
+                        fx.delete(del_e.clone());
+                    }>"Delete\u{2026}"</button>
+                </div>
+            }
+        })
+    };
+    let path_input: NodeRef<leptos::html::Input> = NodeRef::new();
+    Effect::new(move |_| {
+        if fx.editing_path.get()
+            && let Some(i) = path_input.get()
+        {
+            let _ = i.focus();
+            i.select();
+        }
+    });
+    let nav_btn = move |label: &'static str, tip: &'static str| {
+        view! { <span class="sr-only">{tip}</span><span aria-hidden="true">{label}</span> }
     };
 
     view! {
@@ -748,68 +810,28 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                 </div>
             </Show>
             <Show when=move || fx.phase.get() == Phase::Connecting>
-                <p class="muted" role="status">"Connecting\u{2026}"</p>
+                <p class="muted files-connecting" role="status">"Connecting\u{2026}"</p>
             </Show>
             <Show when=ready>
-                <div class="files-bar">
+                <div class="files-tools">
+                    <button type="button" class="secondary" title="Choose files on this computer to copy to the server folder" on:click=tool_upload>
+                        "Upload\u{2026}"
+                    </button>
                     <button
+                        type="button"
                         class="secondary"
-                        title="Back"
-                        aria-label="Back"
-                        disabled=move || !fx.history.with(|h| h.can_back())
+                        title="Copy the selected server file to this computer"
+                        disabled=move || fx.chosen().is_none_or(|e| e.kind != FileKind::File)
                         on:click=move |_| {
-                            let cur = fx.cwd.get_untracked();
-                            if let Some(to) = fx.history.try_update(|h| h.back(&cur)).flatten() {
-                                fx.go(to, false);
+                            if let Some(e) = fx.chosen() {
+                                fx.download(e);
                             }
                         }
                     >
-                        "\u{2190}"
+                        "Download"
                     </button>
                     <button
-                        class="secondary"
-                        title="Forward"
-                        aria-label="Forward"
-                        disabled=move || !fx.history.with(|h| h.can_forward())
-                        on:click=move |_| {
-                            let cur = fx.cwd.get_untracked();
-                            if let Some(to) = fx.history.try_update(|h| h.forward(&cur)).flatten() {
-                                fx.go(to, false);
-                            }
-                        }
-                    >
-                        "\u{2192}"
-                    </button>
-                    <button
-                        class="secondary"
-                        title="Up"
-                        aria-label="Up"
-                        disabled=move || fx.cwd.get() == "/"
-                        on:click=move |_| fx.go(remote_parent(&fx.cwd.get_untracked()), true)
-                    >
-                        "\u{2191}"
-                    </button>
-                    <form
-                        class="path"
-                        on:submit=move |ev| {
-                            ev.prevent_default();
-                            let to = remote_resolve(
-                                &fx.path_text.get_untracked(),
-                                &fx.cwd.get_untracked(),
-                                &fx.home.get_untracked(),
-                            );
-                            fx.go(to, true);
-                        }
-                    >
-                        <input
-                            aria-label="Folder"
-                            class="mono"
-                            prop:value=move || fx.path_text.get()
-                            on:input=move |ev| fx.path_text.set(event_target_value(&ev))
-                        />
-                    </form>
-                    <button class="secondary" on:click=move |_| fx.refresh()>"Refresh"</button>
-                    <button
+                        type="button"
                         class="secondary"
                         on:click=move |_| {
                             fx.name_text.set(String::new());
@@ -818,11 +840,31 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     >
                         "New folder"
                     </button>
-                    <button on:click=move |_| {
-                        if let Some(i) = picker.get() {
-                            i.click();
+                    <button
+                        type="button"
+                        class="secondary"
+                        disabled=move || !has_one()
+                        on:click=move |_| {
+                            if let Some(e) = fx.chosen() {
+                                fx.start_rename(&e);
+                            }
                         }
-                    }>"Upload"</button>
+                    >
+                        "Rename"
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary danger-text"
+                        title="Delete the selected server item"
+                        disabled=move || !has_one()
+                        on:click=move |_| {
+                            if let Some(e) = fx.chosen() {
+                                fx.delete(e);
+                            }
+                        }
+                    >
+                        "Delete"
+                    </button>
                     <input
                         type="file"
                         multiple
@@ -833,61 +875,202 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                             fx.upload(picked(&input));
                         }
                     />
+                    <span class="spacer"></span>
                     <label class="check small">
                         <input
                             type="checkbox"
                             prop:checked=move || fx.hidden.get()
                             on:change=move |ev| fx.hidden.set(event_target_checked(&ev))
                         />
-                        "Hidden files"
+                        "Show hidden files"
                     </label>
                 </div>
-                <nav class="crumbs small" aria-label="Folder path">
-                    {move || {
-                        breadcrumbs(&fx.cwd.get())
-                            .into_iter()
-                            .map(|(name, path)| view! {
-                                <button class="link" on:click=move |_| fx.go(path.clone(), true)>
-                                    {name}
-                                </button>
-                            })
-                            .collect_view()
-                    }}
-                </nav>
-                <div class="files-main">
-                    <nav class="tree card" aria-label="Folders">
-                        <For
-                            each=move || fx.tree.with(|t| t.rows(fx.hidden.get()))
-                            key=|r| r.clone()
-                            children=move |r| {
-                                let (path, toggle) = (r.path.clone(), r.path.clone());
-                                let current = {
-                                    let p = r.path.clone();
-                                    move || fx.cwd.get() == p
-                                };
-                                view! {
-                                    <div class="folder-line">
-                                        <button
-                                            class=format!("chev-btn d{}", r.depth.min(8))
-                                            aria-label=if r.open { "Close folder" } else { "Open folder" }
-                                            on:click=move |_| fx.open_in_tree(toggle.clone())
-                                        >
-                                            {if r.open { "\u{25be}" } else { "\u{25b8}" }}
-                                        </button>
-                                        <button
-                                            class="row folder"
-                                            class:selected=current
-                                            on:click=move |_| fx.go(path.clone(), true)
-                                        >
-                                            {r.name.clone()}
-                                        </button>
-                                    </div>
-                                }
+                <div class="files-nav" data-path=move || fx.cwd.get()>
+                    <span class="files-host">
+                        <span class="dot ok" aria-hidden="true"></span>
+                        {host_name.clone()}
+                    </span>
+                    <button
+                        type="button"
+                        class="icon-btn tree-toggle"
+                        class:on=move || fx.show_tree.get()
+                        title="Show or hide the folder tree"
+                        aria-pressed=move || fx.show_tree.get().to_string()
+                        on:click=move |_| fx.show_tree.update(|t| *t = !*t)
+                    >
+                        {crate::frame::sidebar_icon()}
+                    </button>
+                    <button
+                        type="button"
+                        class="icon-btn nav-back"
+                        title="Back"
+                        disabled=move || !fx.history.with(|h| h.can_back())
+                        on:click=move |_| {
+                            let cur = fx.cwd.get_untracked();
+                            if let Some(to) = fx.history.try_update(|h| h.back(&cur)).flatten() {
+                                fx.go(to, false);
                             }
-                        />
-                    </nav>
+                        }
+                    >
+                        {nav_btn("\u{2039}", "Back")}
+                    </button>
+                    <button
+                        type="button"
+                        class="icon-btn nav-forward"
+                        title="Forward"
+                        disabled=move || !fx.history.with(|h| h.can_forward())
+                        on:click=move |_| {
+                            let cur = fx.cwd.get_untracked();
+                            if let Some(to) = fx.history.try_update(|h| h.forward(&cur)).flatten() {
+                                fx.go(to, false);
+                            }
+                        }
+                    >
+                        {nav_btn("\u{203a}", "Forward")}
+                    </button>
+                    <button
+                        type="button"
+                        class="icon-btn nav-up"
+                        title="Up one folder"
+                        disabled=move || fx.cwd.get() == "/"
+                        on:click=move |_| fx.go(remote_parent(&fx.cwd.get_untracked()), true)
+                    >
+                        {nav_btn("\u{2191}", "Up one folder")}
+                    </button>
+                    <button type="button" class="icon-btn nav-refresh" title="Refresh" on:click=move |_| fx.refresh()>
+                        {nav_btn("\u{21bb}", "Refresh")}
+                    </button>
+                    <Show
+                        when=move || fx.editing_path.get()
+                        fallback=move || view! {
+                            <nav class="crumbs mono" aria-label="Folder path">
+                                {move || {
+                                    breadcrumbs(&fx.cwd.get())
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(i, (name, path))| view! {
+                                            {(i > 1).then(|| view! { <span class="crumb-sep" aria-hidden="true">"\u{203a}"</span> })}
+                                            <button type="button" class="crumb" on:click=move |_| fx.go(path.clone(), true)>
+                                                {name}
+                                            </button>
+                                        })
+                                        .collect_view()
+                                }}
+                                <button
+                                    type="button"
+                                    class="crumb-edit"
+                                    title="Type a path"
+                                    aria-label="Type a path"
+                                    on:click=move |_| {
+                                        fx.path_text.set(fx.cwd.get_untracked());
+                                        fx.editing_path.set(true);
+                                    }
+                                ></button>
+                            </nav>
+                        }
+                    >
+                        <form
+                            class="path"
+                            on:submit=move |ev| {
+                                ev.prevent_default();
+                                let to = remote_resolve(
+                                    &fx.path_text.get_untracked(),
+                                    &fx.cwd.get_untracked(),
+                                    &fx.home.get_untracked(),
+                                );
+                                fx.go(to, true);
+                            }
+                        >
+                            <input
+                                aria-label="Folder"
+                                class="mono"
+                                node_ref=path_input
+                                prop:value=move || fx.path_text.get()
+                                on:input=move |ev| fx.path_text.set(event_target_value(&ev))
+                                on:blur=move |_| fx.editing_path.set(false)
+                                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                    if ev.key() == "Escape" {
+                                        ev.prevent_default();
+                                        fx.editing_path.set(false);
+                                    }
+                                }
+                            />
+                        </form>
+                    </Show>
+                    <input
+                        class="files-search"
+                        type="search"
+                        placeholder="Search files\u{2026}"
+                        aria-label="Search files"
+                        prop:value=move || fx.query.get()
+                        on:input=move |ev| fx.query.set(event_target_value(&ev))
+                    />
+                    <select
+                        class="files-sort"
+                        aria-label="Sort"
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            let pick = SortBy::ALL
+                                .into_iter()
+                                .flat_map(|by| [(by, true), (by, false)])
+                                .find(|(by, asc)| sort_label(*by, *asc) == v);
+                            if let Some(p) = pick {
+                                fx.sort.set(p);
+                            }
+                        }
+                    >
+                        {SortBy::ALL
+                            .into_iter()
+                            .flat_map(|by| [(by, true), (by, false)])
+                            .map(|(by, asc)| {
+                                let label = sort_label(by, asc);
+                                view! {
+                                    <option value=label.clone() selected=move || fx.sort.get() == (by, asc)>
+                                        {format!("Sort: {label}")}
+                                    </option>
+                                }
+                            })
+                            .collect_view()}
+                    </select>
+                </div>
+                <div class="files-main" class:no-tree=move || !fx.show_tree.get()>
+                    <Show when=move || fx.show_tree.get()>
+                        <nav class="tree" aria-label="Folders">
+                            <span class="tree-head">"Folders"</span>
+                            <For
+                                each=move || fx.tree.with(|t| t.rows(fx.hidden.get()))
+                                key=|r| r.clone()
+                                children=move |r| {
+                                    let (path, toggle) = (r.path.clone(), r.path.clone());
+                                    let current = {
+                                        let p = r.path.clone();
+                                        move || fx.cwd.get() == p
+                                    };
+                                    view! {
+                                        <div class="folder-line">
+                                            <button
+                                                class=format!("chev-btn d{}", r.depth.min(8))
+                                                aria-label=if r.open { "Close folder" } else { "Open folder" }
+                                                on:click=move |_| fx.open_in_tree(toggle.clone())
+                                            >
+                                                {if r.open { "\u{25be}" } else { "\u{25b8}" }}
+                                            </button>
+                                            <button
+                                                class="row folder"
+                                                class:selected=current
+                                                on:click=move |_| fx.go(path.clone(), true)
+                                            >
+                                                <span class="ficon folder" aria-hidden="true"></span>
+                                                {r.name.clone()}
+                                            </button>
+                                        </div>
+                                    }
+                                }
+                            />
+                        </nav>
+                    </Show>
                     <div
-                        class="listing card"
+                        class="listing"
                         class:dropping=move || fx.dropping.get()
                         on:dragover=move |ev: web_sys::DragEvent| {
                             ev.prevent_default();
@@ -966,37 +1149,37 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         <table class="ftable">
                             <thead>
                                 <tr>
-                                    <th>{sort_head(SortBy::Name)}</th>
-                                    <th class="num">{sort_head(SortBy::Size)}</th>
-                                    <th>{sort_head(SortBy::Modified)}</th>
+                                    <th>"Name"</th>
+                                    <th class="num">"Size"</th>
+                                    <th>"Modified"</th>
                                     <th>"Permissions"</th>
-                                    <th></th>
                                 </tr>
                             </thead>
                             <tbody>{move || shown().into_iter().map(row).collect_view()}</tbody>
                         </table>
-                        <p class="muted small empty">
-                            {move || {
-                                if fx.loading.get() {
-                                    "Loading\u{2026}".to_string()
-                                } else {
-                                    let (n, total) = (shown().len(), fx.entries.with(|e| e.len()));
-                                    if total == 0 {
-                                        "This folder is empty. Drop files here to upload them.".into()
-                                    } else {
-                                        format!(
-                                            "{} \u{b7} Drop files here to upload them.",
-                                            items_text(n, total, false),
-                                        )
-                                    }
-                                }
-                            }}
-                        </p>
                     </div>
+                </div>
+                <div class="files-status small">
+                    {move || {
+                        if fx.loading.get() {
+                            "Loading\u{2026}".to_string()
+                        } else {
+                            let (n, total) = (shown().len(), fx.entries.with(|e| e.len()));
+                            let searching = !fx.query.get().trim().is_empty();
+                            if total == 0 {
+                                "This folder is empty. Drop files here to upload them.".into()
+                            } else {
+                                format!(
+                                    "{} \u{b7} Drop files here to upload them.",
+                                    items_text(n, total, searching),
+                                )
+                            }
+                        }
+                    }}
                 </div>
             </Show>
             <Show when=move || !fx.transfers.with(|t| t.is_empty())>
-                <section class="transfers card" aria-label="Transfers">
+                <section class="transfers" aria-label="Transfers">
                     <div class="transfers-head">
                         <h3>"Transfers"</h3>
                         <span class="muted small">{move || fx.transfers.with(|t| transfers_summary(t))}</span>
@@ -1047,6 +1230,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     </ul>
                 </section>
             </Show>
+            {item_menu}
         </div>
     }
 }
