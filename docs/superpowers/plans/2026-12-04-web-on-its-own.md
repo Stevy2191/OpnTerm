@@ -24,7 +24,8 @@ inventory and topology pages. The web page keeps the app's layout from 0.4.1.
 
 **Not in this release:** sign-in passkeys from any passkey manager (#70), the
 installer's admin account and sign-in by username (server-web plan 5b to 5d),
-the app's "Connect to a server" and "Manage server…" (2a, 2b). Those are 0.4.3.
+the app's "Connect to a server" and "Manage server…" (2a, 2b), and part 7's
+browser-only lifecycle test and screenshots. Those are 0.4.3.
 Of Panopticon, only discovery, inventory and topology: no network access
 control, RADIUS, enforcement, captive portal, rogue DHCP detection or switch
 traffic graphs.
@@ -49,7 +50,7 @@ traffic graphs.
 | 4: discovery on the server: the scan, its settings and limits | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 5: discovery in the web page: the Discovery tab and the inventory | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 6: topology: switches, LLDP and CDP neighbours, where each device is plugged in | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 7: the browser-only lifecycle test, docs and screenshots | Not started | |
+| 7: the browser-only lifecycle test, docs and screenshots | Docs done; the test and screenshots moved to 0.4.3 | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 
 ## Decisions (2026-12-04, with the owner)
 
@@ -288,6 +289,9 @@ Panopticon's Topology page, for networks with managed switches.
 
 ## Part 7: the browser-only lifecycle test, docs and screenshots
 
+**Moved to 0.4.3, except the docs** (the owner, 2026-12-04): see "Changes to
+the plan".
+
 - **`tests/web`: a test that never uses an app or seeding.** From a fresh
   server: the setup link, the admin account and recovery key, two-factor, an
   invite and a member, importing an SSH config, a scan and Add as host, a
@@ -469,3 +473,13 @@ Panopticon's Topology page, for networks with managed switches.
   `docs/SECURITY-MODEL.md` has a Network discovery section. The web size
   budget went from 1984 to 2048 KiB (the bundle is 1985 KiB; the map is
   about 50 KiB of it).
+- 2026-12-04, the owner: 0.4.2 ships without part 7's lifecycle test and
+  screenshots, which move to 0.4.3. The docs were brought up to date for the
+  release: `docs/SERVER.md`'s Web client (importing, Export workspace,
+  Duplicate, backups and restore, the host editor's Advanced, Terminal and
+  Forwarding tabs, the fix buttons on errors, and what a browser can't do)
+  and Network discovery (the Discovery tab, the map and its switches),
+  `docs/ROADMAP.md` and the README. `docs/SECURITY-MODEL.md` was done in part
+  6. `docs/FEATURES.md` lists the apps' features and is unchanged. Also for
+  the release: `capture_is_off_without_net_raw` now expects the helper's
+  "Linux only" outside Linux, where it failed on macOS CI.

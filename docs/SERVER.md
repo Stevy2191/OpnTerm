@@ -405,7 +405,9 @@ servers set up with 0.3.5 or later; a server set up before keeps what it had (of
 unless an admin turned it on). It is a preview: it can sign in, open SSH and Telnet
 terminals side by side, send snippets, highlight terminal output, browse and copy
 files over SFTP, and add, change and delete hosts, folders, saved credentials,
-snippets and workspace defaults.
+snippets and workspace defaults. From 0.4.2 a team can start and run OpnTerm from the
+browser alone: importing hosts, backups and restores, and
+[network discovery](#network-discovery) need no app.
 
 **It looks and works like the desktop app** (from 0.4.1), so someone who knows one
 finds their way in the other:
@@ -431,7 +433,7 @@ finds their way in the other:
 - **Dialogs** are the app's: the host editor with its tabs, folder settings, saved
   credentials, snippets, and confirmations.
 - **Settings** (the gear, or Ctrl+Shift+comma) has the app's sections: **General**
-  (lock after inactivity, Sync now, passkey, Plain wording), **Appearance** (skin,
+  (lock after inactivity, Sync now, passkey, Plain wording, Backup), **Appearance** (skin,
   interface and terminal size), **Account**, **Workspace**, and for an admin the
   server's: **Users and invites**, **Features**, **Sessions**, **Backups**,
   **Recovery**, **Server and updates**.
@@ -461,8 +463,32 @@ finds their way in the other:
   same field, the later change wins and the other is kept as a conflict notice
   (Workspace tab), where **Restore** puts it back. A change the server has not taken
   yet stays in the browser, encrypted, until it has; signing out warns before it
-  would be lost. Settings the browser does not edit yet (port forwards, terminal
-  settings) are kept as they are.
+  would be lost. A host's port forwards are kept as the apps set them (see the
+  host editor below).
+- **Getting hosts in** (from 0.4.2): **Import SSH config…** in a workspace's or a
+  folder's menu reads an SSH config file (`~/.ssh/config`), and **Import…** an
+  OpnTerm export from the apps or a browser, in the tab; both show what they would
+  add first. `Include` lines are listed but not followed, and a browser can't read
+  key files, so imported hosts ask for their password until a key is added under
+  Credentials. From a workspace's menu an import can go into a new workspace. **Export workspace…** writes the apps' export file, with or
+  without secrets, and **Duplicate…** in a host's menu opens a copy in the editor.
+- **Backups** (from 0.4.2): **Back up OpnTerm…** in Settings > General writes an
+  `.opnbackup` of every workspace of the account, encrypted in the tab with a
+  password of your choosing, which the apps can restore too. **Restore from
+  backup…** reads one made by the apps or a browser and makes new workspaces from
+  it, all ticked (untick any you don't want); a name already taken gets
+  " (restored)" added, so nothing is overwritten. Highlighting profiles, skins and
+  settings in a backup are skipped.
+- **The host editor** has the apps' tabs. **Advanced** sets the SSH algorithms,
+  including **Choose each one** for the apps' legacy sets. **Terminal** edits
+  scrollback, font size, session logging and filling the sudo password, which the
+  apps use; the page's own terminal keeps 5000 lines and the skin's font size, and
+  does not log or fill sudo passwords. **Forwarding** shows the host's
+  [tunnels on the server](#server-sessions), with **New tunnel** and Remove, since
+  a page can't listen on a port.
+- **When a host can't be opened**, the error says why and offers the fix: **Choose
+  a credential** for a deleted credential or the SSH agent, **Choose a jump host**
+  for a proxy command, and **Replace saved key…** for a changed host key.
 - **Sessions end when the tab closes** (or on sign-out). Hosts set to start in tmux
   pick up where they left off on the next connection.
 - **Files** (SSH hosts): a host's **Files** button opens a tab on a connection of its
@@ -522,8 +548,9 @@ finds their way in the other:
   browser: the server never sees the old or the new one, and your other devices and
   browsers are signed out) and turns two-factor sign-in off. A forgotten master
   password is reset from the sign-in page (see [Good to know](#good-to-know)).
-- **Not in a browser:** port forwarding, folder uploads and downloads, and the SSH
-  agent.
+- **Not in a browser:** port forwards on your own computer (use a tunnel on the
+  server), folder uploads and downloads, the SSH agent, proxy commands, key files,
+  and serial, RDP and VNC hosts.
 
 ### Checking the page your server serves
 
@@ -710,7 +737,52 @@ types and inventory as the apps' Discovery. It is on by default for admins; an a
 allows it for others (**Allow discovery** on an account) and has three switches:
 **Network discovery** (off: nobody scans), **Shared inventory** (off: each account
 sees the networks its own scans found, admins see everyone's; on: everyone allowed
-sees and adds to all of them) and **Scheduled scans** (off: no schedule runs).
+sees and adds to all of them) and **Scheduled scans** (off: no schedule runs). The
+switches are in Settings > Features, and **Allow discovery** in Settings > Users and
+invites.
+
+**The Discovery tab** opens with **Scan network…** in a workspace's or a folder's
+menu (hosts added from it go there), for people allowed to scan:
+
+- **The scan bar:** the addresses, subnets or ranges to scan (or a network the
+  server remembers), **Scan**, the progress and **Stop**, and an SNMP community
+  for that scan only (it is not kept).
+- **The devices,** grouped by network: status (new, changed, gone), name, address,
+  MAC, manufacturer, type, OS, open services, first and last seen, with sorting and
+  a filter. A device that is already one of your hosts shows its name; that match
+  is made in the tab, since the server can't read the vault.
+- **The details:** everything known, the history, notes and the type (changed for
+  everyone who sees the network), where the device is plugged in when a switch
+  says so, and your hosts at that address.
+- **Actions:** **Add as host** (into your vault, in the tab), **Connect** (SSH or
+  Telnet through the relay, adding the host first if there is none), **Open in
+  browser** for web ports, **Copy IP** and **Copy MAC**, **Wake** (a Wake-on-LAN
+  packet sent by the server, to an address the relay may reach), and **Export CSV**
+  or **Export JSON** of the network, made in the tab.
+- **Scheduled scans** are made, paused and removed in the tab, when an admin turned
+  them on.
+- On Docker's network the tab says what scans can't find there (see below).
+
+**The map of the switches.** Where the network has managed switches, the tab's
+**Devices | Map** choice shows them: switches, routers, access points and phones as
+boxes, the links between them labelled with their ports, and each device under the
+port it is plugged into. Drawn in the page, in the skin's colours.
+
+- **An admin adds the switches** (**Add switch…** on the map): a name, the IP
+  address and SNMP port, and SNMPv2c with a community or SNMPv3 with a user, SHA-1
+  or SHA-256 authentication and AES-128 privacy (MD5 and DES are not offered). The
+  address must be one the relay may reach.
+- **The server polls each switch** when it is saved, on **Poll now**, and every 15
+  minutes while Network discovery is on. It reads the LLDP and CDP neighbours and
+  the forwarding table (Q-BRIDGE-MIB, else BRIDGE-MIB), and puts each address on a
+  port that is not a link to another switch or router.
+- **Members see** the devices of the inventory they see, and only a count of the
+  others; admins see every address on every port.
+- **The SNMP secrets** (community, passwords) are kept encrypted with a key made
+  from `OPNTERM_SECRET_KEY`, opened only in memory to poll, never sent back to a
+  browser (the form says "Saved; type a new one to change it") and never logged.
+  Backups hold them only encrypted. See the
+  [security model](SECURITY-MODEL.md#network-discovery).
 
 - **What it may scan** is what the relay may reach: the
   [relay settings](#relay-settings) (`OPNTERM_RELAY_ALLOW`, `OPNTERM_RELAY_DENY`,

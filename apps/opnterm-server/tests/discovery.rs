@@ -605,8 +605,14 @@ fn capture_is_off_without_net_raw() {
     let (_, v) = s.get_auth("/v1/discovery", &a);
     assert_eq!(v["network"], "host");
     assert_eq!(v["capture"], false, "{v}");
+    // Linux says what is missing; elsewhere there is no capture at all.
+    let why = if cfg!(target_os = "linux") {
+        "NET_RAW"
+    } else {
+        "Linux only"
+    };
     assert!(
-        s.output().iter().any(|l| l.contains("NET_RAW")),
+        s.output().iter().any(|l| l.contains(why)),
         "{:?}",
         s.output()
     );

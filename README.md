@@ -71,7 +71,9 @@ keys reach the terminal.
 - Host your own server in Docker: accounts, invites and two-factor sign-in.
 - Sync hosts, folders and credentials between your computers, end-to-end encrypted.
 - Use OpnTerm in a browser from the server's web page, and update the server from it
-  (a backup is made first, and `opnterm-server rollback` goes back).
+  (a backup is made first, and `opnterm-server rollback` goes back). A team can run
+  it from the browser alone: import hosts, back up and restore, and discover the
+  network from the server, with a map of the managed switches.
 - Forgot the master password? Reset it with the recovery key, in the app or the browser.
 - Optional admin account recovery (off by default): with it on, the server's admins can
   restore someone's access, and so can read the vaults of the accounts that take part.
