@@ -184,7 +184,11 @@ pub async fn register(
         invite_token: req.invite_token,
         device_name: device_name(&req.device_name),
     };
-    let (user, started) = state.db.call(move |c| create_user(c, new, now())).await?;
+    let sessions = state.sessions_key.is_some();
+    let (user, started) = state
+        .db
+        .call(move |c| create_user(c, new, sessions, now()))
+        .await?;
     if user.is_admin {
         tracing::info!("admin account created");
     } else {
@@ -271,6 +275,7 @@ enum Started {
 fn create_user(
     c: &mut Connection,
     new: NewUser,
+    sessions_key: bool,
     now: i64,
 ) -> Result<(UserInfo, Started), AppError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -282,12 +287,16 @@ fn create_user(
         true,
     )?;
     email_free(&tx, &new.email)?;
+    if is_admin {
+        new_server_defaults(&tx, sessions_key)?;
+    }
+    let server_sessions = db::get_setting(&tx, crate::sessions::NEW_ACCOUNTS_SETTING)?;
     let id = uuid::Uuid::new_v4();
     let uid = id.to_string();
     tx.execute(
         "INSERT INTO users (id, email, auth_hash, kdf_salt, kdf_m, kdf_t, kdf_p, vault_header,
-                            totp_enabled, is_admin, created, disabled)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0)",
+                            totp_enabled, is_admin, created, disabled, server_sessions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11)",
         params![
             uid,
             new.email,
@@ -298,7 +307,8 @@ fn create_user(
             new.kdf.p,
             new.vault_header,
             is_admin,
-            now
+            now,
+            server_sessions
         ],
     )?;
     let started = if db::get_setting(&tx, "require_2fa")? {
@@ -321,6 +331,30 @@ fn create_user(
         totp_enabled: false,
     };
     Ok((user, started))
+}
+
+/// What a new server starts with, written as its first admin account is
+/// made: browser terminals on and, when the server has a sessions key, both
+/// server-session levels on and new accounts allowed to use them (each host
+/// still opts in to keeping its credential here). Only settings never
+/// written are set, and this runs once: a server set up before keeps what
+/// it has.
+fn new_server_defaults(c: &Connection, sessions_key: bool) -> Result<(), AppError> {
+    let mut on = vec!["web_client"];
+    if sessions_key {
+        on.extend([
+            crate::sessions::PER_SESSION_SETTING,
+            crate::sessions::STORED_SETTING,
+            crate::sessions::NEW_ACCOUNTS_SETTING,
+        ]);
+    }
+    for k in on {
+        c.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
+            [k],
+        )?;
+    }
+    Ok(())
 }
 
 /// Insert a session and its first refresh token; returns (session id, token).

@@ -359,9 +359,11 @@ if you don't want to wait.
 
 ## Web client
 
-An admin can let people use OpnTerm in a browser at `https://<your server>/app/`:
-Settings > Workspaces > your server workspace > **Web client** (off by default). It
-is a preview: it can sign in, open SSH and Telnet terminals side by side, send
+People can use OpnTerm in a browser at `https://<your server>/app/`. Connecting to
+hosts from it (**Browser terminals**, in the web page's Admin > Features or the app's
+Settings > Workspaces > your server workspace > **Web client**) is on for servers set
+up with 0.3.5 or later; a server set up before keeps what it had (off unless an admin
+turned it on). It is a preview: it can sign in, open SSH and Telnet terminals side by side, send
 snippets, highlight terminal output, browse and copy files over SFTP, and add, change
 and delete hosts, folders, saved credentials, snippets and workspace defaults.
 
@@ -493,7 +495,12 @@ turned off.
 
 ### Server sessions
 
-Off by default. When an admin turns them on and allows an account, its owner can
+On for servers set up with 0.3.5 or later, when the server has a sessions key (the
+installer adds one): both levels are on, and **New accounts may use server sessions**
+(Admin > Features) lets everyone who joins use them; an admin can still turn them off,
+for everyone or one account (Admin > Users). A server set up before keeps what it had
+(off unless an admin turned them on). Nothing is handed to the server until an
+account's owner chooses it for a host. When an admin allows an account, its owner can
 choose, per host or per folder, to let the server run that host's SSH and Telnet
 sessions, so a session keeps running when the app or tab closes and can be picked up
 from another device. Hosts left off are not affected, and the apps never depend on

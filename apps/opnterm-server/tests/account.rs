@@ -250,6 +250,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
             server_sessions: None,
             signin_animation: None,
             update_check: None,
+            server_sessions_new_accounts: None,
         },
     )
     .await
@@ -291,6 +292,7 @@ async fn admin_with(s: &Server) {
             server_sessions: None,
             signin_animation: None,
             update_check: None,
+            server_sessions_new_accounts: None,
         };
         // The server always says where server sessions stand (off here).
         let got = admin_set_settings(&c, &shared, &want).await.unwrap();
@@ -302,6 +304,8 @@ async fn admin_with(s: &Server) {
                 // whether it looks for updates.
                 signin_animation: Some(opnterm_proto::DEFAULT_SIGNIN_ANIMATION.into()),
                 update_check: Some(false),
+                // No sessions key here, so a new server leaves them off.
+                server_sessions_new_accounts: Some(false),
                 ..want
             }
         );

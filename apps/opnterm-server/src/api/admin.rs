@@ -48,6 +48,10 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
         server_sessions: Some(crate::sessions::read_policy(c)?),
         signin_animation: Some(super::account::default_animation(c)?),
         update_check: Some(db::get_setting(c, UPDATE_CHECK_SETTING)?),
+        server_sessions_new_accounts: Some(db::get_setting(
+            c,
+            crate::sessions::NEW_ACCOUNTS_SETTING,
+        )?),
     })
 }
 
@@ -101,6 +105,9 @@ pub async fn put_settings(
             if let Some(u) = req.update_check {
                 changes.push((UPDATE_CHECK_SETTING, u));
             }
+            if let Some(n) = req.server_sessions_new_accounts {
+                changes.push((crate::sessions::NEW_ACCOUNTS_SETTING, n));
+            }
             let put = |k: &str, v: &str| {
                 tx.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -142,12 +149,13 @@ pub async fn put_settings(
     }
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
-         server_sessions={}/{} signin_animation={} update_check={}",
+         server_sessions={}/{} new_accounts={} signin_animation={} update_check={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
         policy.per_session,
         policy.stored,
+        s.server_sessions_new_accounts.unwrap_or(false),
         s.signin_animation.as_deref().unwrap_or(""),
         s.update_check.unwrap_or(false)
     );

@@ -204,9 +204,11 @@ fn browser_terminals_switch_only_stops_the_relay() {
             .as_u16()
     };
 
-    // Off by default: the page is there, terminals are not.
+    // On for a new server; turned off, the page is there, terminals are not.
     let (_, info) = s.get("/v1/info");
-    assert_eq!(info["browser_terminals"], json!(false));
+    assert_eq!(info["browser_terminals"], json!(true));
+    set(false);
+    assert_eq!(s.get("/v1/info").1["browser_terminals"], json!(false));
     assert_eq!(page(), 200);
     let (st, v) = ticket();
     assert_eq!(st, 403, "{v}");

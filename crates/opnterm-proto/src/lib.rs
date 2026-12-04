@@ -387,6 +387,11 @@ pub struct AdminSettings {
     /// off by default). `None` as for the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_check: Option<bool>,
+    /// New accounts may use server sessions (an admin can still turn it
+    /// off for anyone). On for servers set up from 0.3.5 on, off before.
+    /// `None` as for the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_sessions_new_accounts: Option<bool>,
 }
 
 /// The sign-in animation when nobody chose one.

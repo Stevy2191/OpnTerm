@@ -618,6 +618,26 @@ fn Features() -> impl IntoView {
                 move || loaded() && policy().per_session,
                 move |on| set_policy(|p, on| p.stored = on, on),
             )}
+            // None: a server that predates the setting.
+            <Show when=move || {
+                ad.settings.get().is_some_and(|s| s.server_sessions_new_accounts.is_some())
+            }>
+                {switch(
+                    "sessions-new-accounts",
+                    "New accounts may use server sessions",
+                    "People who join from now on are allowed server sessions (Users shows and \
+                     changes who is). Each host still chooses whether the server keeps its \
+                     credential."
+                        .into(),
+                    move || {
+                        ad.settings
+                            .get()
+                            .is_some_and(|s| s.server_sessions_new_accounts.unwrap_or(false))
+                    },
+                    move || loaded() && policy().per_session,
+                    move |on| ad.save(move |s| s.server_sessions_new_accounts = Some(on)),
+                )}
+            </Show>
             <p class="muted small">
                 "Monitoring has no switch of its own: it is part of server sessions."
             </p>

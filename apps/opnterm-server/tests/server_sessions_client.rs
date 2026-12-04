@@ -164,7 +164,9 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
             }
         };
 
-        // Off on the server: unavailable, so the app connects directly.
+        // Off on the server (a new server starts with them on): unavailable,
+        // so the app connects directly.
+        set_levels(&c, &shared, false, false).await;
         assert!(matches!(
             go(Some(pinned)).await,
             Err(StartError::Unavailable(_))
@@ -182,6 +184,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                 }),
                 signin_animation: None,
                 update_check: None,
+                server_sessions_new_accounts: None,
             },
         )
         .await
@@ -312,6 +315,7 @@ async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, store
             }),
             signin_animation: None,
             update_check: None,
+            server_sessions_new_accounts: None,
         },
     )
     .await

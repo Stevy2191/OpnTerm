@@ -56,9 +56,16 @@ fn web_page_is_served_whatever_the_switch_says() {
     let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_WEB_DIR", web_dir)]);
     let a = access(&reg);
 
-    // Browser terminals are off by default; the page is there anyway.
+    // Browser terminals are on for a new server; turned off, the page is
+    // there anyway.
     let (st, v) = s.get_auth(SETTINGS, &a);
     assert_eq!(st, 200);
+    assert_eq!(v["web_client"], json!(true));
+    let v = set(
+        &s,
+        &a,
+        json!({"registration_open": false, "require_2fa": false, "web_client": false}),
+    );
     assert_eq!(v["web_client"], json!(false));
     assert_eq!(get(&s, "/app/").status().as_u16(), 200);
     assert_eq!(get(&s, "/app/main.js").status().as_u16(), 200);

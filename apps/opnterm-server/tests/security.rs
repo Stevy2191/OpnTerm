@@ -686,6 +686,7 @@ fn admin_endpoints_require_admin() {
             200,
             &json!({"registration_open": false, "require_2fa": false,
                     "server_sessions": {"per_session": false, "stored": false},
+                    "server_sessions_new_accounts": false,
                     "signin_animation": "molten_pour", "update_check": false})
         )
     );
@@ -694,6 +695,7 @@ fn admin_endpoints_require_admin() {
     want["server_sessions"] = json!({"per_session": false, "stored": false});
     want["signin_animation"] = json!("molten_pour");
     want["update_check"] = json!(false);
+    want["server_sessions_new_accounts"] = json!(false);
     assert_eq!((st, &v), (200, &want));
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["registration_open"], true);

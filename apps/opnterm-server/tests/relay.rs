@@ -122,7 +122,13 @@ fn tickets_need_the_web_client_a_session_and_an_allowed_target() {
         &json!({"host": "10.0.0.1", "port": 22, "protocol": "ssh"}),
     );
     assert_eq!(st, 401, "{v}");
-    // The web client is off.
+    // The web client is on for a new server; turned off, no tickets.
+    let (st, _) = s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "web_client": false}),
+    );
+    assert_eq!(st, 200);
     let (st, v) = ticket(&s, &a, "10.0.0.1", 22, "ssh");
     assert_eq!(
         (st, v["code"].as_str()),

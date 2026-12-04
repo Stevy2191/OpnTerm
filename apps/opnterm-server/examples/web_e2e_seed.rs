@@ -114,6 +114,7 @@ async fn main() {
             server_sessions: None,
             signin_animation: None,
             update_check: None,
+            server_sessions_new_accounts: None,
         },
     )
     .await

@@ -220,6 +220,7 @@ fn roundtrip_every_type() {
         server_sessions: None,
         signin_animation: None,
         update_check: None,
+        server_sessions_new_accounts: None,
     });
     rt(AdminSettings {
         registration_open: true,
@@ -231,6 +232,7 @@ fn roundtrip_every_type() {
         }),
         signin_animation: None,
         update_check: None,
+        server_sessions_new_accounts: None,
     });
     // Older peers neither send nor expect the field.
     let old: AdminSettings =

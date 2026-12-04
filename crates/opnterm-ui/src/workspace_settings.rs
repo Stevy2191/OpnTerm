@@ -1522,6 +1522,7 @@ impl WorkspacesPane {
                                     server_sessions: None,
                                     signin_animation: None,
                                     update_check: None,
+                                    server_sessions_new_accounts: None,
                                 },
                                 cx,
                             )
@@ -1547,6 +1548,7 @@ impl WorkspacesPane {
                                     server_sessions: None,
                                     signin_animation: None,
                                     update_check: None,
+                                    server_sessions_new_accounts: None,
                                 },
                                 cx,
                             )
@@ -1577,6 +1579,7 @@ impl WorkspacesPane {
                                     server_sessions: None,
                                     signin_animation: None,
                                     update_check: None,
+                                    server_sessions_new_accounts: None,
                                 },
                                 cx,
                             )
@@ -1594,6 +1597,7 @@ impl WorkspacesPane {
                     server_sessions: Some(policy),
                     signin_animation: None,
                     update_check: None,
+                    server_sessions_new_accounts: None,
                 };
                 g = g
                     .child(row(

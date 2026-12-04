@@ -119,12 +119,23 @@ fn level_1_handoff_is_checked_kept_in_memory_and_logged() {
     assert_eq!(unb64(&info["sessions_key"]), public.to_vec());
     let (_, st) = s.get_auth("/v1/server-sessions", &a);
     assert_eq!(unb64(&st["key"]), public.to_vec());
+    // A new server with a sessions key starts with both levels on, and its
+    // accounts allowed.
     assert_eq!(
-        (st["per_session"].as_bool(), st["allowed"].as_bool()),
-        (Some(false), Some(false))
+        (
+            st["per_session"].as_bool(),
+            st["stored"].as_bool(),
+            st["allowed"].as_bool()
+        ),
+        (Some(true), Some(true), Some(true))
     );
+    let (_, v) = s.get_auth("/v1/admin/settings", &a);
+    assert_eq!(v["server_sessions_new_accounts"], json!(true));
+    let (code, _) = policy(&s, &a, false, false);
+    assert_eq!(code, 200);
+    allow(&s, &a, me, false);
 
-    // Off by default: refused, and the refusal is logged.
+    // Off: refused, and the refusal is logged.
     let host = Uuid::new_v4();
     let (code, v) = hand_off(&s, &a, &sealed(me, host, Level::PerSession, now()));
     assert_eq!(
@@ -250,4 +261,32 @@ fn the_sessions_key_must_not_be_the_secret_key() {
     let (st, out) = run_expect_exit_with(dir.path(), &secret, &[("OPNTERM_SESSIONS_KEY", &secret)]);
     assert!(!st.success());
     assert!(out.contains("must not be the same"), "{out}");
+}
+
+/// On a new server, accounts that join may use server sessions; with
+/// "new accounts may use server sessions" off, the next one may not.
+#[test]
+fn new_accounts_follow_the_new_accounts_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = b64(&KEY);
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_SESSIONS_KEY", &key)]);
+    let a = access(&reg);
+    let join = |email: &str, token: &str| {
+        insert_invite(dir.path(), token, now() + 3600);
+        let body = Account::new(email).register_body(None, Some(token));
+        let (st, v) = s.post("/v1/register", &body);
+        assert_eq!(st, 200, "{v}");
+        let (_, st) = s.get_auth("/v1/server-sessions", &access(&v));
+        st["allowed"].as_bool()
+    };
+    assert_eq!(join("one@example.com", "invite-one"), Some(true));
+    let (st, v) = s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": false, "require_2fa": false,
+                "server_sessions_new_accounts": false}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["server_sessions_new_accounts"], json!(false));
+    assert_eq!(join("two@example.com", "invite-two"), Some(false));
 }

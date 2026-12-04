@@ -44,6 +44,8 @@ use zeroize::Zeroizing;
 /// Settings keys of the two levels.
 pub const PER_SESSION_SETTING: &str = "server_sessions_per_session";
 pub const STORED_SETTING: &str = "server_sessions_stored";
+/// New accounts may use server sessions.
+pub const NEW_ACCOUNTS_SETTING: &str = "server_sessions_new_accounts";
 
 /// Handoffs one account may hold at once; the oldest goes first.
 const MAX_PER_USER: usize = 20;
