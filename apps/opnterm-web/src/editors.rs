@@ -256,7 +256,8 @@ fn SettingsFields(
         let at = layer.get();
         ctx.with_ws(|w| inherited(w, at))
     });
-    let creds = ctx.with_ws(credential_choices).unwrap_or_default();
+    // Follows the vault: a credential made below shows at once.
+    let creds = move || ctx.with_ws_tracked(credential_choices).unwrap_or_default();
     let targets = ctx.with_ws(|w| jump_targets(w, me)).unwrap_or_default();
     let top = matches!(layer.get_untracked(), Layer::Workspace);
     let inherit_word = if top { "App default" } else { "Inherit" };
@@ -271,13 +272,10 @@ fn SettingsFields(
         }
         v
     };
-    let saved_options = {
-        let creds = creds.clone();
-        move || {
-            let mut v = vec![(String::new(), "Choose\u{2026}".to_string())];
-            v.extend(creds.iter().map(|(id, t)| (id.0.to_string(), t.clone())));
-            v
-        }
+    let saved_options = move || {
+        let mut v = vec![(String::new(), "Choose\u{2026}".to_string())];
+        v.extend(creds().into_iter().map(|(id, t)| (id.0.to_string(), t)));
+        v
     };
     let jump_options = move || {
         let i = inh.get().map(|i| i.jump).unwrap_or_default();
@@ -338,16 +336,13 @@ fn SettingsFields(
     };
     let server_note = move || effective(&settings.server.get()).explanation().to_string();
     let s = settings;
-    let no_creds = creds.is_empty();
     view! {
         <fieldset>
             <legend>"Sign in"</legend>
             {choice("Login", s.cred, cred_modes)}
             <Show when=move || s.cred.get() == "saved">
-                {choice("Saved credential", s.saved, saved_options.clone())}
-                {no_creds.then(|| view! {
-                    <p class="muted small">"No saved credentials yet: add one under Credentials."</p>
-                })}
+                {choice("Saved credential", s.saved, saved_options)}
+                <NewCredentialInline chosen=s.saved />
             </Show>
             <Show when=move || s.cred.get() == "own">
                 <div class="row2">
@@ -631,6 +626,7 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
                 {choice("Protocol", protocol, move || protocols.clone())}
                 {choice("Folder", in_folder, move || folder_options(ctx, None))}
             </div>
+            <NewFolderInline chosen=in_folder />
             <div class="row2 wide-first">
                 <label>
                     "Address"
@@ -665,6 +661,270 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
         </form>
     }
     .into_any()
+}
+
+/// "New folder…" under a folder picker: makes a folder inside the one
+/// chosen (or at the top level) and chooses it, without leaving the form
+/// it is in.
+#[component]
+fn NewFolderInline(chosen: RwSignal<String>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let open = RwSignal::new(false);
+    let name = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let saving = RwSignal::new(false);
+    let create = move || {
+        if saving.get_untracked() {
+            return;
+        }
+        error.set(None);
+        let n = name.get_untracked().trim().to_string();
+        if n.is_empty() {
+            return error.set(Some("Enter a name for the folder.".into()));
+        }
+        let Some(ws) = ctx.with_ws(|w| w.id()) else {
+            return;
+        };
+        let parent = parse_id(&chosen.get_untracked()).map(FolderId);
+        let id = FolderId::new();
+        let f = Folder {
+            id,
+            workspace: ws,
+            parent,
+            name: n,
+            sort_mode: SortMode::Custom,
+            order_key: ctx
+                .with_ws(|w| next_order_key(w, parent, true))
+                .unwrap_or_else(OrderKey::first),
+            defaults: HostSettings::default(),
+        };
+        saving.set(true);
+        ctx.change(Change::Folder(Box::new(f)), move |r| {
+            // The form may be gone by now (closed meanwhile).
+            let _ = saving.try_set(false);
+            match r {
+                Ok(()) => {
+                    ctx.expanded.update(|e| {
+                        e.insert(id);
+                    });
+                    let _ = chosen.try_set(id.0.to_string());
+                    let _ = name.try_set(String::new());
+                    let _ = open.try_set(false);
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not created: {e}.")));
+                }
+            }
+        });
+    };
+    let inside = move || {
+        let current = chosen.get();
+        folder_options(ctx, None)
+            .into_iter()
+            .find(|(v, _)| *v == current)
+            .filter(|(v, _)| !v.is_empty())
+            .map_or_else(
+                || "At the top level.".to_string(),
+                |(_, path)| format!("Inside \u{201c}{path}\u{201d}."),
+            )
+    };
+    view! {
+        <Show
+            when=move || open.get()
+            fallback=move || view! {
+                <div class="actions">
+                    <button type="button" class="secondary small" on:click=move |_| open.set(true)>
+                        "New folder\u{2026}"
+                    </button>
+                </div>
+            }
+        >
+            <div class="inline-new">
+                <label>
+                    "New folder"
+                    <input
+                        type="text"
+                        autocomplete="off"
+                        prop:value=move || name.get()
+                        on:input=move |ev| name.set(event_target_value(&ev))
+                        // Enter makes the folder, not the host.
+                        on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                            if ev.key() == "Enter" {
+                                ev.prevent_default();
+                                create();
+                            }
+                        }
+                    />
+                </label>
+                <p class="muted small">{inside}</p>
+                <Show when=move || error.get().is_some()>
+                    <p class="err" role="alert">{move || error.get()}</p>
+                </Show>
+                <div class="actions">
+                    <button type="button" disabled=move || saving.get() on:click=move |_| create()>
+                        {move || if saving.get() { "Creating\u{2026}" } else { "Create folder" }}
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        on:click=move |_| {
+                            error.set(None);
+                            open.set(false);
+                        }
+                    >
+                        "Cancel"
+                    </button>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+/// "New credential…" under the saved-credential picker: a password (or
+/// ask every time) credential, saved and chosen without leaving the form.
+/// Keys are added under Credentials (a key file needs the full editor).
+#[component]
+fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let open = RwSignal::new(false);
+    let name = RwSignal::new(String::new());
+    let username = RwSignal::new(String::new());
+    let kind = RwSignal::new(SignInKind::Password);
+    let pw: NodeRef<html::Input> = NodeRef::new();
+    let error = RwSignal::new(None::<String>);
+    let saving = RwSignal::new(false);
+    let none_yet = move || {
+        ctx.with_ws_tracked(credential_choices)
+            .is_none_or(|c| c.is_empty())
+    };
+    let close = move || {
+        error.set(None);
+        name.set(String::new());
+        username.set(String::new());
+        if let Some(i) = pw.get_untracked() {
+            i.set_value("");
+        }
+        open.set(false);
+    };
+    let create = move || {
+        if saving.get_untracked() {
+            return;
+        }
+        error.set(None);
+        let Some(ws) = ctx.with_ws(|w| w.id()) else {
+            return;
+        };
+        let draft = CredentialDraft {
+            name: name.get_untracked(),
+            username: username.get_untracked(),
+            sign_in: kind.get_untracked(),
+            password: pw.get_untracked().map(|i| i.value()).unwrap_or_default(),
+            ..CredentialDraft::default()
+        };
+        let c: Credential = match draft.to_credential(None, ws) {
+            Ok(c) => c,
+            Err(errs) => return error.set(Some(errors_text(&errs, |e| e.message()))),
+        };
+        let id = c.id;
+        saving.set(true);
+        ctx.change(Change::Credential(Box::new(c)), move |r| {
+            let _ = saving.try_set(false);
+            match r {
+                Ok(()) => {
+                    let _ = chosen.try_set(id.0.to_string());
+                    if let Some(i) = pw.try_get_untracked().flatten() {
+                        i.set_value("");
+                    }
+                    let _ = name.try_set(String::new());
+                    let _ = username.try_set(String::new());
+                    let _ = open.try_set(false);
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not created: {e}.")));
+                }
+            }
+        });
+    };
+    // Enter makes the credential, not the host or folder.
+    let enter = move |ev: leptos::ev::KeyboardEvent| {
+        if ev.key() == "Enter" {
+            ev.prevent_default();
+            create();
+        }
+    };
+    view! {
+        <Show
+            when=move || open.get()
+            fallback=move || view! {
+                <Show when=none_yet>
+                    <p class="muted small">"No saved credentials yet."</p>
+                </Show>
+                <div class="actions">
+                    <button type="button" class="secondary small" on:click=move |_| open.set(true)>
+                        "New credential\u{2026}"
+                    </button>
+                </div>
+            }
+        >
+            <div class="inline-new">
+                <label>
+                    "Credential name"
+                    <input
+                        type="text"
+                        autocomplete="off"
+                        prop:value=move || name.get()
+                        on:input=move |ev| name.set(event_target_value(&ev))
+                        on:keydown=enter
+                    />
+                </label>
+                <div class="row2">
+                    <label>
+                        "Username"
+                        <input
+                            type="text"
+                            autocomplete="off"
+                            prop:value=move || username.get()
+                            on:input=move |ev| username.set(event_target_value(&ev))
+                            on:keydown=enter
+                        />
+                    </label>
+                    <label>
+                        "Signs in with"
+                        <select on:change=move |ev| {
+                            kind.set(if event_target_value(&ev) == "ask" {
+                                SignInKind::AskEveryTime
+                            } else {
+                                SignInKind::Password
+                            })
+                        }>
+                            <option value="password" selected=move || kind.get() != SignInKind::AskEveryTime>
+                                "Password"
+                            </option>
+                            <option value="ask" selected=move || kind.get() == SignInKind::AskEveryTime>
+                                "Ask every time"
+                            </option>
+                        </select>
+                    </label>
+                </div>
+                <Show when=move || kind.get() == SignInKind::Password>
+                    <label>
+                        "Password"
+                        <input type="password" autocomplete="new-password" node_ref=pw on:keydown=enter />
+                    </label>
+                </Show>
+                <p class="muted small">"For a private key, add the credential under Credentials."</p>
+                <Show when=move || error.get().is_some()>
+                    <p class="err" role="alert">{move || error.get()}</p>
+                </Show>
+                <div class="actions">
+                    <button type="button" disabled=move || saving.get() on:click=move |_| create()>
+                        {move || if saving.get() { "Creating\u{2026}" } else { "Create credential" }}
+                    </button>
+                    <button type="button" class="secondary" on:click=move |_| close()>"Cancel"</button>
+                </div>
+            </div>
+        </Show>
+    }
 }
 
 #[component]

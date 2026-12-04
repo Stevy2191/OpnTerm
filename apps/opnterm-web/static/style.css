@@ -86,6 +86,12 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margi
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* A small form inside another (New folder, New credential in an editor). */
+.inline-new {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 12px; border: 1px dashed var(--border); border-radius: 8px;
+}
+button.small { padding: 4px 10px; font-size: 13px; }
 
 /* Terminal tabs (the page's CSP allows no inline styles: classes only). */
 .hidden { display: none !important; }

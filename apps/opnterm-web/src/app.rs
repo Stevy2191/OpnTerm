@@ -411,6 +411,17 @@ impl Ctx {
         });
     }
 
+    /// The dashboard, from anywhere: closes the admin area and the
+    /// account dialog, and shows the vault instead of the sessions (they
+    /// keep running).
+    pub(crate) fn go_home(self) {
+        self.admin_open.set(false);
+        self.account_open.set(false);
+        self.terms.show(None);
+        self.section.set(Section::Dashboard);
+        self.pane.set(Pane::Dashboard);
+    }
+
     /// Syncs in a moment (several quick changes go in one round).
     fn sync_soon(self) {
         self.sync_ticket.update_value(|n| *n = n.wrapping_add(1));
@@ -604,6 +615,18 @@ pub fn App() -> impl IntoView {
                 <Show when=signed_in>
                     <span class="muted who">{email}</span>
                     <Show when=move || ctx.screen.get() == Screen::Vault>
+                        <button
+                            class="secondary"
+                            class:current=move || {
+                                !ctx.admin_open.get()
+                                    && terms.active.get().is_none()
+                                    && ctx.section.get() == Section::Dashboard
+                            }
+                            title="Back to the dashboard, from anywhere"
+                            on:click=move |_| ctx.go_home()
+                        >
+                            "Dashboard"
+                        </button>
                         <button
                             class="secondary"
                             disabled=move || ctx.busy.get()

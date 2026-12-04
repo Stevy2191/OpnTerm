@@ -2,7 +2,8 @@
 """Editing (phase W4): a folder with an inherited login, a host in it that
 connects, a key credential loaded from a file and used, snippets, workspace
 defaults, a conflict between two tabs (two devices) and Restore, deleting a
-folder with its host."""
+folder with its host, a folder and a credential made from inside the host
+editor, and the header's Dashboard button."""
 import json
 import os
 import sys
@@ -180,5 +181,44 @@ with Browser(1300, 900) as a:
     b.wait("![...document.querySelectorAll('.row')].some(r => r.innerText.includes('Web lab'))",
            "the folder gone in the second tab", 15)
     print("10 folder and its host deleted, on both tabs")
-    a.assert_clean("11 first tab:")
-    b.assert_clean("12 second tab:")
+
+    # A folder and a credential made from the host editor: it stays open,
+    # with what was typed, and chooses them.
+    def heading_text(t):
+        return t.js("document.querySelector('.details h2')?.innerText")
+
+    section(a, "Hosts")
+    a.click(".toolbar button", "New host")
+    heading(a, "New host", "the host editor")
+    a.js("window.__set('Name', 'inline-made')")
+    a.js("window.__set('Address', '127.0.0.1')")
+    a.click(".details button", "New folder…")
+    a.wait("!!window.__label('New folder')", "the new folder field")
+    a.js("window.__set('New folder', 'Inline lab')")
+    a.click(".details button", "Create folder")
+    a.wait("window.__label('Folder').querySelector('select').selectedOptions[0]?.text == 'Inline lab'",
+           "the new folder chosen")
+    a.js("window.__pick('Login', 'A saved credential')")
+    a.click(".details button", "New credential…")
+    a.wait("!!window.__label('Credential name')", "the new credential fields")
+    a.js("window.__set('Credential name', 'Inline cred')")
+    a.js("window.__set('Username', 'opnterm')")
+    a.js("window.__label('Password').querySelector('input').value = 'opnterm'")
+    a.click(".details button", "Create credential")
+    a.wait("window.__label('Saved credential').querySelector('select').selectedOptions[0]?.text.startsWith('Inline cred')",
+           "the new credential chosen")
+    assert heading_text(a) == "New host", heading_text(a)
+    assert a.js("window.__label('Name').querySelector('input').value") == "inline-made"
+    assert a.js("window.__label('Address').querySelector('input').value") == "127.0.0.1"
+    submit(a)
+    heading(a, "inline-made", "the host saved")
+    assert "Inline lab" in str(rows(a)), rows(a)
+    print("11 folder and credential made inside the host editor, with the typed fields kept")
+
+    # Dashboard from anywhere: the header button.
+    a.click("header button", "Dashboard")
+    a.wait("document.querySelector('.seg.current')?.innerText.startsWith('Dashboard')", "the dashboard")
+    print("12 Dashboard button")
+
+    a.assert_clean("13 first tab:")
+    b.assert_clean("14 second tab:")

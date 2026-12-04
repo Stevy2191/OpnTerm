@@ -879,13 +879,18 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
 #[component]
 pub fn TabBar() -> impl IntoView {
     let terms = expect_context::<Terms>();
+    let ctx = expect_context::<Ctx>();
     let count = move || terms.tabs.with(|t| t.len());
     view! {
         <nav class="tabs" aria-label="Views">
             <button
                 class="tab"
                 class:current=move || terms.active.get().is_none()
-                on:click=move |_| terms.show(None)
+                on:click=move |_| {
+                    // The hosts, not the admin area that may have been open.
+                    ctx.admin_open.set(false);
+                    terms.show(None);
+                }
             >
                 "Hosts"
             </button>
