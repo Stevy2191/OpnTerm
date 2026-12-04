@@ -19,48 +19,52 @@ curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/insta
 ```
 
 The script checks for Docker and Compose (and explains how to install them if they
-are missing; it never installs them itself), then asks **how people will reach this
-server** and only what that answer needs:
+are missing; it never installs them itself), then asks **where to install** it
+(offering `opnterm/` in the folder you run it from, so running it in `/srv/docker`
+offers `/srv/docker/opnterm`; a folder holding another app's `compose.yml` or `.env`
+is refused), **how people will reach this server**, the **port** (8740, or the next
+free one), and only what the answer needs:
 
 1. **Through my own reverse proxy** (Nginx Proxy Manager, Traefik, Cloudflare Tunnel,
-   …), which does HTTPS: the public `https://` address, and where the proxy connects
-   from (in Docker on this machine, an IP address you enter, or "don't know"), written
-   as `OPNTERM_TRUSTED_PROXIES` (see
-   [Behind your own reverse proxy](#behind-your-own-reverse-proxy)).
-   At the end it prints what to point the proxy at: `http://<this machine>:8740`,
-   with WebSockets on.
+   …), which does HTTPS: the public `https://` address. At the end it prints what to
+   point the proxy at: `http://<this machine>:<port>`, with WebSockets on.
 2. **Set up HTTPS for me (Caddy):** the domain. It checks that the domain's DNS
    points at this machine (only a warning when it can't tell, for example behind a
    router) and that ports 80 and 443 are free. Caddy gets and renews a Let's Encrypt
    certificate by itself; the server's own port is then published on `127.0.0.1`
-   only, so everything goes through Caddy.
+   only, so everything goes through Caddy (the port is therefore not asked, unless
+   `--advanced`).
 3. **Only on my local network:** nothing more. The address is
    `http://<this machine's LAN address>:8740`, plain HTTP, so use it only on a
    network you trust.
 
-The install folder (`/opt/opnterm`) and the port (8740, or the next free one) are not
-asked unless you run it with `--advanced`; then, if the port is taken, it says what
-is using it, suggests the next free one and asks again.
+If the port you enter is taken, it says what is using it, suggests the next free one
+and asks again. **Which proxy addresses to trust** for visitors' addresses is not asked
+unless you run it with `--advanced` (see
+[Behind your own reverse proxy](#behind-your-own-reverse-proxy), step 3).
 
-Before writing anything it shows what it will do ("This will: create /opt/opnterm …,
+Before writing anything it shows what it will do ("This will: create /srv/docker/opnterm …,
 run … on port 8740, make it reachable at …") and asks **Continue? [Y/n]**.
 
 **Re-running it upgrades** the install in place without asking anything but that
-confirmation: it keeps `data/`, `.env` with the secret and sessions keys, the
-backups and the published tunnel ports, and says so. To change how the server is
-reached, run it with `--reconfigure` (the current answers are the defaults), or give
-the option on the command line. Everything else is set up in the app afterwards (see
+confirmation. It finds the install by itself (the folder Docker Compose runs the
+server from, `/opt/opnterm`, the current folder or its `opnterm/`), wherever you run
+it from; to install a second server elsewhere, give `--dir`. It keeps `data/`, `.env`
+with the secret and sessions keys, the backups and the published tunnel ports, and
+says so. To change how the server is reached or its port, run it with `--reconfigure`
+(the current answers are the defaults), or give the option on the command line. Everything else is set up in the app afterwards (see
 [Where settings live](#where-settings-live)).
 
-It writes `/opt/opnterm/.env` (mode 0600, with a newly generated
+It writes `.env` in the install folder (mode 0600, with a newly generated
 `OPNTERM_SECRET_KEY` and `OPNTERM_SESSIONS_KEY`, see
-[Server sessions](#server-sessions)), `/opt/opnterm/compose.yml`, the
+[Server sessions](#server-sessions)), `compose.yml`, the
 [`opnterm-server` command](#the-opnterm-server-command) and the data directory
-`/opt/opnterm/data/`, starts the container, waits until it is healthy and prints the
-URL and a one-time **setup link**. It uses `sudo` only where it must (creating
-`/opt/opnterm`, giving `data/` to the server's user, linking
-`/usr/local/bin/opnterm-server`, and running `sudo docker` when your user can't reach
-the Docker daemon) and says so first.
+`data/`, starts the container, waits until it is healthy and prints the
+URL and a one-time **setup link**. The examples below use `/opt/opnterm`, the folder
+`--yes` installs to when no `--dir` is given; use your own folder instead. It uses
+`sudo` only where it must (creating the install folder when your user can't, giving
+`data/` to the server's user, linking `/usr/local/bin/opnterm-server`, and running
+`sudo docker` when your user can't reach the Docker daemon) and says so first.
 
 Options, for scripts or a second run:
 
@@ -68,11 +72,11 @@ Options, for scripts or a second run:
 |---|---|
 | `--proxy own\|caddy\|local` | How people reach the server (default `own` with `--yes`; `http` is the same as `local`) |
 | `--url URL` | Public address (required with `--yes` on a first install behind your own proxy) |
-| `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
 | `--domain NAME` | Domain for `--proxy caddy` |
-| `--dir PATH` | Install folder (default `/opt/opnterm`) |
-| `--port N` | Port on this machine (default 8740, or the next free one) |
-| `--advanced` | Also ask for the install folder and the port |
+| `--dir PATH` | Install folder (asked on a first install, offering `opnterm/` in the current folder; `/opt/opnterm` with `--yes`) |
+| `--port N` | Port on this machine (asked on a first install; default 8740, or the next free one) |
+| `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
+| `--advanced` | Also ask which proxy addresses to trust (and the port on an upgrade or with Caddy) |
 | `--reconfigure` | On an existing install, ask the questions again |
 | `--yes` | Ask nothing; take the options and the existing settings |
 | `--image REF` | Run this image instead of the one on GHCR (saved in `.env` as `OPNTERM_IMAGE`; delete that line to go back) |
@@ -162,8 +166,10 @@ address everywhere:
    a trusted proxy. By default every private address (10/8, 172.16/12, 192.168/16,
    loopback, fc00::/7) is trusted, which means anyone on your network who can reach
    port 8740 directly could claim to be any address and get around the per-address
-   limit. So the installer asks where the proxy runs and writes only its address as
-   `OPNTERM_TRUSTED_PROXIES` in `/opt/opnterm/.env`, for example:
+   limit (people coming in through the proxy can't: the server only reads the
+   address the proxy added). That is fine on a home network you trust. To trust
+   only your proxy, run the installer with `--advanced`: it asks where the proxy runs
+   and writes only its address as `OPNTERM_TRUSTED_PROXIES` in `.env`, for example:
 
    ```sh
    OPNTERM_TRUSTED_PROXIES=192.168.1.20

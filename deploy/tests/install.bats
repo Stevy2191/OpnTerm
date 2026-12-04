@@ -690,64 +690,164 @@ exit 0'
     [ "$status" -eq 1 ]
 }
 
-@test "interactive, own proxy: asks the address and the proxy's IP, not the folder or port" {
+@test "interactive, own proxy: asks the folder (opnterm/ here offered), the address and the port, not the proxy's IP" {
     stub_docker_ok
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
-    answers 1 http://term.example.net https://term.example.net/ 2 192.168.1.20 ""
+    mkdir -p "$BATS_TEST_TMPDIR/srv/docker"
+    cd "$BATS_TEST_TMPDIR/srv/docker"
+    answers "" 1 "" http://term.example.net https://term.example.net/ ""
     run run_main
     echo "$output"
     cat "$ASKED"
     [ "$status" -eq 0 ]
+    local dir=$BATS_TEST_TMPDIR/srv/docker/opnterm
     [[ $output == *"How will people reach this server?"* ]]
     [[ $output == *"Enter the https:// address your proxy serves"* ]]
-    [[ $output == *"This will:"*"trust forwarded visitor addresses from 192.168.1.20 only"* ]]
-    run grep -c . "$ASKED"
-    [ "$output" = 6 ]
-    run grep -Eq 'Install folder|Port for the server' "$ASKED"
-    [ "$status" -eq 1 ]
+    [[ $output == *"This will:"*"create $dir with compose.yml"* ]]
+    [[ $output != *"trust forwarded"* && $output != *"Where does your proxy run?"* ]]
+    [ "$(grep -c . "$ASKED")" = 6 ]
+    [ "$(sed -n 1p "$ASKED")" = "Install folder" ]
+    grep -q 'Port for the server' "$ASKED"
     grep -q 'Continue? \[Y/n\]' "$ASKED"
-    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$DEFAULT_DIR/.env"
-    grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$DEFAULT_DIR/.env"
-    grep -qx 'OPNTERM_PORT=8740' "$DEFAULT_DIR/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
+    grep -qx 'OPNTERM_PORT=8740' "$dir/.env"
+    # The server's default: any private address.
+    run grep -q OPNTERM_TRUSTED_PROXIES "$dir/.env"
+    [ "$status" -eq 1 ]
+    [ ! -e "$DEFAULT_DIR" ]
 }
 
-@test "interactive, local network: no question but the confirmation" {
+@test "interactive, own proxy with --advanced: also asks the proxy's IP" {
     stub_docker_ok
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
-    answers 3 y
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 1 "" https://term.example.net 2 192.168.1.20 ""
+    run run_main --advanced
+    echo "$output"
+    cat "$ASKED"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Where does your proxy run?"* ]]
+    [[ $output == *"This will:"*"trust forwarded visitor addresses from 192.168.1.20 only"* ]]
+    grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
+}
+
+@test "interactive, local network: asks the folder, the port and to confirm" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 3 8800 y
     run run_main
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(grep -c . "$ASKED")" = 2 ]
-    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8740' "$DEFAULT_DIR/.env"
+    [ "$(grep -c . "$ASKED")" = 4 ]
+    grep -qx 'OPNTERM_PORT=8800' "$dir/.env"
+    grep -qx 'OPNTERM_PUBLIC_URL=http://192.168.1.10:8800' "$dir/.env"
 }
 
-@test "interactive, Caddy: asks the domain" {
+@test "interactive: a taken default port offers the next free one" {
+    stub_docker_ok
+    as_root() { :; }
+    fake_ss 8740
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 3 "" ""
+    run run_main
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_PORT=8741' "$dir/.env"
+}
+
+@test "interactive, Caddy: asks the domain, not the port" {
     stub_docker_ok
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
-    answers 2 localhost term.example.net ""
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 2 localhost term.example.net ""
     run run_main
     echo "$output"
     [ "$status" -eq 0 ]
     [[ $output == *"Enter a domain name like term.example.net."* ]]
-    grep -qx 'COMPOSE_PROFILES=caddy' "$DEFAULT_DIR/.env"
-    grep -qx 'term.example.net {' "$DEFAULT_DIR/Caddyfile"
+    run grep -q 'Port for the server' "$ASKED"
+    [ "$status" -eq 1 ]
+    grep -qx 'COMPOSE_PROFILES=caddy' "$dir/.env"
+    grep -qx 'term.example.net {' "$dir/Caddyfile"
 }
 
 @test "interactive: answering no at the summary writes nothing" {
     stub_docker_ok
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
-    answers 3 n
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 3 "" n
     run run_main
     [ "$status" -eq 1 ]
     [[ $output == *"This will:"* && $output == *"nothing was changed"* ]]
-    [ ! -e "$DEFAULT_DIR" ]
+    [ ! -e "$dir" ]
     run grep -E " (up|pull) " "$STUB_LOG"
     [ "$status" -eq 1 ]
+}
+
+@test "the install folder: relative and ~ paths, and never over another app's files" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    local stacks=$BATS_TEST_TMPDIR/stacks
+    mkdir -p "$stacks"
+    echo "services: {}" >"$stacks/compose.yml"
+    cd "$stacks"
+    [ "$(abs_dir sub/)" = "$stacks/sub" ]
+    [ "$(abs_dir .)" = "$stacks" ]
+    [ "$(abs_dir ./a/../b/./)" = "$stacks/b" ]
+    [ "$(abs_dir /)" = / ]
+    [ "$(HOME=/home/u abs_dir '~/x')" = /home/u/x ]
+    # The current folder has another app's compose.yml: asked again.
+    answers . opnterm 3 "" ""
+    run run_main
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"$stacks already has a compose.yml of another app"* ]]
+    [ "$(grep -c 'Install folder' "$ASKED")" = 2 ]
+    [ "$(cat "$stacks/compose.yml")" = "services: {}" ]
+    is_install "$stacks/opnterm"
+    # --dir there is refused.
+    run main --yes --proxy local --dir "$stacks"
+    [ "$status" -eq 2 ]
+    [[ $output == *"already has a compose.yml of another app"* ]]
+}
+
+@test "an existing install is found and upgraded wherever it is" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    local dir=$BATS_TEST_TMPDIR/srv/opnterm
+    run main --yes --proxy local --dir "$dir"
+    [ "$status" -eq 0 ]
+    export SETUP_NEEDED=false
+    # Found from the folder Docker Compose ran the server from.
+    stub docker 'case "$1" in
+  info) exit 0 ;;
+  inspect) echo healthy ;;
+  ps) echo "'"$dir"'" ;;
+  compose) case "$*" in *" version"*) echo "Docker Compose version v2.30.0" ;; *" ps "*) echo cid123 ;; esac ;;
+esac
+exit 0'
+    cd "$BATS_TEST_TMPDIR"
+    [ "$(find_install)" = "$dir" ]
+    answers ""
+    run run_main --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$ASKED")" = 'Continue? [Y/n]' ]
+    [[ $output == *"Found an existing install in $dir"*"re-run with --dir PATH"* ]]
+    # Found from the current folder too.
+    stub_docker_ok
+    cd "$dir"
+    [ "$(find_install)" = "$dir" ]
+    cd "$BATS_TEST_TMPDIR/srv"
+    [ "$(find_install)" = "$dir" ]
 }
 
 @test "--advanced asks the folder and the port, with the port-taken handling" {
@@ -794,18 +894,20 @@ exit 0'
     [[ $output == *"This will upgrade the OpnTerm server in $dir:"* ]]
     [[ $output == *"keep data/, .env with the secret and sessions keys, and the backups"* ]]
     grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
-    # --reconfigure: the current answers are the defaults.
-    answers "" "" "" "" ""
+    # --reconfigure: the current answers are the defaults; the trusted
+    # proxies are kept (asked only with --advanced).
+    answers "" "" "" ""
     run run_main --dir "$dir" --no-pull --reconfigure
     echo "$output"
     cat "$ASKED"
     [ "$status" -eq 0 ]
-    [ "$(grep -c . "$ASKED")" = 5 ]
+    [ "$(grep -c . "$ASKED")" = 4 ]
+    grep -q 'Port for the server' "$ASKED"
     grep -qx 'OPNTERM_PROXY=own' "$dir/.env"
     grep -qx 'OPNTERM_PUBLIC_URL=https://term.example.net' "$dir/.env"
     grep -qx 'OPNTERM_TRUSTED_PROXIES=192.168.1.20' "$dir/.env"
     # Switch to the local network.
-    answers 3 ""
+    answers 3 "" ""
     run run_main --dir "$dir" --no-pull --reconfigure
     [ "$status" -eq 0 ]
     grep -qx 'OPNTERM_PROXY=http' "$dir/.env"

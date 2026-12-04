@@ -5,17 +5,17 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh | bash
 #
-# Checks for Docker and Compose (never installs them), asks how people will
-# reach the server (your own reverse proxy, Caddy set up here with automatic
-# HTTPS, or only your local network) and only the follow-up questions that
-# answer needs, shows what it will do and asks before writing anything. Then it
+# Checks for Docker and Compose (never installs them), asks where to install
+# (opnterm/ in the current folder offered), how people will reach the server
+# (your own reverse proxy, Caddy set up here with automatic HTTPS, or only your
+# local network), the port, and only the follow-up questions that answer
+# needs; shows what it will do and asks before writing anything. Then it
 # writes compose.yml, .env and the opnterm-server helper (publishing tunnel
 # ports, upgrades), starts the server, waits for its health check and prints
-# the one-time admin setup link. The install folder and port take defaults
-# unless --advanced. Safe to re-run: it upgrades in place, keeps the data
-# directory, .env with the secret keys and the published tunnel ports, and
-# asks nothing unless --reconfigure. Everything else is set up in the app.
-# Run with --help for the options.
+# the one-time admin setup link. Safe to re-run: it finds the existing install
+# and upgrades it in place, keeps the data directory, .env with the secret
+# keys and the published tunnel ports, and asks nothing unless --reconfigure.
+# Everything else is set up in the app. Run with --help for the options.
 #
 # The whole script is functions until the last line, so a download cut short
 # runs nothing.
@@ -65,7 +65,10 @@ Install or upgrade the OpnTerm server (Docker).
 
 Usage: install.sh [options]
 
-Asked unless given (nothing is written before you confirm):
+Asked on a first install unless given (nothing is written before you confirm):
+  --dir PATH    install folder (offered: opnterm/ in the current folder; with
+                --yes the default is /opt/opnterm). An existing install is
+                found by itself: its folder is used and upgraded
   --proxy own|caddy|local
                 how people reach the server: own = through your own reverse
                 proxy (Nginx Proxy Manager, Traefik, Cloudflare Tunnel, ...),
@@ -74,19 +77,22 @@ Asked unless given (nothing is written before you confirm):
                 and the domain's DNS pointing here); local = plain HTTP on
                 your local network only (http is the same)
   --url URL     public address of the server, e.g. https://term.example.net
-  --trusted-proxies LIST|docker|private
-                with your own proxy: the IP or CIDR (comma-separated) the
-                proxy connects from, written as OPNTERM_TRUSTED_PROXIES; docker
-                finds the gateway of the server's Docker network (a proxy in
-                Docker on this machine); private trusts any private address
-                (the server's default)
   --domain NAME domain for --proxy caddy, e.g. term.example.net
+  --port N      port for the server on this machine (default 8740, or the
+                next free one; with Caddy asked only with --advanced)
 
 Defaults, asked only with --advanced:
-  --dir PATH    install folder (default /opt/opnterm)
-  --port N      port for the server on this machine (default 8740, or the
-                next free one)
-  --advanced    also ask for the install folder and the port
+  --trusted-proxies LIST|docker|private
+                with your own proxy: which addresses the server takes a
+                visitor's address from (X-Forwarded-For), for its per-visitor
+                sign-in limits. private (the default) trusts any private
+                address: fine when your proxy is on your own network. LIST
+                is the proxy's IP or CIDR (comma-separated), so that nobody
+                else on your network can claim another address; docker finds
+                the gateway of the server's Docker network (a proxy in Docker
+                on this machine). Written as OPNTERM_TRUSTED_PROXIES
+  --advanced    also ask which proxy addresses to trust (and the port on
+                upgrades and with Caddy)
 
 Other options:
   --yes         non-interactive: take the options above, ask nothing
@@ -333,6 +339,97 @@ ask_https_url() {
         fi
         say "Enter the https:// address your proxy serves, e.g. https://term.example.net."
         say "(For plain HTTP on your own network, run the installer again and choose 3.)"
+    done
+}
+
+# abs_dir PATH: PATH made absolute (relative to the current folder; ~ is
+# the home folder), without a trailing slash.
+abs_dir() {
+    local d=$1
+    # shellcheck disable=SC2088 # a literal ~ typed at the prompt
+    if [[ $d == "~" || $d == "~/"* ]]; then
+        d=$HOME${d:1}
+    fi
+    [[ $d == /* ]] || d=$PWD/$d
+    # Drop "." and empty parts, and ".." with the part before it.
+    local part parts out=() IFS=/
+    read -ra parts <<<"$d"
+    for part in "${parts[@]}"; do
+        case $part in
+            "" | .) ;;
+            ..) ((${#out[@]} == 0)) || unset 'out[${#out[@]}-1]' ;;
+            *) out+=("$part") ;;
+        esac
+    done
+    printf '/%s\n' "${out[*]}"
+}
+
+# is_install DIR: DIR holds an OpnTerm server install (its .env has our keys).
+is_install() {
+    [[ -f $1/.env ]] && grep -q '^OPNTERM_' "$1/.env" 2>/dev/null
+}
+
+# dir_problem DIR: why DIR can't take the install, or nothing. An OpnTerm
+# install there is fine (it is upgraded); another app's compose file or .env
+# is not, since ours would replace them.
+dir_problem() {
+    local dir=$1 f
+    if [[ $dir == / ]]; then
+        echo "/ is not a folder to install into; use a folder of its own, e.g. /opt/opnterm"
+        return 0
+    fi
+    is_install "$dir" && return 0
+    for f in compose.yml compose.yaml docker-compose.yml docker-compose.yaml .env; do
+        if [[ -e $dir/$f ]]; then
+            echo "$dir already has a $f of another app, which the install would replace; use a folder of its own, e.g. $dir/opnterm"
+            return 0
+        fi
+    done
+}
+
+# find_install: the folder of an existing install, if one is found: the
+# folder Docker Compose ran our server from, the default folder, the current
+# folder or its opnterm/ subfolder.
+find_install() {
+    local d
+    while IFS= read -r d; do
+        if [[ -n $d ]] && is_install "$d"; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done < <(
+        "${DOCKER[@]}" ps -a --filter "label=com.docker.compose.service=$SERVICE" \
+            --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null || true
+        printf '%s\n' "$DEFAULT_DIR" "$PWD" "$PWD/opnterm"
+    )
+    return 1
+}
+
+# suggest_dir: the folder offered on a first install: opnterm/ in the
+# current folder (the current folder itself when it is named opnterm), or
+# the default folder when run from / .
+suggest_dir() {
+    if [[ $PWD == / ]]; then
+        printf '%s\n' "$DEFAULT_DIR"
+    elif [[ ${PWD##*/} == opnterm ]]; then
+        printf '%s\n' "$PWD"
+    else
+        printf '%s\n' "$PWD/opnterm"
+    fi
+}
+
+# ask_dir default: the install folder, absolute, one that can take it.
+ask_dir() {
+    local default=$1 dir problem
+    while true; do
+        dir=$(ask "Install folder" "$default")
+        dir=$(abs_dir "$dir")
+        problem=$(dir_problem "$dir")
+        if [[ -z $problem ]]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+        say "$problem."
     done
 }
 
@@ -1440,16 +1537,24 @@ main() {
     fi
     check_docker
 
-    # Install folder: --dir, else the default (asked with --advanced).
-    local dir env upgrade=0 ask_all=0
+    # Install folder: --dir, else an existing install, else asked (opnterm/
+    # in the current folder offered), else (--yes) the default.
+    local dir env upgrade=0 ask_all=0 problem found=0
     dir=$OPT_DIR
     if [[ -z $dir ]]; then
-        dir=$DEFAULT_DIR
-        if ((interactive && OPT_ADVANCED)); then
-            dir=$(ask "Install folder" "$DEFAULT_DIR")
+        if dir=$(find_install); then
+            found=1
+        elif ((interactive)); then
+            say ""
+            say "Where should the server be installed? Its compose.yml, .env and data/ go there."
+            dir=$(ask_dir "$(suggest_dir)")
+        else
+            dir=$DEFAULT_DIR
         fi
     fi
-    [[ $dir == /* ]] || dir=$PWD/$dir
+    dir=$(abs_dir "$dir")
+    problem=$(dir_problem "$dir")
+    [[ -z $problem ]] || die 2 "$problem (--dir)"
     env=$dir/.env
     if [[ -d $dir ]]; then
         prepare_dir "$dir"
@@ -1463,6 +1568,9 @@ main() {
     if [[ -f $env ]]; then
         upgrade=1
         say "Found an existing install in $dir: upgrading it (data/, .env and its secret keys are kept)."
+        if ((found)); then
+            say "To install somewhere else instead, re-run with --dir PATH."
+        fi
     fi
     if ((interactive && (!upgrade || OPT_RECONFIGURE))); then
         ask_all=1
@@ -1498,8 +1606,10 @@ main() {
     fi
     [[ $proxy != "$cur_proxy" ]] || keep_url=$cur_url
 
-    # 2. Port: --port, else kept, else 8740 or the next free one (asked with
-    # --advanced). The port our running server publishes counts as free.
+    # 2. Port: --port, else kept, else 8740 or the next free one. Asked on a
+    # first install and with --reconfigure (with Caddy, which keeps the
+    # server on 127.0.0.1, only with --advanced), and on any run with
+    # --advanced. The port our running server publishes counts as free.
     local port port_from own_port="" owner next
     if ((upgrade)); then
         own_port=$cur_port
@@ -1517,7 +1627,18 @@ main() {
     else
         port=$DEFAULT_PORT port_from=default
     fi
-    if ((interactive && OPT_ADVANCED)) && [[ $port_from != flag ]]; then
+    if ((interactive)) && [[ $port_from != flag ]] &&
+        { ((OPT_ADVANCED)) || { ((ask_all)) && [[ $proxy != caddy ]]; }; }; then
+        # Offer a free port: the default one may be taken.
+        if [[ $port_from == default && $port != "$own_port" ]] && port_in_use "$port" >/dev/null; then
+            port=$(next_free_port "$port") || port=$DEFAULT_PORT
+        fi
+        say ""
+        if [[ $proxy == own ]]; then
+            say "The server listens on a port of this machine; your proxy forwards to it."
+        else
+            say "The server listens on a port of this machine."
+        fi
         port=$(ask_port "$port")
         port_from=asked
     fi
@@ -1574,7 +1695,10 @@ main() {
             else
                 die 2 "--yes needs --url on a first install"
             fi
-            if [[ -z $trusted ]] && ((ask_all)); then
+            # Which proxy addresses the server takes visitor addresses from:
+            # only with --advanced. Otherwise the server's default (any
+            # private address) or what the install has.
+            if [[ -z $trusted ]] && ((ask_all && OPT_ADVANCED)); then
                 trusted=$(ask_trusted "$cur_trusted")
             fi
             ;;
@@ -1656,12 +1780,8 @@ main() {
     fi
     say "  - $( ((OPT_PULL)) && echo "pull and run" || echo run) ${image:-ghcr.io/stevy2191/opnterm-server:$version} on port $port"
     say "  - make it reachable at $reach"
-    if [[ $proxy == own ]]; then
-        if [[ -n $trusted ]]; then
-            say "  - trust forwarded visitor addresses from $(describe_trusted "$trusted")"
-        elif ((!upgrade)); then
-            say "  - trust forwarded visitor addresses from $(describe_trusted "${cur_trusted:-private}")"
-        fi
+    if [[ $proxy == own && -n $trusted ]]; then
+        say "  - trust forwarded visitor addresses from $(describe_trusted "$trusted")"
     fi
     if ((!upgrade)); then
         say "  - add the $HELPER command (publishing tunnel ports, status, upgrades)"
