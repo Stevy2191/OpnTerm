@@ -52,7 +52,7 @@ with Browser(1400, 860) as b:
 
     # Menus: the host's, the workspace's and Settings; Esc closes one.
     host = menu(b, "window.__row('modern')")
-    assert host[:3] == ["Open terminal", "Open files", "Open metrics"] and "Delete…" in host, host
+    assert host[:3] == ["Open terminal", "Open files", "Open metrics"] and host[-2:] == ["Rename…", "Delete…"], host
     close_menu(b)
     ws = menu(b, "document.querySelector('.ws-head')")
     assert ws == ["New host", "New folder", "Workspace settings…"], ws
@@ -127,8 +127,10 @@ with Browser(390, 844, mobile=True, scale=2) as b:
     assert w < 390, w
     b.shot("w11-6-phone-drawer.png")
     b.js("document.querySelector('.side-foot .ghost').click()")
-    b.wait("!document.querySelector('.side-backdrop') && document.querySelector('.page-tab')?.innerText.includes('Credentials')",
+    b.wait("!document.querySelector('.side-backdrop') && !!document.querySelector('.modal.credentials')",
            "Credentials, the drawer closed")
     assert b.js("document.documentElement.scrollWidth") <= 390
+    assert rect(b, ".modal.credentials")[0] <= 390, rect(b, ".modal.credentials")
+    b.click(".modal-foot button", "Done")
     print("7 a phone: the sidebar is a drawer that closes on its own")
     b.assert_clean("8")

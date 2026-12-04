@@ -6,17 +6,14 @@
 
 use crate::app::{Ctx, Pane, Sel};
 use crate::dashboard::{DashboardSide, DashboardTable, HostMetrics, Monitor};
-use crate::editors::{
-    CredentialEditor, CredentialList, FolderEditor, HostEditor, SnippetEditor, SnippetList,
-    WorkspacePane,
-};
+use crate::modal::{Ask, Dialog, Renaming, ask_then};
 use crate::terminal::{Place, TabState, Terms, open_host};
 use crate::text::{
     TERMINALS_OFF, delete_folder_text, delete_text, notices, status_text, unsynced_note,
 };
 use leptos::prelude::*;
 use opnterm_web_core::browser;
-use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
@@ -71,6 +68,8 @@ pub(crate) enum Target {
     Workspace(WorkspaceId),
     /// A session tab in the title bar.
     Tab(u32),
+    /// A snippet's card in the snippets panel.
+    Snippet(WorkspaceId, SnippetId),
     /// The Settings button's menu.
     Settings,
 }
@@ -118,8 +117,16 @@ fn select_target(ctx: Ctx, target: Target) {
             ctx.selected.set(Some(Sel::Folder(f)));
         }
         Target::Workspace(ws) => ctx.workspace.set(Some(ws)),
+        Target::Snippet(ws, _) => ctx.workspace.set(Some(ws)),
         Target::Tab(_) | Target::Settings => {}
     }
+}
+
+/// Opens dialog `d` for workspace `ws`, closing the sidebar on a phone.
+pub(crate) fn open_in(ctx: Ctx, ws: WorkspaceId, d: Dialog) {
+    ctx.workspace.set(Some(ws));
+    ctx.open(d);
+    leave_drawer(ctx);
 }
 
 /// Shows a page (not the sessions), closing the sidebar on a phone.
@@ -158,20 +165,24 @@ fn host_name(ctx: Ctx, ws: WorkspaceId, h: HostId) -> String {
 }
 
 fn delete_host(ctx: Ctx, ws: WorkspaceId, h: HostId) {
-    if !browser::confirm(&delete_text("host", &host_name(ctx, ws, h))) {
-        return;
-    }
-    ctx.change(Change::Delete(ws, h.0), move |r| match r {
-        Ok(()) => {
-            if ctx.selected.get_untracked() == Some(Sel::Host(h)) {
-                ctx.selected.set(None);
+    let q = Ask::new(
+        "Delete host?",
+        &delete_text("host", &host_name(ctx, ws, h)),
+        "Delete",
+        true,
+    );
+    ask_then(q, move || {
+        ctx.change(Change::Delete(ws, h.0), move |r| match r {
+            Ok(()) => {
+                if ctx.selected.get_untracked() == Some(Sel::Host(h)) {
+                    ctx.selected.set(None);
+                }
+                if ctx.pane.get_untracked() == Pane::Metrics(h) {
+                    ctx.pane.set(Pane::Empty);
+                }
             }
-            if matches!(ctx.pane.get_untracked(), Pane::EditHost { id: Some(x), .. } | Pane::Metrics(x) if x == h)
-            {
-                ctx.pane.set(Pane::Empty);
-            }
-        }
-        Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
+            Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
+        })
     });
 }
 
@@ -189,19 +200,46 @@ fn delete_folder(ctx: Ctx, ws: WorkspaceId, f: FolderId) {
     else {
         return;
     };
-    if !browser::confirm(&delete_folder_text(&name, folders, hosts)) {
-        return;
-    }
-    ctx.change(Change::DeleteFolder(ws, f), move |r| match r {
-        Ok(()) => {
-            if ctx.selected.get_untracked() == Some(Sel::Folder(f)) {
-                ctx.selected.set(None);
+    let q = Ask::new(
+        "Delete folder?",
+        &delete_folder_text(&name, folders, hosts),
+        "Delete",
+        true,
+    );
+    ask_then(q, move || {
+        ctx.change(Change::DeleteFolder(ws, f), move |r| match r {
+            Ok(()) => {
+                if ctx.selected.get_untracked() == Some(Sel::Folder(f)) {
+                    ctx.selected.set(None);
+                }
             }
-            if matches!(ctx.pane.get_untracked(), Pane::EditFolder { id: Some(x), .. } if x == f) {
-                ctx.pane.set(Pane::Empty);
+            Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
+        })
+    });
+}
+
+fn delete_snippet(ctx: Ctx, ws: WorkspaceId, id: SnippetId) {
+    let name = ctx
+        .with_workspace(ws, |w| {
+            w.snippets
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.name.clone())
+        })
+        .flatten()
+        .unwrap_or_default();
+    let q = Ask::new(
+        "Delete snippet?",
+        &delete_text("snippet", &name),
+        "Delete",
+        true,
+    );
+    ask_then(q, move || {
+        ctx.change(Change::Delete(ws, id.0), move |r| {
+            if let Err(e) = r {
+                ctx.error.set(Some(format!("Not deleted: {e}.")));
             }
-        }
-        Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
+        })
     });
 }
 
@@ -276,14 +314,14 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             }));
             out.push(Item::Line);
             out.push(act("Edit\u{2026}", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(
+                open_in(
                     ctx,
-                    Pane::EditHost {
+                    ws,
+                    Dialog::Host {
                         id: Some(h),
                         folder: None,
                     },
-                );
+                )
             }));
             out.push(act("Copy address", move || ctx.copy(h, CopyWhat::Address)));
             if d.username.is_some() {
@@ -302,68 +340,80 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }));
             }
             out.push(Item::Line);
+            out.push(act("Rename\u{2026}", move || {
+                open_in(ctx, ws, Dialog::Rename(Renaming::Host(ws, h)))
+            }));
             out.push(danger("Delete\u{2026}", move || delete_host(ctx, ws, h)));
             out
         }
         Target::Folder(ws, f) => vec![
             act("New host", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(
+                open_in(
                     ctx,
-                    Pane::EditHost {
+                    ws,
+                    Dialog::Host {
                         id: None,
                         folder: Some(f),
                     },
-                );
+                )
             }),
             act("New folder", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(
+                open_in(
                     ctx,
-                    Pane::EditFolder {
+                    ws,
+                    Dialog::Folder {
                         id: None,
                         parent: Some(f),
                     },
-                );
+                )
             }),
             act("Folder settings\u{2026}", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(
+                open_in(
                     ctx,
-                    Pane::EditFolder {
+                    ws,
+                    Dialog::Folder {
                         id: Some(f),
                         parent: None,
                     },
-                );
+                )
             }),
             Item::Line,
+            act("Rename\u{2026}", move || {
+                open_in(ctx, ws, Dialog::Rename(Renaming::Folder(ws, f)))
+            }),
             danger("Delete\u{2026}", move || delete_folder(ctx, ws, f)),
         ],
         Target::Workspace(ws) => vec![
             act("New host", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(
+                open_in(
                     ctx,
-                    Pane::EditHost {
+                    ws,
+                    Dialog::Host {
                         id: None,
                         folder: None,
                     },
-                );
+                )
             }),
             act("New folder", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(
+                open_in(
                     ctx,
-                    Pane::EditFolder {
+                    ws,
+                    Dialog::Folder {
                         id: None,
                         parent: None,
                     },
-                );
+                )
             }),
             act("Workspace settings\u{2026}", move || {
-                ctx.workspace.set(Some(ws));
-                show_page(ctx, Pane::Workspace);
+                open_in(ctx, ws, Dialog::Workspace { sync: false })
             }),
+        ],
+        Target::Snippet(ws, id) => vec![
+            act("Edit\u{2026}", move || {
+                open_in(ctx, ws, Dialog::Snippet(Some(id)))
+            }),
+            Item::Line,
+            danger("Delete\u{2026}", move || delete_snippet(ctx, ws, id)),
         ],
         Target::Tab(id) => {
             let mut out = Vec::new();
@@ -394,9 +444,8 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 Item::Text(email),
                 act("Account\u{2026}", move || ctx.account_open.set(true)),
                 act("Passkey\u{2026}", move || ctx.passkey_open.set(true)),
-                act("Snippets\u{2026}", move || show_page(ctx, Pane::Snippets)),
                 act("Workspace settings\u{2026}", move || {
-                    show_page(ctx, Pane::Workspace)
+                    ctx.open(Dialog::Workspace { sync: false })
                 }),
             ];
             if admin {
@@ -657,18 +706,21 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 <button
                     type="button"
                     class="new-host"
-                    on:click=move |_| show_page(ctx, Pane::EditHost { id: None, folder: here() })
+                    on:click=move |_| {
+                        ctx.open(Dialog::Host { id: None, folder: here() });
+                        leave_drawer(ctx);
+                    }
                 >
                     "+ New host"
                 </button>
                 <button
                     type="button"
                     class="ghost"
-                    class:current=move || {
-                        terms.active.get().is_none()
-                            && matches!(ctx.pane.get(), Pane::Credentials | Pane::Credential(_))
+                    class:current=move || ctx.dialogs.with(|d| d.contains(&Dialog::Credentials))
+                    on:click=move |_| {
+                        ctx.open(Dialog::Credentials);
+                        leave_drawer(ctx);
                     }
-                    on:click=move |_| show_page(ctx, Pane::Credentials)
                 >
                     "Credentials"
                 </button>
@@ -748,10 +800,7 @@ fn section(
                 class="icon-btn plus"
                 title="New folder"
                 aria-label=label
-                on:click=move |_| {
-                    ctx.workspace.set(Some(ws));
-                    show_page(ctx, Pane::EditFolder { id: None, parent: None });
-                }
+                on:click=move |_| open_in(ctx, ws, Dialog::Folder { id: None, parent: None })
             >
                 "+"
             </button>
@@ -981,13 +1030,6 @@ fn page_title(ctx: Ctx) -> String {
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
             .map_or_else(|| "Metrics".into(), |n| format!("{n} \u{b7} Metrics")),
-        Pane::EditHost { id: Some(_), .. } => "Edit host".into(),
-        Pane::EditHost { id: None, .. } => "New host".into(),
-        Pane::EditFolder { id: Some(_), .. } => "Folder settings".into(),
-        Pane::EditFolder { id: None, .. } => "New folder".into(),
-        Pane::Credentials | Pane::Credential(_) => "Credentials".into(),
-        Pane::Snippets | Pane::Snippet(_) => "Snippets".into(),
-        Pane::Workspace => "Workspace settings".into(),
         Pane::Admin => "Server admin".into(),
     }
 }
@@ -1014,7 +1056,6 @@ pub(crate) fn TitleBar() -> impl IntoView {
             .collect::<Vec<_>>()
     };
     let page_shown = move || terms.active.get().is_none();
-    let sessions = move || !terms.tabs.with(Vec::is_empty);
     view! {
         <div class="titlebar">
             <Show when=move || !ctx.side_open.get() || terms.phone.get()>
@@ -1060,24 +1101,15 @@ pub(crate) fn TitleBar() -> impl IntoView {
                     "+"
                 </button>
             </nav>
-            <Show when=sessions>
-                <button
-                    type="button"
-                    class="titlebar-btn snippets-toggle"
-                    class:on=move || terms.snippets_open.get() && !page_shown()
-                    aria-pressed=move || (terms.snippets_open.get() && !page_shown()).to_string()
-                    on:click=move |_| {
-                        if page_shown() {
-                            terms.snippets_open.set(true);
-                            terms.show_sessions();
-                        } else {
-                            terms.snippets_open.update(|o| *o = !*o);
-                        }
-                    }
-                >
-                    "</> Snippets"
-                </button>
-            </Show>
+            <button
+                type="button"
+                class="titlebar-btn snippets-toggle"
+                class:on=move || terms.snippets_open.get()
+                aria-pressed=move || terms.snippets_open.get().to_string()
+                on:click=move |_| terms.snippets_open.update(|o| *o = !*o)
+            >
+                "</> Snippets"
+            </button>
         </div>
     }
 }
@@ -1302,7 +1334,7 @@ pub(crate) fn StatusBar() -> impl IntoView {
                         if let (_, Some(ws)) = conflicts() {
                             ctx.workspace.set(Some(ws));
                         }
-                        show_page(ctx, Pane::Workspace);
+                        ctx.open(Dialog::Workspace { sync: true });
                     }
                 >
                     {move || match conflicts().0 {
@@ -1323,8 +1355,7 @@ pub(crate) fn StatusBar() -> impl IntoView {
 }
 
 /// The page shown when no session tab is: the Dashboard, a host's
-/// Metrics, an editor, Credentials, Snippets, Workspace settings or the
-/// admin area.
+/// Metrics or the admin area.
 #[component]
 pub(crate) fn Page() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1343,66 +1374,6 @@ pub(crate) fn Page() -> impl IntoView {
             <div class="page-body">
                 <section class="card details">
                     <HostMetrics id=id />
-                </section>
-            </div>
-        }
-        .into_any(),
-        Pane::EditHost { id, folder } => view! {
-            <div class="page-body">
-                <section class="card details editor-card">
-                    <HostEditor id=id folder=folder />
-                </section>
-            </div>
-        }
-        .into_any(),
-        Pane::EditFolder { id, parent } => view! {
-            <div class="page-body">
-                <section class="card details editor-card">
-                    <FolderEditor id=id parent=parent />
-                </section>
-            </div>
-        }
-        .into_any(),
-        Pane::Credentials | Pane::Credential(_) => view! {
-            <div class="page-body split-page">
-                <aside class="card list">
-                    <h2>"Credentials"</h2>
-                    <CredentialList />
-                </aside>
-                <section class="card details">
-                    {move || match ctx.pane.get() {
-                        Pane::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
-                        _ => view! {
-                            <p class="muted">"Choose a credential to edit it, or add a new one."</p>
-                        }
-                        .into_any(),
-                    }}
-                </section>
-            </div>
-        }
-        .into_any(),
-        Pane::Snippets | Pane::Snippet(_) => view! {
-            <div class="page-body split-page">
-                <aside class="card list">
-                    <h2>"Snippets"</h2>
-                    <SnippetList />
-                </aside>
-                <section class="card details">
-                    {move || match ctx.pane.get() {
-                        Pane::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
-                        _ => view! {
-                            <p class="muted">"Choose a snippet to edit it, or add a new one."</p>
-                        }
-                        .into_any(),
-                    }}
-                </section>
-            </div>
-        }
-        .into_any(),
-        Pane::Workspace => view! {
-            <div class="page-body">
-                <section class="card details editor-card">
-                    <WorkspacePane />
                 </section>
             </div>
         }

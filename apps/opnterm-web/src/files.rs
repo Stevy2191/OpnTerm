@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+use crate::modal::{Ask, ask_then};
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::plan;
@@ -403,12 +404,14 @@ impl Fx {
     fn delete(self, e: FileEntry) {
         let folder = e.kind == FileKind::Folder && e.link_target.is_none();
         let (title, body) = delete_question(std::slice::from_ref(&e.name), usize::from(folder));
-        if !browser::confirm(&format!("{title}\n\n{body}")) {
-            return;
-        }
         let path = remote_join(&self.cwd.get_untracked(), &e.name);
-        self.tree.update(|t| t.forget(&path));
-        self.op(move |c| async move { c.remote.remove(&path, folder).await.map_err(|e| e.0) });
+        ask_then(Ask::new(&title, &body, "Delete", true), move || {
+            if !self.alive() {
+                return;
+            }
+            self.tree.update(|t| t.forget(&path));
+            self.op(move |c| async move { c.remote.remove(&path, folder).await.map_err(|e| e.0) });
+        });
     }
 
     fn download(self, e: FileEntry) {
@@ -443,9 +446,22 @@ impl Fx {
         let dir = self.cwd.get_untracked();
         let names: Vec<String> = files.iter().map(|f| f.name()).collect();
         let clash = self.entries.with_untracked(|e| replaced(&names, e));
-        if !clash.is_empty() && !browser::confirm(&replace_question(&clash)) {
+        if !clash.is_empty() {
+            ask_then(
+                Ask::text(&replace_question(&clash), "Replace", true),
+                move || {
+                    if self.alive() {
+                        self.send_files(files, dir);
+                    }
+                },
+            );
             return;
         }
+        self.send_files(files, dir);
+    }
+
+    /// Queues `files` for upload into `dir`.
+    fn send_files(self, files: Vec<web_sys::File>, dir: String) {
         for f in files {
             let name = f.name();
             let size = f.size() as u64;

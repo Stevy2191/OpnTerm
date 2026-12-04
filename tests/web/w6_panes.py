@@ -52,8 +52,6 @@ with Browser(1500, 950) as b:
     assert b.js("getComputedStyle(document.body).backgroundColor") == "rgb(28, 32, 38)"
     print("1 signed in; Default Dark applied")
 
-    def submit():
-        b.js("document.querySelector('.details form.editor').requestSubmit()")
 
     def connect(name):
         b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
@@ -67,25 +65,30 @@ with Browser(1500, 950) as b:
 
     device = lambda: b.js("document.querySelector('.statusbar .status-item.accent')?.innerText || ''")
 
-    b.settings("Snippets\u2026")
+    # Snippets are made from the snippets panel's +, in the snippet dialog.
+    b.js("document.querySelector('.snippets-toggle').click()")
+    b.wait("!!document.querySelector('aside.snippets .new-snippet')", "the snippets panel")
     for name, body, show in [("greet", "echo snip-{word}-$((1+1))", None),
                              ("ios version", "show version", "Cisco IOS")]:
-        b.click(".list .toolbar button", "New snippet")
-        b.wait("document.querySelector('.details h2')?.innerText == 'New snippet'", "the snippet editor")
+        b.js("document.querySelector('aside.snippets .new-snippet').click()")
+        b.dialog("New snippet", "the snippet editor")
         b.js("window.__set('Name', %s)" % json.dumps(name))
-        b.js("window.__set('Command', %s)" % json.dumps(body))
+        b.js("window.__set('Commands', %s)" % json.dumps(body))
         if show:
             b.js("window.__pick('Show for', %s)" % json.dumps(show))
-        submit()
-        b.wait("document.querySelector('.details h2')?.innerText == 'Edit snippet'", "snippet " + name)
+        b.save()
+        b.wait("!document.querySelector('.modal')", "snippet " + name)
+    # With the page shown, the panel lists every snippet of the workspace.
+    b.wait("[...document.querySelectorAll('aside.snippets .snippet .name')].length == 2", "both snippets")
+    b.js("document.querySelector('.snippets-toggle').click()")
     print("2 two snippets, one for Cisco IOS only")
 
     b.row_menu("modern-key", "Edit\u2026")
     b.wait("!!window.__label('Device type (highlighting)')", "the device type field")
     assert b.js("window.__options('Device type (highlighting)')")[1:] == ["Auto-detect", "Cisco IOS", "Junos", "Linux"]
     b.js("window.__pick('Device type (highlighting)', 'Linux')")
-    submit()
-    b.wait("!document.querySelector('.details form.editor')", "the host saved")
+    b.save()
+    b.wait("!document.querySelector('.modal')", "the host saved")
     print("3 modern-key set to Linux")
 
     connect("modern")
@@ -123,7 +126,7 @@ with Browser(1500, 950) as b:
 
     def send(name, word):
         b.js("[...document.querySelectorAll('aside.snippets .snippet')].find(c => c.querySelector('.name').innerText == %s)"
-             ".querySelector('button').click()" % json.dumps(name))
+             ".querySelector('button.secondary').click()" % json.dumps(name))
         b.wait("!!document.querySelector('aside.snippets form.vars')", "the variables form")
         b.js("(() => { const i = document.querySelector('aside.snippets form.vars input'); i.value = %s;"
              " i.dispatchEvent(new Event('input', {bubbles: true}));"

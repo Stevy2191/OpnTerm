@@ -36,11 +36,48 @@ document.addEventListener('securitypolicyviolation',
     e => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI + ' ' + (e.sample || '')));
 window.__asked = [];
 window.confirm = (q) => { window.__asked.push(q); return true; };
-// A form field by its label's own text (the details pane's first).
+// The page's own confirm dialog (as the apps'): each question is noted in
+// __asked ("Title\n\nBody") and, unless __autoconfirm is false, answered
+// yes, as the browser's confirm was above.
+window.__autoconfirm = true;
+new MutationObserver(() => {
+  const d = document.querySelector('.modal.confirm');
+  if (!d || d.__seen) return;
+  d.__seen = true;
+  const body = d.querySelector('.confirm-body')?.innerText || '';
+  window.__asked.push(d.querySelector('.modal-title').innerText + (body ? '\n\n' + body : ''));
+  if (window.__autoconfirm) setTimeout(() => d.querySelector('.confirm-yes')?.click(), 0);
+}).observe(document, {childList: true, subtree: true});
+// The top dialog (editors open as a stack).
+window.__top = () => { const m = [...document.querySelectorAll('.modal')]; return m[m.length - 1]; };
+// A form field by its label's own text (the top dialog's first).
 window.__label = (text) => {
-  const find = (sel) => [...document.querySelectorAll(sel)]
+  const find = (root) => [...root.querySelectorAll('label')]
       .find(l => l.firstChild && l.firstChild.textContent.trim() === text);
-  return find('.details label') || find('label');
+  const top = window.__top();
+  return (top && find(top)) || find(document);
+};
+// A segmented control by its caption, and picking one of its segments.
+window.__field = (text) => {
+  const find = (root) => [...root.querySelectorAll('.field')]
+      .find(f => f.querySelector('.caption')?.textContent.trim() === text);
+  const top = window.__top();
+  const f = (top && find(top)) || find(document);
+  if (!f) throw new Error('no field ' + text);
+  return f;
+};
+window.__seg = (text, part) => {
+  const segs = [...window.__field(text).querySelectorAll('.segment')];
+  const b = segs.find(b => b.innerText.trim() === part) || segs.find(b => b.innerText.trim().startsWith(part));
+  if (!b) throw new Error('no segment ' + part + ' in ' + segs.map(s => s.innerText));
+  b.click();
+};
+window.__segval = (text) => window.__field(text).querySelector('.segment.current')?.innerText.trim();
+// The top dialog's tab `name`.
+window.__tab = (name) => {
+  const t = [...window.__top().querySelectorAll('.modal-tab')].find(t => t.innerText.trim() === name);
+  if (!t) throw new Error('no tab ' + name);
+  t.click();
 };
 window.__set = (text, value) => {
   const el = window.__label(text).querySelector('input,select,textarea');
@@ -188,6 +225,22 @@ class Page:
         self.js(f"window.__context(window.__row({json.dumps(name)}))")
         self.wait("!!document.querySelector('.menu')", "the menu")
         self.js(f"window.__item({json.dumps(item)})")
+
+    def dialog(self, title, what=None):
+        """Waits for the top dialog to be `title`."""
+        return self.wait("window.__top()?.querySelector('.modal-title')?.innerText == %s"
+                         % json.dumps(title), what or ("the dialog " + title))
+
+    def dialog_title(self):
+        return self.js("window.__top()?.querySelector('.modal-title')?.innerText || ''")
+
+    def save(self):
+        """Saves the top dialog (its Save button, as Enter does)."""
+        self.js("window.__top().requestSubmit()")
+
+    def cancel(self):
+        self.js("[...window.__top().querySelectorAll('.modal-foot button')]"
+                ".find(b => b.innerText.trim() == 'Cancel').click()")
 
     def settings(self, item):
         """Picks `item` in the Settings button's menu."""

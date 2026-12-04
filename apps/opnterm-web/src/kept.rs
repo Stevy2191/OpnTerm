@@ -19,6 +19,7 @@ use opnterm_web_core::session::Net;
 use uuid::Uuid;
 
 use crate::app::Ctx;
+use crate::modal::{Ask, ask_then};
 
 /// A call to the server made by a button.
 type Call = Box<dyn FnOnce(Net) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>>>>>;
@@ -152,15 +153,19 @@ pub fn KeptOnServer() -> impl IntoView {
         });
     };
     let forget = move |host: Uuid, name: String| {
-        if !browser::confirm(&format!(
-            "Forget {name} on the server?\n\nThe server deletes the credential it keeps for \
-             this host, with its tunnels, scheduled snippets and their runs, and its metrics."
-        )) {
-            return;
-        }
-        act(Box::new(move |net| {
-            Box::pin(async move { server::forget(&net, host).await })
-        }));
+        let q = Ask::text(
+            &format!(
+                "Forget {name} on the server?\n\nThe server deletes the credential it keeps for \
+                 this host, with its tunnels, scheduled snippets and their runs, and its metrics."
+            ),
+            "Forget",
+            true,
+        );
+        ask_then(q, move || {
+            act(Box::new(move |net| {
+                Box::pin(async move { server::forget(&net, host).await })
+            }))
+        });
     };
     let set_tunnels = move |host: Uuid, forwards: Vec<TunnelForward>| {
         act(Box::new(move |net| {
@@ -396,13 +401,18 @@ pub fn KeptOnServer() -> impl IntoView {
                                 "Edit"
                             </button>
                             <button class="secondary" on:click=move |_| {
-                                if browser::confirm(&format!(
-                                    "Delete \u{201c}{dname}\u{201d}?\n\nIt stops running, and its runs are deleted."
-                                )) {
+                                let q = Ask::text(
+                                    &format!(
+                                        "Delete \u{201c}{dname}\u{201d}?\n\nIt stops running, and its runs are deleted."
+                                    ),
+                                    "Delete",
+                                    true,
+                                );
+                                ask_then(q, move || {
                                     act(Box::new(move |net| {
                                         Box::pin(async move { server::remove_schedule(&net, id).await })
-                                    }));
-                                }
+                                    }))
+                                });
                             }>"Delete"</button>
                         </span>
                         {shown_runs}

@@ -13,6 +13,7 @@ use opnterm_web_core::server;
 use opnterm_web_core::session::Net;
 
 use crate::app::Ctx;
+use crate::modal::{Ask, ask_then};
 use crate::terminal::{Terms, attach_running};
 
 /// How often the list refreshes while it shows.
@@ -82,17 +83,21 @@ pub fn RunningOnServer() -> impl IntoView {
         on_cleanup(move || h.clear());
     }
     let end = move |id: uuid::Uuid, name: String| {
-        if !browser::confirm(&format!(
-            "End the session on {name}?\n\nWhat runs in it stops, on every device attached to it."
-        )) {
-            return;
-        }
-        let Some(net) = net(ctx) else { return };
-        leptos::task::spawn_local(async move {
-            if let Err(e) = server::end(&net, id).await {
-                let _ = error.try_set(Some(e));
-            }
-            load();
+        let q = Ask::text(
+            &format!(
+                "End the session on {name}?\n\nWhat runs in it stops, on every device attached to it."
+            ),
+            "End session",
+            true,
+        );
+        ask_then(q, move || {
+            let Some(net) = net(ctx) else { return };
+            leptos::task::spawn_local(async move {
+                if let Err(e) = server::end(&net, id).await {
+                    let _ = error.try_set(Some(e));
+                }
+                load();
+            });
         });
     };
     let rows = move || {

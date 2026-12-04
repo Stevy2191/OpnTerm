@@ -261,6 +261,10 @@ button:disabled { opacity: 0.6; cursor: default; }
   padding: 4px 4px 4px 10px; font-weight: 400;
 }
 
+/* The page or the sessions, with the snippets panel beside them. */
+.work { flex: 1; min-height: 0; display: flex; }
+.work > .page-body, .work > .sessions { flex: 1; min-width: 0; }
+
 /* The page (when no session tab is shown). */
 .page-body { flex: 1; min-height: 0; overflow: auto; padding: 20px; }
 .page-body > .card { margin: 0 auto; }
@@ -340,6 +344,113 @@ button.small { padding: 4px 10px; font-size: 13px; }
 .dialog p { margin: 0 0 12px; }
 .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
 h2.warn { color: var(--err); }
+
+/* Dialogs, as the apps' (modal.rs): a panel with the title and subtitle,
+   tabs, the body, and the footer (secondary action left, Cancel / Save
+   right). The width is set per dialog. */
+.modal-backdrop { z-index: 20; background: rgba(0, 0, 0, 0.5); }
+.confirm-backdrop { z-index: 30; }
+.modal {
+  display: flex; flex-direction: column; gap: 0; max-width: 100%;
+  max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px);
+  background: var(--sidebar); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45); color: var(--text);
+}
+.modal:focus { outline: none; }
+.modal-head { display: flex; align-items: center; gap: 10px; padding: 18px 22px 0; flex: none; }
+.modal-title { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.modal-subtitle { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.modal-tabs {
+  display: flex; gap: 4px; padding: 12px 22px 0; flex: none; overflow-x: auto;
+  border-bottom: 1px solid var(--border); scrollbar-width: none;
+}
+.modal-tab {
+  background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  padding: 8px 10px; color: var(--muted); white-space: nowrap;
+}
+.modal-tab:hover { color: var(--text); }
+.modal-tab.current { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+.modal-body {
+  display: flex; flex-direction: column; gap: 16px; padding: 18px 22px;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+}
+/* Switching tabs does not move the dialog; a short window shrinks it. */
+.modal-body.fixed { height: 500px; flex-shrink: 1; }
+.tab-panel { display: flex; flex-direction: column; gap: 16px; }
+.modal-errors { padding: 10px 22px; border-top: 1px solid var(--border); flex: none; }
+.modal-foot {
+  display: flex; align-items: center; gap: 8px; padding: 14px 22px; flex: none;
+  border-top: 1px solid var(--border);
+}
+.modal button, .confirm button {
+  height: 32px; padding: 0 14px; border-radius: 7px; white-space: nowrap;
+}
+.modal button.primary { font-weight: 600; }
+.modal button.secondary { background: var(--card); border-color: var(--border); }
+.modal button.secondary:hover { background: var(--input); }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 0 6px; }
+button.ghost:hover { color: var(--text); }
+button.ghost.danger-text { color: var(--err); }
+button.danger-solid { background: var(--err); border-color: var(--err); color: var(--accent-text); font-weight: 600; }
+.modal .modal-tab { height: auto; padding: 8px 10px; border-radius: 0; }
+.modal label { font-size: 12px; font-weight: 400; color: var(--muted); gap: 6px; min-width: 0; }
+.modal label.check { color: var(--text); font-size: 13px; }
+.modal input, .modal select, .modal textarea { color: var(--text); font-size: 13px; }
+.modal input, .modal select { padding: 8px 12px; border-radius: 7px; }
+.modal .mono-input { font-family: var(--mono); font-size: 12.5px; }
+.field, .field-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field-group { gap: 8px; }
+.caption { font-size: 12px; color: var(--muted); }
+p.caption { margin: 0; }
+.caption-head { font-size: 13px; font-weight: 600; }
+.segments {
+  display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; width: fit-content; max-width: 100%;
+  border-radius: 8px; background: var(--input); border: 1px solid var(--border);
+}
+.modal .segment, .segment {
+  height: 28px; padding: 0 14px; border-radius: 6px; border: 1px solid transparent;
+  background: transparent; color: var(--muted); white-space: nowrap; font-weight: 400;
+}
+.segment:hover:not(:disabled) { color: var(--text); }
+.segment.current { background: var(--selected); border-color: var(--accent); color: var(--text); font-weight: 600; }
+.segment:disabled { opacity: 0.45; cursor: not-allowed; }
+.inherit-card {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+  border-radius: 9px; background: var(--card); border: 1px solid var(--border);
+}
+.card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.card-title { font-weight: 600; }
+.inherit-card button.ghost { font-size: 12px; }
+.with-button { display: flex; align-items: flex-end; gap: 8px; }
+.with-button label { flex: 1; }
+.modal .inline-new { background: var(--card); }
+.modal .notices li { background: var(--card); }
+.pill-ws {
+  padding: 3px 12px; border-radius: 7px; border: 1px solid var(--accent);
+  background: var(--selected); font-size: 12.5px; font-weight: 500;
+}
+.table-frame { border: 1px solid var(--border); border-radius: 10px; overflow: auto; }
+.cred-table { width: 100%; border-collapse: collapse; }
+.cred-table th {
+  text-align: left; font-size: 11.5px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.03em; padding: 10px 14px; background: var(--card);
+}
+.cred-table td { padding: 10px 14px; border-top: 1px solid var(--border); }
+.cred-table td.strong { font-weight: 600; }
+.cred-row { cursor: pointer; }
+.cred-row:hover td, .cred-row:focus-visible td { background: var(--hover); }
+.cred-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.modal.confirm { width: 400px; }
+.confirm-text { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
+.confirm-body { margin: 0; color: var(--muted); white-space: pre-line; }
+@media (max-width: 700px) {
+  .overlay.modal-backdrop { padding: 8px; }
+  .modal { max-height: calc(100dvh - 16px); }
+  .modal-body.fixed { height: auto; }
+  .modal-head, .modal-body, .modal-foot { padding-left: 14px; padding-right: 14px; }
+  .modal-tabs { padding-left: 14px; padding-right: 14px; }
+  .cred-table th:nth-child(2), .cred-table td:nth-child(2) { display: none; }
+}
 
 /* Sections of the list, editors (W4). */
 .segs { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; }
@@ -470,6 +581,8 @@ button.th {
   background: var(--sidebar);
 }
 .snippets h3 { margin: 0; }
+.snippets-head { display: flex; align-items: center; justify-content: space-between; }
+.snippet-head .snippet-menu { margin-left: auto; padding: 2px 6px; }
 .snippets .hint { margin: 0; }
 .snippets .cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .snippet { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }

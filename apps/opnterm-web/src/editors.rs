@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Editing the vault: hosts, folders, saved credentials, snippets and the
-//! workspace's defaults, and the conflict notices sync leaves.
+//! Editing the vault, in the apps' dialogs: the host editor (General,
+//! Terminal, Forwarding, Advanced), folder and workspace settings (with the
+//! conflict notices sync leaves), the saved credentials and their editor,
+//! the snippet editor, and Rename….
 //!
 //! Each editor reads what it edits once, when it opens, and saves through
 //! `Ctx::change`, which shows the change at once and syncs it (as the apps
@@ -8,7 +10,8 @@
 //! never put back into a form: a password or key field starts empty, and
 //! left empty it keeps what is saved.
 
-use crate::app::{Ctx, Pane};
+use crate::app::{Ctx, Sel};
+use crate::modal::{Ask, Dialog, Parts, Renaming, ask_then, modal, segments};
 use crate::text::{
     conflict_reason_text, delete_credential_text, delete_folder_text, delete_text, restore_label,
     unsynced_note,
@@ -27,10 +30,11 @@ use opnterm_web_core::core::model::{
 use opnterm_web_core::core::order::OrderKey;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{
-    Layer, check_jump, credential_choices, credential_rows, folder_contents, folder_paths,
-    inherited, jump_targets, next_order_key, next_snippet_key,
+    Inherited, Layer, check_jump, credential_choices, credential_rows, folder_contents,
+    folder_paths, inherited, jump_targets, next_order_key, next_snippet_key,
 };
 use opnterm_web_core::look;
+use std::rc::Rc;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
@@ -41,13 +45,70 @@ fn parse_id(s: &str) -> Option<Uuid> {
     Uuid::parse_str(s).ok()
 }
 
-/// Shown instead of an editor whose item is gone.
-fn gone(what: &'static str) -> AnyView {
-    view! { <p class="muted">{format!("This {what} was deleted.")}</p> }.into_any()
+/// The dialog for `d`.
+pub(crate) fn dialog_view(d: Dialog) -> AnyView {
+    match d {
+        Dialog::Host { id, folder } => view! { <HostEditor id=id folder=folder /> }.into_any(),
+        Dialog::Folder { id, parent } => view! { <FolderEditor id=id parent=parent /> }.into_any(),
+        Dialog::Workspace { sync } => view! { <WorkspaceSettings sync=sync /> }.into_any(),
+        Dialog::Credentials => view! { <Credentials /> }.into_any(),
+        Dialog::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
+        Dialog::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
+        Dialog::Rename(r) => view! { <Rename what=r /> }.into_any(),
+    }
 }
 
-fn locked() -> AnyView {
-    view! { <p class="muted">"The vault is locked."</p> }.into_any()
+/// A dialog that only says something (the item was deleted meanwhile).
+fn notice(me: Dialog, title: &'static str, text: &'static str) -> AnyView {
+    let ctx = expect_context::<Ctx>();
+    let close: Rc<dyn Fn()> = Rc::new(move || ctx.close(me));
+    modal(Parts {
+        title: Signal::derive(move || title.to_string()),
+        subtitle: None,
+        tabs: None,
+        actions: None,
+        width: 420,
+        class: "notice",
+        body: view! { <p class="muted">{text}</p> }.into_any(),
+        error: None,
+        left: None,
+        save: None,
+        on_save: close.clone(),
+        on_close: close,
+        fixed: false,
+    })
+    .into_any()
+}
+
+fn gone(me: Dialog, what: &'static str) -> AnyView {
+    let text = match what {
+        "host" => "This host was deleted.",
+        "folder" => "This folder was deleted.",
+        "credential" => "This credential was deleted.",
+        _ => "This snippet was deleted.",
+    };
+    notice(me, "Not found", text)
+}
+
+fn locked(me: Dialog) -> AnyView {
+    notice(me, "Locked", "The vault is locked.")
+}
+
+/// "Home › Network": the workspace and the folder path.
+fn place(ctx: Ctx, folder: Option<FolderId>) -> String {
+    let ws = ctx.with_ws(|w| w.name().to_string()).unwrap_or_default();
+    match folder.and_then(|f| {
+        ctx.with_ws(|w| {
+            folder_paths(w, None)
+                .into_iter()
+                .find(|(id, _)| *id == f)
+                .map(|(_, p)| p)
+        })
+        .flatten()
+    }) {
+        Some(p) => format!("{ws} \u{203a} {}", p.replace(" / ", " \u{203a} ")),
+        None => ws,
+    }
 }
 
 /// The settings every layer edits: login, "Connect through", tmux.
@@ -57,7 +118,8 @@ struct Settings {
     cred: RwSignal<String>,
     saved: RwSignal<String>,
     own_user: RwSignal<String>,
-    own_kind: RwSignal<SignInKind>,
+    /// "password" or "ask".
+    own_kind: RwSignal<String>,
     own_pw: NodeRef<html::Input>,
     /// The host's own login already stores a password.
     own_has_pw: bool,
@@ -121,6 +183,24 @@ fn server_of(s: &str) -> Inheritable<ServerSessions> {
     }
 }
 
+fn kind_value(k: SignInKind) -> &'static str {
+    match k {
+        SignInKind::Password => "password",
+        SignInKind::Key => "key",
+        SignInKind::AskEveryTime => "ask",
+        SignInKind::Agent => "agent",
+    }
+}
+
+fn kind_of(s: &str) -> SignInKind {
+    match s {
+        "key" => SignInKind::Key,
+        "ask" => SignInKind::AskEveryTime,
+        "agent" => SignInKind::Agent,
+        _ => SignInKind::Password,
+    }
+}
+
 impl Settings {
     fn new(s: &HostSettings) -> Self {
         let (cred, saved, own_user, own_kind, own_has_pw) = match &s.credential {
@@ -151,11 +231,6 @@ impl Settings {
             Inheritable::Value(None) => "direct".to_string(),
             Inheritable::Value(Some(h)) => h.0.to_string(),
         };
-        let tmux = match s.tmux {
-            Inheritable::Inherit => "inherit",
-            Inheritable::Value(true) => "on",
-            Inheritable::Value(false) => "off",
-        };
         let (device, device_kept) = match &s.device_profile {
             Inheritable::Inherit => ("inherit".to_string(), None),
             Inheritable::Value(DeviceProfile::Auto) => ("auto".to_string(), None),
@@ -164,15 +239,20 @@ impl Settings {
                 look::profile_name(k).is_none().then(|| k.clone()),
             ),
         };
+        let own_kind = if own_kind == SignInKind::AskEveryTime {
+            "ask"
+        } else {
+            "password"
+        };
         Settings {
             cred: RwSignal::new(cred.into()),
             saved: RwSignal::new(saved),
             own_user: RwSignal::new(own_user),
-            own_kind: RwSignal::new(own_kind),
+            own_kind: RwSignal::new(own_kind.into()),
             own_pw: NodeRef::new(),
             own_has_pw,
             jump: RwSignal::new(jump),
-            tmux: RwSignal::new(tmux.into()),
+            tmux: RwSignal::new(tri_value(&s.tmux).into()),
             device: RwSignal::new(device),
             device_kept: StoredValue::new(device_kept),
             server: RwSignal::new(server_value(&s.server_sessions).into()),
@@ -196,7 +276,7 @@ impl Settings {
                 let draft = CredentialDraft {
                     name: OWN_CREDENTIAL_NAME.into(),
                     username: self.own_user.get_untracked(),
-                    sign_in: self.own_kind.get_untracked(),
+                    sign_in: kind_of(&self.own_kind.get_untracked()),
                     password: self
                         .own_pw
                         .get_untracked()
@@ -241,8 +321,7 @@ impl Settings {
     }
 
     /// Empties the password field. Called once a save is done, when the
-    /// editor may be gone (the pane rebuilt by a sync meanwhile): then
-    /// there is nothing to empty.
+    /// editor may be gone: then there is nothing to empty.
     fn clear_secrets(&self) {
         if let Some(i) = self.own_pw.try_get_untracked().flatten() {
             i.set_value("");
@@ -250,7 +329,7 @@ impl Settings {
     }
 }
 
-/// A `<select>` bound to `value`.
+/// A `<select>` bound to `value`, with its caption.
 fn choice(
     label: &'static str,
     value: RwSignal<String>,
@@ -278,64 +357,123 @@ fn choice(
     }
 }
 
-/// Login, "Connect through" and "Start in tmux", with what each would
-/// inherit.
-#[component]
-fn SettingsFields(
-    settings: Settings,
-    #[prop(into)] layer: Signal<Layer>,
-    /// Hosts can have a login of their own.
-    own: bool,
-    me: Option<HostId>,
-) -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let inh = Memo::new(move |_| {
+/// Which layer a settings form edits.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A host: it can have a login of its own; `folder` is where it is.
+    Host {
+        me: Option<HostId>,
+        folder: Signal<Option<FolderId>>,
+    },
+    /// A folder inside `parent`.
+    Folder {
+        parent: Signal<Option<FolderId>>,
+    },
+    Workspace,
+}
+
+impl Kind {
+    fn is_host(self) -> bool {
+        matches!(self, Kind::Host { .. })
+    }
+
+    /// What "Inherit" is called here.
+    fn inherit_word(self) -> &'static str {
+        if matches!(self, Kind::Workspace) {
+            "App default"
+        } else {
+            "Inherit"
+        }
+    }
+
+    /// The folder whose settings this one inherits (for "Edit folder").
+    fn above(self) -> Option<FolderId> {
+        match self {
+            Kind::Host { folder, .. } => folder.get(),
+            Kind::Folder { parent } => parent.get(),
+            Kind::Workspace => None,
+        }
+    }
+}
+
+/// What a layer inherits, following the vault (a credential or folder
+/// edited over the editor shows at once).
+fn inheritance(ctx: Ctx, layer: Signal<Layer>) -> Memo<Option<Inherited>> {
+    Memo::new(move |_| {
         let at = layer.get();
-        ctx.with_ws(|w| inherited(w, at))
-    });
-    // Follows the vault: a credential made below shows at once.
-    let creds = move || ctx.with_ws_tracked(credential_choices).unwrap_or_default();
-    let targets = ctx.with_ws(|w| jump_targets(w, me)).unwrap_or_default();
-    let top = matches!(layer.get_untracked(), Layer::Workspace);
-    let inherit_word = if top { "App default" } else { "Inherit" };
-    let cred_modes = move || {
-        let i = inh.get().map(|i| i.credential).unwrap_or_default();
+        ctx.with_ws_tracked(|w| inherited(w, at))
+    })
+}
+
+/// "Inherit: Off (App default)", "On", "Off".
+fn tri_options(
+    inh: Memo<Option<Inherited>>,
+    kind: Kind,
+    pick: fn(&Inherited) -> String,
+) -> impl Fn() -> Vec<(String, String)> + Send + Sync + Copy + 'static {
+    move || {
+        let i = inh.get().map(|i| pick(&i)).unwrap_or_default();
+        vec![
+            (
+                "inherit".to_string(),
+                format!("{}: {i}", kind.inherit_word()),
+            ),
+            ("on".to_string(), "On".to_string()),
+            ("off".to_string(), "Off".to_string()),
+        ]
+    }
+}
+
+/// Credential (Inherit, Saved credential, Just this host) with the
+/// inherited credential's card, and the device type: the General tab's
+/// settings.
+fn credential_fields(
+    ctx: Ctx,
+    s: Settings,
+    inh: Memo<Option<Inherited>>,
+    kind: Kind,
+) -> impl IntoView {
+    let own = kind.is_host();
+    let modes = move || {
         let mut v = vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
-            ("saved".to_string(), "A saved credential".to_string()),
+            (
+                "inherit".to_string(),
+                match kind {
+                    Kind::Host { .. } => "Inherit from folder".to_string(),
+                    _ => kind.inherit_word().to_string(),
+                },
+            ),
+            ("saved".to_string(), "Saved credential".to_string()),
         ];
         if own {
             v.push(("own".to_string(), OWN_CREDENTIAL_NAME.to_string()));
         }
         v
     };
+    // Follows the vault: a credential made meanwhile shows at once.
+    let creds = move || ctx.with_ws_tracked(credential_choices).unwrap_or_default();
     let saved_options = move || {
-        let mut v = vec![(String::new(), "Choose\u{2026}".to_string())];
+        let mut v = vec![(String::new(), "Choose a credential".to_string())];
         v.extend(creds().into_iter().map(|(id, t)| (id.0.to_string(), t)));
         v
     };
-    let jump_options = move || {
-        let i = inh.get().map(|i| i.jump).unwrap_or_default();
-        let mut v = vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
-            ("direct".to_string(), "Direct connection".to_string()),
-        ];
-        v.extend(targets.iter().map(|(id, t)| (id.0.to_string(), t.clone())));
-        v
+    // "Admin · From folder “Lab” · user root · Password in vault": the
+    // name, then where it comes from.
+    let card = move || {
+        let text = inh.get().map(|i| i.credential).unwrap_or_default();
+        match text.split_once(" \u{b7} ") {
+            Some((name, rest)) => (name.to_string(), rest.to_string()),
+            None => (text, String::new()),
+        }
     };
-    let tmux_options = move || {
-        let i = inh.get().map(|i| i.tmux).unwrap_or_default();
-        vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
-            ("on".to_string(), "On".to_string()),
-            ("off".to_string(), "Off".to_string()),
-        ]
-    };
-    let kept = settings.device_kept.get_value();
+    let kept = s.device_kept.get_value();
     let device_options = move || {
         let i = inh.get().map(|i| i.device).unwrap_or_default();
         let mut v = vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
+            (
+                "inherit".to_string(),
+                format!("{}: {i}", kind.inherit_word()),
+            ),
             ("auto".to_string(), "Auto-detect".to_string()),
         ];
         v.extend(
@@ -348,10 +486,120 @@ fn SettingsFields(
         }
         v
     };
+    view! {
+        <div class="field-group">
+            {segments("Credential", s.cred, modes, &[], None, None)}
+            <Show when=move || s.cred.get() == "inherit">
+                <div class="inherit-card">
+                    <div class="card-text">
+                        <span class="card-title">{move || card().0}</span>
+                        <span class="caption">{move || card().1}</span>
+                    </div>
+                    {move || kind.above().map(|f| view! {
+                        <button
+                            type="button"
+                            class="ghost"
+                            on:click=move |_| ctx.open(Dialog::Folder { id: Some(f), parent: None })
+                        >
+                            "Edit folder"
+                        </button>
+                    })}
+                </div>
+            </Show>
+            <Show when=move || s.cred.get() == "saved">
+                <div class="with-button">
+                    {choice("Saved credential", s.saved, saved_options)}
+                    <button type="button" class="secondary" on:click=move |_| ctx.open(Dialog::Credentials)>
+                        "Credentials\u{2026}"
+                    </button>
+                </div>
+                <NewCredentialInline chosen=s.saved />
+            </Show>
+            <Show when=move || s.cred.get() == "own">
+                {segments(
+                    "Signs in with",
+                    s.own_kind,
+                    || vec![
+                        ("password".to_string(), "Password".to_string()),
+                        ("ask".to_string(), "Ask every time".to_string()),
+                    ],
+                    &[],
+                    None,
+                    None,
+                )}
+                <div class="row2">
+                    <label>
+                        "Username"
+                        <input
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            prop:value=move || s.own_user.get()
+                            on:input=move |ev| s.own_user.set(event_target_value(&ev))
+                        />
+                    </label>
+                    <Show when=move || s.own_kind.get() == "password">
+                        <label>
+                            "Password"
+                            <input
+                                type="password"
+                                autocomplete="new-password"
+                                node_ref=s.own_pw
+                                placeholder=if s.own_has_pw { "Leave empty to keep the saved password" } else { "" }
+                            />
+                        </label>
+                    </Show>
+                </div>
+            </Show>
+        </div>
+        {choice("Device type (highlighting)", s.device, device_options)}
+    }
+}
+
+/// The Terminal tab: Start in tmux, and what the apps keep.
+fn terminal_fields(s: Settings, inh: Memo<Option<Inherited>>, kind: Kind) -> impl IntoView {
+    view! {
+        {segments("Start in tmux (SSH)", s.tmux, tri_options(inh, kind, |i| i.tmux.clone()), &[], None, None)}
+        <p class="caption">
+            "Each tab attaches to its own tmux session, or makes one, so programs keep running \
+             after a disconnect and Reconnect brings you back. Without tmux on the server you get \
+             the normal shell."
+        </p>
+        <p class="caption">
+            "Scrollback, font size, session logging and filling the sudo password are set in the \
+             apps; saving here keeps them."
+        </p>
+    }
+}
+
+/// The Advanced tab: metrics, server sessions, Connect through and the SSH
+/// algorithms, with the questions before handing the server more.
+fn advanced_fields(
+    ctx: Ctx,
+    s: Settings,
+    inh: Memo<Option<Inherited>>,
+    kind: Kind,
+) -> impl IntoView {
+    let own = kind.is_host();
+    let me = match kind {
+        Kind::Host { me, .. } => me,
+        _ => None,
+    };
+    let word = kind.inherit_word();
+    let targets = ctx.with_ws(|w| jump_targets(w, me)).unwrap_or_default();
+    let jump_options = move || {
+        let i = inh.get().map(|i| i.jump).unwrap_or_default();
+        let mut v = vec![
+            ("inherit".to_string(), format!("{word}: {i}")),
+            ("direct".to_string(), "Direct connection".to_string()),
+        ];
+        v.extend(targets.iter().map(|(id, t)| (id.0.to_string(), t.clone())));
+        v
+    };
     let server_options = move || {
         let i = inh.get().map(|i| i.server_sessions).unwrap_or_default();
         vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
+            ("inherit".to_string(), format!("{word}: {i}")),
             ("off".to_string(), ServerSessions::Off.label().to_string()),
             (
                 "per_session".to_string(),
@@ -363,7 +611,7 @@ fn SettingsFields(
             ),
         ]
     };
-    // The effective choice for a select value (Inherit: what it inherits).
+    // The effective choice for a value (Inherit: what it inherits).
     let effective = move |v: &str| match server_of(v) {
         Inheritable::Value(x) => x,
         Inheritable::Inherit => inh
@@ -371,23 +619,15 @@ fn SettingsFields(
             .map(|i| i.server_sessions_value)
             .unwrap_or(ServerSessions::Off),
     };
-    let server_note = move || effective(&settings.server.get()).explanation().to_string();
-    let metrics_options = move || {
-        let i = inh.get().map(|i| i.metrics).unwrap_or_default();
-        vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
-            ("on".to_string(), "On".to_string()),
-            ("off".to_string(), "Off".to_string()),
-        ]
-    };
+    let server_note = move || effective(&s.server.get()).explanation().to_string();
     // Whether metrics end up on (Inherit: what it inherits).
     let metrics_on = move |v: &str| match tri_of(v) {
         Inheritable::Value(on) => on,
         Inheritable::Inherit => inh.get_untracked().is_some_and(|i| i.metrics_value),
     };
     let metrics_note = move || {
-        let on = metrics_on(&settings.metrics.get());
-        let kept = effective(&settings.server.get()) == ServerSessions::Stored;
+        let on = metrics_on(&s.metrics.get());
+        let kept = effective(&s.server.get()) == ServerSessions::Stored;
         match (on, kept) {
             (true, true) => "The server checks this host and shows its status, CPU, memory, \
                              disk and Docker on the Dashboard. It gets the credential when you \
@@ -400,11 +640,31 @@ fn SettingsFields(
             (false, _) => "Off: the server does not check this host for the Dashboard.".to_string(),
         }
     };
-    let custom_algorithms = settings.algorithms.get_untracked() == "custom";
+    // Metrics need the credential kept on the server: offered in the same
+    // step, with the usual question.
+    let pick_metrics = Callback::new(move |next: String| {
+        s.metrics.set(next.clone());
+        if !metrics_on(&next) || effective(&s.server.get_untracked()) == ServerSessions::Stored {
+            return;
+        }
+        match ServerSessions::Stored.confirmation(!own) {
+            Some((title, body, action)) => ask_then(
+                Ask::new(
+                    "Collect metrics needs the credential kept on the server",
+                    &format!("{title}\n\n{body}"),
+                    action,
+                    false,
+                ),
+                move || s.server.set("stored".into()),
+            ),
+            None => s.server.set("stored".into()),
+        }
+    });
+    let custom_algorithms = s.algorithms.get_untracked() == "custom";
     let algorithm_options = move || {
         let i = inh.get().map(|i| i.algorithms).unwrap_or_default();
         let mut v = vec![
-            ("inherit".to_string(), format!("{inherit_word}: {i}")),
+            ("inherit".to_string(), format!("{word}: {i}")),
             ("modern".to_string(), "Modern only".to_string()),
             (
                 "legacy".to_string(),
@@ -419,73 +679,19 @@ fn SettingsFields(
         }
         v
     };
-    let s = settings;
     view! {
-        <fieldset>
-            <legend>"Sign in"</legend>
-            {choice("Login", s.cred, cred_modes)}
-            <Show when=move || s.cred.get() == "saved">
-                {choice("Saved credential", s.saved, saved_options)}
-                <NewCredentialInline chosen=s.saved />
-            </Show>
-            <Show when=move || s.cred.get() == "own">
-                <div class="row2">
-                    <label>
-                        "Username"
-                        <input
-                            type="text"
-                            autocomplete="off"
-                            prop:value=move || s.own_user.get()
-                            on:input=move |ev| s.own_user.set(event_target_value(&ev))
-                        />
-                    </label>
-                    <label>
-                        "Signs in with"
-                        <select on:change=move |ev| {
-                            s.own_kind.set(if event_target_value(&ev) == "ask" {
-                                SignInKind::AskEveryTime
-                            } else {
-                                SignInKind::Password
-                            })
-                        }>
-                            <option value="password" selected=move || s.own_kind.get() != SignInKind::AskEveryTime>
-                                "Password"
-                            </option>
-                            <option value="ask" selected=move || s.own_kind.get() == SignInKind::AskEveryTime>
-                                "Ask every time"
-                            </option>
-                        </select>
-                    </label>
-                </div>
-                <Show when=move || s.own_kind.get() == SignInKind::Password>
-                    <label>
-                        "Password"
-                        <input
-                            type="password"
-                            autocomplete="new-password"
-                            node_ref=s.own_pw
-                            placeholder=if s.own_has_pw { "Saved. Leave empty to keep it." } else { "" }
-                        />
-                    </label>
-                </Show>
-            </Show>
-        </fieldset>
-        <fieldset>
-            <legend>"Connection"</legend>
-            {choice("Connect through", s.jump, jump_options)}
-            {choice("Start in tmux", s.tmux, tmux_options)}
-            {choice("Device type (highlighting)", s.device, device_options)}
-            {choice("SSH algorithms", s.algorithms, algorithm_options)}
-            <Show when=move || s.algorithms.get() == "legacy">
-                <p class="muted small">
-                    "Older algorithms (such as ssh-rsa with SHA-1, CBC ciphers and HMAC-SHA1) \
-                     let old switches and routers connect, but are weaker. Allow them only for \
-                     hosts that need them."
-                </p>
-            </Show>
-        </fieldset>
-        <fieldset>
-            <legend>"Server sessions"</legend>
+        <div class="field-group">
+            {segments(
+                "Collect metrics (Dashboard)",
+                s.metrics,
+                tri_options(inh, kind, |i| i.metrics.clone()),
+                &[],
+                None,
+                Some(pick_metrics),
+            )}
+            <p class="caption">{metrics_note}</p>
+        </div>
+        <div class="field-group">
             <label>
                 "Run sessions on the server"
                 <select
@@ -494,17 +700,20 @@ fn SettingsFields(
                         let next = event_target_value(&ev);
                         let prev = s.server.get_untracked();
                         let (before, after) = (effective(&prev), effective(&next));
-                        let ok = !after.hands_over_more(before)
-                            || after
-                                .confirmation(!own)
-                                .is_none_or(|(title, body, _)| {
-                                    browser::confirm(&format!("{title}\n\n{body}"))
-                                });
-                        if ok {
-                            s.server.set(next);
-                        } else {
-                            // Setting it again puts the select back.
-                            s.server.set(prev);
+                        let question = after
+                            .hands_over_more(before)
+                            .then(|| after.confirmation(!own))
+                            .flatten();
+                        match question {
+                            None => s.server.set(next),
+                            Some((title, body, action)) => {
+                                // Back as it was until the answer is yes.
+                                s.server.set(prev);
+                                ask_then(
+                                    Ask::new(&title, &body, action, false),
+                                    move || s.server.set(next),
+                                );
+                            }
                         }
                     }
                 >
@@ -520,46 +729,19 @@ fn SettingsFields(
                     }}
                 </select>
             </label>
-            <p class="muted small">{server_note}</p>
-            <label>
-                "Collect metrics"
-                <select
-                    prop:value=move || s.metrics.get()
-                    on:change=move |ev| {
-                        let next = event_target_value(&ev);
-                        s.metrics.set(next.clone());
-                        // Metrics need the credential kept on the server:
-                        // offer it in the same step (with the usual question).
-                        let server = effective(&s.server.get_untracked());
-                        if metrics_on(&next) && server != ServerSessions::Stored {
-                            let ok = ServerSessions::Stored
-                                .confirmation(!own)
-                                .is_none_or(|(title, body, _)| {
-                                    browser::confirm(&format!(
-                                        "Collect metrics needs the credential kept on the \
-                                         server.\n\n{title}\n\n{body}"
-                                    ))
-                                });
-                            if ok {
-                                s.server.set("stored".into());
-                            }
-                        }
-                    }
-                >
-                    {move || {
-                        let current = s.metrics.get();
-                        metrics_options()
-                            .into_iter()
-                            .map(|(v, text)| {
-                                let selected = v == current;
-                                view! { <option value=v selected=selected>{text}</option> }
-                            })
-                            .collect_view()
-                    }}
-                </select>
-            </label>
-            <p class="muted small">{metrics_note}</p>
-        </fieldset>
+            <p class="caption">{server_note}</p>
+        </div>
+        {choice("Connect through", s.jump, jump_options)}
+        <div class="field-group">
+            {choice("SSH algorithms", s.algorithms, algorithm_options)}
+            <Show when=move || s.algorithms.get() == "legacy">
+                <p class="caption">
+                    "Older algorithms (such as ssh-rsa with SHA-1, CBC ciphers and HMAC-SHA1) \
+                     let old switches and routers connect, but are weaker. Allow them only for \
+                     hosts that need them."
+                </p>
+            </Show>
+        </div>
     }
 }
 
@@ -584,38 +766,20 @@ fn protocol_of(s: &str) -> Protocol {
 }
 
 fn folder_options(ctx: Ctx, except: Option<FolderId>) -> Vec<(String, String)> {
-    let mut v = vec![(String::new(), "No folder (top level)".to_string())];
+    let ws = ctx.with_ws(|w| w.name().to_string()).unwrap_or_default();
+    let mut v = vec![(String::new(), ws.clone())];
     v.extend(
         ctx.with_ws(|w| folder_paths(w, except))
             .unwrap_or_default()
             .into_iter()
-            .map(|(id, p)| (id.0.to_string(), p)),
+            .map(|(id, p)| {
+                (
+                    id.0.to_string(),
+                    format!("{ws} \u{203a} {}", p.replace(" / ", " \u{203a} ")),
+                )
+            }),
     );
     v
-}
-
-/// The error line and the Save / Cancel / Delete buttons.
-fn form_end(
-    error: RwSignal<Option<String>>,
-    saving: RwSignal<bool>,
-    cancel: impl Fn() + 'static,
-    delete: Option<Box<dyn Fn()>>,
-) -> impl IntoView {
-    view! {
-        <Show when=move || error.get().is_some()>
-            <p class="err" role="alert">{move || error.get()}</p>
-        </Show>
-        <div class="actions">
-            <button type="submit" disabled=move || saving.get()>
-                {move || if saving.get() { "Saving\u{2026}" } else { "Save" }}
-            </button>
-            <button type="button" class="secondary" on:click=move |_| cancel()>"Cancel"</button>
-            {delete.map(|d| view! {
-                <span class="spacer"></span>
-                <button type="button" class="danger" on:click=move |_| d()>"Delete"</button>
-            })}
-        </div>
-    }
 }
 
 fn errors_text<E: Copy>(errs: &[E], message: impl Fn(E) -> &'static str) -> String {
@@ -625,14 +789,26 @@ fn errors_text<E: Copy>(errs: &[E], message: impl Fn(E) -> &'static str) -> Stri
         .join(" ")
 }
 
+/// The footer's Delete… (on the left, as the apps' secondary action).
+fn delete_button(f: impl Fn() + 'static) -> AnyView {
+    view! { <button type="button" class="ghost danger-text" on:click=move |_| f()>"Delete\u{2026}"</button> }
+        .into_any()
+}
+
+/// The tab panel `i` of a dialog's body, shown while its tab is.
+fn panel(i: usize, shown: RwSignal<usize>, body: impl IntoView + 'static) -> impl IntoView {
+    view! { <div class="tab-panel" role="tabpanel" class:hidden=move || shown.get() != i>{body}</div> }
+}
+
 #[component]
-pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView {
+fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let me = Dialog::Host { id, folder };
     let Some((ws, base)) = ctx.with_ws(|w| (w.id(), id.and_then(|i| w.host(i).cloned()))) else {
-        return locked();
+        return locked(me);
     };
     if id.is_some() && base.is_none() {
-        return gone("host");
+        return gone(me, "host");
     }
     let form = base
         .as_ref()
@@ -647,22 +823,38 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
     let settings = Settings::new(&form.settings);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let folder_now = move || parse_id(&in_folder.get()).map(FolderId);
+    let tab = RwSignal::new(0usize);
+    let folder_now = Signal::derive(move || parse_id(&in_folder.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Host {
         id: host_id,
-        folder: folder_now(),
+        folder: folder_now.get(),
     });
-    let mut protocols = vec![
-        ("ssh".to_string(), "SSH".to_string()),
-        ("telnet".to_string(), "Telnet".to_string()),
-    ];
-    if !form.protocol.available_in_this_release() {
-        let p = protocol_value(form.protocol);
-        protocols.push((
-            p.to_string(),
-            opnterm_web_core::view::protocol_label(form.protocol).to_string(),
-        ));
-    }
+    let inh = inheritance(ctx, layer);
+    let kind = Kind::Host {
+        me: base.as_ref().map(|b| b.id),
+        folder: folder_now,
+    };
+    // The apps' protocols; the ones not in this release are shown, not
+    // offered (a host made in the apps with one keeps it).
+    let mine = protocol_value(form.protocol);
+    let protocols = move || {
+        [
+            ("ssh", "SSH"),
+            ("telnet", "Telnet"),
+            ("rdp", "RDP"),
+            ("vnc", "VNC"),
+            ("serial", "Serial"),
+        ]
+        .into_iter()
+        .map(|(v, l)| (v.to_string(), l.to_string()))
+        .collect::<Vec<_>>()
+    };
+    let unavailable: &'static [&'static str] = match mine {
+        "rdp" => &["vnc", "serial"],
+        "vnc" => &["rdp", "serial"],
+        "serial" => &["rdp", "vnc"],
+        _ => &["rdp", "vnc", "serial"],
+    };
     // The port follows the protocol until it is edited (not when the
     // editor opens: an existing host keeps what it has).
     Effect::new(move |prev: Option<String>| {
@@ -675,8 +867,10 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
     });
     let base_settings = form.settings.clone();
     let save_base = base.clone();
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let save = move || {
+        if saving.get_untracked() {
+            return;
+        }
         error.set(None);
         let s = match settings.build(&base_settings, ws) {
             Ok(s) => s,
@@ -705,38 +899,61 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
             return error.set(Some(e));
         }
         saving.set(true);
-        let here = ctx.pane.get_untracked();
         ctx.change(Change::Host(Box::new(host)), move |r| {
-            saving.set(false);
+            let _ = saving.try_set(false);
             match r {
                 Ok(()) => {
                     settings.clear_secrets();
-                    ctx.selected.set(Some(crate::app::Sel::Host(host_id)));
-                    ctx.move_from(here, Pane::Empty);
+                    ctx.selected.set(Some(Sel::Host(host_id)));
+                    ctx.close(me);
                 }
-                Err(e) => error.set(Some(format!("Not saved: {e}."))),
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not saved: {e}.")));
+                }
             }
         });
     };
-    let existing = base.is_some();
-    let cancel = move || ctx.pane.set(Pane::Empty);
-    let delete = base.as_ref().map(|b| {
+    let left = base.as_ref().map(|b| {
         let n = b.name.clone();
-        Box::new(move || {
-            if !browser::confirm(&delete_text("host", &n)) {
-                return;
-            }
-            let here = ctx.pane.get_untracked();
-            ctx.change(Change::Delete(ws, host_id.0), move |r| match r {
-                Ok(()) => ctx.move_from(here, Pane::Empty),
-                Err(e) => error.set(Some(format!("Not deleted: {e}."))),
-            });
-        }) as Box<dyn Fn()>
+        delete_button(move || {
+            ask_then(
+                Ask::new("Delete host?", &delete_text("host", &n), "Delete", true),
+                move || {
+                    ctx.change(Change::Delete(ws, host_id.0), move |r| match r {
+                        Ok(()) => ctx.close(me),
+                        Err(e) => {
+                            let _ = error.try_set(Some(format!("Not deleted: {e}.")));
+                        }
+                    })
+                },
+            )
+        })
     });
-    let me = base.as_ref().map(|b| b.id);
-    view! {
-        <h2>{if existing { "Edit host" } else { "New host" }}</h2>
-        <form class="editor" on:submit=save>
+    let existing = base.is_some();
+    let title = base
+        .as_ref()
+        .map_or_else(|| "New host".to_string(), |b| b.name.clone());
+    let subtitle = Signal::derive(move || {
+        let at = place(ctx, folder_now.get());
+        if existing {
+            let p = protocol_of(&protocol.get());
+            format!("{} \u{b7} {at}", opnterm_web_core::view::protocol_label(p))
+        } else {
+            format!("in {at}")
+        }
+    });
+    let forwards = form.settings.forwards.len();
+    let general = view! {
+        {segments(
+            "Protocol",
+            protocol,
+            protocols,
+            unavailable,
+            Some("Coming in a later release"),
+            None,
+        )}
+        <p class="caption">"RDP, VNC and Serial: coming in a later release"</p>
+        <div class="row2">
             <label>
                 "Name"
                 <input
@@ -747,44 +964,82 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
                     on:input=move |ev| name.set(event_target_value(&ev))
                 />
             </label>
-            <div class="row2">
-                {choice("Protocol", protocol, move || protocols.clone())}
-                {choice("Folder", in_folder, move || folder_options(ctx, None))}
-            </div>
-            <NewFolderInline chosen=in_folder />
-            <div class="row2 wide-first">
-                <label>
-                    "Address"
-                    <input
-                        type="text"
-                        autocomplete="off"
-                        spellcheck="false"
-                        prop:value=move || address.get()
-                        on:input=move |ev| address.set(event_target_value(&ev))
-                    />
-                </label>
-                <label>
-                    "Port"
-                    <input
-                        type="text"
-                        inputmode="numeric"
-                        autocomplete="off"
-                        prop:value=move || port.get()
-                        on:input=move |ev| {
-                            port_touched.set(true);
-                            port.set(event_target_value(&ev));
-                        }
-                    />
-                </label>
-            </div>
-            <SettingsFields settings=settings layer=layer own=true me=me />
-            <p class="muted small">
-                "Port forwards, terminal and other settings are edited in the apps; saving \
-                 here keeps them."
-            </p>
-            {form_end(error, saving, cancel, delete)}
-        </form>
-    }
+            {choice("Folder", in_folder, move || folder_options(ctx, None))}
+        </div>
+        <NewFolderInline chosen=in_folder />
+        <div class="row2 wide-first">
+            <label>
+                "Address"
+                <input
+                    type="text"
+                    class="mono-input"
+                    autocomplete="off"
+                    spellcheck="false"
+                    prop:value=move || address.get()
+                    on:input=move |ev| address.set(event_target_value(&ev))
+                />
+            </label>
+            <label>
+                "Port"
+                <input
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    prop:value=move || port.get()
+                    on:input=move |ev| {
+                        port_touched.set(true);
+                        port.set(event_target_value(&ev));
+                    }
+                />
+            </label>
+        </div>
+        {credential_fields(ctx, settings, inh, kind)}
+    };
+    let forwarding = view! {
+        <p class="caption">
+            "Forwards start when a terminal tab to this host connects and stop when it closes. \
+             They are edited in the apps; saving here keeps them."
+        </p>
+        <p class="muted">
+            {match forwards {
+                0 => "This host has no port forwards.".to_string(),
+                1 => "This host has 1 port forward.".to_string(),
+                n => format!("This host has {n} port forwards."),
+            }}
+        </p>
+    };
+    let body = view! {
+        {panel(0, tab, general)}
+        {panel(1, tab, terminal_fields(settings, inh, kind))}
+        {panel(2, tab, forwarding)}
+        {panel(3, tab, advanced_fields(ctx, settings, inh, kind))}
+    };
+    modal(Parts {
+        title: Signal::derive(move || title.clone()),
+        subtitle: Some(subtitle),
+        tabs: Some((&["General", "Terminal", "Forwarding", "Advanced"], tab)),
+        actions: None,
+        width: 640,
+        class: "host-editor",
+        body: body.into_any(),
+        error: Some(error),
+        left,
+        save: Some((
+            Signal::derive(move || {
+                if saving.get() {
+                    "Saving\u{2026}".to_string()
+                } else if existing {
+                    "Save".to_string()
+                } else {
+                    "Save host".to_string()
+                }
+            }),
+            saving.into(),
+        )),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || ctx.close(me)),
+        fixed: true,
+    })
     .into_any()
 }
 
@@ -847,19 +1102,17 @@ fn NewFolderInline(chosen: RwSignal<String>) -> impl IntoView {
         folder_options(ctx, None)
             .into_iter()
             .find(|(v, _)| *v == current)
-            .filter(|(v, _)| !v.is_empty())
-            .map_or_else(
-                || "At the top level.".to_string(),
-                |(_, path)| format!("Inside \u{201c}{path}\u{201d}."),
-            )
+            .map_or_else(String::new, |(_, path)| {
+                format!("Inside \u{201c}{path}\u{201d}.")
+            })
     };
     view! {
         <Show
             when=move || open.get()
             fallback=move || view! {
                 <div class="actions">
-                    <button type="button" class="secondary small" on:click=move |_| open.set(true)>
-                        "New folder\u{2026}"
+                    <button type="button" class="ghost small" on:click=move |_| open.set(true)>
+                        "+ New folder\u{2026}"
                     </button>
                 </div>
             }
@@ -881,12 +1134,12 @@ fn NewFolderInline(chosen: RwSignal<String>) -> impl IntoView {
                         }
                     />
                 </label>
-                <p class="muted small">{inside}</p>
+                <p class="caption">{inside}</p>
                 <Show when=move || error.get().is_some()>
                     <p class="err" role="alert">{move || error.get()}</p>
                 </Show>
                 <div class="actions">
-                    <button type="button" disabled=move || saving.get() on:click=move |_| create()>
+                    <button type="button" class="primary" disabled=move || saving.get() on:click=move |_| create()>
                         {move || if saving.get() { "Creating\u{2026}" } else { "Create folder" }}
                     </button>
                     <button
@@ -914,7 +1167,7 @@ fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
     let open = RwSignal::new(false);
     let name = RwSignal::new(String::new());
     let username = RwSignal::new(String::new());
-    let kind = RwSignal::new(SignInKind::Password);
+    let kind = RwSignal::new("password".to_string());
     let pw: NodeRef<html::Input> = NodeRef::new();
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
@@ -942,7 +1195,7 @@ fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
         let draft = CredentialDraft {
             name: name.get_untracked(),
             username: username.get_untracked(),
-            sign_in: kind.get_untracked(),
+            sign_in: kind_of(&kind.get_untracked()),
             password: pw.get_untracked().map(|i| i.value()).unwrap_or_default(),
             ..CredentialDraft::default()
         };
@@ -982,11 +1235,11 @@ fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
             when=move || open.get()
             fallback=move || view! {
                 <Show when=none_yet>
-                    <p class="muted small">"No saved credentials yet."</p>
+                    <p class="caption">"No saved credentials yet."</p>
                 </Show>
                 <div class="actions">
-                    <button type="button" class="secondary small" on:click=move |_| open.set(true)>
-                        "New credential\u{2026}"
+                    <button type="button" class="ghost small" on:click=move |_| open.set(true)>
+                        "+ New credential\u{2026}"
                     </button>
                 </div>
             }
@@ -1002,6 +1255,17 @@ fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
                         on:keydown=enter
                     />
                 </label>
+                {segments(
+                    "Signs in with",
+                    kind,
+                    || vec![
+                        ("password".to_string(), "Password".to_string()),
+                        ("ask".to_string(), "Ask every time".to_string()),
+                    ],
+                    &[],
+                    None,
+                    None,
+                )}
                 <div class="row2">
                     <label>
                         "Username"
@@ -1013,36 +1277,19 @@ fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
                             on:keydown=enter
                         />
                     </label>
-                    <label>
-                        "Signs in with"
-                        <select on:change=move |ev| {
-                            kind.set(if event_target_value(&ev) == "ask" {
-                                SignInKind::AskEveryTime
-                            } else {
-                                SignInKind::Password
-                            })
-                        }>
-                            <option value="password" selected=move || kind.get() != SignInKind::AskEveryTime>
-                                "Password"
-                            </option>
-                            <option value="ask" selected=move || kind.get() == SignInKind::AskEveryTime>
-                                "Ask every time"
-                            </option>
-                        </select>
-                    </label>
+                    <Show when=move || kind.get() == "password">
+                        <label>
+                            "Password"
+                            <input type="password" autocomplete="new-password" node_ref=pw on:keydown=enter />
+                        </label>
+                    </Show>
                 </div>
-                <Show when=move || kind.get() == SignInKind::Password>
-                    <label>
-                        "Password"
-                        <input type="password" autocomplete="new-password" node_ref=pw on:keydown=enter />
-                    </label>
-                </Show>
-                <p class="muted small">"For a private key, add the credential under Credentials."</p>
+                <p class="caption">"For a private key, add the credential under Credentials."</p>
                 <Show when=move || error.get().is_some()>
                     <p class="err" role="alert">{move || error.get()}</p>
                 </Show>
                 <div class="actions">
-                    <button type="button" disabled=move || saving.get() on:click=move |_| create()>
+                    <button type="button" class="primary" disabled=move || saving.get() on:click=move |_| create()>
                         {move || if saving.get() { "Creating\u{2026}" } else { "Create credential" }}
                     </button>
                     <button type="button" class="secondary" on:click=move |_| close()>"Cancel"</button>
@@ -1053,13 +1300,14 @@ fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
 }
 
 #[component]
-pub fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView {
+fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let me = Dialog::Folder { id, parent };
     let Some((ws, base)) = ctx.with_ws(|w| (w.id(), id.and_then(|i| w.folder(i).cloned()))) else {
-        return locked();
+        return locked(me);
     };
     if id.is_some() && base.is_none() {
-        return gone("folder");
+        return gone(me, "folder");
     }
     let folder_id = base.as_ref().map_or_else(FolderId::new, |b| b.id);
     let name = RwSignal::new(base.as_ref().map(|b| b.name.clone()).unwrap_or_default());
@@ -1079,12 +1327,18 @@ pub fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl Into
     let settings = Settings::new(&defaults);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
+    let tab = RwSignal::new(0usize);
+    let parent_now = Signal::derive(move || parse_id(&in_parent.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Folder {
-        parent: parse_id(&in_parent.get()).map(FolderId),
+        parent: parent_now.get(),
     });
+    let inh = inheritance(ctx, layer);
+    let kind = Kind::Folder { parent: parent_now };
     let save_base = base.clone();
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let save = move || {
+        if saving.get_untracked() {
+            return;
+        }
         error.set(None);
         let n = name.get_untracked().trim().to_string();
         if n.is_empty() {
@@ -1115,40 +1369,59 @@ pub fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl Into
             defaults: d,
         };
         saving.set(true);
-        let here = ctx.pane.get_untracked();
         ctx.change(Change::Folder(Box::new(f)), move |r| {
-            saving.set(false);
+            let _ = saving.try_set(false);
             match r {
                 Ok(()) => {
                     ctx.expanded.update(|e| {
                         e.insert(folder_id);
                     });
-                    ctx.move_from(here, Pane::Empty);
+                    ctx.close(me);
                 }
-                Err(e) => error.set(Some(format!("Not saved: {e}."))),
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not saved: {e}.")));
+                }
             }
         });
     };
-    let delete = base.as_ref().map(|b| {
+    let left = base.as_ref().map(|b| {
         let n = b.name.clone();
-        Box::new(move || {
+        delete_button(move || {
             let (folders, hosts) = ctx
                 .with_ws(|w| folder_contents(w, folder_id))
                 .unwrap_or_default();
-            if !browser::confirm(&delete_folder_text(&n, folders, hosts)) {
-                return;
-            }
-            let here = ctx.pane.get_untracked();
-            ctx.change(Change::DeleteFolder(ws, folder_id), move |r| match r {
-                Ok(()) => ctx.move_from(here, Pane::Empty),
-                Err(e) => error.set(Some(format!("Not deleted: {e}."))),
-            });
-        }) as Box<dyn Fn()>
+            ask_then(
+                Ask::new(
+                    "Delete folder?",
+                    &delete_folder_text(&n, folders, hosts),
+                    "Delete",
+                    true,
+                ),
+                move || {
+                    ctx.change(Change::DeleteFolder(ws, folder_id), move |r| match r {
+                        Ok(()) => ctx.close(me),
+                        Err(e) => {
+                            let _ = error.try_set(Some(format!("Not deleted: {e}.")));
+                        }
+                    })
+                },
+            )
+        })
     });
     let existing = base.is_some();
-    view! {
-        <h2>{if existing { "Edit folder" } else { "New folder" }}</h2>
-        <form class="editor" on:submit=save>
+    let title = base
+        .as_ref()
+        .map_or_else(|| "New folder".to_string(), |b| b.name.clone());
+    let subtitle = Signal::derive(move || {
+        let at = place(ctx, parent_now.get());
+        if existing {
+            format!("Folder settings \u{b7} in {at}")
+        } else {
+            format!("in {at}")
+        }
+    });
+    let general = view! {
+        <div class="row2">
             <label>
                 "Name"
                 <input
@@ -1159,78 +1432,160 @@ pub fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl Into
                     on:input=move |ev| name.set(event_target_value(&ev))
                 />
             </label>
-            <div class="row2">
-                {choice("Inside", in_parent, move || folder_options(ctx, Some(folder_id)))}
-                {choice("Order", sort, || vec![
-                    ("custom".to_string(), "As arranged".to_string()),
-                    ("alpha".to_string(), "Alphabetical".to_string()),
-                ])}
-            </div>
-            <p class="muted small">"Hosts in this folder (and folders inside it) get these unless they set their own."</p>
-            <SettingsFields settings=settings layer=layer own=false me=None />
-            {form_end(error, saving, move || ctx.pane.set(Pane::Empty), delete)}
-        </form>
-    }
+            {choice("Inside", in_parent, move || folder_options(ctx, Some(folder_id)))}
+        </div>
+        {segments(
+            "Order",
+            sort,
+            || vec![
+                ("custom".to_string(), "Custom".to_string()),
+                ("alpha".to_string(), "A\u{2013}Z".to_string()),
+            ],
+            &[],
+            None,
+            None,
+        )}
+        <p class="caption">"Hosts in this folder (and folders inside it) get these unless they set their own."</p>
+        {credential_fields(ctx, settings, inh, kind)}
+    };
+    let body = view! {
+        {panel(0, tab, general)}
+        {panel(1, tab, terminal_fields(settings, inh, kind))}
+        {panel(2, tab, advanced_fields(ctx, settings, inh, kind))}
+    };
+    modal(Parts {
+        title: Signal::derive(move || title.clone()),
+        subtitle: Some(subtitle),
+        tabs: Some((&["General", "Terminal", "Advanced"], tab)),
+        actions: None,
+        width: 560,
+        class: "folder-editor",
+        body: body.into_any(),
+        error: Some(error),
+        left,
+        save: Some((
+            Signal::derive(move || {
+                if saving.get() {
+                    "Saving\u{2026}".to_string()
+                } else if existing {
+                    "Save".to_string()
+                } else {
+                    "Create folder".to_string()
+                }
+            }),
+            saving.into(),
+        )),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || ctx.close(me)),
+        fixed: true,
+    })
     .into_any()
 }
 
-/// The saved credentials, in the list on the left.
+/// The saved credentials, as the apps' table: a row opens its editor.
 #[component]
-pub fn CredentialList() -> impl IntoView {
+fn Credentials() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let me = Dialog::Credentials;
     let rows = move || ctx.with_ws_tracked(credential_rows).unwrap_or_default();
-    view! {
-        <div class="toolbar">
-            <button class="secondary" on:click=move |_| ctx.pane.set(Pane::Credential(None))>
-                "New credential"
-            </button>
-        </div>
-        <ul class="rows">
-            {move || {
-                rows()
-                    .into_iter()
-                    .map(|r| {
-                        let id = r.id;
-                        view! {
-                            <li>
-                                <button
-                                    class="row host d0"
-                                    class:selected=move || ctx.pane.get() == Pane::Credential(Some(id))
-                                    on:click=move |_| ctx.pane.set(Pane::Credential(Some(id)))
-                                >
-                                    <span class="name">{r.name}</span>
-                                    <span class="muted small">
-                                        {format!("{} \u{b7} {}", r.signs_in, r.used_by)}
-                                    </span>
-                                </button>
-                            </li>
-                        }
-                    })
-                    .collect_view()
-            }}
-        </ul>
-        <Show when=move || rows().is_empty()>
-            <p class="muted small empty">
-                "No saved credentials. One credential can sign in to many hosts, or to every \
-                 host in a folder."
-            </p>
+    let ws = move || {
+        ctx.with_ws_tracked(|w| w.name().to_string())
+            .unwrap_or_default()
+    };
+    let body = view! {
+        <p class="caption">"Each workspace has its own credentials. They never go to another workspace."</p>
+        <Show
+            when=move || !rows().is_empty()
+            fallback=|| view! {
+                <p class="muted empty">
+                    "No saved credentials. One credential can sign in to many hosts, or to every \
+                     host in a folder."
+                </p>
+            }
+        >
+            <div class="table-frame">
+                <table class="cred-table">
+                    <thead>
+                        <tr>
+                            <th>"Name"</th>
+                            <th>"Username"</th>
+                            <th>"Signs in with"</th>
+                            <th>"Used by"</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {move || {
+                            rows()
+                                .into_iter()
+                                .map(|r| {
+                                    let id = r.id;
+                                    let open = move || ctx.open(Dialog::Credential(Some(id)));
+                                    view! {
+                                        <tr
+                                            class="cred-row"
+                                            tabindex="0"
+                                            on:click=move |_| open()
+                                            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                                if ev.key() == "Enter" {
+                                                    ev.prevent_default();
+                                                    open();
+                                                }
+                                            }
+                                        >
+                                            <td class="strong">{r.name}</td>
+                                            <td class="mono">{r.username}</td>
+                                            <td class="muted">{r.signs_in}</td>
+                                            <td class="muted">{r.used_by}</td>
+                                        </tr>
+                                    }
+                                })
+                                .collect_view()
+                        }}
+                    </tbody>
+                </table>
+            </div>
         </Show>
-    }
+        <p class="caption">"Change a credential once and every host and folder using it picks up the change."</p>
+    };
+    let actions = view! {
+        <span class="pill-ws">{ws}</span>
+        <span class="spacer"></span>
+        <button type="button" class="primary" on:click=move |_| ctx.open(Dialog::Credential(None))>
+            "New credential"
+        </button>
+    };
+    let close: Rc<dyn Fn()> = Rc::new(move || ctx.close(me));
+    modal(Parts {
+        title: Signal::derive(|| "Saved credentials".to_string()),
+        subtitle: None,
+        tabs: None,
+        actions: Some(actions.into_any()),
+        width: 760,
+        class: "credentials",
+        body: body.into_any(),
+        error: None,
+        left: None,
+        save: None,
+        on_save: close.clone(),
+        on_close: close,
+        fixed: false,
+    })
 }
 
 #[component]
-pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
+fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let me = Dialog::Credential(id);
     let Some((ws, base)) = ctx.with_ws(|w| {
         (
             w.id(),
             id.and_then(|i| w.credentials.iter().find(|c| c.id == i).cloned()),
         )
     }) else {
-        return locked();
+        return locked(me);
     };
     if id.is_some() && base.is_none() {
-        return gone("credential");
+        return gone(me, "credential");
     }
     let start = base
         .as_ref()
@@ -1239,7 +1594,7 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     let name = RwSignal::new(start.name.clone());
     let username = RwSignal::new(start.username.clone());
     let domain = RwSignal::new(start.domain.clone());
-    let kind = RwSignal::new(start.sign_in);
+    let kind = RwSignal::new(kind_value(start.sign_in).to_string());
     let pw: NodeRef<html::Input> = NodeRef::new();
     let key: NodeRef<html::Textarea> = NodeRef::new();
     let pass: NodeRef<html::Input> = NodeRef::new();
@@ -1262,14 +1617,16 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     });
     let save_base = base.clone();
     let save_start = start.clone();
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let save = move || {
+        if saving.get_untracked() {
+            return;
+        }
         error.set(None);
         let draft = CredentialDraft {
             name: name.get_untracked(),
             username: username.get_untracked(),
             domain: domain.get_untracked(),
-            sign_in: kind.get_untracked(),
+            sign_in: kind_of(&kind.get_untracked()),
             password: pw.get_untracked().map(|i| i.value()).unwrap_or_default(),
             private_key: key.get_untracked().map(|t| t.value()).unwrap_or_default(),
             key_passphrase: pass.get_untracked().map(|i| i.value()).unwrap_or_default(),
@@ -1279,15 +1636,12 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
             Ok(c) => c,
             Err(errs) => return error.set(Some(errors_text(&errs, |e| e.message()))),
         };
-        let cid = c.id;
         saving.set(true);
-        let here = ctx.pane.get_untracked();
         ctx.change(Change::Credential(Box::new(c)), move |r| {
-            saving.set(false);
+            let _ = saving.try_set(false);
             match r {
                 Ok(()) => {
-                    // The editor may be gone by now (the pane rebuilt by a
-                    // sync meanwhile): its fields with it.
+                    // The editor may be gone by now: its fields with it.
                     for i in [pw.try_get_untracked(), pass.try_get_untracked()]
                         .into_iter()
                         .flatten()
@@ -1298,10 +1652,11 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
                     if let Some(t) = key.try_get_untracked().flatten() {
                         t.set_value("");
                     }
-                    ctx.move_from(here, Pane::Credential(Some(cid)));
-                    key_note.set(None);
+                    ctx.close(me);
                 }
-                Err(e) => error.set(Some(format!("Not saved: {e}."))),
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not saved: {e}.")));
+                }
             }
         });
     };
@@ -1319,231 +1674,198 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
         leptos::task::spawn_local(async move {
             match browser::read_text_file(&file).await {
                 Ok(text) => {
-                    key_note.set(Some(private_key_label(&text)));
+                    let _ = key_note.try_set(Some(private_key_label(&text)));
                     // Gone meanwhile with its editor: dropped.
                     if let Some(t) = key.try_get_untracked().flatten() {
                         t.set_value(&text);
                     }
                 }
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
             }
         });
     };
-    let delete = base.as_ref().map(|b| {
+    let left = base.as_ref().map(|b| {
         let n = b.name.clone();
         let (used_by, hosts) = usage
             .as_ref()
             .map_or((String::new(), 0), |u| (u.used_by.clone(), u.hosts));
         let cid = b.id;
-        Box::new(move || {
-            if !browser::confirm(&delete_credential_text(&n, &used_by, hosts)) {
-                return;
-            }
-            let here = ctx.pane.get_untracked();
-            ctx.change(Change::Delete(ws, cid.0), move |r| match r {
-                Ok(()) => ctx.move_from(here, Pane::Credentials),
-                Err(e) => error.set(Some(format!("Not deleted: {e}."))),
-            });
-        }) as Box<dyn Fn()>
+        delete_button(move || {
+            ask_then(
+                Ask::new(
+                    "Delete credential?",
+                    &delete_credential_text(&n, &used_by, hosts),
+                    "Delete",
+                    true,
+                ),
+                move || {
+                    ctx.change(Change::Delete(ws, cid.0), move |r| match r {
+                        Ok(()) => ctx.close(me),
+                        Err(e) => {
+                            let _ = error.try_set(Some(format!("Not deleted: {e}.")));
+                        }
+                    })
+                },
+            )
+        })
     });
     let existing = base.is_some();
     let kinds = move || {
         let mut v = vec![
-            (SignInKind::Password, "Password"),
-            (SignInKind::Key, "Private key"),
-            (SignInKind::AskEveryTime, "Ask every time"),
+            ("password".to_string(), "Password".to_string()),
+            ("key".to_string(), "Private key".to_string()),
+            ("ask".to_string(), "Ask every time".to_string()),
         ];
         if is_agent {
-            v.push((SignInKind::Agent, "SSH agent (the apps only)"));
+            v.push(("agent".to_string(), "SSH agent".to_string()));
         }
         v
     };
-    view! {
-        <h2>{if existing { "Edit credential" } else { "New credential" }}</h2>
-        {usage.map(|u| view! { <p class="muted small">{format!("Used by: {}", u.used_by)}</p> })}
-        <form class="editor" on:submit=save>
+    let body = view! {
+        <label>
+            "Name"
+            <input
+                type="text"
+                required
+                autocomplete="off"
+                prop:value=move || name.get()
+                on:input=move |ev| name.set(event_target_value(&ev))
+            />
+        </label>
+        <div class="row2">
             <label>
-                "Name"
+                "Username"
                 <input
                     type="text"
-                    required
+                    class="mono-input"
                     autocomplete="off"
-                    prop:value=move || name.get()
-                    on:input=move |ev| name.set(event_target_value(&ev))
+                    spellcheck="false"
+                    prop:value=move || username.get()
+                    on:input=move |ev| username.set(event_target_value(&ev))
                 />
             </label>
-            <div class="row2">
-                <label>
-                    "Username"
-                    <input
-                        type="text"
-                        autocomplete="off"
-                        spellcheck="false"
-                        prop:value=move || username.get()
-                        on:input=move |ev| username.set(event_target_value(&ev))
-                    />
-                </label>
-                <label>
-                    "Domain (optional)"
-                    <input
-                        type="text"
-                        autocomplete="off"
-                        prop:value=move || domain.get()
-                        on:input=move |ev| domain.set(event_target_value(&ev))
-                    />
-                </label>
-            </div>
             <label>
-                "Signs in with"
-                <select on:change=move |ev| {
-                    kind.set(match event_target_value(&ev).as_str() {
-                        "key" => SignInKind::Key,
-                        "ask" => SignInKind::AskEveryTime,
-                        "agent" => SignInKind::Agent,
-                        _ => SignInKind::Password,
-                    })
-                }>
-                    {kinds()
-                        .into_iter()
-                        .map(|(k, label)| {
-                            let v = match k {
-                                SignInKind::Password => "password",
-                                SignInKind::Key => "key",
-                                SignInKind::AskEveryTime => "ask",
-                                SignInKind::Agent => "agent",
-                            };
-                            view! { <option value=v selected=move || kind.get() == k>{label}</option> }
-                        })
-                        .collect_view()}
-                </select>
+                "Domain"
+                <input
+                    type="text"
+                    class="mono-input"
+                    autocomplete="off"
+                    placeholder="Optional"
+                    prop:value=move || domain.get()
+                    on:input=move |ev| domain.set(event_target_value(&ev))
+                />
             </label>
-            <Show when=move || kind.get() == SignInKind::Password>
-                <label>
-                    "Password"
-                    <input
-                        type="password"
-                        autocomplete="new-password"
-                        node_ref=pw
-                        placeholder=if keeps_pw { "Saved. Leave empty to keep it." } else { "" }
-                    />
-                </label>
+        </div>
+        {segments("Signs in with", kind, kinds, &[], None, None)}
+        <Show when=move || kind.get() == "password">
+            <label>
+                "Password"
+                <input
+                    type="password"
+                    autocomplete="new-password"
+                    node_ref=pw
+                    placeholder=if keeps_pw { "Leave empty to keep the saved one" } else { "Password" }
+                />
+            </label>
+        </Show>
+        <Show when=move || kind.get() == "key">
+            <label>
+                "Private key"
+                <textarea
+                    class="mono"
+                    rows="5"
+                    spellcheck="false"
+                    autocomplete="off"
+                    node_ref=key
+                    placeholder=if keeps_key {
+                        "A key is saved. Paste or load another to replace it."
+                    } else {
+                        "-----BEGIN OPENSSH PRIVATE KEY-----"
+                    }
+                    on:input=move |ev| {
+                        let t = event_target_value(&ev);
+                        key_note.set((!t.trim().is_empty()).then(|| private_key_label(&t)));
+                    }
+                ></textarea>
+            </label>
+            <label class="file">
+                "Or load it from a file"
+                <input type="file" on:change=load_key />
+            </label>
+            <Show when=move || key_note.get().is_some()>
+                <p class="caption key-note">{move || key_note.get()}</p>
             </Show>
-            <Show when=move || kind.get() == SignInKind::Key>
-                <label>
-                    "Private key"
-                    <textarea
-                        class="mono"
-                        rows="6"
-                        spellcheck="false"
-                        autocomplete="off"
-                        node_ref=key
-                        placeholder=if keeps_key {
-                            "A key is saved. Paste or load another to replace it."
-                        } else {
-                            "-----BEGIN OPENSSH PRIVATE KEY-----"
-                        }
-                        on:input=move |ev| {
-                            let t = event_target_value(&ev);
-                            key_note.set((!t.trim().is_empty()).then(|| private_key_label(&t)));
-                        }
-                    ></textarea>
-                </label>
-                <label class="file">
-                    "Or load it from a file"
-                    <input type="file" on:change=load_key />
-                </label>
-                <Show when=move || key_note.get().is_some()>
-                    <p class="muted small">{move || key_note.get()}</p>
-                </Show>
-                <label>
-                    "Key passphrase (if it has one)"
-                    <input
-                        type="password"
-                        autocomplete="off"
-                        node_ref=pass
-                        placeholder=if keeps_key { "Leave empty to keep the saved one." } else { "" }
-                    />
-                </label>
-            </Show>
-            <Show when=move || kind.get() == SignInKind::Agent>
-                <p class="muted small">"The SSH agent is on the computer running the app; the browser cannot use it."</p>
-            </Show>
-            <p class="muted small">"Saved passwords and keys are encrypted in this browser before they are sent."</p>
-            {form_end(error, saving, move || ctx.pane.set(Pane::Credentials), delete)}
-        </form>
-    }
+            <label>
+                "Key passphrase"
+                <input
+                    type="password"
+                    autocomplete="off"
+                    node_ref=pass
+                    placeholder=if keeps_key { "Leave empty to keep the saved one" } else { "If it has one" }
+                />
+            </label>
+        </Show>
+        <Show when=move || kind.get() == "agent">
+            <p class="caption">"The SSH agent is on the computer running the app; the browser cannot use it."</p>
+        </Show>
+        <p class="caption">"Saved passwords and keys are encrypted in this browser before they are sent."</p>
+    };
+    modal(Parts {
+        title: Signal::derive(move || {
+            if existing {
+                "Edit credential".to_string()
+            } else {
+                "New credential".to_string()
+            }
+        }),
+        subtitle: usage.map(|u| {
+            let t = format!("Used by: {}", u.used_by);
+            Signal::derive(move || t.clone())
+        }),
+        tabs: None,
+        actions: None,
+        width: 520,
+        class: "credential-editor",
+        body: body.into_any(),
+        error: Some(error),
+        left,
+        save: Some((
+            Signal::derive(move || {
+                if saving.get() {
+                    "Saving\u{2026}".to_string()
+                } else {
+                    "Save".to_string()
+                }
+            }),
+            saving.into(),
+        )),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || ctx.close(me)),
+        fixed: false,
+    })
     .into_any()
 }
 
-/// The snippets, in the list on the left.
 #[component]
-pub fn SnippetList() -> impl IntoView {
+fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let rows = move || {
-        ctx.with_ws_tracked(|w| {
-            w.snippets
-                .iter()
-                .map(|s| {
-                    (
-                        s.id,
-                        s.name.clone(),
-                        s.body.lines().next().unwrap_or("").to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    };
-    view! {
-        <div class="toolbar">
-            <button class="secondary" on:click=move |_| ctx.pane.set(Pane::Snippet(None))>
-                "New snippet"
-            </button>
-        </div>
-        <ul class="rows">
-            {move || {
-                rows()
-                    .into_iter()
-                    .map(|(id, name, first)| {
-                        view! {
-                            <li>
-                                <button
-                                    class="row host d0"
-                                    class:selected=move || ctx.pane.get() == Pane::Snippet(Some(id))
-                                    on:click=move |_| ctx.pane.set(Pane::Snippet(Some(id)))
-                                >
-                                    <span class="name">{name}</span>
-                                    <span class="muted small mono">{first}</span>
-                                </button>
-                            </li>
-                        }
-                    })
-                    .collect_view()
-            }}
-        </ul>
-        <Show when=move || rows().is_empty()>
-            <p class="muted small empty">"No snippets. A snippet is a command you send to a terminal."</p>
-        </Show>
-    }
-}
-
-#[component]
-pub fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
+    let me = Dialog::Snippet(id);
     let Some((ws, base)) = ctx.with_ws(|w| {
         (
             w.id(),
             id.and_then(|i| w.snippets.iter().find(|s| s.id == i).cloned()),
         )
     }) else {
-        return locked();
+        return locked(me);
     };
     if id.is_some() && base.is_none() {
-        return gone("snippet");
+        return gone(me, "snippet");
     }
     let snippet_id = base.as_ref().map_or_else(SnippetId::new, |b| b.id);
     let name = RwSignal::new(base.as_ref().map(|b| b.name.clone()).unwrap_or_default());
-    let body = RwSignal::new(base.as_ref().map(|b| b.body.clone()).unwrap_or_default());
+    let body_text = RwSignal::new(base.as_ref().map(|b| b.body.clone()).unwrap_or_default());
     let show_for = RwSignal::new(
         base.as_ref()
             .and_then(|b| b.profile.clone())
@@ -1561,18 +1883,30 @@ pub fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
         }
         v
     };
+    let asks = move || {
+        let vars = opnterm_web_core::core::snippets::placeholders(&body_text.get());
+        if vars.is_empty() {
+            "Write {name} where a value should be asked for when sending, e.g. int {port}."
+                .to_string()
+        } else {
+            format!("Asks for: {}", vars.join(", "))
+        }
+    };
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let save_base = base.clone();
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let save = move || {
+        if saving.get_untracked() {
+            return;
+        }
+        error.set(None);
         let n = name.get_untracked().trim().to_string();
-        let b = body.get_untracked();
+        let b = body_text.get_untracked();
         if n.is_empty() {
             return error.set(Some("Enter a name.".into()));
         }
         if b.trim().is_empty() {
-            return error.set(Some("Enter the command to send.".into()));
+            return error.set(Some("Enter the commands to send.".into()));
         }
         let s = Snippet {
             id: snippet_id,
@@ -1589,67 +1923,203 @@ pub fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
             ),
         };
         saving.set(true);
-        let here = ctx.pane.get_untracked();
         ctx.change(Change::Snippet(Box::new(s)), move |r| {
-            saving.set(false);
+            let _ = saving.try_set(false);
             match r {
-                Ok(()) => ctx.move_from(here, Pane::Snippet(Some(snippet_id))),
-                Err(e) => error.set(Some(format!("Not saved: {e}."))),
+                Ok(()) => ctx.close(me),
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not saved: {e}.")));
+                }
             }
         });
     };
-    let delete = base.as_ref().map(|b| {
+    let left = base.as_ref().map(|b| {
         let n = b.name.clone();
-        Box::new(move || {
-            if !browser::confirm(&delete_text("snippet", &n)) {
-                return;
-            }
-            let here = ctx.pane.get_untracked();
-            ctx.change(Change::Delete(ws, snippet_id.0), move |r| match r {
-                Ok(()) => ctx.move_from(here, Pane::Snippets),
-                Err(e) => error.set(Some(format!("Not deleted: {e}."))),
-            });
-        }) as Box<dyn Fn()>
+        delete_button(move || {
+            ask_then(
+                Ask::new(
+                    "Delete snippet?",
+                    &delete_text("snippet", &n),
+                    "Delete",
+                    true,
+                ),
+                move || {
+                    ctx.change(Change::Delete(ws, snippet_id.0), move |r| match r {
+                        Ok(()) => ctx.close(me),
+                        Err(e) => {
+                            let _ = error.try_set(Some(format!("Not deleted: {e}.")));
+                        }
+                    })
+                },
+            )
+        })
     });
     let existing = base.is_some();
-    view! {
-        <h2>{if existing { "Edit snippet" } else { "New snippet" }}</h2>
-        <form class="editor" on:submit=save>
-            <label>
-                "Name"
-                <input
-                    type="text"
-                    required
-                    autocomplete="off"
-                    prop:value=move || name.get()
-                    on:input=move |ev| name.set(event_target_value(&ev))
-                />
-            </label>
-            <label>
-                "Command"
-                <textarea
-                    class="mono"
-                    rows="6"
-                    spellcheck="false"
-                    prop:value=move || body.get()
-                    on:input=move |ev| body.set(event_target_value(&ev))
-                ></textarea>
-            </label>
-            {choice("Show for", show_for, show_for_options)}
-            <p class="muted small">
-                "Send snippets from the Snippets panel beside your sessions. \u{201c}Show for\u{201d} \
-                 limits one to terminals highlighted as that device type."
-            </p>
-            {form_end(error, saving, move || ctx.pane.set(Pane::Snippets), delete)}
-        </form>
-    }
+    let body = view! {
+        <label>
+            "Name"
+            <input
+                type="text"
+                required
+                autocomplete="off"
+                placeholder="Interface status"
+                prop:value=move || name.get()
+                on:input=move |ev| name.set(event_target_value(&ev))
+            />
+        </label>
+        <label>
+            "Commands"
+            <textarea
+                class="mono"
+                rows="6"
+                spellcheck="false"
+                prop:value=move || body_text.get()
+                on:input=move |ev| body_text.set(event_target_value(&ev))
+            ></textarea>
+        </label>
+        <p class="caption">{asks}</p>
+        {choice("Show for", show_for, show_for_options)}
+        <p class="caption">
+            "\u{201c}Show for\u{201d} limits a snippet to terminals highlighted as that device type."
+        </p>
+    };
+    modal(Parts {
+        title: Signal::derive(move || {
+            if existing {
+                "Edit snippet".to_string()
+            } else {
+                "New snippet".to_string()
+            }
+        }),
+        subtitle: None,
+        tabs: None,
+        actions: None,
+        width: 560,
+        class: "snippet-editor",
+        body: body.into_any(),
+        error: Some(error),
+        left,
+        save: Some((
+            Signal::derive(move || {
+                if saving.get() {
+                    "Saving\u{2026}".to_string()
+                } else {
+                    "Save".to_string()
+                }
+            }),
+            saving.into(),
+        )),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || ctx.close(me)),
+        fixed: false,
+    })
     .into_any()
 }
 
-/// The workspace: its defaults, sync and conflict notices.
+/// Rename… from a host's or folder's menu: the apps' name dialog.
 #[component]
-pub fn WorkspacePane() -> impl IntoView {
+fn Rename(what: Renaming) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let me = Dialog::Rename(what);
+    let (title, current) = match what {
+        Renaming::Host(ws, h) => (
+            "Rename host",
+            ctx.with_workspace(ws, |w| w.host(h).map(|h| h.name.clone()))
+                .flatten(),
+        ),
+        Renaming::Folder(ws, f) => (
+            "Rename folder",
+            ctx.with_workspace(ws, |w| w.folder(f).map(|f| f.name.clone()))
+                .flatten(),
+        ),
+    };
+    let Some(current) = current else {
+        return gone(
+            me,
+            if matches!(what, Renaming::Host(..)) {
+                "host"
+            } else {
+                "folder"
+            },
+        );
+    };
+    let name = RwSignal::new(current);
+    let error = RwSignal::new(None::<String>);
+    let saving = RwSignal::new(false);
+    let save = move || {
+        if saving.get_untracked() {
+            return;
+        }
+        let n = name.get_untracked().trim().to_string();
+        if n.is_empty() {
+            return error.set(Some("Enter a name.".into()));
+        }
+        let change = match what {
+            Renaming::Host(ws, h) => ctx
+                .with_workspace(ws, |w| w.host(h).cloned())
+                .flatten()
+                .map(|mut h| {
+                    h.name = n;
+                    Change::Host(Box::new(h))
+                }),
+            Renaming::Folder(ws, f) => ctx
+                .with_workspace(ws, |w| w.folder(f).cloned())
+                .flatten()
+                .map(|mut f| {
+                    f.name = n;
+                    Change::Folder(Box::new(f))
+                }),
+        };
+        let Some(change) = change else {
+            return error.set(Some("It was deleted meanwhile.".into()));
+        };
+        saving.set(true);
+        ctx.change(change, move |r| {
+            let _ = saving.try_set(false);
+            match r {
+                Ok(()) => ctx.close(me),
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not renamed: {e}.")));
+                }
+            }
+        });
+    };
+    let body = view! {
+        <label>
+            "Name"
+            <input
+                type="text"
+                required
+                autocomplete="off"
+                prop:value=move || name.get()
+                on:input=move |ev| name.set(event_target_value(&ev))
+            />
+        </label>
+    };
+    modal(Parts {
+        title: Signal::derive(move || title.to_string()),
+        subtitle: None,
+        tabs: None,
+        actions: None,
+        width: 420,
+        class: "rename",
+        body: body.into_any(),
+        error: Some(error),
+        left: None,
+        save: Some((Signal::derive(|| "Rename".to_string()), saving.into())),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || ctx.close(me)),
+        fixed: false,
+    })
+    .into_any()
+}
+
+/// Workspace settings: its defaults (General, Terminal, Advanced), and
+/// sync, the server's sessions key and the conflict notices (Sync).
+#[component]
+fn WorkspaceSettings(sync: bool) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let me = Dialog::Workspace { sync };
     let Some((ws, name, defaults)) = ctx.with_ws(|w| {
         (
             w.id(),
@@ -1657,26 +2127,31 @@ pub fn WorkspacePane() -> impl IntoView {
             w.workspace_ref().defaults.clone(),
         )
     }) else {
-        return locked();
+        return locked(me);
     };
     let settings = Settings::new(&defaults);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let saved = RwSignal::new(false);
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let tab = RwSignal::new(if sync { 3 } else { 0 });
+    let inh = inheritance(ctx, Signal::derive(|| Layer::Workspace));
+    let kind = Kind::Workspace;
+    let save = move || {
+        if saving.get_untracked() {
+            return;
+        }
         error.set(None);
-        saved.set(false);
         let d = match settings.build(&defaults, ws) {
             Ok(d) => d,
             Err(e) => return error.set(Some(e)),
         };
         saving.set(true);
         ctx.change(Change::Defaults(ws, Box::new(d)), move |r| {
-            saving.set(false);
+            let _ = saving.try_set(false);
             match r {
-                Ok(()) => saved.set(true),
-                Err(e) => error.set(Some(format!("Not saved: {e}."))),
+                Ok(()) => ctx.close(me),
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Not saved: {e}.")));
+                }
             }
         });
     };
@@ -1694,67 +2169,103 @@ pub fn WorkspacePane() -> impl IntoView {
     let act = move |c: Change| {
         ctx.change(c, move |r| {
             if let Err(e) = r {
-                error.set(Some(e));
+                let _ = error.try_set(Some(e));
             }
         })
     };
-    view! {
-        <h2>{name}</h2>
-        <form class="editor" on:submit=save>
-            <h3>"Workspace defaults"</h3>
-            <p class="muted small">"Every folder and host in this workspace gets these unless it sets its own."</p>
-            <SettingsFields settings=settings layer=Layer::Workspace own=false me=None />
-            <Show when=move || saved.get()>
-                <p class="note" role="status">"Saved."</p>
-            </Show>
-            {form_end(error, saving, move || ctx.pane.set(Pane::Empty), None)}
-        </form>
-        <SessionsKey />
-        <h3>"Sync"</h3>
-        <p class="muted small">
-            {move || unsynced().unwrap_or_else(|| "Everything is synced.".into())}
-        </p>
-        <Show when=move || !notices().is_empty()>
-            <h3>{move || format!("Conflicts ({})", notices().len())}</h3>
-            <p class="muted small">
-                "Both devices changed the same thing; the later change was kept. Restore puts \
-                 this version back."
+    let general = view! {
+        <p class="caption">"Every folder and host in this workspace gets these unless it sets its own."</p>
+        {credential_fields(ctx, settings, inh, kind)}
+    };
+    let sync_tab = view! {
+        <div class="field-group">
+            <span class="caption-head">"Sync"</span>
+            <p class="muted sync-state">
+                {move || unsynced().unwrap_or_else(|| "Everything is synced.".into())}
             </p>
-            <ul class="notices">
-                {move || {
-                    notices()
-                        .into_iter()
-                        .map(|n| {
-                            let id = n.id;
-                            let reason = n.notice.reason;
-                            view! {
-                                <li>
-                                    <div>
-                                        <strong>{n.notice.label.clone()}</strong>
-                                        <span class="muted small">
-                                            {format!(
-                                                " {} \u{b7} {}",
-                                                conflict_reason_text(reason),
-                                                browser::local_time(n.notice.at),
-                                            )}
-                                        </span>
-                                    </div>
-                                    <div class="actions">
-                                        <button class="secondary" on:click=move |_| act(Change::Restore(id))>
-                                            {restore_label(reason)}
-                                        </button>
-                                        <button class="secondary" on:click=move |_| act(Change::Dismiss(id))>
-                                            "Dismiss"
-                                        </button>
-                                    </div>
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </ul>
-        </Show>
-    }
+            <div class="actions">
+                <button type="button" class="secondary" on:click=move |_| leptos::task::spawn_local(ctx.sync())>
+                    "Sync now"
+                </button>
+            </div>
+        </div>
+        <SessionsKey />
+        <div class="field-group">
+            <span class="caption-head">{move || format!("Conflicts ({})", notices().len())}</span>
+            <Show
+                when=move || !notices().is_empty()
+                fallback=|| view! { <p class="muted">"No conflicts."</p> }
+            >
+                <p class="caption">
+                    "Both devices changed the same thing; the later change was kept. Restore puts \
+                     this version back."
+                </p>
+                <ul class="notices">
+                    {move || {
+                        notices()
+                            .into_iter()
+                            .map(|n| {
+                                let id = n.id;
+                                let reason = n.notice.reason;
+                                view! {
+                                    <li>
+                                        <div>
+                                            <strong>{n.notice.label.clone()}</strong>
+                                            <span class="caption">
+                                                {format!(
+                                                    " {} \u{b7} {}",
+                                                    conflict_reason_text(reason),
+                                                    browser::local_time(n.notice.at),
+                                                )}
+                                            </span>
+                                        </div>
+                                        <div class="actions">
+                                            <button type="button" class="secondary" on:click=move |_| act(Change::Restore(id))>
+                                                {restore_label(reason)}
+                                            </button>
+                                            <button type="button" class="secondary" on:click=move |_| act(Change::Dismiss(id))>
+                                                "Dismiss"
+                                            </button>
+                                        </div>
+                                    </li>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </ul>
+            </Show>
+        </div>
+    };
+    let body = view! {
+        {panel(0, tab, general)}
+        {panel(1, tab, terminal_fields(settings, inh, kind))}
+        {panel(2, tab, advanced_fields(ctx, settings, inh, kind))}
+        {panel(3, tab, sync_tab)}
+    };
+    modal(Parts {
+        title: Signal::derive(move || name.clone()),
+        subtitle: Some(Signal::derive(|| "Workspace settings".to_string())),
+        tabs: Some((&["General", "Terminal", "Advanced", "Sync"], tab)),
+        actions: None,
+        width: 640,
+        class: "workspace-settings",
+        body: body.into_any(),
+        error: Some(error),
+        left: None,
+        save: Some((
+            Signal::derive(move || {
+                if saving.get() {
+                    "Saving\u{2026}".to_string()
+                } else {
+                    "Save".to_string()
+                }
+            }),
+            saving.into(),
+        )),
+        on_save: Rc::new(save),
+        on_close: Rc::new(move || ctx.close(me)),
+        fixed: true,
+    })
     .into_any()
 }
 
@@ -1772,45 +2283,58 @@ fn SessionsKey() -> impl IntoView {
         };
         leptos::task::spawn_local(async move {
             let r = check_sessions_key(&crate::app::client(), &shared).await;
-            state.set(Some(r));
+            let _ = state.try_set(Some(r));
         });
     };
     load();
     let trust = move |key: [u8; 32]| {
         let fp = opnterm_web_core::sync::pin::fingerprint(&key);
-        if !browser::confirm(&format!(
-            "Trust the new sessions key?\n\nThe server now shows {fp}. Only trust it if your \
-             admin confirms they changed the key. Hosts set to server sessions are handed to \
-             whoever holds this key."
-        )) {
-            return;
-        }
         let Some(user) = ctx.account.with_value(|a| a.as_ref().map(|a| a.user().id)) else {
             return;
         };
-        leptos::task::spawn_local(async move {
-            trust_sessions_key(user, &key).await;
-            load();
-        });
+        ask_then(
+            Ask::new(
+                "Trust the new sessions key?",
+                &format!(
+                    "The server now shows {fp}. Only trust it if your admin confirms they \
+                     changed the key. Hosts set to server sessions are handed to whoever holds \
+                     this key."
+                ),
+                "Trust",
+                true,
+            ),
+            move || {
+                leptos::task::spawn_local(async move {
+                    trust_sessions_key(user, &key).await;
+                    load();
+                })
+            },
+        );
     };
     move || match state.get() {
         None | Some(Ok(None)) => ().into_any(),
         Some(Err(e)) => view! {
-            <h3>"Server sessions"</h3>
-            <p class="err small">{e}</p>
+            <div class="field-group">
+                <span class="caption-head">"Server sessions"</span>
+                <p class="err small">{e}</p>
+            </div>
         }
         .into_any(),
         Some(Ok(Some(v))) => {
             let changed = v.trust;
             view! {
-                <h3>{v.label}</h3>
-                {v.fingerprint.map(|fp| view! { <p class="mono small">{fp}</p> })}
-                <p class=if changed.is_some() { "err small" } else { "muted small" }>{v.note}</p>
-                {changed.map(|key| view! {
-                    <button class="secondary" on:click=move |_| trust(key)>
-                        "Trust the new key\u{2026}"
-                    </button>
-                })}
+                <div class="field-group">
+                    <span class="caption-head">{v.label}</span>
+                    {v.fingerprint.map(|fp| view! { <p class="mono small">{fp}</p> })}
+                    <p class=if changed.is_some() { "err small" } else { "caption" }>{v.note}</p>
+                    {changed.map(|key| view! {
+                        <div class="actions">
+                            <button type="button" class="secondary" on:click=move |_| trust(key)>
+                                "Trust the new key\u{2026}"
+                            </button>
+                        </div>
+                    })}
+                </div>
             }
             .into_any()
         }

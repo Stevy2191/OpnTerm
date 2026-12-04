@@ -11,6 +11,7 @@
 //! sent).
 
 use crate::app::{Ctx, client};
+use crate::modal::{Ask, ask_then};
 use leptos::prelude::*;
 use opnterm_web_core::anim::{self, ANIMATIONS, OFF};
 use opnterm_web_core::browser;
@@ -301,18 +302,26 @@ fn Users() -> impl IntoView {
             let email = email.clone();
             move |_| {
                 let to = !u.disabled;
-                if to
-                    && !browser::confirm(&format!(
-                        "Disable {email}? The account is signed out everywhere and can't sign \
-                         in until you enable it again."
-                    ))
-                {
-                    return;
+                let go = move || {
+                    ad.act(
+                        move |sh| async move { sync::admin_set_disabled(&client(), &sh, id, to).await },
+                        move |()| reload(),
+                    )
+                };
+                if to {
+                    ask_then(
+                        Ask::new(
+                            &format!("Disable {email}?"),
+                            "The account is signed out everywhere and can't sign in until you \
+                             enable it again.",
+                            "Disable",
+                            true,
+                        ),
+                        go,
+                    );
+                } else {
+                    go();
                 }
-                ad.act(
-                    move |sh| async move { sync::admin_set_disabled(&client(), &sh, id, to).await },
-                    move |()| reload(),
-                );
             }
         };
         let reset = {
@@ -323,23 +332,27 @@ fn Users() -> impl IntoView {
                 } else {
                     ""
                 };
-                if !browser::confirm(&format!(
-                    "Reset two-factor for {email}? Their authenticator and recovery codes stop \
-                     working and they are signed out everywhere. They sign in with their master \
-                     password alone{again}."
-                )) {
-                    return;
-                }
-                let email = email.clone();
-                ad.act(
-                    move |sh| async move { sync::admin_reset_two_factor(&client(), &sh, id).await },
-                    move |()| {
-                        ad.note.set(Some(format!(
-                            "Two-factor reset for {email}; signed out everywhere."
-                        )));
-                        reload();
-                    },
+                let q = Ask::new(
+                    &format!("Reset two-factor for {email}?"),
+                    &format!(
+                        "Their authenticator and recovery codes stop working and they are signed \
+                         out everywhere. They sign in with their master password alone{again}."
+                    ),
+                    "Reset",
+                    true,
                 );
+                let email = email.clone();
+                ask_then(q, move || {
+                    ad.act(
+                        move |sh| async move { sync::admin_reset_two_factor(&client(), &sh, id).await },
+                        move |()| {
+                            ad.note.set(Some(format!(
+                                "Two-factor reset for {email}; signed out everywhere."
+                            )));
+                            reload();
+                        },
+                    )
+                });
             }
         };
         let allow = move |ev: leptos::ev::Event| {
@@ -832,23 +845,30 @@ fn Backups() -> impl IntoView {
                 "Enter your master password to make a backup key.".into(),
             ));
         }
-        if status.get_untracked().is_some_and(|s| s.key_id.is_some())
-            && !browser::confirm(
-                "Make a new backup key? New backups use it; older backups still need the key \
-                 they were made with.",
-            )
-        {
-            return;
-        }
         let Some(h) = header() else { return };
-        ad.act(
-            move |sh| async move { sync::admin_new_backup_key(&client(), &sh, &h, &pw).await },
-            move |k| {
-                password.set(String::new());
-                new_key.set(Some((k.key, k.key_id)));
-                reload();
-            },
-        );
+        let go = move || {
+            ad.act(
+                move |sh| async move { sync::admin_new_backup_key(&client(), &sh, &h, &pw).await },
+                move |k| {
+                    password.set(String::new());
+                    new_key.set(Some((k.key, k.key_id)));
+                    reload();
+                },
+            )
+        };
+        if status.get_untracked().is_some_and(|s| s.key_id.is_some()) {
+            ask_then(
+                Ask::new(
+                    "Make a new backup key?",
+                    "New backups use it; older backups still need the key they were made with.",
+                    "Make a new key",
+                    false,
+                ),
+                go,
+            );
+        } else {
+            go();
+        }
     };
     let run = move |_| {
         ad.act(
@@ -1320,55 +1340,63 @@ fn Recovery() -> impl IntoView {
     let enable = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(p) = take_pw() else { return };
-        if !browser::confirm(
+        let q = Ask::text(
             "Turn on admin account recovery?\n\nAdmins of this server will be able to restore \
              anyone's access, and so to read their vault. Everyone is told at their next \
              sign-in or unlock before their vault takes part.",
-        ) {
-            return;
-        }
-        with_account(Box::new(move |a| {
-            Box::pin(async move {
-                let r = a.admin_recovery_enable(&p).await;
-                (a, r.map(|()| Some("Admin recovery is on.".to_string())))
-            })
-        }));
+            "Turn on",
+            true,
+        );
+        ask_then(q, move || {
+            with_account(Box::new(move |a| {
+                Box::pin(async move {
+                    let r = a.admin_recovery_enable(&p).await;
+                    (a, r.map(|()| Some("Admin recovery is on.".to_string())))
+                })
+            }))
+        });
     };
     let disable = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(p) = take_pw() else { return };
-        if !browser::confirm(
+        let q = Ask::text(
             "Turn off admin account recovery?\n\nThe recovery key and every account's sealed \
              copy are deleted, and open requests end. Turning it on again makes a new key.",
-        ) {
-            return;
-        }
-        with_account(Box::new(move |a| {
-            Box::pin(async move {
-                let r = a.admin_recovery_disable(&p).await;
-                (a, r.map(|()| Some("Admin recovery is off.".to_string())))
-            })
-        }));
+            "Turn off",
+            true,
+        );
+        ask_then(q, move || {
+            with_account(Box::new(move |a| {
+                Box::pin(async move {
+                    let r = a.admin_recovery_disable(&p).await;
+                    (a, r.map(|()| Some("Admin recovery is off.".to_string())))
+                })
+            }))
+        });
     };
     let approve = move |row: RecoveryRequestRow| {
-        if !browser::confirm(&format!(
-            "Restore access for {}?\n\nOnly if you checked, in person or on a call you \
-             trust, that they asked. You get a one-time code to give them; with it they set \
-             a new master password. It works once, for 24 hours.",
-            row.email
-        )) {
-            return;
-        }
-        with_account(Box::new(move |a| {
-            Box::pin(async move {
-                let r = a.admin_recovery_approve(&row).await;
-                let r = r.map(|code| {
-                    handed.set(Some((row.email.clone(), code.to_display())));
-                    None
-                });
-                (a, r)
-            })
-        }));
+        let q = Ask::text(
+            &format!(
+                "Restore access for {}?\n\nOnly if you checked, in person or on a call you \
+                 trust, that they asked. You get a one-time code to give them; with it they set \
+                 a new master password. It works once, for 24 hours.",
+                row.email
+            ),
+            "Restore access",
+            false,
+        );
+        ask_then(q, move || {
+            with_account(Box::new(move |a| {
+                Box::pin(async move {
+                    let r = a.admin_recovery_approve(&row).await;
+                    let r = r.map(|code| {
+                        handed.set(Some((row.email.clone(), code.to_display())));
+                        None
+                    });
+                    (a, r)
+                })
+            }))
+        });
     };
     let deny = move |id: uuid::Uuid| {
         ad.act(
@@ -1580,21 +1608,25 @@ fn ServerInfo() -> impl IntoView {
         });
     };
     let update = move |version: String| {
-        if !browser::confirm(&format!(
-            "Update the server to {version} now?\n\nThe server stops for a minute while the \
-             host's updater makes a backup (in the server's backups folder), pulls the new \
-             release and starts it. Open sessions on the server end."
-        )) {
-            return;
-        }
-        let v = version.clone();
-        ad.act(
-            move |sh| async move { sync::admin_update_run(&client(), &sh, &v).await },
-            move |()| {
-                load(false);
-                watch(version);
-            },
+        let q = Ask::text(
+            &format!(
+                "Update the server to {version} now?\n\nThe server stops for a minute while the \
+                 host's updater makes a backup (in the server's backups folder), pulls the new \
+                 release and starts it. Open sessions on the server end."
+            ),
+            "Update",
+            false,
         );
+        ask_then(q, move || {
+            let v = version.clone();
+            ad.act(
+                move |sh| async move { sync::admin_update_run(&client(), &sh, &v).await },
+                move |()| {
+                    load(false);
+                    watch(version);
+                },
+            )
+        });
     };
     // An update already under way when the page opens: watch it too.
     Effect::new(move || {

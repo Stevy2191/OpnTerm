@@ -92,7 +92,7 @@ with Browser(1100, 800) as b:
 
     # The first workspace: hosts can be added at once.
     b.js("document.querySelector('.side-foot .new-host').click()")
-    b.wait("!!document.querySelector('.details form, .details input')", "the host editor")
+    b.dialog("New host", "the host editor")
     assert not b.js("!!document.querySelector('.banner.err')"), b.js("document.querySelector('.banner.err')?.innerText")
     print("7 the first workspace takes hosts")
     b.shot("w8-4-vault.png")

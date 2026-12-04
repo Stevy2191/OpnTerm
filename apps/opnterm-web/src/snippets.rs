@@ -3,19 +3,20 @@
 //! "Send to" switch (this tab, the tabs picked with Ctrl-click or
 //! Cmd-click, all tabs) and a card per snippet of the tab's workspace.
 //! Sending asks for `{variables}` first and before reaching more than one
-//! tab; each line is typed followed by Enter. Snippets are edited in
-//! Hosts > Snippets.
+//! tab; each line is typed followed by Enter. The + makes a snippet and
+//! each card's menu edits or deletes it, in the snippet dialog.
 
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
-use opnterm_web_core::browser;
 use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::snippets::{
     SendTarget, placeholders, plan_send, preview_lines, render, send_summary, to_wire,
 };
 
 use crate::app::Ctx;
+use crate::frame::{Menu, Target};
+use crate::modal::{Ask, Dialog};
 use crate::terminal::Terms;
 
 /// How long a "Sent to ..." note stays.
@@ -32,9 +33,12 @@ pub fn SnippetsPanel() -> impl IntoView {
     let toast: RwSignal<Option<(u32, String)>> = RwSignal::new(None);
     let toasts = StoredValue::new(0u32);
 
-    // The focused tab's workspace and highlighting profile.
+    // The shown tab's workspace and highlighting profile; with the page
+    // shown, the sidebar's workspace (every snippet in it).
     let context = move || {
-        let id = terms.active.get()?;
+        let Some(id) = terms.active.get() else {
+            return ctx.workspace_id().map(|ws| (ws, None));
+        };
         let ws = terms
             .tabs
             .with(|t| t.iter().find(|t| t.id == id).map(|t| t.workspace))?;
@@ -43,6 +47,7 @@ pub fn SnippetsPanel() -> impl IntoView {
             .with(|s| s.get(&id).and_then(|s| s.profile.clone()));
         Some((ws, profile))
     };
+    let on_page = move || terms.active.get().is_none();
     let all_snippets = move || {
         let Some((ws, _)) = context() else {
             return Vec::new();
@@ -53,7 +58,7 @@ pub fn SnippetsPanel() -> impl IntoView {
     };
     let shown = move || {
         let profile = context().and_then(|c| c.1);
-        let everything = show_all.get();
+        let everything = show_all.get() || on_page();
         all_snippets()
             .into_iter()
             .filter(|s| everything || s.profile.is_none() || s.profile == profile)
@@ -61,6 +66,9 @@ pub fn SnippetsPanel() -> impl IntoView {
     };
     // Snippets kept for other device types.
     let hidden = move || {
+        if on_page() {
+            return 0;
+        }
         let profile = context().and_then(|c| c.1);
         all_snippets()
             .iter()
@@ -101,22 +109,28 @@ pub fn SnippetsPanel() -> impl IntoView {
             });
             return;
         }
-        if plan.needs_confirm
-            && !browser::confirm(&format!(
-                "Send \u{201c}{name}\u{201d} to {} tabs?\n\nEach tab receives the commands \
-                 as if you typed them.",
-                plan.send_to.len()
-            ))
-        {
-            return;
-        }
         let bytes = to_wire(&text);
-        let sent = plan
-            .send_to
-            .iter()
-            .filter(|t| terms.send_to(t.0 as u32, &bytes))
-            .count();
-        say(send_summary(sent, plan.skipped_disconnected));
+        let count = plan.send_to.len();
+        let needs_confirm = plan.needs_confirm;
+        let go = move || {
+            let sent = plan
+                .send_to
+                .iter()
+                .filter(|t| terms.send_to(t.0 as u32, &bytes))
+                .count();
+            say(send_summary(sent, plan.skipped_disconnected));
+        };
+        if needs_confirm {
+            let q = Ask::new(
+                &format!("Send \u{201c}{name}\u{201d} to {count} tabs?"),
+                "Each tab receives the commands as if you typed them.",
+                "Send",
+                false,
+            );
+            crate::modal::ask_then(q, go);
+        } else {
+            go();
+        }
     };
     let send = move |s: Snippet| {
         let vars = placeholders(&s.body);
@@ -149,7 +163,23 @@ pub fn SnippetsPanel() -> impl IntoView {
 
     view! {
         <aside class="snippets card" aria-label="Snippets">
-            <h3>"Snippets"</h3>
+            <div class="snippets-head">
+                <h3>"Snippets"</h3>
+                <button
+                    type="button"
+                    class="icon-btn new-snippet"
+                    title="New snippet"
+                    aria-label="New snippet"
+                    on:click=move |_| {
+                        if let Some((ws, _)) = context() {
+                            ctx.workspace.set(Some(ws));
+                        }
+                        ctx.open(Dialog::Snippet(None));
+                    }
+                >
+                    "+"
+                </button>
+            </div>
             <div class="small muted">"Send to"</div>
             <div class="segs" role="group" aria-label="Send to">
                 {segment(SendTarget::ThisTab, "This tab")}
@@ -214,10 +244,34 @@ pub fn SnippetsPanel() -> impl IntoView {
                     children=move |s| {
                         let preview = preview_lines(&s.body, 2).join("\n");
                         let one = s.clone();
+                        let target = Target::Snippet(s.workspace, s.id);
+                        let menu_at = move |x: f64, y: f64| {
+                            ctx.workspace.set(Some(s.workspace));
+                            ctx.menu.set(Some(Menu { target, x, y, up: false }));
+                        };
                         view! {
-                            <li class="snippet">
+                            <li
+                                class="snippet"
+                                on:contextmenu=move |ev: web_sys::MouseEvent| {
+                                    ev.prevent_default();
+                                    menu_at(f64::from(ev.client_x()), f64::from(ev.client_y()));
+                                }
+                            >
                                 <div class="snippet-head">
                                     <span class="name">{s.name.clone()}</span>
+                                    <button
+                                        type="button"
+                                        class="icon-btn snippet-menu"
+                                        title="Edit or delete"
+                                        aria-label="Snippet menu"
+                                        aria-haspopup="menu"
+                                        on:click=move |ev: web_sys::MouseEvent| {
+                                            ev.stop_propagation();
+                                            menu_at(f64::from(ev.client_x()), f64::from(ev.client_y()));
+                                        }
+                                    >
+                                        "\u{22ef}"
+                                    </button>
                                     <button class="secondary" on:click=move |_| send(one.clone())>
                                         "Send"
                                     </button>
@@ -234,7 +288,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                         if context().is_none() {
                             "Open a session to send snippets."
                         } else {
-                            "No snippets here yet. Add them in Hosts > Snippets."
+                            "No snippets yet. Click + to save a command you send often."
                         }
                     }}
                 </p>

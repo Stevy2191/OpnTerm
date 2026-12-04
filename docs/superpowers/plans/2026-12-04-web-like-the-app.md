@@ -31,7 +31,7 @@ restoring a backup, discovery) is 0.4.2 and is built in this layout.
 | Plan written | Done | 2026-12-04 · LordSodomiser (Claude) |
 | 1: the window: sidebar, title bar with tabs, status bar, fonts | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 2: the host tree in the sidebar, row buttons and right-click menus | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 3: dialogs: host editor, folder settings, credentials, snippets, confirmations | Not started | |
+| 3: dialogs: host editor, folder settings, credentials, snippets, confirmations | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 4: the Settings dialog, with the server's admin sections | Not started | |
 | 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Not started | |
 | 6: sign-in, lock and account screens; skin variants and wording | Not started | |
@@ -178,3 +178,30 @@ explanation on the left and the control on the right, **Done** in the footer.
   - **Long press:** a phone's browser turns a long press into a right-click
     on Android; on iPhones the menu needs the drawer's row buttons until a long
     press of our own is added (part 7).
+- 2026-12-04, part 3:
+  - **Credentials** is the app's table (Name, Username, Signs in with, Used
+    by) with **New credential** at the top; a row opens the credential
+    editor over the list, as the app does, not beside it.
+  - **Dialogs stack** as in the app: the host editor's **Edit folder** and
+    **Credentials…** open over it, and Esc closes only the top one.
+  - **Folder and workspace settings** have tabs like the host editor
+    (General, Terminal, Advanced; the workspace adds **Sync**, with Sync
+    now, the server's sessions key and the conflicts). The status bar's
+    conflicts open the Sync tab. **Workspace settings…** stays in the gear's
+    menu until part 4.
+  - **Host editor:** the web page edits Start in tmux on the Terminal tab
+    and shows how many port forwards there are on the Forwarding tab; the
+    rest of both tabs is edited in the apps and kept on save. **Test
+    connection** is not on the web page, so **Delete…** is the footer's
+    secondary action. The "Connection route" switch is left out (the web
+    page always goes through its server).
+  - **Snippets:** the title bar's **Snippets** button is always there and
+    the panel sits beside the page too, listing the workspace's snippets;
+    its **+** makes one and each card's menu (the card's button or a
+    right-click) edits or deletes it. The gear menu's **Snippets…** is gone.
+  - **Confirmations:** every `window.confirm` on the page uses the app's
+    confirm dialog now: the editors and menus, sign-out with unsynced
+    changes, Files, the snippets panel, server sessions and the admin area.
+  - **Rename…** is in the host and folder menus.
+  - Browser tests: `w12_dialogs.py` covers the dialogs; the tests' helpers
+    answer the confirm dialog as they answered `window.confirm`.

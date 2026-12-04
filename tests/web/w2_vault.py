@@ -40,10 +40,12 @@ with Browser(1100, 700) as b:
     assert {"Open terminal", "Open files", "Edit\u2026", "Copy address", "Copy password"} <= set(items), items
     b.js("window.__item('Edit\u2026')")
     b.wait("!!window.__label('Address')", "the host editor")
-    fields = b.js("[window.__label('Address').querySelector('input').value, window.__label('Port').querySelector('input').value, document.querySelector('.details').innerText]")
+    fields = b.js("[window.__label('Address').querySelector('input').value, window.__label('Port').querySelector('input').value, window.__top().innerText]")
     assert fields[0] == "127.0.0.1" and fields[1] == "2222" and "Fixture" in fields[2], fields
     print("4 menu:", items, "| editor:", fields[:2])
     b.shot("w2-vault.png")
+    b.cancel()
+    b.wait("!document.querySelector('.modal')", "the editor closed")
 
     b.row_menu("modern", "Copy password")
     b.wait("document.querySelector('.statusbar .status-item.ok')?.innerText", "the copy note")

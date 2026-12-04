@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Dialogs in the apps' look: a panel over the window with a title and a
+//! subtitle, tabs under them, the body, and a footer with the secondary
+//! action on the left and Cancel / Save on the right. Esc closes the top
+//! one; Enter saves (the panel is a form).
+//!
+//! Editors open as a stack (`Ctx::dialogs`, the newest on top), as in the
+//! apps: the host editor's "Edit folder" opens folder settings over it.
+//! Confirmations ([`ask`]) are the apps' confirm dialog, over everything,
+//! instead of the browser's.
+
+use crate::app::Ctx;
+use leptos::prelude::*;
+use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
+use std::cell::Cell;
+use std::rc::Rc;
+use wasm_bindgen::JsCast;
+
+/// An open dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Dialog {
+    /// The host editor: a host, or a new one in `folder`.
+    Host {
+        id: Option<HostId>,
+        folder: Option<FolderId>,
+    },
+    /// Folder settings: a folder, or a new one in `parent`.
+    Folder {
+        id: Option<FolderId>,
+        parent: Option<FolderId>,
+    },
+    /// Workspace settings; `sync` opens them on the Sync tab (conflicts).
+    Workspace { sync: bool },
+    /// The saved credentials.
+    Credentials,
+    /// The credential editor: a credential, or a new one.
+    Credential(Option<CredentialId>),
+    /// The snippet editor: a snippet, or a new one.
+    Snippet(Option<SnippetId>),
+    /// Rename… from a host's or folder's menu.
+    Rename(Renaming),
+}
+
+/// What Rename… renames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Renaming {
+    Host(WorkspaceId, HostId),
+    Folder(WorkspaceId, FolderId),
+}
+
+/// A question with a yes and a no, as the apps' confirm dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub(crate) title: String,
+    pub(crate) body: String,
+    /// The yes button's label ("Delete").
+    pub(crate) action: String,
+    /// The yes button is red (it destroys something).
+    pub(crate) danger: bool,
+}
+
+impl Ask {
+    /// A question written as "Title?\n\nWhat happens." (the first
+    /// paragraph is the title, the rest the body).
+    pub(crate) fn text(text: &str, action: &str, danger: bool) -> Ask {
+        let (title, body) = text.split_once("\n\n").unwrap_or((text, ""));
+        Ask {
+            title: title.to_string(),
+            body: body.to_string(),
+            action: action.to_string(),
+            danger,
+        }
+    }
+
+    pub(crate) fn new(title: &str, body: &str, action: &str, danger: bool) -> Ask {
+        Ask {
+            title: title.to_string(),
+            body: body.to_string(),
+            action: action.to_string(),
+            danger,
+        }
+    }
+}
+
+/// The open question and where its answer goes.
+#[derive(Clone, Copy)]
+struct Asker {
+    shown: RwSignal<Option<Ask>>,
+    reply: StoredValue<Option<futures::channel::oneshot::Sender<bool>>, LocalStorage>,
+}
+
+thread_local! {
+    static ASKER: Cell<Option<Asker>> = const { Cell::new(None) };
+}
+
+fn asker() -> Option<Asker> {
+    ASKER.with(Cell::get)
+}
+
+/// Asks `q` in the apps' confirm dialog; true when the person said yes.
+/// A question asked while another is open answers that one "no".
+pub(crate) async fn ask(q: Ask) -> bool {
+    let Some(a) = asker() else { return false };
+    let (tx, rx) = futures::channel::oneshot::channel();
+    if let Some(old) = a.reply.try_update_value(|r| r.replace(tx)).flatten() {
+        let _ = old.send(false);
+    }
+    let _ = a.shown.try_set(Some(q));
+    rx.await.unwrap_or(false)
+}
+
+/// Asks `q`, then runs `then` if the answer was yes.
+pub(crate) fn ask_then(q: Ask, then: impl FnOnce() + 'static) {
+    leptos::task::spawn_local(async move {
+        if ask(q).await {
+            then();
+        }
+    });
+}
+
+fn answer(yes: bool) {
+    let Some(a) = asker() else { return };
+    let _ = a.shown.try_set(None);
+    if let Some(tx) = a.reply.try_update_value(Option::take).flatten() {
+        let _ = tx.send(yes);
+    }
+}
+
+/// Closes an open question ("no"), on lock and sign-out.
+pub(crate) fn dismiss_question() {
+    if asker().is_some_and(|a| a.shown.try_get_untracked().flatten().is_some()) {
+        answer(false);
+    }
+}
+
+impl Ctx {
+    /// Opens `d` over the dialogs already open (an open one comes to the top).
+    pub(crate) fn open(&self, d: Dialog) {
+        self.menu.set(None);
+        let same = |x: &Dialog| match (x, &d) {
+            (Dialog::Workspace { .. }, Dialog::Workspace { .. }) => true,
+            _ => *x == d,
+        };
+        self.dialogs.update(|s| {
+            s.retain(|x| !same(x));
+            s.push(d);
+        });
+    }
+
+    /// Closes dialog `d` (and nothing else).
+    pub(crate) fn close(&self, d: Dialog) {
+        self.dialogs.update(|s| s.retain(|x| *x != d));
+    }
+}
+
+/// A segmented control in the apps' look, with its caption: one button
+/// per `(value, label)`; `off` lists values shown but not available (with
+/// `note` as their tooltip). A click sets `value`, or calls `pick` instead.
+pub(crate) fn segments(
+    caption: &'static str,
+    value: RwSignal<String>,
+    options: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
+    off: &'static [&'static str],
+    note: Option<&'static str>,
+    pick: Option<Callback<String>>,
+) -> impl IntoView {
+    view! {
+        <div class="field">
+            <span class="caption">{caption}</span>
+            <div class="segments" role="radiogroup" aria-label=caption>
+                {move || {
+                    let current = value.get();
+                    options()
+                        .into_iter()
+                        .map(|(v, label)| {
+                            let on = v == current;
+                            let disabled = off.contains(&v.as_str());
+                            view! {
+                                <button
+                                    type="button"
+                                    class="segment"
+                                    class:current=on
+                                    role="radio"
+                                    aria-checked=on.to_string()
+                                    disabled=disabled
+                                    title=disabled.then_some(note).flatten()
+                                    on:click=move |_| match pick {
+                                        Some(p) => p.run(v.clone()),
+                                        None => value.set(v.clone()),
+                                    }
+                                >
+                                    {label}
+                                </button>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </div>
+        </div>
+    }
+}
+
+/// What a dialog is made of.
+pub(crate) struct Parts {
+    pub(crate) title: Signal<String>,
+    pub(crate) subtitle: Option<Signal<String>>,
+    /// The tab labels and the shown tab (the body shows its panels by it).
+    pub(crate) tabs: Option<(&'static [&'static str], RwSignal<usize>)>,
+    /// Beside the title, on the right (the credentials' New credential).
+    pub(crate) actions: Option<AnyView>,
+    /// The panel's width in pixels (the apps' sizes: 640, 560, 520, 420).
+    pub(crate) width: u32,
+    /// A class for the panel ("host-editor").
+    pub(crate) class: &'static str,
+    pub(crate) body: AnyView,
+    pub(crate) error: Option<RwSignal<Option<String>>>,
+    /// The secondary action, on the footer's left (Delete…).
+    pub(crate) left: Option<AnyView>,
+    /// The primary button's label and whether it is busy; `None` gives a
+    /// Done button that closes.
+    pub(crate) save: Option<(Signal<String>, Signal<bool>)>,
+    /// Called by Save and Enter.
+    pub(crate) on_save: Rc<dyn Fn()>,
+    /// Called by Cancel, Done and Esc.
+    pub(crate) on_close: Rc<dyn Fn()>,
+    /// The body keeps a fixed height, so switching tabs does not move the
+    /// dialog (the host editor).
+    pub(crate) fixed: bool,
+}
+
+/// The dialog's panel over a dimmed window.
+pub(crate) fn modal(p: Parts) -> impl IntoView {
+    let panel: NodeRef<leptos::html::Form> = NodeRef::new();
+    // The first field gets the keyboard, as in the apps.
+    Effect::new(move |_| {
+        if let Some(form) = panel.get() {
+            focus_first(&form);
+        }
+    });
+    let Parts {
+        title,
+        subtitle,
+        tabs,
+        actions,
+        width,
+        class,
+        body,
+        error,
+        left,
+        save,
+        on_save,
+        on_close,
+        fixed,
+    } = p;
+    let close = on_close.clone();
+    let tab_bar = tabs.map(|(labels, shown)| {
+        view! {
+            <div class="modal-tabs" role="tablist">
+                {labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, label)| {
+                        view! {
+                            <button
+                                type="button"
+                                role="tab"
+                                class="modal-tab"
+                                class:current=move || shown.get() == i
+                                aria-selected=move || (shown.get() == i).to_string()
+                                on:click=move |_| shown.set(i)
+                            >
+                                {*label}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        }
+    });
+    let footer_right = match save {
+        Some((label, busy)) => {
+            let cancel = on_close.clone();
+            view! {
+                <button type="button" class="secondary" on:click=move |_| cancel()>"Cancel"</button>
+                <button type="submit" class="primary" disabled=move || busy.get()>{move || label.get()}</button>
+            }
+            .into_any()
+        }
+        None => {
+            let done = on_close.clone();
+            view! { <button type="button" class="secondary" on:click=move |_| done()>"Done"</button> }
+                .into_any()
+        }
+    };
+    view! {
+        <div class="overlay modal-backdrop" on:mousedown=move |ev: web_sys::MouseEvent| {
+            // A click on the dimmed window, not the panel, does nothing (as
+            // in the apps), and does not take the focus away.
+            if ev.target() == ev.current_target() {
+                ev.prevent_default();
+            }
+        }>
+            <form
+                class=format!("modal {class}")
+                role="dialog"
+                aria-modal="true"
+                tabindex="-1"
+                node_ref=panel
+                style:width=format!("{width}px")
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    on_save();
+                }
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Escape" {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        close();
+                    }
+                }
+            >
+                <div class="modal-head">
+                    <span class="modal-title">{move || title.get()}</span>
+                    {subtitle.map(|s| view! { <span class="modal-subtitle">{move || s.get()}</span> })}
+                    {actions}
+                </div>
+                {tab_bar}
+                <div class="modal-body" class:fixed=fixed>{body}</div>
+                {error.map(|e| view! {
+                    <Show when=move || e.get().is_some()>
+                        <div class="modal-errors">
+                            <p class="err" role="alert">{move || e.get()}</p>
+                        </div>
+                    </Show>
+                })}
+                <div class="modal-foot">
+                    {left}
+                    <span class="spacer"></span>
+                    {footer_right}
+                </div>
+            </form>
+        </div>
+    }
+}
+
+/// Puts the keyboard in the first field of `root` (else in the panel, so
+/// Esc still reaches it).
+fn focus_first(root: &web_sys::HtmlFormElement) {
+    let pick = root
+        .query_selector(
+            ".modal-body input:not([type=hidden]):not([disabled]), .modal-body select, \
+             .modal-body textarea",
+        )
+        .ok()
+        .flatten()
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    let _ = match pick {
+        Some(el) => el.focus(),
+        None => root.focus(),
+    };
+}
+
+/// The open dialogs, newest on top, and the open question over them.
+#[component]
+pub(crate) fn Dialogs() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let shown = RwSignal::new(None::<Ask>);
+    ASKER.with(|a| {
+        a.set(Some(Asker {
+            shown,
+            reply: StoredValue::new_local(None),
+        }))
+    });
+    // Esc with the keyboard outside every dialog (a dialog just closed):
+    // the top one closes.
+    window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() != "Escape" || ev.default_prevented() {
+            return;
+        }
+        if shown.get_untracked().is_some() {
+            answer(false);
+        } else if let Some(top) = ctx.dialogs.get_untracked().last().copied() {
+            ctx.close(top);
+        }
+    });
+    view! {
+        <For
+            each=move || ctx.dialogs.get()
+            key=|d| *d
+            children=move |d| crate::editors::dialog_view(d)
+        />
+        {move || shown.get().map(question)}
+    }
+}
+
+/// The apps' confirm dialog: the question, Cancel and the action.
+fn question(q: Ask) -> impl IntoView {
+    let yes: NodeRef<leptos::html::Button> = NodeRef::new();
+    Effect::new(move |_| {
+        if let Some(b) = yes.get() {
+            let _ = b.focus();
+        }
+    });
+    view! {
+        <div class="overlay modal-backdrop confirm-backdrop">
+            <form
+                class="modal confirm"
+                role="alertdialog"
+                aria-modal="true"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    answer(true);
+                }
+                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Escape" {
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        answer(false);
+                    }
+                }
+            >
+                <div class="confirm-text">
+                    <span class="modal-title">{q.title}</span>
+                    {(!q.body.is_empty()).then(|| view! { <p class="confirm-body">{q.body}</p> })}
+                </div>
+                <div class="modal-foot">
+                    <span class="spacer"></span>
+                    <button type="button" class="secondary confirm-no" on:click=move |_| answer(false)>
+                        "Cancel"
+                    </button>
+                    <button
+                        type="submit"
+                        class=if q.danger { "confirm-yes danger-solid" } else { "confirm-yes primary" }
+                        node_ref=yes
+                    >
+                        {q.action}
+                    </button>
+                </div>
+            </form>
+        </div>
+    }
+}

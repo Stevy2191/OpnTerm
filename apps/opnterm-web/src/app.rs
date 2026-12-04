@@ -19,7 +19,7 @@ use opnterm_web_core::FetchTransport;
 use opnterm_web_core::account::{SignInStep, WebAccount, finish_sign_in, start_sign_in};
 use opnterm_web_core::browser;
 use opnterm_web_core::cache::ItemCache;
-use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
+use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
@@ -64,7 +64,8 @@ pub(crate) enum Sel {
     Folder(FolderId),
 }
 
-/// What the page shows when no session tab is shown.
+/// What the page shows when no session tab is shown. Editors are dialogs
+/// over it (`Ctx::dialogs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pane {
     /// The Dashboard (the page's home).
@@ -73,23 +74,6 @@ pub(crate) enum Pane {
     Dashboard,
     /// A host's figures and graphs from the server's checks.
     Metrics(HostId),
-    /// The host editor: a host, or a new one in `folder`.
-    EditHost {
-        id: Option<HostId>,
-        folder: Option<FolderId>,
-    },
-    /// The folder editor: a folder, or a new one in `parent`.
-    EditFolder {
-        id: Option<FolderId>,
-        parent: Option<FolderId>,
-    },
-    /// The saved credentials, none picked.
-    Credentials,
-    Credential(Option<CredentialId>),
-    /// The snippets, none picked.
-    Snippets,
-    Snippet(Option<SnippetId>),
-    Workspace,
     /// The server's admin area (admins only).
     Admin,
 }
@@ -141,6 +125,8 @@ pub(crate) struct Ctx {
     pub(crate) expanded: RwSignal<HashSet<FolderId>>,
     pub(crate) selected: RwSignal<Option<Sel>>,
     pub(crate) pane: RwSignal<Pane>,
+    /// The open dialogs (editors), the newest on top.
+    pub(crate) dialogs: RwSignal<Vec<crate::modal::Dialog>>,
     /// The sidebar is shown (on a phone: the drawer is open).
     pub(crate) side_open: RwSignal<bool>,
     /// An open menu (right-click, or the Settings button).
@@ -201,6 +187,7 @@ impl Ctx {
             expanded: RwSignal::new(HashSet::new()),
             selected: RwSignal::new(None),
             pane: RwSignal::new(Pane::Empty),
+            dialogs: RwSignal::new(Vec::new()),
             side_open: RwSignal::new(true),
             menu: RwSignal::new(None),
             sync_ticket: StoredValue::new(0),
@@ -289,6 +276,8 @@ impl Ctx {
 
     fn reset_view(&self) {
         self.pane.set(Pane::Empty);
+        self.dialogs.set(Vec::new());
+        crate::modal::dismiss_question();
         self.selected.set(None);
         self.menu.set(None);
         self.filter.set(String::new());
@@ -393,10 +382,25 @@ impl Ctx {
             let _ = a.sync().await;
         }
         let n = a.unsynced();
-        if n > 0 && !browser::confirm(&unsynced_sign_out(n)) {
+        if n > 0 {
+            // Asked with the account back, so the page works meanwhile.
             self.busy.set(false);
             self.put_back(a);
-            return;
+            let yes = crate::modal::ask(crate::modal::Ask::new(
+                "Sign out?",
+                &unsynced_sign_out(n),
+                "Sign out",
+                true,
+            ))
+            .await;
+            if !yes {
+                return;
+            }
+            let Some(again) = self.take_when_free().await else {
+                return;
+            };
+            a = again;
+            self.busy.set(true);
         }
         let _ = a.sign_out().await;
         self.busy.set(false);
@@ -448,14 +452,6 @@ impl Ctx {
             },
             Duration::from_millis(1500),
         );
-    }
-
-    /// Shows `to` once a change has gone through, unless the person has
-    /// moved on from `here` (the pane the change was made in) meanwhile.
-    pub(crate) fn move_from(&self, here: Pane, to: Pane) {
-        if self.pane.get_untracked() == here {
-            self.pane.set(to);
-        }
     }
 
     /// Runs `f` on the shown workspace, without tracking (for editors,
@@ -642,13 +638,15 @@ pub fn App() -> impl IntoView {
                             </button>
                         </p>
                     </Show>
-                    <Show when=page_shown>
-                        <crate::frame::Page />
-                    </Show>
-                    // Mounted for as long as the tabs are open (locked too), so
-                    // sessions and scrollback survive; shown only on their tab.
-                    <div class="sessions" class:hidden=move || !terminal_shown()>
-                        <Bench />
+                    <div class="work">
+                        <Show when=page_shown>
+                            <crate::frame::Page />
+                        </Show>
+                        // Mounted for as long as the tabs are open (locked too), so
+                        // sessions and scrollback survive; shown only on their tab.
+                        <div class="sessions" class:hidden=move || !terminal_shown()>
+                            <Bench />
+                        </div>
                         <Show when=move || terms.snippets_open.get()>
                             <crate::snippets::SnippetsPanel />
                         </Show>
@@ -682,6 +680,7 @@ pub fn App() -> impl IntoView {
                     </p>
                 </div>
             </Show>
+            <crate::modal::Dialogs />
             <crate::frame::MenuView />
             <Questions />
             <crate::passkey::PasskeyDialog />

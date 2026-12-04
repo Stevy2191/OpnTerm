@@ -213,7 +213,7 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                                         class="secondary small"
                                         title="Open the host editor at Collect metrics"
                                         on:click=move |_| {
-                                            ctx.pane.set(Pane::EditHost { id: Some(id), folder: None })
+                                            ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
                                         }
                                     >
                                         "Set up\u{2026}"
@@ -401,7 +401,7 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
                 "Dashboard"
             </button>
             <button class="secondary" on:click=move |_| {
-                ctx.pane.set(Pane::EditHost { id: Some(id), folder: None })
+                ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
             }>"Edit host"</button>
         </div>
         {move || match row() {
