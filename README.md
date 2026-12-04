@@ -14,14 +14,16 @@ open them in tabs and split panes next to a local shell.
 ![OpnTerm with the host sidebar, a local shell and a split pane](docs/screenshots/main.png)
 
 Free and open source, for Apple Silicon Macs and x86-64 Linux (Debian, Ubuntu, Fedora,
-Arch), with an Android app. Your hosts and secrets stay on your computer, or sync
-end-to-end encrypted through a server you host yourself.
+Arch), with an Android app; a Windows app is on the [roadmap](docs/ROADMAP.md). Your
+hosts and secrets stay on your computer, or sync end-to-end encrypted through a server
+you host yourself.
 
 ## Download
 
 Get the package for your system from the
 **[latest release](https://github.com/Stevy2191/OpnTerm/releases/latest)**: `.dmg`
-(macOS), `.deb`, `.rpm` or `.pkg.tar.zst` (Linux), `.apk` (Android).
+(macOS), `.deb`, `.rpm` or `.pkg.tar.zst` (Linux), `.apk` (Android). There is no
+Windows build yet: a Windows app is planned.
 
 The Mac app isn't notarized yet, so the first launch needs a right-click > **Open**.
 **[docs/INSTALLING.md](docs/INSTALLING.md)** has the steps for each system, updating,

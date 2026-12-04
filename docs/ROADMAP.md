@@ -11,11 +11,12 @@ Back to the [README](../README.md).
 | **D** | Dashboard: host status, CPU, memory, disk and Docker at a glance, device-local | Done |
 | **3** | Self-hosted server: accounts, passkeys, encrypted sync between devices | Mostly done: server, accounts, invites and two-factor sign-in; end-to-end encrypted sync; browser client with passkeys; sessions, tunnels, monitoring and scheduled snippets on the server; account recovery with the recovery key, and optional admin recovery (0.4.0); server updates from the web page, with a backup first (0.4.0). Still to come: getting started in the browser alone (importing, restoring a backup), then the browser's remaining settings |
 | **4** | Gateway: reach home and private networks with no port forwarding (see below) | In progress: WireGuard networks in the apps done |
-| **1c** | RDP | Later (the Windows app covers it for now) |
+| **1c** | RDP | Later (Microsoft's Windows App, the Remote Desktop client, covers it for now) |
 | **1d** | Serial console (USB console cables) | Later |
 | **5** | VNC | Planned |
 | **6** | Organizations: shared folders and credentials | Planned |
 | **7** | Automation scripts | Planned |
+| **W** | Windows app: the desktop app on Windows 10 and 11 (x86-64 and Arm), with an installer and in-app updates | Planned |
 | **A** | Android app: vault with fingerprint unlock, hosts, SSH/Telnet terminal with an extra-keys row, background sessions, WireGuard networks, signed APK updates (Obtainium works too); host sync and QR pairing once the server is ready | In progress |
 
 ## Phase 4: the gateway
