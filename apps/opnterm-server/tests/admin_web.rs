@@ -139,10 +139,79 @@ fn update_notice_only_when_turned_on() {
     assert_eq!(v["newer"], json!(true));
     assert!(v["checked_at"].as_i64().is_some());
     assert!(asked.try_recv().is_ok());
-    // Once a day: the second look uses the answer it has.
+    // Once an hour: the second look uses the answer it has.
     let (_, again) = s.get_auth("/v1/admin/update", &a);
     assert_eq!(again["latest"], json!("v999.0.0"));
     assert!(asked.try_recv().is_err(), "asked twice");
+}
+
+/// "Check now" asks again, at most every 30 seconds; "Update" only writes a
+/// request for the host's updater, only for the newer release found, only
+/// when the updater is there, and one at a time.
+#[test]
+fn update_from_the_web_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, asked) = fake_github(
+        r#"{"tag_name":"v999.0.0","html_url":"https://github.com/stevy2191/opnterm/releases/tag/v999.0.0"}"#,
+    );
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_TEST_RELEASES_URL", &url)]);
+    let a = access(&reg);
+    let (_, breg) = user(&s, dir.path(), "user@example.com");
+    let run = |t: &str, v: &str| s.post_auth("/v1/admin/update/run", t, &json!({"version": v}));
+
+    // Nothing found yet, no updater: refused.
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(v["can_update"], json!(false), "{v}");
+    assert_eq!(run(&a, "999.0.0").0, 400);
+
+    s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "update_check": true}),
+    );
+    s.get_auth("/v1/admin/update", &a);
+    assert!(asked.try_recv().is_ok());
+    // "Check now" right after: still the answer it has.
+    let (_, v) = s.get_auth("/v1/admin/update?refresh=1", &a);
+    assert_eq!(v["latest"], json!("v999.0.0"));
+    assert!(asked.try_recv().is_err(), "asked within 30 seconds");
+
+    // Without the updater the button is not offered and the request refused.
+    assert_eq!(run(&a, "999.0.0").0, 400);
+    let upd = dir.path().join("update");
+    std::fs::create_dir_all(&upd).unwrap();
+    std::fs::write(upd.join("updater"), "systemd\n").unwrap();
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(v["can_update"], json!(true), "{v}");
+
+    // Admins only; only the release the check found.
+    assert_eq!(run(&access(&breg), "999.0.0").0, 403);
+    for wrong in ["998.0.0", "1000.0.0", "nonsense", ""] {
+        assert_eq!(run(&a, wrong).0, 400, "{wrong}");
+    }
+    assert!(!upd.join("request").exists());
+    let (st, v) = run(&a, "v999.0.0");
+    assert_eq!(st, 200, "{v}");
+    let req: Value = serde_json::from_slice(&std::fs::read(upd.join("request")).unwrap()).unwrap();
+    assert_eq!(req["version"], json!("999.0.0"));
+    // One at a time.
+    assert_eq!(run(&a, "999.0.0").0, 429);
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(v["update"]["state"], json!("requested"), "{v}");
+
+    // The updater's word, once newer than the request, is what shows.
+    let at = req["at"].as_i64().unwrap() + 1;
+    std::fs::remove_file(upd.join("request")).unwrap();
+    std::fs::write(
+        upd.join("status"),
+        format!(r#"{{"state":"failed","version":"999.0.0","at":{at},"message":"no space left"}}"#),
+    )
+    .unwrap();
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(v["update"]["state"], json!("failed"), "{v}");
+    assert_eq!(v["update"]["message"], json!("no space left"));
+    // A failed update may be tried again.
+    assert_eq!(run(&a, "999.0.0").0, 200);
 }
 
 #[test]

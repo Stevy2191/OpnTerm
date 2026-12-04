@@ -521,12 +521,33 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    /// With `refresh` ("Check now"), the server asks GitHub again.
     pub async fn admin_update_status(
         &self,
         access: &str,
+        refresh: bool,
     ) -> Result<opnterm_proto::UpdateStatus, SyncError> {
-        self.call(Method::Get, paths::ADMIN_UPDATE, None, Some(access))
-            .await
+        let path = if refresh {
+            format!("{}?refresh=1", paths::ADMIN_UPDATE)
+        } else {
+            paths::ADMIN_UPDATE.to_string()
+        };
+        self.call(Method::Get, &path, None, Some(access)).await
+    }
+
+    pub async fn admin_update_run(&self, access: &str, version: &str) -> Result<(), SyncError> {
+        let body = to_value(&opnterm_proto::UpdateRequest {
+            version: version.to_string(),
+        })?;
+        let _: Empty = self
+            .call(
+                Method::Post,
+                paths::ADMIN_UPDATE_RUN,
+                Some(body),
+                Some(access),
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn admin_backup_status(&self, access: &str) -> Result<BackupStatus, SyncError> {

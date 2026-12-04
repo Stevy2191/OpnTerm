@@ -640,9 +640,20 @@ pub async fn admin_reset_two_factor<T: Transport>(
 pub async fn admin_update_status<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,
+    refresh: bool,
 ) -> Result<opnterm_proto::UpdateStatus, SyncError> {
     let access = fresh_access(client, shared).await?;
-    shared.note(client.admin_update_status(access.expose()).await)
+    shared.note(client.admin_update_status(access.expose(), refresh).await)
+}
+
+/// Asks the host's updater to move the server to `version` (admins only).
+pub async fn admin_update_run<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    version: &str,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_update_run(access.expose(), version).await)
 }
 
 /// Server backups: status, last run and the backups kept (admins only).

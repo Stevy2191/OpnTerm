@@ -104,6 +104,8 @@ The installer puts a small command next to `compose.yml`
 | `opnterm-server ports` | Lists the published ports |
 | `opnterm-server status` | The server's address, ports and container state |
 | `opnterm-server upgrade` | Runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
+| `opnterm-server apply-update` | Carries out an update an admin asked for on the web page (the `opnterm-update` systemd unit runs it; see [Upgrade](#upgrade-back-up-and-restore)) |
+| `opnterm-server rollback [FILE] [--yes]` | Goes back to the state before the last update (or `FILE`, an `opnterm-pre-update-*.tar.gz`) |
 
 Publishing is done here because Docker can't add a port of this machine from inside
 the container. Ports must be 1024 or above, free on this machine, outside the
@@ -155,7 +157,11 @@ address everywhere:
      proxy host in NPM for `opnterm.example.net` forwarding to
      `http://<server-host>:8740`, and add the hostname to the tunnel the same way as
      your other NPM sites. Turn on NPM's "Websockets Support": the web client's
-     terminals need it (Cloudflare Tunnel passes WebSockets on by itself).
+     terminals need it (Cloudflare Tunnel passes WebSockets on by itself). Leave NPM's
+     "Cache Assets" off: the server already tells browsers when its files change,
+     and a proxy cache can mix files of two releases after an update (servers
+     before 0.4.0 then show a blank page; a hard refresh after turning it off fixes
+     it).
 2. **Public address.** The installer asks for it (or `--url
    https://opnterm.example.net`). It must be the exact public address: the server
    puts it in setup and invite links. To change it later, re-run the installer with
@@ -247,6 +253,32 @@ The server pings every 30 seconds, so any idle timeout above a minute is enough.
   server. By hand: `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
   `latest`).
+- **Update from the web page:** with **Tell me when a newer server is out** on
+  (Admin > Server), the server asks GitHub at most once an hour, or at once with
+  **Check now**. When a newer release is out, **Update to X.Y.Z** asks the host to
+  update. The server itself never touches Docker: it only writes
+  `data/update/request`. The installer sets up a systemd path unit
+  (`opnterm-update.path`) that sees it and runs `opnterm-server apply-update` as
+  root, which:
+  1. takes only a newer `X.Y.Z` than the running server (nothing else in the
+     request is read), and refuses when `OPNTERM_IMAGE` names your own image;
+  2. stops the server and writes a backup,
+     `backups/opnterm-pre-update-<old>-to-<new>-<UTC time>.tar.gz` in the install
+     folder (`data/`, `.env` and `compose.yml`; 0600, the newest 5 kept). It is not
+     encrypted, since it holds `.env` with the secret key, so it always stays in
+     the install folder on this machine, never on a share set in
+     `OPNTERM_BACKUP_DIR`;
+  3. sets `OPNTERM_VERSION` in `.env`, pulls the release and starts it. If the
+     pull fails, the old version is started again.
+
+  The page shows the progress and reloads once the new server answers.
+  `opnterm-server rollback` goes back: it puts the newest pre-update backup's
+  `data/`, `.env` and `compose.yml` back (the current `data/` is kept aside as
+  `data.before-rollback-<time>`) and starts the version from before. Anything
+  changed since the update (accounts, synced items) is undone. Without systemd
+  (or with `OPNTERM_NO_UPDATER=1` while installing) there is no button; the page
+  says to run `opnterm-server upgrade`. Installs from before 0.4.0 get the updater
+  by running the installer (or `opnterm-server upgrade`) once.
 - **Back up:** the server backs itself up. In OpnTerm, as an admin, open
   **Settings > Workspaces > Backups**:
   1. **Create the backup key** and store it somewhere safe, apart from the backups

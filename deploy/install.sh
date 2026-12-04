@@ -931,6 +931,7 @@ set -euo pipefail
 INSTALLER_URL=https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh
 DEFAULT_TUNNEL_PORTS=20000-20999
 MAX_PORTS=100
+SERVICE=opnterm-server
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
 DIR=$(cd "$(dirname "$SELF")" && pwd)
@@ -956,6 +957,12 @@ Usage: opnterm-server COMMAND
   status             show the server's state, address and ports
   upgrade [OPTIONS]  upgrade the server: runs the installer again with --yes
                      (OPTIONS go to it, e.g. --reconfigure without --yes)
+  apply-update       carry out an update an admin asked for on the web page
+                     (run by the opnterm-update systemd unit): backup, pull,
+                     restart
+  rollback [FILE] [--yes]
+                     go back to the state before the last update (or FILE,
+                     an opnterm-pre-update-*.tar.gz in the backups folder)
   help               show this help
 
 The server takes one range of published ports, so publishing a port away from
@@ -1228,6 +1235,172 @@ cmd_status() {
     compose ps
 }
 
+# ----- updates asked for on the web page -----
+
+UPDATE_DIR=$DIR/data/update
+KEEP_PRE_UPDATE=5
+
+# Where backups from before an update go: DIR/backups on this machine, even
+# when OPNTERM_BACKUP_DIR points the server's own backups at a share. They are
+# not encrypted (they hold .env with the secret key), so they stay local and
+# private (0600, in a 0700 folder).
+backups_dir() {
+    printf '%s' "$DIR/backups"
+}
+
+# update_status STATE VERSION [MESSAGE]: what the web page shows.
+update_status() {
+    local msg=${3:-} tmp
+    msg=$(printf '%s' "$msg" | tr -d "\"\\\\")
+    mkdir -p "$UPDATE_DIR"
+    tmp=$(mktemp "$UPDATE_DIR/.status.XXXXXX")
+    if [[ -n $msg ]]; then
+        printf '{"state":"%s","version":"%s","at":%s,"message":"%s"}\n' "$1" "$2" "$(date +%s)" "$msg" >"$tmp"
+    else
+        printf '{"state":"%s","version":"%s","at":%s}\n' "$1" "$2" "$(date +%s)" >"$tmp"
+    fi
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$UPDATE_DIR/status"
+}
+
+# The version the running server reports, or nothing.
+running_version() {
+    local port info
+    port=$(env_get "$ENV" OPNTERM_PORT)
+    command -v curl >/dev/null 2>&1 || return 0
+    info=$(curl -fsS --max-time 5 "http://127.0.0.1:${port:-8740}/v1/info" 2>/dev/null) || return 0
+    printf '%s' "$info" | sed -n 's/.*"server_version" *: *"v\{0,1\}\([0-9][0-9.]*\)".*/\1/p'
+}
+
+# version_newer A B: A is a newer X.Y.Z than B.
+version_newer() {
+    [[ $1 != "$2" ]] && [[ $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
+}
+
+# wait_up PORT VERSION: the server answers with VERSION within 2 minutes.
+wait_up() {
+    local deadline=$((SECONDS + 120))
+    while ((SECONDS < deadline)); do
+        [[ $(running_version) == "$2" ]] && return 0
+        sleep 3
+    done
+    return 1
+}
+
+cmd_apply_update() {
+    local req=$UPDATE_DIR/request want cur backups file image
+    if [[ ! -f $req ]]; then
+        say "No update was asked for."
+        return 0
+    fi
+    # Only an X.Y.Z, whatever else the file holds (the server's container
+    # wrote it: nothing in it is trusted).
+    want=$(sed -n 's/.*"version" *: *"\([0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}\)".*/\1/p' "$req" | head -n 1)
+    rm -f "$req"
+    if [[ -z $want ]]; then
+        update_status failed "?" "the request did not name a release"
+        die "the update request did not name a release"
+    fi
+    image=$(env_get "$ENV" OPNTERM_IMAGE)
+    if [[ -n $image ]]; then
+        update_status failed "$want" "this server runs its own image ($image): update it with opnterm-server upgrade"
+        die "OPNTERM_IMAGE is set; not updating a custom image"
+    fi
+    setup_docker
+    cur=$(running_version)
+    if [[ -z $cur ]]; then
+        update_status failed "$want" "the running server did not say its version"
+        die "the running server did not say its version"
+    fi
+    if ! version_newer "$want" "$cur"; then
+        update_status failed "$want" "$want is not newer than the running $cur"
+        die "$want is not newer than the running $cur"
+    fi
+    update_status running "$want"
+    say "Updating the OpnTerm server from $cur to $want."
+
+    # A backup first, with the server stopped so the database is consistent.
+    backups=$(backups_dir)
+    file=$backups/opnterm-pre-update-$cur-to-$want-$(date -u +%Y%m%d-%H%M%SZ).tar.gz
+    compose stop "$SERVICE" >/dev/null 2>&1 || true
+    mkdir -p "$backups"
+    chmod 700 "$backups"
+    if ! (umask 077 && tar -czf "$file.part" -C "$DIR" data .env compose.yml) ||
+        ! mv -f "$file.part" "$file"; then
+        rm -f "$file.part"
+        compose start "$SERVICE" >/dev/null 2>&1 || compose up -d >/dev/null 2>&1 || true
+        update_status failed "$want" "the backup before the update could not be written to $backups; nothing was changed"
+        die "could not write the backup to $backups; nothing was changed"
+    fi
+    chmod 600 "$file"
+    say "Backup: $file"
+
+    env_set "$ENV" OPNTERM_VERSION "$want"
+    if ! compose pull "$SERVICE"; then
+        env_set "$ENV" OPNTERM_VERSION "$cur"
+        compose up -d >/dev/null 2>&1 || true
+        update_status failed "$want" "the release image could not be downloaded; the server runs $cur again"
+        die "could not pull the $want image; back on $cur"
+    fi
+    compose up -d --remove-orphans
+    if ! wait_up "$(env_get "$ENV" OPNTERM_PORT)" "$want"; then
+        update_status failed "$want" "the new server did not come up; go back with: opnterm-server rollback"
+        die "the server did not come up on $want; go back with: opnterm-server rollback"
+    fi
+    # Keep the newest pre-update backups only.
+    # shellcheck disable=SC2012 # our own file names: no spaces or newlines
+    ls -1t "$backups"/opnterm-pre-update-*.tar.gz 2>/dev/null |
+        tail -n +$((KEEP_PRE_UPDATE + 1)) | while read -r old; do
+        rm -f -- "$old"
+    done
+    update_status "done" "$want"
+    say "Updated to $want."
+}
+
+cmd_rollback() {
+    local file="" yes=0 a backups from base stamp aside
+    for a in "$@"; do
+        case $a in
+            --yes | -y) yes=1 ;;
+            -*) die 2 "unknown option $a" ;;
+            *) file=$a ;;
+        esac
+    done
+    backups=$(backups_dir)
+    if [[ -z $file ]]; then
+        # shellcheck disable=SC2012 # our own file names: no spaces or newlines
+        file=$(ls -1t "$backups"/opnterm-pre-update-*.tar.gz 2>/dev/null | head -n 1)
+        [[ -n $file ]] || die "no backup from before an update in $backups"
+    fi
+    [[ -f $file ]] || die "no such file: $file"
+    base=$(basename "$file")
+    from=$(printf '%s' "$base" | sed -n 's/^opnterm-pre-update-\([0-9.]*\)-to-.*/\1/p')
+    say "This puts back the server as it was before an update:"
+    say "  $file"
+    say "  version ${from:-as in the backup}; changes made since (accounts, synced items) are undone."
+    if ((!yes)); then
+        local ans=""
+        { read -r -p "Go back? [y/N] " ans </dev/tty; } 2>/dev/null || ans=""
+        [[ $ans == [yY]* ]] || die "nothing changed"
+    fi
+    setup_docker
+    compose stop "$SERVICE" >/dev/null 2>&1 || true
+    stamp=$(date -u +%Y%m%d-%H%M%SZ)
+    aside=$DIR/data.before-rollback-$stamp
+    mv "$DIR/data" "$aside"
+    cp -p "$ENV" "$ENV.before-rollback-$stamp"
+    if ! tar -xzf "$file" -C "$DIR" data .env compose.yml; then
+        rm -rf "$DIR/data"
+        mv "$aside" "$DIR/data"
+        compose up -d >/dev/null 2>&1 || true
+        die "could not read $file; nothing changed"
+    fi
+    [[ -n $from ]] && env_set "$ENV" OPNTERM_VERSION "$from"
+    compose pull "$SERVICE" >/dev/null 2>&1 || true
+    compose up -d --remove-orphans
+    say "Back on ${from:-the version in the backup}. The data from before the rollback is in $aside (delete it once all is well)."
+}
+
 cmd_upgrade() {
     local args=(--dir "$DIR" "$@") a yes=1
     for a in "$@"; do
@@ -1257,7 +1430,7 @@ main() {
             cmd_upgrade "$@"
             return
             ;;
-        publish | unpublish | ports | status) ;;
+        publish | unpublish | ports | status | apply-update | rollback) ;;
         *) die 2 "unknown command: $cmd (run 'opnterm-server help')" ;;
     esac
     [[ -f $ENV && -f $YML ]] || die "no OpnTerm server is installed in $DIR"
@@ -1275,6 +1448,14 @@ main() {
             need_access r "$cmd" "$@"
             setup_docker
             cmd_status
+            ;;
+        apply-update | rollback)
+            # data/ belongs to the server's uid: usually root only.
+            if [[ ! -w $DIR/data || ! -w $DIR ]] && ((EUID != 0)); then
+                command -v sudo >/dev/null 2>&1 || die "run this as root"
+                exec sudo "$SELF" "$cmd" "$@"
+            fi
+            "cmd_${cmd//-/_}" "$@"
             ;;
     esac
 }
@@ -1300,6 +1481,50 @@ install_helper() {
         printf '%s\n' "$HELPER"
     else
         printf '%s\n' "$target"
+    fi
+}
+
+# install_updater DIR: lets an admin update from the web page. The server
+# only writes data/update/request; a systemd path unit on this machine sees it
+# and runs "opnterm-server apply-update" (backup, pull, restart). Skipped
+# without systemd (the page then shows the command to run), or with
+# OPNTERM_NO_UPDATER=1.
+install_updater() {
+    local dir=$1 unit=${OPNTERM_UNIT_DIR:-/etc/systemd/system}/opnterm-update
+    if [[ ${OPNTERM_NO_UPDATER:-} == 1 ]] || ! command -v systemctl >/dev/null 2>&1 ||
+        [[ ! -d ${OPNTERM_SYSTEMD_RUN:-/run/systemd/system} ]]; then
+        as_root rm -f "$dir/data/update/updater" 2>/dev/null || true
+        return 0
+    fi
+    as_root mkdir -p "$dir/data/update"
+    as_root chown "$SERVER_UID:$SERVER_UID" "$dir/data/update"
+    as_root chmod 700 "$dir/data/update"
+    printf '%s\n' \
+        "# Written by the OpnTerm installer (install.sh)." \
+        "[Unit]" \
+        "Description=OpnTerm server: an update asked for on the web page" \
+        "" \
+        "[Path]" \
+        "PathExists=$dir/data/update/request" \
+        "" \
+        "[Install]" \
+        "WantedBy=multi-user.target" | as_root tee "$unit.path" >/dev/null
+    printf '%s\n' \
+        "# Written by the OpnTerm installer (install.sh)." \
+        "[Unit]" \
+        "Description=OpnTerm server: back up, pull the new release, restart" \
+        "After=docker.service" \
+        "" \
+        "[Service]" \
+        "Type=oneshot" \
+        "ExecStart=$dir/$HELPER apply-update" | as_root tee "$unit.service" >/dev/null
+    as_root systemctl daemon-reload
+    if as_root systemctl enable --now opnterm-update.path >/dev/null 2>&1; then
+        printf 'systemd\n' | as_root tee "$dir/data/update/updater" >/dev/null
+        as_root chmod 644 "$dir/data/update/updater"
+        say "Admins can update the server from the web page (Admin > Server); a backup is made first."
+    else
+        warn "could not start the updater (systemctl enable --now opnterm-update.path); update with: opnterm-server upgrade"
     fi
 }
 
@@ -1831,6 +2056,7 @@ main() {
     prepare_data "$dir"
     local backups
     backups=$(prepare_backups "$dir")
+    install_updater "$dir"
     say "Wrote $dir/compose.yml and $dir/.env."
 
     if ((OPT_PULL)); then

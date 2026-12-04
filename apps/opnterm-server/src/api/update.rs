@@ -1,28 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `GET /v1/admin/update`: the server's version and, only while the admin
 //! turned the update check on, the newest release on GitHub. The server asks
-//! at most once a day (and again after a failed check, at most once an
-//! hour), and only when an admin opens the admin area: it never calls out
-//! on its own. It sends nothing about the server but a generic User-Agent.
+//! at most once an hour (after a failed check, every 15 minutes; with
+//! `?refresh=1`, "Check now", at most every 30 seconds), and only when an
+//! admin opens the admin area: it never calls out on its own. It sends
+//! nothing about the server but a generic User-Agent.
+//!
+//! `POST /v1/admin/update/run`: updating from the web page. The server runs
+//! unprivileged in its container and never touches Docker: it only writes
+//! `update/request` (the version) in its data folder. The installer's
+//! updater on the host (a systemd path unit running `opnterm-server
+//! apply-update`) sees it, takes only a newer official release, pulls it,
+//! restarts the container and writes `update/status`. It also writes
+//! `update/updater`, which tells the server it is there.
 
 use super::admin::UPDATE_CHECK_SETTING;
 use super::{AdminUser, State};
 use crate::{db, error::AppError, now};
 use axum::Json;
-use axum::extract::State as S;
-use opnterm_proto::UpdateStatus;
+use axum::extract::{Query, State as S};
+use opnterm_proto::{Empty, ErrorCode, UpdateRequest, UpdateRun, UpdateStatus};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) const RELEASES_URL: &str =
     "https://api.github.com/repos/stevy2191/opnterm/releases/latest";
-const DAY: i64 = 24 * 60 * 60;
-const RETRY: i64 = 60 * 60;
+const EVERY: i64 = 60 * 60;
+const RETRY: i64 = 15 * 60;
+/// "Check now" asks GitHub at most this often.
+const REFRESH_MIN: i64 = 30;
+/// A request or run older than this is taken as lost (the updater did not
+/// pick it up, or died): a new one may be made.
+const STALE: i64 = 15 * 60;
 
 /// The last check, kept in memory.
 #[derive(Default)]
 pub(crate) struct Updates {
     url: String,
     last: tokio::sync::Mutex<Option<Checked>>,
+    /// `<data>/update`: the updater's files.
+    dir: PathBuf,
 }
 
 #[derive(Clone)]
@@ -32,15 +49,58 @@ struct Checked {
 }
 
 impl Updates {
-    pub(crate) fn new(url: Option<String>) -> Self {
+    pub(crate) fn new(url: Option<String>, data_dir: &Path) -> Self {
         Self {
             url: url.unwrap_or_else(|| RELEASES_URL.into()),
             last: Default::default(),
+            dir: data_dir.join("update"),
+        }
+    }
+
+    fn can_update(&self) -> bool {
+        self.dir.join("updater").is_file()
+    }
+
+    /// The updater's last word, or the request it has not picked up yet.
+    async fn run(&self) -> Option<UpdateRun> {
+        let status = tokio::fs::read(self.dir.join("status"))
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<UpdateRun>(&b).ok());
+        let request = tokio::fs::read(self.dir.join("request"))
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Requested>(&b).ok());
+        match (status, request) {
+            (s, Some(r)) if s.as_ref().is_none_or(|s| s.at < r.at) => Some(UpdateRun {
+                state: "requested".into(),
+                version: r.version,
+                at: r.at,
+                message: None,
+            }),
+            (s, _) => s,
         }
     }
 }
 
-pub async fn status(S(state): S<State>, _admin: AdminUser) -> Result<Json<UpdateStatus>, AppError> {
+/// What `update/request` holds.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Requested {
+    version: String,
+    at: i64,
+}
+
+#[derive(serde::Deserialize)]
+pub struct StatusQuery {
+    /// "Check now": ask GitHub again (at most every 30 seconds).
+    refresh: Option<String>,
+}
+
+pub async fn status(
+    S(state): S<State>,
+    _admin: AdminUser,
+    Query(q): Query<StatusQuery>,
+) -> Result<Json<UpdateStatus>, AppError> {
     let check = state
         .db
         .call(|c| db::get_setting(c, UPDATE_CHECK_SETTING))
@@ -49,6 +109,8 @@ pub async fn status(S(state): S<State>, _admin: AdminUser) -> Result<Json<Update
     let mut out = UpdateStatus {
         current: current.clone(),
         check,
+        can_update: state.updates.can_update(),
+        update: state.updates.run().await,
         ..UpdateStatus::default()
     };
     if !check {
@@ -60,7 +122,11 @@ pub async fn status(S(state): S<State>, _admin: AdminUser) -> Result<Json<Update
     let due = match &*last {
         None => true,
         Some(c) => {
-            let wait = if c.found.is_ok() { DAY } else { RETRY };
+            let wait = match (q.refresh.is_some(), c.found.is_ok()) {
+                (true, _) => REFRESH_MIN,
+                (false, true) => EVERY,
+                (false, false) => RETRY,
+            };
             t - c.at >= wait || c.at > t
         }
     };
@@ -82,6 +148,59 @@ pub async fn status(S(state): S<State>, _admin: AdminUser) -> Result<Json<Update
         }
     }
     Ok(Json(out))
+}
+
+/// Asks the host's updater for `req.version`: only the newer release the
+/// last check found, only with the updater there, and one at a time.
+pub async fn run(
+    S(state): S<State>,
+    _admin: AdminUser,
+    super::ApiJson(req): super::ApiJson<UpdateRequest>,
+) -> Result<Json<Empty>, AppError> {
+    let u = &state.updates;
+    if !u.can_update() {
+        return Err(AppError::bad_request(
+            "this server's host has no updater: run \"opnterm-server upgrade\" there",
+        ));
+    }
+    let want = req.version.trim().trim_start_matches('v').to_string();
+    let found = u.last.lock().await.clone().and_then(|c| c.found.ok());
+    let current = env!("CARGO_PKG_VERSION");
+    match found {
+        Some((tag, _)) if tag.trim().trim_start_matches('v') == want && is_newer(current, &tag) => {
+        }
+        _ => {
+            return Err(AppError::bad_request(
+                "that is not the newer release the last check found: check again",
+            ));
+        }
+    }
+    let t = now();
+    if let Some(run) = u.run().await
+        && matches!(run.state.as_str(), "requested" | "running")
+        && t - run.at < STALE
+    {
+        return Err(AppError::code(ErrorCode::RateLimited));
+    }
+    let body = serde_json::to_vec(&Requested {
+        version: want.clone(),
+        at: t,
+    })
+    .map_err(|e| AppError::Internal(e.to_string()))?;
+    write_atomically(&u.dir, "request", &body)
+        .await
+        .map_err(|e| AppError::Internal(format!("cannot write the update request: {e}")))?;
+    tracing::info!("admin asked to update the server to {want}");
+    Ok(Json(Empty {}))
+}
+
+/// Writes `name` in `dir` through a temporary file, so the updater never
+/// reads half of it.
+async fn write_atomically(dir: &Path, name: &str, body: &[u8]) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    let tmp = dir.join(format!(".{name}.tmp"));
+    tokio::fs::write(&tmp, body).await?;
+    tokio::fs::rename(&tmp, dir.join(name)).await
 }
 
 /// The newest release's tag and page.

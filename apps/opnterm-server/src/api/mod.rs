@@ -65,6 +65,7 @@ pub fn router(state: State) -> Router {
             post(admin::reset_two_factor),
         )
         .route(paths::ADMIN_UPDATE, get(update::status))
+        .route(paths::ADMIN_UPDATE_RUN, post(update::run))
         .route(
             paths::ADMIN_BACKUP,
             get(backup::status).put(backup::set_settings),

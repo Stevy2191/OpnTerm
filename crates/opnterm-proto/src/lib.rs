@@ -38,6 +38,9 @@ pub mod paths {
     /// `GET`: the server's version and, when the admin turned the check on,
     /// the latest release ([`crate::UpdateStatus`]).
     pub const ADMIN_UPDATE: &str = "/v1/admin/update";
+    /// `POST`: ask the host's updater to move the server to a newer release
+    /// ([`crate::UpdateRequest`]).
+    pub const ADMIN_UPDATE_RUN: &str = "/v1/admin/update/run";
     pub const ADMIN_SETTINGS: &str = "/v1/admin/settings";
     pub const ADMIN_INVITES: &str = "/v1/admin/invites";
     pub const ADMIN_USERS: &str = "/v1/admin/users";
@@ -532,6 +535,33 @@ pub struct UpdateStatus {
     /// Why the last check failed, in plain words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// The host has the updater the installer sets up (from 0.4.0), so an
+    /// admin can update from here.
+    #[serde(default)]
+    pub can_update: bool,
+    /// The last update the host's updater ran or is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateRun>,
+}
+
+/// An update by the host's updater.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UpdateRun {
+    /// `requested`, `running`, `done` or `failed`.
+    pub state: String,
+    pub version: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// Why it failed, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `POST /v1/admin/update/run`: the release to move to (newer than the
+/// running server, as the last check found).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateRequest {
+    pub version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

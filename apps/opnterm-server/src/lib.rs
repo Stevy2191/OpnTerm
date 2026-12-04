@@ -118,7 +118,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         tunnels: sessions::tunnels::Tunnels::new(config.sessions.clone()),
         monitor: sessions::monitor::Monitor::default(),
         runs: sessions::schedules::Runs::default(),
-        updates: api::update::Updates::new(config.test_releases_url.clone()),
+        updates: api::update::Updates::new(config.test_releases_url.clone(), &config.data_dir),
     });
     backups.spawn_scheduler();
     sessions::spawn_sweeper(state.clone());

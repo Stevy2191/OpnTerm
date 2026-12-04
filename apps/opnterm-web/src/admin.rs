@@ -1262,20 +1262,83 @@ fn Tunnels() -> impl IntoView {
 fn ServerInfo() -> impl IntoView {
     let ad = expect_context::<Admin>();
     let status: RwSignal<Option<UpdateStatus>> = RwSignal::new(None);
-    let reload = move || {
+    let load = move |refresh: bool| {
         ad.act(
-            |sh| async move { sync::admin_update_status(&client(), &sh).await },
+            move |sh| async move { sync::admin_update_status(&client(), &sh, refresh).await },
             move |s| status.set(Some(s)),
         )
     };
-    reload();
+    load(false);
     // Look again once the check is turned on or off.
     Effect::new(move |seen: Option<Option<bool>>| {
         let on = ad.settings.get().and_then(|s| s.update_check);
         if seen.is_some_and(|before| before != on) {
-            reload();
+            load(false);
         }
         on
+    });
+    // While an update runs: ask the server for its version every few
+    // seconds (it restarts on the way); once the new one answers, reload
+    // the page, so it runs the new release's own code.
+    let alive = StoredValue::new(true);
+    on_cleanup(move || alive.set_value(false));
+    let watching = StoredValue::new(false);
+    let watch = move |target: String| {
+        if watching.get_value() {
+            return;
+        }
+        watching.set_value(true);
+        leptos::task::spawn_local(async move {
+            let started = browser::now_ms();
+            while alive.get_value() && browser::now_ms() - started < 15.0 * 60_000.0 {
+                browser::sleep_ms(3_000).await;
+                if let Ok(info) = sync::check_server(&client()).await
+                    && info.server_version.trim_start_matches('v') == target
+                {
+                    if let Some(w) = web_sys::window() {
+                        let _ = w.location().reload();
+                    }
+                    return;
+                }
+                // Not back yet, or still the old one: the updater may have
+                // written why it stopped.
+                if let Some(sh) = ad.shared()
+                    && let Ok(s) = sync::admin_update_status(&client(), &sh, false).await
+                {
+                    let failed = s.update.as_ref().is_some_and(|u| u.state == "failed");
+                    let _ = status.try_set(Some(s));
+                    if failed {
+                        break;
+                    }
+                }
+            }
+            watching.set_value(false);
+        });
+    };
+    let update = move |version: String| {
+        if !browser::confirm(&format!(
+            "Update the server to {version} now?\n\nThe server stops for a minute while the \
+             host's updater makes a backup (in the server's backups folder), pulls the new \
+             release and starts it. Open sessions on the server end."
+        )) {
+            return;
+        }
+        let v = version.clone();
+        ad.act(
+            move |sh| async move { sync::admin_update_run(&client(), &sh, &v).await },
+            move |()| {
+                load(false);
+                watch(version);
+            },
+        );
+    };
+    // An update already under way when the page opens: watch it too.
+    Effect::new(move || {
+        if let Some(u) = status.get().and_then(|s| s.update)
+            && matches!(u.state.as_str(), "requested" | "running")
+        {
+            watch(u.version);
+        }
     });
     let loaded = move || ad.settings.get().is_some() && !ad.working.get();
     view! {
@@ -1286,30 +1349,108 @@ fn ServerInfo() -> impl IntoView {
             {switch(
                 "update-check",
                 "Tell me when a newer server is out",
-                "The server then asks GitHub for the newest release, at most once a day and \
-                 only when an admin opens this page. Off: the server never asks."
+                "The server then asks GitHub for the newest release, at most once an hour and \
+                 only when an admin opens this page (or presses Check now). Off: the server \
+                 never asks."
                     .into(),
                 move || ad.settings.get().and_then(|s| s.update_check).unwrap_or(false),
                 loaded,
                 move |on| ad.save(move |s| s.update_check = Some(on)),
             )}
+            {move || status.get().and_then(|s| s.update).map(|u| {
+                let at = when(u.at);
+                match u.state.as_str() {
+                    "requested" | "running" => view! {
+                        <div class="banner warn" id="update-run">
+                            {format!(
+                                "Updating to {}\u{2026} (asked {at}). The host's updater makes a \
+                                 backup, pulls the release and restarts the server; this page \
+                                 reloads when it is back.",
+                                u.version
+                            )}
+                        </div>
+                    }
+                    .into_any(),
+                    "failed" => view! {
+                        <p class="err" id="update-run">
+                            {format!(
+                                "The update to {} failed ({at}): {}. The server kept running its \
+                                 version; see \"opnterm-server status\" on the host.",
+                                u.version,
+                                u.message.unwrap_or_else(|| "no reason given".into())
+                            )}
+                        </p>
+                    }
+                    .into_any(),
+                    _ => view! {
+                        <p class="muted" id="update-run">
+                            {format!(
+                                "Updated to {} ({at}). The backup from before it is in the \
+                                 server's backups folder; \"opnterm-server rollback\" on the \
+                                 host goes back to it.",
+                                u.version
+                            )}
+                        </p>
+                    }
+                    .into_any(),
+                }
+            })}
             {move || status.get().filter(|s| s.check).map(|s| {
-                if let Some(p) = s.problem {
+                let busy = s.update.as_ref().is_some_and(|u| matches!(u.state.as_str(), "requested" | "running"));
+                let found = if let Some(p) = s.problem {
                     view! { <p class="err" id="update-status">{format!("Could not check: {p}.")}</p> }.into_any()
                 } else if s.newer {
-                    let latest = s.latest.unwrap_or_default();
+                    let latest = s.latest.unwrap_or_default().trim_start_matches('v').to_string();
+                    let action = if s.can_update {
+                        let v = latest.clone();
+                        view! {
+                            <button
+                                type="button"
+                                id="update-now"
+                                disabled=move || busy || ad.working.get()
+                                on:click=move |_| update(v.clone())
+                            >
+                                {format!("Update to {latest}")}
+                            </button>
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <span class="small">
+                                " To update, run \"opnterm-server upgrade\" on the server's host \
+                                 (re-running the installer once also adds the updater for this button)."
+                            </span>
+                        }
+                        .into_any()
+                    };
                     view! {
                         <div class="banner warn" id="update-status">
-                            {format!("OpnTerm server {} is out. ", latest.trim_start_matches('v'))}
+                            {format!("OpnTerm server {latest} is out. ")}
                             {s.url.map(|u| view! {
                                 <a href=u target="_blank" rel="noopener noreferrer">"What's new"</a>
                             })}
+                            " "
+                            {action}
                         </div>
                     }
                     .into_any()
                 } else {
                     let checked = s.checked_at.map(|t| format!(" (checked {})", when(t))).unwrap_or_default();
                     view! { <p class="muted" id="update-status">{format!("This is the newest release{checked}.")}</p> }.into_any()
+                };
+                view! {
+                    {found}
+                    <div class="actions">
+                        <button
+                            type="button"
+                            class="secondary"
+                            id="check-now"
+                            disabled=move || ad.working.get()
+                            on:click=move |_| load(true)
+                        >
+                            "Check now"
+                        </button>
+                    </div>
                 }
             })}
         </div>

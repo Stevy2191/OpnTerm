@@ -23,6 +23,8 @@ setup() {
   *"route get"*) echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.10 uid 0" ;;
   *"addr show"*) printf "%s\n" "1: lo    inet 127.0.0.1/8 scope host lo" "2: eth0    inet 192.168.1.10/24 brd 192.168.1.255 scope global eth0" ;;
 esac'
+    # No systemd units from the tests (one test turns it on in a temp dir).
+    export OPNTERM_NO_UPDATER=1
     export OPNTERM_HELPER_LINK=$BATS_TEST_TMPDIR/bin/opnterm-server
     mkdir -p "$BATS_TEST_TMPDIR/bin"
     ORIG_PATH=$PATH
@@ -1065,6 +1067,136 @@ install_for_helper() {
     grep -qF -- '- "21100-21104:21100-21104"' "$DIR/compose.yml"
     [ -e "$DIR/data/marker" ]
     [ "$(grep '^OPNTERM_SECRET_KEY=' "$DIR/.env")" = "$secret" ]
+}
+
+# ------------------------------------------------------- web page updates
+
+@test "the updater is set up with systemd: a path unit, enabled, and the marker for the server" {
+    local dir=$BATS_TEST_TMPDIR/inst
+    mkdir -p "$dir/data" "$BATS_TEST_TMPDIR/units" "$BATS_TEST_TMPDIR/run-systemd"
+    export OPNTERM_UNIT_DIR=$BATS_TEST_TMPDIR/units OPNTERM_SYSTEMD_RUN=$BATS_TEST_TMPDIR/run-systemd
+    unset OPNTERM_NO_UPDATER
+    stub systemctl 'exit 0'
+    # chown to the server's uid needs root: skip it, run the rest.
+    as_root() { [[ $1 == chown ]] || "$@"; }
+    run install_updater "$dir"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "PathExists=$dir/data/update/request" "$OPNTERM_UNIT_DIR/opnterm-update.path"
+    grep -qx "ExecStart=$dir/opnterm-server apply-update" "$OPNTERM_UNIT_DIR/opnterm-update.service"
+    grep -q "systemctl enable --now opnterm-update.path" "$STUB_LOG"
+    [ "$(cat "$dir/data/update/updater")" = systemd ]
+    [[ $output == *"update the server from the web page"* ]]
+
+    # No systemd: no units, and the marker goes (the page shows the command).
+    rmdir "$OPNTERM_SYSTEMD_RUN"
+    rm -f "$OPNTERM_UNIT_DIR"/*
+    run install_updater "$dir"
+    [ "$status" -eq 0 ]
+    [ ! -e "$dir/data/update/updater" ]
+    [ ! -e "$OPNTERM_UNIT_DIR/opnterm-update.path" ]
+}
+
+# install_for_update: an install running 0.3.4 whose server reports the
+# version in $VER (the stubbed "compose up" moves it to $NEXT).
+install_for_update() {
+    install_for_helper
+    VER=$BATS_TEST_TMPDIR/ver
+    echo 0.3.4 >"$VER"
+    echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
+    stub curl 'case "$*" in
+  */v1/info*) printf "{\"server_version\":\"%s\",\"setup_needed\":false}\n" "$(cat '"$VER"')" ;;
+  *) echo ok ;;
+esac'
+    stub docker 'case "$*" in
+  info*) exit 0 ;;
+  *" version"*) echo "Docker Compose version v2.30.0" ;;
+  *" up "*) cp '"$BATS_TEST_TMPDIR/next"' '"$VER"' ;;
+esac
+exit 0'
+    mkdir -p "$DIR/data/update"
+    echo "the database" >"$DIR/data/opnterm.db"
+    sed -i 's/^OPNTERM_VERSION=.*/OPNTERM_VERSION=0.3.4/' "$DIR/.env"
+}
+
+@test "apply-update backs up first, then pulls and restarts the release asked for" {
+    install_for_update
+    echo 0.3.5 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.5","at":1}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$DIR/data/update/request" ]
+    grep -qx 'OPNTERM_VERSION=0.3.5' "$DIR/.env"
+    local backup
+    backup=$(ls "$DIR"/backups/opnterm-pre-update-0.3.4-to-0.3.5-*Z.tar.gz)
+    [ "$(stat -c %a "$backup")" = 600 ]
+    # Taken while the server was stopped, before the pull, with the old .env.
+    tar -tzf "$backup" | grep -qx 'data/opnterm.db'
+    tar -xzOf "$backup" .env | grep -qx 'OPNTERM_VERSION=0.3.4'
+    tar -tzf "$backup" | grep -qx 'compose.yml'
+    local stop pull
+    stop=$(grep -n ' stop opnterm-server' "$STUB_LOG" | cut -d: -f1)
+    pull=$(grep -n ' pull opnterm-server' "$STUB_LOG" | cut -d: -f1)
+    ((stop < pull))
+    grep -q '"state":"done","version":"0.3.5"' "$DIR/data/update/status"
+}
+
+@test "apply-update refuses anything but a newer X.Y.Z, and a custom image" {
+    install_for_update
+    local req
+    for req in '{"version":"0.3.4"}' '{"version":"0.3.3"}' '{"version":"latest"}' \
+        '{"version":"0.3.5; rm -rf /"}' 'junk'; do
+        printf '%s' "$req" >"$DIR/data/update/request"
+        run "$DIR/opnterm-server" apply-update
+        echo "$req: $output"
+        [ "$status" -ne 0 ]
+        grep -q '"state":"failed"' "$DIR/data/update/status"
+        [ ! -e "$DIR/data/update/request" ]
+    done
+    printf '%s\n' 'OPNTERM_IMAGE=registry.example.net/mine:1' >>"$DIR/.env"
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -ne 0 ]
+    grep -q 'own image' "$DIR/data/update/status"
+    ! grep -q ' pull ' "$STUB_LOG"
+    grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
+    [ -z "$(ls "$DIR/backups" | grep pre-update || true)" ]
+}
+
+@test "a failed pull puts the old version back" {
+    install_for_update
+    stub docker 'case "$*" in
+  info*) exit 0 ;;
+  *" version"*) echo "Docker Compose version v2.30.0" ;;
+  *" pull "*) exit 1 ;;
+esac
+exit 0'
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -ne 0 ]
+    grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
+    grep -q 'could not be downloaded' "$DIR/data/update/status"
+}
+
+@test "rollback puts back the data and version from before the last update" {
+    install_for_update
+    echo 0.3.5 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -eq 0 ]
+    echo "changed by 0.3.5" >"$DIR/data/opnterm.db"
+    run "$DIR/opnterm-server" rollback </dev/null
+    echo "no --yes: $output"
+    [ "$status" -ne 0 ]
+    [[ $output == *"nothing changed"* ]]
+    run "$DIR/opnterm-server" rollback --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DIR/data/opnterm.db")" = "the database" ]
+    grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
+    [ "$(cat "$DIR"/data.before-rollback-*/opnterm.db)" = "changed by 0.3.5" ]
+    [[ $output == *"Back on 0.3.4"* ]]
 }
 
 @test "the helper passes shellcheck" {
