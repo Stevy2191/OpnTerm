@@ -490,6 +490,11 @@ pub struct UnlockDialog {
     /// A server workspace's sign-in key from the unlock's Argon2 run, for
     /// enrolling its recovery key (accounts made before 0.4.0).
     auth: std::sync::Arc<std::sync::Mutex<Option<opnterm_vault::AuthKey>>>,
+    /// Where "Forgot master password?" opens (server workspaces).
+    modals: Option<Entity<crate::modal::ModalLayer>>,
+    /// After "Forgot master password?": closes this dialog once the
+    /// workspace is unlocked.
+    reset_watch: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -545,8 +550,17 @@ impl UnlockDialog {
             pending: None,
             server,
             auth: Default::default(),
+            modals: None,
+            reset_watch: None,
             _subs: subs,
         }
+    }
+
+    /// Offers "Forgot master password?" for a server workspace, opened in
+    /// `modals`.
+    pub fn with_modals(mut self, modals: Entity<crate::modal::ModalLayer>) -> Self {
+        self.modals = Some(modals);
+        self
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -554,6 +568,34 @@ impl UnlockDialog {
             self.pending = None;
             cx.emit(Dismissed);
         }
+    }
+
+    /// Resets the server account's master password with the recovery key,
+    /// in its own dialog; this one closes.
+    fn forgot_password(&mut self, cx: &mut Context<Self>) {
+        let Some(modals) = self.modals.clone() else {
+            return;
+        };
+        let Some(view) = crate::recover_dialog::ForgotPasswordDialog::for_workspace(
+            self.data.clone(),
+            modals.clone(),
+            self.workspace,
+            cx,
+        ) else {
+            return;
+        };
+        self.password.update(cx, |f, cx| f.set_text("", cx));
+        // This dialog stays under it (Cancel comes back here) and closes once
+        // the sign-in with the new password unlocked the workspace.
+        if self.reset_watch.is_none() {
+            let ws = self.workspace;
+            self.reset_watch = Some(cx.observe(&self.data, move |_, data, cx| {
+                if data.read(cx).is_unlocked(ws) {
+                    cx.emit(Dismissed);
+                }
+            }));
+        }
+        modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -648,6 +690,8 @@ impl UnlockDialog {
                     }
                     Ok(vault) => {
                         let ws = this.workspace;
+                        // Unlocked here: closes below, not by the watch too.
+                        this.reset_watch = None;
                         this.enroll_recovery(&vault, cx);
                         let unlocked = this.data.update(cx, |d, cx| {
                             let r = d.unlock_with(ws, vault);
@@ -742,6 +786,17 @@ impl Render for UnlockDialog {
                         self.name
                     )))
                     .child(field("Master password", self.password.clone(), &theme));
+                footer = footer.when(self.server && self.modals.is_some(), |f| {
+                    f.child(
+                        button(
+                            "forgot-password",
+                            "Forgot master password?",
+                            ButtonKind::Ghost,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.forgot_password(cx))),
+                    )
+                });
                 footer = footer.when(!self.server, |f| {
                     f.child(
                         button(

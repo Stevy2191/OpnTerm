@@ -659,9 +659,10 @@ project's own.
   how many accounts one address can create, and sign-up says when an email already has
   an account.
 - **A forgotten master password** is reset with the recovery key shown when the
-  account was created: on the server's web page, **Sign in > Forgot master password?**
-  (with a two-factor code if it is on). Every session ends and a new recovery key is
-  shown once. Accounts made before 0.4.0 can do this once they have signed in or
+  account was created: on the server's web page, **Sign in > Forgot master password?**,
+  or in the app, **Forgot master password?** when unlocking the server workspace or
+  signing in (with a two-factor code if it is on). Every session ends and a new
+  recovery key is shown once; the app then signs in again with the new password. Accounts made before 0.4.0 can do this once they have signed in or
   unlocked with their master password after the server was updated. Without the
   recovery key a forgotten password can't be reset: the server can't read the vault.
   See [Security model](SECURITY-MODEL.md).

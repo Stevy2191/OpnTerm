@@ -28,6 +28,7 @@ pub mod networks;
 pub mod offload;
 pub mod panes;
 pub mod profiles;
+pub mod recover_dialog;
 pub mod scan;
 pub mod server_dialogs;
 pub mod server_sessions;

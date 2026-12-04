@@ -279,6 +279,28 @@ fn signing_in_again_updates_the_same_workspace() {
     );
     // A fetched header that is not a server vault's is refused too.
     assert_eq!(account_workspace_by_header(&d, &new_header), Some(ws));
+
+    // A reset with the recovery key (here or on the web) changes the whole
+    // header, the recovery part too: the server's user id still says it is
+    // this workspace's account.
+    let v = new_header.unlock("the new password").unwrap();
+    let reset = v
+        .reset_server_password("the password after a reset", KDF)
+        .unwrap();
+    assert!(!same_account(&new_header, &reset.header));
+    let user = d.account_of(ws).unwrap().0;
+    assert_eq!(workspace_of_account(&d, &reset.header, user), Some(ws));
+    assert_eq!(
+        workspace_of_account(&d, &reset.header, Uuid::new_v4()),
+        None
+    );
+    d.lock(ws);
+    let fetched = reset.header.unlock("the password after a reset").unwrap();
+    let mut rec = record("r4");
+    rec.user_id = user;
+    apply_sign_in_again(&mut d, ws, fetched, reset.header.clone(), &rec).unwrap();
+    assert!(d.is_unlocked(ws));
+    assert_eq!(d.header(ws), Some(&reset.header));
 }
 
 #[test]

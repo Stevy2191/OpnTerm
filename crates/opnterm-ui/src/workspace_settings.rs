@@ -1010,8 +1010,8 @@ impl WorkspacesPane {
                     theme,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let data = this.data.clone();
-                    let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
+                    let (data, modals) = (this.data.clone(), this.modals.clone());
+                    let view = cx.new(|cx| UnlockDialog::new(data, ws, cx).with_modals(modals));
                     this.show(view, cx);
                 })),
                 theme,

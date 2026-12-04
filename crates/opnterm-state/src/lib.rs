@@ -28,6 +28,7 @@ pub mod profile_edit;
 pub mod profiles;
 pub mod prompts;
 pub mod reconnect;
+pub mod recover_flow;
 pub mod scan_import;
 pub mod scrollbar;
 pub mod server_flow;

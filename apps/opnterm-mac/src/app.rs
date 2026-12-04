@@ -808,7 +808,8 @@ impl Shell {
             return;
         }
         let data = self.data.clone();
-        let view = cx.new(|cx| UnlockDialog::new(data, ws, cx));
+        let modals = self.modals.clone();
+        let view = cx.new(|cx| UnlockDialog::new(data, ws, cx).with_modals(modals));
         // Unlocked (not cancelled): the unlock animation plays over the
         // Dashboard, which is already there; the vault work is done.
         opnterm_ui::unlock_anim::prefetch_reduce_motion();

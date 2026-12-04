@@ -17,9 +17,9 @@ use opnterm_core::secret::Secret;
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_state::{
     ALREADY_ADDED, AccountTab, AddServerFlow, AddressAction, AppData, AuthNext, ServerStep,
-    account_workspace_by_header, apply_sign_in_again, device_name, next_local_name,
-    plain_http_warning, qr_modules, recovery_codes_file_text, recovery_file_text,
-    server_found_text, server_workspace_name,
+    apply_sign_in_again, device_name, next_local_name, plain_http_warning, qr_modules,
+    recovery_codes_file_text, recovery_file_text, server_found_text, server_workspace_name,
+    workspace_of_account,
 };
 use opnterm_sync::{
     CreateOutcome, HttpTransport, PendingSignIn, ServerAddress, ServerClient, SignInOutcome,
@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use crate::dialogs::Dismissed;
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
+use crate::recover_dialog::{ForgotPasswordDialog, Recovered};
 use crate::server_sessions::{Client, HeldSecrets, LiveSession, ServerSessions, client_for};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
@@ -290,6 +291,40 @@ impl AddWorkspaceDialog {
         .detach();
     }
 
+    /// Signs in with `password` (after a reset with the recovery key).
+    pub fn sign_in_with(&mut self, password: &Secret, cx: &mut Context<Self>) {
+        self.flow.set_tab(AccountTab::SignIn);
+        self.password
+            .update(cx, |f, cx| f.set_text(password.expose(), cx));
+        self.sign_in(cx);
+        cx.notify();
+    }
+
+    /// "Forgot master password?": the recovery key sets a new one, then
+    /// this dialog signs in with it.
+    fn forgot_password(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let email = self.email.read(cx).text().to_string();
+        let view = ForgotPasswordDialog::for_sign_in(
+            self.data.clone(),
+            self.modals.clone(),
+            client,
+            self.host(),
+            &email,
+            cx,
+        );
+        self._subs.push(
+            cx.subscribe(&view, |this: &mut Self, _, r: &Recovered, cx| {
+                let email = r.email.clone();
+                this.email.update(cx, |f, cx| f.set_text(&email, cx));
+                this.sign_in_with(&r.password, cx);
+            }),
+        );
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     fn clear_passwords(&mut self, cx: &mut Context<Self>) {
         self.password.update(cx, |f, cx| f.set_text("", cx));
         self.confirm.update(cx, |f, cx| f.set_text("", cx));
@@ -437,7 +472,7 @@ impl AddWorkspaceDialog {
         }
         // The same account under another name or address: refused, and the
         // new session ended again.
-        if account_workspace_by_header(self.data.read(cx), &header).is_some() {
+        if workspace_of_account(self.data.read(cx), &header, record.user_id).is_some() {
             self.save_error = Some(ALREADY_ADDED.into());
             drop(spawn_async(cx, async move {
                 opnterm_sync::logout(&client, &session).await
@@ -910,6 +945,17 @@ impl AddWorkspaceDialog {
                                 ),
                             ),
                         );
+                }
+                if self.flow.tab == AccountTab::SignIn && !busy && self.client.is_some() {
+                    body = body.child(
+                        div()
+                            .id("forgot-password")
+                            .text_size(px(12.0))
+                            .text_color(theme.accent)
+                            .cursor_pointer()
+                            .child("Forgot master password?")
+                            .on_click(cx.listener(|this, _, _, cx| this.forgot_password(cx))),
+                    );
                 }
                 if busy {
                     body = body.child(caption(

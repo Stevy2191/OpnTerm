@@ -4,7 +4,7 @@
 //! again to a signed-out workspace, and the admin view. The network calls
 //! run in `opnterm-sync` on the app's runtime; these only take results.
 
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::model::WorkspaceKind;
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_proto::{AdminUser, ErrorCode};
@@ -280,8 +280,10 @@ impl TotpDisableFlow {
 }
 
 /// Whether two vault headers belong to the same account: the account key
-/// sealed under the recovery key never changes (a password change keeps
-/// it), and differs between accounts.
+/// sealed under the recovery key does not change with the password, and
+/// differs between accounts. A reset with the recovery key makes a new
+/// recovery key, so after one only the server's user id
+/// ([`workspace_of_account`], [`apply_sign_in_again`]) still matches.
 pub fn same_account(a: &VaultHeader, b: &VaultHeader) -> bool {
     a.is_server() && b.is_server() && a.by_recovery == b.by_recovery
 }
@@ -293,6 +295,20 @@ pub fn account_workspace_by_header(data: &AppData, header: &VaultHeader) -> Opti
         .filter(|w| matches!(w.kind, WorkspaceKind::Server { .. }))
         .find(|w| data.header(w.id).is_some_and(|h| same_account(h, header)))
         .map(|w| w.id)
+}
+
+/// The server workspace of the account signed in as `user_id` with this
+/// header: by the server's user id, or by the header (a workspace whose
+/// account id is still a stand-in).
+pub fn workspace_of_account(
+    data: &AppData,
+    header: &VaultHeader,
+    user_id: Uuid,
+) -> Option<WorkspaceId> {
+    data.workspaces_of(AccountId(user_id))
+        .into_iter()
+        .next()
+        .or_else(|| account_workspace_by_header(data, header))
 }
 
 /// Stores a new sign-in for an existing server workspace ("Sign in
@@ -310,7 +326,10 @@ pub fn apply_sign_in_again(
     let cached = data
         .header(ws)
         .ok_or_else(|| "This workspace no longer exists.".to_string())?;
-    if !same_account(cached, &header) {
+    // The same server user (also after a reset with the recovery key, which
+    // changes the whole header), or the same account key.
+    let same_user = header.is_server() && data.account_of(ws) == Some(AccountId(record.user_id));
+    if !same_user && !same_account(cached, &header) {
         return Err(
             "That is a different account than this workspace\u{2019}s. To use it, add it as a \
              new workspace."
