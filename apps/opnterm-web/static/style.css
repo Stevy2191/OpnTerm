@@ -189,6 +189,8 @@ button.icon:hover { color: var(--accent); }
 button.danger { background: transparent; color: var(--err); border-color: var(--err); }
 .actions .spacer { flex: 1; }
 .err { color: var(--err); margin: 0; }
+p.ok { color: var(--ok); margin: 0; }
+.account-form { display: grid; gap: 0.5rem; margin-bottom: 0.5rem; }
 h3 { font-size: 15px; margin: 20px 0 8px; }
 .editor h3 { margin-top: 0; }
 fieldset { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px 12px; margin: 0; display: flex; flex-direction: column; gap: 10px; }

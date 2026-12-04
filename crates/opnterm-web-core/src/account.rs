@@ -370,6 +370,26 @@ impl<T: Transport> WebAccount<T> {
         opnterm_sync::confirm_two_factor(&self.client, &self.shared, code).await
     }
 
+    /// Changes the master password: checked in this tab against the
+    /// account's header, the vault key sealed under the new one (two Argon2
+    /// runs, both here), then sent in one request. The server never sees
+    /// either password, and ends the account's other sessions. Keys a
+    /// passkey kept for the old password no longer work.
+    pub async fn change_password(&mut self, current: &str, new: &str) -> Result<(), SyncError> {
+        let header =
+            opnterm_sync::change_password(&self.client, &self.shared, &self.header, current, new)
+                .await?;
+        self.header = header;
+        Ok(())
+    }
+
+    /// Turns two-factor sign-in off: the master password is checked in this
+    /// tab, then the server wants a current code too.
+    pub async fn disable_two_factor(&self, password: &str, code: &str) -> Result<(), SyncError> {
+        opnterm_sync::disable_two_factor(&self.client, &self.shared, &self.header, password, code)
+            .await
+    }
+
     /// Ends the session on the server. The caller drops the account and its
     /// stored items afterwards, whatever this returns.
     pub async fn sign_out(&self) -> Result<(), SyncError> {

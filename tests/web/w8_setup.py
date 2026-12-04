@@ -3,8 +3,9 @@
 server printed opens "Create the admin account" (the token after `#` is
 taken out of the address bar), a short password refused, the recovery key
 shown once, two-factor offered and set up with the authenticator's QR code,
-the first workspace made, and signing in again with a code. Runs on a server
-with no account (run.sh does not seed it)."""
+the first workspace made, and signing in again with a code; then the master
+password changed and two-factor turned off in the browser, and signing in with
+the new password. Runs on a server with no account (run.sh does not seed it)."""
 import base64
 import hashlib
 import hmac
@@ -83,6 +84,7 @@ with Browser(1100, 800) as b:
     fill(b, ".dialog input[inputmode=numeric]", totp(secret, step))
     b.js("document.querySelector('.dialog form button[type=submit]').click()")
     b.wait("document.querySelectorAll('#recovery-codes li').length == 10", "the recovery codes")
+    recovery_code = b.js("document.querySelector('#recovery-codes li').innerText")
     b.js("document.querySelector('.dialog label.check input').click()")
     b.click(".dialog button", "Continue")
     b.wait("!document.querySelector('.dialog')", "the dialog closing")
@@ -108,9 +110,65 @@ with Browser(1100, 800) as b:
     b.wait("!!document.querySelector('.vault')", "the vault", 30)
     print("8 signed in again with a code")
 
+    # Changing the master password in the browser.
+    NEW = "changed test master password"
+    b.click("header button", "Account")
+    b.wait("!!document.querySelector('#account-title')", "the account dialog")
+    b.click(".dialog button", "Change master password\u2026")
+    b.wait("!!document.querySelector('.account-form')", "the password form")
+    for i, v in enumerate([PASSWORD, NEW, NEW + " typo"]):
+        fill(b, ".account-form input[type=password]", v, i)
+    b.js("document.querySelector('.account-form button[type=submit]').click()")
+    err = b.wait("document.querySelector('.dialog .err')?.innerText", "the mismatch")
+    print("10 a mistyped new password:", err)
+    for i, v in enumerate(["not the password at all", NEW, NEW]):
+        fill(b, ".account-form input[type=password]", v, i)
+    b.js("document.querySelector('.account-form button[type=submit]').click()")
+    err = b.wait("document.querySelector('.dialog .err')?.innerText", "the wrong password", 60)
+    assert "current master password" in err, err
+    for i, v in enumerate([PASSWORD, NEW, NEW]):
+        fill(b, ".account-form input[type=password]", v, i)
+    b.js("document.querySelector('.account-form button[type=submit]').click()")
+    ok = b.wait("document.querySelector('.dialog p.ok')?.innerText", "the password changed", 90)
+    assert ok.startswith("Master password changed"), ok
+    print("11 a wrong current password refused; changed:", ok.split(".")[0])
+
+    # Turning two-factor off: the password and a code.
+    b.click(".dialog button", "Turn off\u2026")
+    b.wait("!!document.querySelector('.account-form')", "the two-factor form")
+    fill(b, ".account-form input[type=password]", NEW)
+    # A recovery code works too (a fresh time-based code may share the step
+    # used to sign in, which the server refuses to reuse).
+    fill(b, ".account-form input[autocomplete=one-time-code]", recovery_code)
+    b.js("document.querySelector('.account-form button[type=submit]').click()")
+    b.wait("document.querySelector('.dialog p.ok')?.innerText == 'Two-factor sign-in is off.'", "two-factor off", 60)
+    b.wait("!![...document.querySelectorAll('.dialog button')].find(x => x.innerText == 'Set up two-factor')",
+           "the set-up button back")
+    b.click(".dialog button", "Close")
+    print("12 two-factor turned off in the browser, with a recovery code")
+
+    # Signing in again: the old password no longer works, the new one does,
+    # without a code.
+    b.click("header button", "Sign out")
+    b.wait(f"{H1} == 'Sign in'", "signed out")
+
+    def sign_in(pw):
+        b.js("""(() => { const e = document.querySelector('input[type=email]');
+            e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
+            document.querySelector('input[type=password]').value = %s;
+            document.querySelector('form button[type=submit]').click(); })()"""
+             % (json.dumps(EMAIL), json.dumps(pw)))
+
+    sign_in(PASSWORD)
+    err = b.wait("document.querySelector('.banner.err')?.innerText", "the old password refused", 60)
+    sign_in(NEW)
+    b.wait("!!document.querySelector('.vault')", "the vault with the new password", 60)
+    print("13 the old password refused (%s); the new one signs in" % err.split(".")[0])
+
     # The server has its admin now: its address shows the sign-in.
     b.call("Page.navigate", url=f"{URL}/")
     b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
-    print("9 set-up is over: the address shows Sign in")
-    b.assert_clean("set-up")
+    print("14 set-up is over: the address shows Sign in")
+    # The one console error: the 401 of the old password, typed on purpose.
+    b.assert_clean("set-up", expected=["401 (Unauthorized)"])
 print("w8_setup passed")

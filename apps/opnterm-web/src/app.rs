@@ -643,7 +643,7 @@ pub fn App() -> impl IntoView {
                         </button>
                         <button
                             class="secondary"
-                            title="Your sign-in animation and two-factor"
+                            title="Your master password, two-factor and sign-in animation"
                             on:click=move |_| ctx.account_open.set(true)
                         >
                             "Account"

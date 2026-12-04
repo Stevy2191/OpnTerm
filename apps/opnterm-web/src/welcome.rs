@@ -10,11 +10,14 @@
 use crate::app::{Ctx, Screen, client};
 use leptos::prelude::*;
 use opnterm_web_core::anim::{self, ANIMATIONS, Animation, OFF};
+use opnterm_web_core::browser;
+use opnterm_web_core::join::password_problem;
 use opnterm_web_core::proto::AccountPreferences;
 use opnterm_web_core::sync::{SharedSession, account_preferences, set_account_preferences};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
+use zeroize::Zeroizing;
 
 fn reduced_motion() -> bool {
     web_sys::window()
@@ -118,6 +121,14 @@ pub(crate) fn SignInAnimation() -> impl IntoView {
 }
 
 /// The signed-in person's own settings: sign-in animation and two-factor.
+/// The form open in the account dialog.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    None,
+    Password,
+    TwoFactorOff,
+}
+
 #[component]
 pub(crate) fn AccountDialog() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -182,6 +193,111 @@ pub(crate) fn AccountDialog() -> impl IntoView {
         close();
         ctx.two_factor_open.set(true);
     };
+    // Which form is open below: none, the new password, or two-factor off.
+    let form = RwSignal::new(Form::None);
+    let done: RwSignal<Option<&'static str>> = RwSignal::new(None);
+    let current_pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let new_pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let again_pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let off_pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let off_code = RwSignal::new(String::new());
+    let open_form = move |f: Form| {
+        problem.set(None);
+        done.set(None);
+        off_code.set(String::new());
+        form.set(f);
+    };
+    // Each time it opens: no form open, no old message.
+    Effect::new(move || {
+        if ctx.account_open.get() {
+            open_form(Form::None);
+        }
+    });
+    let take = |r: NodeRef<leptos::html::Input>| {
+        r.get_untracked().map(|i| {
+            let v = Zeroizing::new(i.value());
+            i.set_value("");
+            v
+        })
+    };
+    let change_password = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let (Some(current), Some(new), Some(again)) =
+            (take(current_pw), take(new_pw), take(again_pw))
+        else {
+            return;
+        };
+        if let Some(p) = password_problem(&new, &again) {
+            problem.set(Some(p));
+            return;
+        }
+        if *new == *current {
+            problem.set(Some(
+                "The new password is the same as the current one.".into(),
+            ));
+            return;
+        }
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(mut a) = ctx.take_when_free().await else {
+                working.set(false);
+                return;
+            };
+            // Let the page show "Changing" before the key derivation holds it.
+            browser::sleep_ms(30).await;
+            let res = a.change_password(&current, &new).await;
+            drop((current, new));
+            let me = a.user().id;
+            ctx.put_back(a);
+            working.set(false);
+            match res {
+                Ok(()) => {
+                    // A passkey here kept keys for the old password.
+                    let had_passkey = ctx.passkey.get_untracked().is_some_and(|r| r.user == me);
+                    if had_passkey {
+                        crate::passkey::forget(ctx).await;
+                    }
+                    form.set(Form::None);
+                    done.set(Some(if had_passkey {
+                        "Master password changed. Your other devices and browsers are signed \
+                         out; sign in there with the new password. Unlock with a passkey was \
+                         turned off in this browser: set it up again to use it."
+                    } else {
+                        "Master password changed. Your other devices and browsers are signed \
+                         out; sign in there with the new password."
+                    }));
+                }
+                Err(e) => problem.set(Some(e.user_message())),
+            }
+        });
+    };
+    let turn_off_two_factor = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(password) = take(off_pw) else { return };
+        let code = off_code.get_untracked();
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(a) = ctx.take_when_free().await else {
+                working.set(false);
+                return;
+            };
+            browser::sleep_ms(30).await;
+            let res = a.disable_two_factor(&password, &code).await;
+            drop(password);
+            ctx.put_back(a);
+            working.set(false);
+            off_code.set(String::new());
+            match res {
+                Ok(()) => {
+                    form.set(Form::None);
+                    done.set(Some("Two-factor sign-in is off."));
+                }
+                Err(e) => problem.set(Some(e.user_message())),
+            }
+        });
+    };
     view! {
         <Show when=move || ctx.account_open.get()>
             <div class="overlay" role="dialog" aria-modal="true" aria-labelledby="account-title">
@@ -217,9 +333,91 @@ pub(crate) fn AccountDialog() -> impl IntoView {
                     <div class="actions">
                         <button type="button" class="secondary" on:click=preview>"Play it"</button>
                     </div>
+                    <h3>"Master password"</h3>
+                    <p class="muted small">
+                        "Changed here, in this browser: the server never sees the old or the new \
+                         password. Your other devices and browsers are signed out."
+                    </p>
+                    <Show
+                        when=move || form.get() == Form::Password
+                        fallback=move || view! {
+                            <div class="actions">
+                                <button type="button" class="secondary" on:click=move |_| open_form(Form::Password)>
+                                    "Change master password\u{2026}"
+                                </button>
+                            </div>
+                        }
+                    >
+                        <form class="account-form" on:submit=change_password>
+                            <label>
+                                "Current master password"
+                                <input type="password" autocomplete="current-password" required node_ref=current_pw />
+                            </label>
+                            <label>
+                                "New master password"
+                                <input type="password" autocomplete="new-password" required node_ref=new_pw />
+                            </label>
+                            <label>
+                                "New master password again"
+                                <input type="password" autocomplete="new-password" required node_ref=again_pw />
+                            </label>
+                            <p class="muted small">
+                                {format!(
+                                    "At least {} characters. Your recovery key still works.",
+                                    opnterm_web_core::join::MIN_PASSWORD_CHARS
+                                )}
+                            </p>
+                            <div class="actions">
+                                <button type="submit" disabled=move || working.get()>
+                                    {move || if working.get() { "Changing\u{2026}" } else { "Change password" }}
+                                </button>
+                                <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
+                                    "Cancel"
+                                </button>
+                            </div>
+                        </form>
+                    </Show>
                     <h3>"Two-factor sign-in"</h3>
                     {move || match user().map(|u| u.totp_enabled) {
-                        Some(true) => view! { <p>"On."</p> }.into_any(),
+                        Some(true) => view! {
+                            <p>"On."</p>
+                            <Show
+                                when=move || form.get() == Form::TwoFactorOff
+                                fallback=move || view! {
+                                    <div class="actions">
+                                        <button type="button" class="secondary" on:click=move |_| open_form(Form::TwoFactorOff)>
+                                            "Turn off\u{2026}"
+                                        </button>
+                                    </div>
+                                }
+                            >
+                                <form class="account-form" on:submit=turn_off_two_factor>
+                                    <label>
+                                        "Master password"
+                                        <input type="password" autocomplete="current-password" required node_ref=off_pw />
+                                    </label>
+                                    <label>
+                                        "Code from the app (or a recovery code)"
+                                        <input
+                                            type="text"
+                                            autocomplete="one-time-code"
+                                            required
+                                            prop:value=move || off_code.get()
+                                            on:input=move |ev| off_code.set(event_target_value(&ev))
+                                        />
+                                    </label>
+                                    <div class="actions">
+                                        <button type="submit" class="danger" disabled=move || working.get()>
+                                            {move || if working.get() { "Checking\u{2026}" } else { "Turn off two-factor" }}
+                                        </button>
+                                        <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
+                                            "Cancel"
+                                        </button>
+                                    </div>
+                                </form>
+                            </Show>
+                        }
+                        .into_any(),
                         _ => view! {
                             <p>"Off. Signing in then also needs a code from an authenticator app."</p>
                             <div class="actions">
@@ -230,6 +428,9 @@ pub(crate) fn AccountDialog() -> impl IntoView {
                     }}
                     <Show when=move || problem.get().is_some()>
                         <p class="err" role="alert">{move || problem.get()}</p>
+                    </Show>
+                    <Show when=move || done.get().is_some()>
+                        <p class="ok" role="status">{move || done.get()}</p>
                     </Show>
                     <div class="actions">
                         <span class="spacer"></span>
