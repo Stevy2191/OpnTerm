@@ -42,6 +42,8 @@ pub struct Inherited {
     pub server_sessions_value: opnterm_core::model::ServerSessions,
     /// "On (From folder “Lab”)".
     pub metrics: String,
+    /// The value itself.
+    pub metrics_value: bool,
     /// "Modern only (App default)".
     pub algorithms: String,
 }
@@ -139,6 +141,7 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
             if e.metrics.value { "On" } else { "Off" },
             from(&e.metrics.source)
         ),
+        metrics_value: e.metrics.value,
         algorithms: format!(
             "{} ({})",
             algorithms_label(&e.algorithms.value),

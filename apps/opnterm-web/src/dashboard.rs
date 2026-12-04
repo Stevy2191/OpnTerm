@@ -178,12 +178,38 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                 {move || {
                     let n = dash().map_or(0, |d| d.not_checked);
                     format!(
-                        "{n} {} not checked by the server: in the host editor, keep the \
-                         credential on the server with Collect metrics on to see them here.",
+                        "{n} {} not checked by the server. Set one up, then connect to it \
+                         once, to see its status and metrics here:",
                         if n == 1 { "host is" } else { "hosts are" }
                     )
                 }}
             </p>
+            <ul class="rows unchecked">
+                {move || {
+                    dash()
+                        .map(|d| d.unchecked)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(id, name)| {
+                            view! {
+                                <li class="row host unchecked-row">
+                                    <span class="name">{name}</span>
+                                    <button
+                                        type="button"
+                                        class="secondary small"
+                                        title="Open the host editor at Collect metrics"
+                                        on:click=move |_| {
+                                            ctx.pane.set(Pane::EditHost { id: Some(id), folder: None })
+                                        }
+                                    >
+                                        "Set up\u{2026}"
+                                    </button>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ul>
         </Show>
     }
 }

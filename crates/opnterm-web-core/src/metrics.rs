@@ -125,6 +125,9 @@ pub struct Dashboard {
     pub attention: usize,
     /// Hosts of the workspace the server does not check.
     pub not_checked: usize,
+    /// Those hosts with their names, by name (to set them up from the
+    /// Dashboard).
+    pub unchecked: Vec<(HostId, String)>,
     /// The newest sample shown.
     pub last_ms: Option<i64>,
 }
@@ -142,6 +145,7 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
     for h in &ws.hosts {
         let Some(hm) = by_host.get(&h.id) else {
             d.not_checked += 1;
+            d.unchecked.push((h.id, h.name.clone()));
             continue;
         };
         let address = match h.port {
@@ -170,6 +174,7 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
             .cmp(&b.badge.rank(!b.attention.is_empty()))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
+    d.unchecked.sort_by_key(|(_, name)| name.to_lowercase());
     d
 }
 
@@ -658,6 +663,7 @@ mod tests {
         let names: Vec<&str> = d.rows.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["nas", "db", "web"]);
         assert_eq!((d.online, d.attention, d.not_checked), (2, 2, 1));
+        assert_eq!(d.unchecked.len(), 1);
         assert!(d.rows[0].stale);
         let db = &d.rows[1];
         assert_eq!(db.attention, ["Memory 92 %"]);

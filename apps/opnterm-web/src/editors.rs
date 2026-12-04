@@ -380,6 +380,26 @@ fn SettingsFields(
             ("off".to_string(), "Off".to_string()),
         ]
     };
+    // Whether metrics end up on (Inherit: what it inherits).
+    let metrics_on = move |v: &str| match tri_of(v) {
+        Inheritable::Value(on) => on,
+        Inheritable::Inherit => inh.get_untracked().is_some_and(|i| i.metrics_value),
+    };
+    let metrics_note = move || {
+        let on = metrics_on(&settings.metrics.get());
+        let kept = effective(&settings.server.get()) == ServerSessions::Stored;
+        match (on, kept) {
+            (true, true) => "The server checks this host and shows its status, CPU, memory, \
+                             disk and Docker on the Dashboard. It gets the credential when you \
+                             next connect, so connect once after saving."
+                .to_string(),
+            (true, false) => "Not checked yet: the server can only check a host whose \
+                              credential it keeps (Run sessions on the server: Credential \
+                              kept on the server)."
+                .to_string(),
+            (false, _) => "Off: the server does not check this host for the Dashboard.".to_string(),
+        }
+    };
     let custom_algorithms = settings.algorithms.get_untracked() == "custom";
     let algorithm_options = move || {
         let i = inh.get().map(|i| i.algorithms).unwrap_or_default();
@@ -501,12 +521,44 @@ fn SettingsFields(
                 </select>
             </label>
             <p class="muted small">{server_note}</p>
-            {choice("Collect metrics", s.metrics, metrics_options)}
-            <p class="muted small">
-                "Status, CPU, memory, disk and Docker on the Dashboard. The server checks a \
-                 host when this is on and Run sessions on the server is set to Credential \
-                 kept on the server."
-            </p>
+            <label>
+                "Collect metrics"
+                <select
+                    prop:value=move || s.metrics.get()
+                    on:change=move |ev| {
+                        let next = event_target_value(&ev);
+                        s.metrics.set(next.clone());
+                        // Metrics need the credential kept on the server:
+                        // offer it in the same step (with the usual question).
+                        let server = effective(&s.server.get_untracked());
+                        if metrics_on(&next) && server != ServerSessions::Stored {
+                            let ok = ServerSessions::Stored
+                                .confirmation(!own)
+                                .is_none_or(|(title, body, _)| {
+                                    browser::confirm(&format!(
+                                        "Collect metrics needs the credential kept on the \
+                                         server.\n\n{title}\n\n{body}"
+                                    ))
+                                });
+                            if ok {
+                                s.server.set("stored".into());
+                            }
+                        }
+                    }
+                >
+                    {move || {
+                        let current = s.metrics.get();
+                        metrics_options()
+                            .into_iter()
+                            .map(|(v, text)| {
+                                let selected = v == current;
+                                view! { <option value=v selected=selected>{text}</option> }
+                            })
+                            .collect_view()
+                    }}
+                </select>
+            </label>
+            <p class="muted small">{metrics_note}</p>
         </fieldset>
     }
 }

@@ -215,6 +215,11 @@ with Browser(1300, 900) as a:
     assert a.js("window.__label('Address').querySelector('input').value") == "127.0.0.1"
     a.js("window.__pick('SSH algorithms', 'Also older ones')")
     a.js("window.__pick('Collect metrics', 'On')")
+    # Metrics need the credential kept on the server: asked, and switched.
+    asked = a.js("window.__asked[window.__asked.length - 1]")
+    assert asked.startswith("Collect metrics needs the credential kept on the server"), asked
+    assert chosen(a, "Run sessions on the server") == "Credential kept on the server", \
+        chosen(a, "Run sessions on the server")
     submit(a)
     heading(a, "inline-made", "the host saved")
     assert "Inline lab" in str(rows(a)), rows(a)
@@ -223,13 +228,19 @@ with Browser(1300, 900) as a:
     heading(a, "Edit host", "the host editor again")
     assert chosen(a, "SSH algorithms").startswith("Also older ones"), chosen(a, "SSH algorithms")
     assert chosen(a, "Collect metrics") == "On", chosen(a, "Collect metrics")
+    assert chosen(a, "Run sessions on the server") == "Credential kept on the server"
     a.click(".details button", "Cancel")
     print("11 folder and credential made inside the host editor, typed fields kept; algorithms and metrics saved")
 
     # Dashboard from anywhere: the header button.
     a.click("header button", "Dashboard")
     a.wait("document.querySelector('.seg.current')?.innerText.startsWith('Dashboard')", "the dashboard")
-    print("12 Dashboard button")
+    # Hosts the server does not check, each with a way to set it up.
+    a.wait("!!document.querySelector('.unchecked-row')", "the hosts not checked", 20)
+    a.js("document.querySelector('.unchecked-row button').click()")
+    heading(a, "Edit host", "the host editor from the Dashboard")
+    a.click(".details button", "Cancel")
+    print("12 Dashboard button; unchecked hosts open their editor")
 
     a.assert_clean("13 first tab:")
     b.assert_clean("14 second tab:")
