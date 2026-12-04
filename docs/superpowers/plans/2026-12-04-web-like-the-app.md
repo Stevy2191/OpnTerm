@@ -1,0 +1,180 @@
+# The Web Page Looks and Works Like the App (0.4.1)
+
+**Goal:** someone who knows the desktop app finds their way around the server's
+web page without thinking, and the other way round. The web page takes the
+app's layout, controls, fonts and density. It is not a new design: where the
+two differ, the app is right. (The owner's coworker's request of 2026-12-04:
+"it just needs to look and function like the desktop app".)
+
+**Design reference:** the app itself, and its screenshots in
+`docs/screenshots/` (`main.png`, `host-editor.png`, `settings.png`,
+`dashboard.png`). The sizes come from `crates/opnterm-ui/src/theme.rs`
+(`metrics`) and the sidebar, tabs, status bar and dialogs in
+`crates/opnterm-ui/src/`.
+
+**Not in this release:** new features. Everything the web page does today keeps
+working; only where it lives and how it looks changes. Phase 2 (importing,
+restoring a backup, discovery) is 0.4.2 and is built in this layout.
+
+## Progress (keep this up to date)
+
+**Rule for everyone working on this plan, people and agents:**
+
+- Whenever a part is finished, tick it here in the same push that lands it.
+- Add the date, the commit and who did it.
+- If you start a part, mark it "in progress (name, date)" before you begin.
+- If you change a decision or the scope, write it under "Changes to the plan"
+  with the date and why.
+
+| Part | Status | Done (date · commit · who) |
+|---|---|---|
+| Plan written | Done | 2026-12-04 · LordSodomiser (Claude) |
+| 1: the window: sidebar, title bar with tabs, status bar, fonts | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 2: the host tree in the sidebar, row buttons and right-click menus | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 3: dialogs: host editor, folder settings, credentials, snippets, confirmations | Not started | |
+| 4: the Settings dialog, with the server's admin sections | Not started | |
+| 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Not started | |
+| 6: sign-in, lock and account screens; skin variants and wording | Not started | |
+| 7: phones and tablets; tests, screenshots and docs | Not started | |
+
+## Decisions (2026-12-04, with the coworker)
+
+- **Same layout as the app**, not an app-inspired web layout.
+- **The admin area becomes sections of the Settings dialog**, as in the app:
+  General, Appearance, Account, Workspace, then the server's sections for admins
+  (Users and invites, Features, Sessions, Backups, Recovery, Server and
+  updates).
+- **Version 0.4.1**, phase 2 moves to 0.4.2.
+
+## Part 1: the window
+
+The page fills the browser window like the app fills its window. There is no
+centred page, no header row of buttons and no footer.
+
+- **Sidebar** on the left, 260 px, in `bg.sidebar`, with a 1 px border: the
+  "OpnTerm" title and a button that hides the sidebar (as in the app), the
+  search field ("Search hosts", Ctrl+Shift+K), the host tree (part 2), and the
+  footer: **+ New host** (accent), **Credentials** and the Settings gear.
+- **Title bar** to the right of the sidebar title, 44 px, in `bg.titlebar`: the
+  focused pane's tabs (34 px high, the skin's tab shape), a **+** that opens
+  the host search, and **Snippets** on the right.
+- **Status bar** at the bottom: for a terminal tab, how it connects (SSH,
+  Telnet, through the server), the device type and whether it was detected, the
+  size in columns and rows, and UTF-8; otherwise the tab's name. Sync state
+  ("Syncing…", "Offline", unsynced changes) shows on its right, which replaces
+  the Refresh button.
+- **Fonts:** Inter for the interface and JetBrains Mono for terminals, served
+  with the page from the app's own font files (`apps/opnterm-mac/assets/fonts`,
+  SIL Open Font License; their licence files are served beside them). Sizes from
+  the skin's tokens (13 px), and the skin's radius.
+- **Header buttons go:** Dashboard is the first tab; Refresh happens by itself
+  (status bar, and Settings > General > **Sync now**); Passkey, Account,
+  Admin, Lock and Sign out move to the Settings dialog (part 4) and the gear's
+  menu (**Lock**, **Sign out**); the skin picker moves to Settings >
+  Appearance.
+- **The note about encryption** moves from the footer to the sign-in screen and
+  Settings > Account.
+
+## Part 2: the host tree
+
+As in the app's sidebar:
+
+- One section per workspace, its name in small capitals with a **+** for a new
+  folder. (The web page has no Local section.)
+- Folders with a chevron, the sort mode on the right ("Custom", "A–Z"), and
+  indentation of 18 px per level.
+- Host rows, 30 px: name, protocol, and on hover or selection the **>_**
+  (terminal) and folder (files) buttons; a status dot when the server monitors
+  the host. A click selects, a double click opens a terminal.
+- **Right-click menus** with the app's entries and wording: for a host, Open
+  terminal, Open files, Open metrics, Edit…, Copy address, Copy username, Copy
+  password, Copy private key, Rename…, Delete…; for a folder, New host, New
+  folder, Folder settings…, Rename…, Delete…; for a workspace, New folder,
+  Workspace settings… . On touch screens, a long press opens the same menu.
+- The host details pane goes: what it showed is in the editor and the menus.
+- Server sessions badges and the "Running on the server" and "Kept on the
+  server" lists stay, at the bottom of their workspace's section.
+
+## Part 3: dialogs
+
+One dialog component with the app's look: title with a subtitle
+(`core-sw-01 · SSH · Home › Network`), tabs under it, the body, and a footer
+with the secondary action on the left and **Cancel** / **Save** on the right.
+Esc closes, Enter saves where the app does.
+
+- **Host editor:** General, Terminal, Forwarding, Advanced, with the app's
+  segmented controls (Protocol; Credential: Inherit from folder, Saved
+  credential, Just this host) and the inherited credential card with **Edit
+  folder**.
+- **Folder settings** and **Workspace settings** (defaults, and the conflicts
+  list) in the same shape.
+- **Credentials** opens a dialog listing them, with the editor beside the list,
+  as in the app.
+- **Snippets** are edited in a dialog opened from the snippets panel.
+- **Confirmations** (delete, sign out with unsynced changes) use the app's
+  confirm dialog, not the browser's.
+
+## Part 4: the Settings dialog
+
+The app's Settings dialog: a left menu, rows with the label and its
+explanation on the left and the control on the right, **Done** in the footer.
+
+- **General:** lock after inactivity, Sync now, passkey in this browser.
+- **Appearance:** skin buttons (as in the app), interface and terminal size.
+- **Account:** email, master password, two-factor, sign-in animation, the
+  encryption note, **Sign out**.
+- **Workspace:** the current workspace's defaults, its conflicts.
+- **Server** (admins only), one menu entry each: Users and invites, Features,
+  Sessions, Backups, Recovery, Server and updates. The admin area's tables and
+  forms move here as they are; tables take the dialog's full width.
+
+## Part 5: tabs and panes
+
+- **Dashboard** is a tab, first and always open, like the app's; a host's
+  **Metrics** opens in a tab of its own.
+- **One tab strip** in the title bar shows the focused pane's tabs, as in the
+  app; panes have no strips of their own. Split and close are in the tab's
+  right-click menu and the app's shortcuts.
+- Terminals get the app's padding (18 × 14 px) and line height (1.65).
+- **Files** tabs take the app's toolbar, tree and list; row actions move to a
+  right-click menu.
+- The **snippets panel** takes the app's look.
+
+## Part 6: screens and skins
+
+- Sign-in, two-factor code, lock, create account, recovery key, forgot
+  password: the app's unlock dialog look, centred on the skin's background,
+  with the sign-in animation as today.
+- The skin's variants (tab shape, status bar, button and section header
+  styles) and its wording (Cursed and Steampunk change labels) apply on the web
+  page as in the app. The skins' display fonts are served for the skins that use
+  them.
+
+## Part 7: phones, tests and docs
+
+- **Phones and tablets:** the sidebar becomes a drawer (the title bar's
+  sidebar button opens it); one pane at a time; the extra keys row stays.
+- **Tests:** the browser tests (`tests/web/`) follow the new layout; element ids
+  are kept where they exist, so the tests change as little as possible.
+- **Docs:** `docs/SERVER.md` (Web client) describes the new places; new
+  screenshots.
+
+## Changes to the plan
+
+- 2026-12-04, parts 1 and 2:
+  - **One tab strip** (from part 5) came early: the title bar shows the
+    focused pane's tabs; splitting and closing are in a tab's right-click menu,
+    and a tab is dragged onto a pane's drop zone. Panes have no strips of their
+    own.
+  - **Rename…** is not in the host and folder menus yet: **Edit…** and
+    **Folder settings…** rename. It comes with the dialogs (part 3).
+  - **Settings** is a menu on the gear for now (account, passkey, workspace
+    settings, server admin, skin, Sync now, Lock, Sign out); the Settings
+    dialog replaces the menu's middle in part 4.
+  - **Snippets** are edited from the Settings menu's **Snippets…** until the
+    snippets panel opens their dialog (part 3).
+  - **Conflicts** show in the status bar ("1 conflict"), which opens
+    Workspace settings, as the Workspace tab's badge did.
+  - **Long press:** a phone's browser turns a long press into a right-click
+    on Android; on iPhones the menu needs the drawer's row buttons until a long
+    press of our own is added (part 7).

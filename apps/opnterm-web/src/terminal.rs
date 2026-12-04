@@ -206,6 +206,10 @@ pub struct Terms {
     /// A narrow screen (a phone): one pane at a time, and the extra-keys
     /// row under terminals.
     pub phone: RwSignal<bool>,
+    /// The tab being dragged to another pane.
+    pub dragging: RwSignal<Option<u32>>,
+    /// Each terminal's size in columns and rows (for the status bar).
+    pub sizes: RwSignal<HashMap<u32, (u16, u16)>>,
     live: StoredValue<HashMap<u32, Live>, LocalStorage>,
     next: StoredValue<u32>,
     /// Questions, oldest first; the first is shown.
@@ -244,6 +248,8 @@ impl Terms {
             styling: RwSignal::new(HashMap::new()),
             snippets_open: RwSignal::new(false),
             phone: narrow_screen(),
+            dragging: RwSignal::new(None),
+            sizes: RwSignal::new(HashMap::new()),
             live: StoredValue::new_local(HashMap::new()),
             next: StoredValue::new(1),
             questions: RwSignal::new(Vec::new()),
@@ -363,6 +369,9 @@ impl Terms {
         self.bench.update(|b| b.close(tab_id(id)));
         self.tabs.update(|t| t.retain(|t| t.id != id));
         self.styling.update(|s| {
+            s.remove(&id);
+        });
+        self.sizes.update(|s| {
             s.remove(&id);
         });
         if self.active.get_untracked().is_some() {
@@ -888,74 +897,24 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
     }
 }
 
-/// The bar above the sessions: the hosts, the sessions, the snippets panel.
-#[component]
-pub fn TabBar() -> impl IntoView {
-    let terms = expect_context::<Terms>();
-    let ctx = expect_context::<Ctx>();
-    let count = move || terms.tabs.with(|t| t.len());
-    view! {
-        <nav class="tabs" aria-label="Views">
-            <button
-                class="tab"
-                class:current=move || terms.active.get().is_none()
-                on:click=move |_| {
-                    // The hosts, not the admin area that may have been open.
-                    ctx.admin_open.set(false);
-                    terms.show(None);
-                }
-            >
-                "Hosts"
-            </button>
-            <button
-                class="tab"
-                class:current=move || terms.active.get().is_some()
-                on:click=move |_| terms.show_sessions()
-            >
-                {move || format!("Sessions ({})", count())}
-            </button>
-            <span class="spacer"></span>
-            <Show when=move || terms.active.get().is_some()>
-                <button
-                    class="tab"
-                    class:current=move || terms.snippets_open.get()
-                    aria-pressed=move || terms.snippets_open.get().to_string()
-                    on:click=move |_| terms.snippets_open.update(|o| *o = !*o)
-                >
-                    "Snippets"
-                </button>
-            </Show>
-        </nav>
-    }
-}
-
-/// Places a box at `r` (percent of the area), less a small gap; `top`
-/// leaves room for the pane's tab strip.
-fn place_style(r: Rect, top: bool) -> (String, String, String, String) {
-    let strip = if top { 34.0 } else { 0.0 };
+/// Places a box at `r` (percent of the area); panes side by side are
+/// parted by a 1 px line, as in the apps.
+fn place_style(r: Rect) -> (String, String, String, String) {
+    let gap = |start: f32| if start > 0.0 { 1.0 } else { 0.0 };
     (
-        format!("calc({}% + 2px)", r.x),
-        format!("calc({}% + {}px)", r.y, 2.0 + strip),
-        format!("calc({}% - 4px)", r.w),
-        format!("calc({}% - {}px)", r.h, 4.0 + strip),
+        format!("calc({}% + {}px)", r.x, gap(r.x)),
+        format!("calc({}% + {}px)", r.y, gap(r.y)),
+        format!("calc({}% - {}px)", r.w, gap(r.x)),
+        format!("calc({}% - {}px)", r.h, gap(r.y)),
     )
 }
 
-/// The sessions: each pane's tab strip, and every tab's view placed in
-/// its pane (all stay mounted, so sessions and scrollback survive; only
-/// the tab a pane shows is visible).
+/// The sessions: every tab's view placed in its pane (all stay mounted,
+/// so sessions and scrollback survive; only the tab a pane shows is
+/// visible). The focused pane's tabs are in the title bar.
 #[component]
 pub fn Bench() -> impl IntoView {
     let terms = expect_context::<Terms>();
-    let panes = move || {
-        let one = terms.phone.get();
-        terms
-            .bench
-            .with(|b| panes::shown_rects(b, one))
-            .into_iter()
-            .map(|(p, r)| (p.0, r.key(), r))
-            .collect::<Vec<_>>()
-    };
     let multi =
         move || !terms.phone.get() && terms.bench.with(|b| panes::rects(b.layout()).len() > 1);
     // A new skin: every terminal's colours.
@@ -969,20 +928,19 @@ pub fn Bench() -> impl IntoView {
     view! {
         <div class="bench" class:multi=multi>
             <For
-                each=panes
-                key=|(p, k, _)| (*p, *k)
-                children=move |(p, _, r)| view! { <PaneStrip pane=PaneId(p) rect=r /> }
-            />
-            <For
                 each=move || terms.tabs.get()
                 key=|t| t.id
                 children=move |t| {
                     let id = t.id;
-                    let style = move || place_style(terms.rect(id), true);
+                    let style = move || place_style(terms.rect(id));
+                    let focused = move || {
+                        terms.bench.with(|b| b.pane_of(tab_id(id)) == Some(b.focused()))
+                    };
                     view! {
                         <div
                             class="tabview"
                             class:hidden=move || !terms.on_screen(id)
+                            class:focused=focused
                             style:left=move || style().0
                             style:top=move || style().1
                             style:width=move || style().2
@@ -1002,160 +960,7 @@ pub fn Bench() -> impl IntoView {
                     }
                 }
             />
-        </div>
-    }
-}
-
-/// A pane's tab strip: its tabs (click shows, Ctrl or Cmd-click picks for
-/// "Send to: selected tabs", drag to another pane moves), and splitting.
-#[component]
-fn PaneStrip(pane: PaneId, rect: Rect) -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let terms = expect_context::<Terms>();
-    let (left, top, width, _) = place_style(rect, false);
-    let tabs = move || {
-        let one = terms.phone.get();
-        let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
-        let selected = terms.bench.with(|b| b.selected());
-        let focused = terms.bench.with(|b| b.focused()) == pane;
-        let all = terms.tabs.get();
-        ids.into_iter()
-            .filter_map(|t| {
-                all.iter()
-                    .find(|x| tab_id(x.id) == t)
-                    .map(|x| (x.clone(), active == Some(t), selected.contains(&t), focused))
-            })
-            .collect::<Vec<_>>()
-    };
-    let focused = move || terms.bench.with(|b| b.focused()) == pane;
-    let split = move |dir: SplitDir| {
-        let Some(t) = terms
-            .bench
-            .with_untracked(|b| b.pane(pane).and_then(|(_, a)| a))
-            .and_then(|a| {
-                terms
-                    .tabs
-                    .get_untracked()
-                    .into_iter()
-                    .find(|x| tab_id(x.id) == a)
-            })
-        else {
-            return;
-        };
-        if t.files {
-            crate::files::open_files(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
-        } else {
-            open_host(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
-        }
-    };
-    let dragging = RwSignal::new(false);
-    view! {
-        <div
-            class="strip"
-            class:focused=focused
-            class:dropping=move || dragging.get()
-            style:left=left
-            style:top=top
-            style:width=width
-            on:dragover=move |ev: web_sys::DragEvent| {
-                ev.prevent_default();
-                dragging.set(true);
-            }
-            on:dragleave=move |_| dragging.set(false)
-            on:drop=move |ev: web_sys::DragEvent| {
-                ev.prevent_default();
-                dragging.set(false);
-                let id = ev
-                    .data_transfer()
-                    .and_then(|d| d.get_data("application/x-opnterm-tab").ok())
-                    .and_then(|v| v.parse::<u32>().ok());
-                if let Some(id) = id {
-                    terms.move_to(id, pane);
-                }
-            }
-        >
-            <For
-                each=tabs
-                key=|(t, a, s, f)| (t.id, t.title.clone(), t.state.clone(), *a, *s, *f)
-                children=move |(t, active, picked, focused)| {
-                    let id = t.id;
-                    let title = if t.files {
-                        format!("{} \u{b7} Files", t.title)
-                    } else {
-                        t.title.clone()
-                    };
-                    let on_server = t.server.is_some();
-                    let dot = match t.state {
-                        TabState::Connecting => "dot busy",
-                        TabState::Open => "dot ok",
-                        TabState::Closed(_) => "dot off",
-                    };
-                    view! {
-                        <span
-                            class="tab"
-                            class:current=active
-                            class:focused=active && focused
-                            class:picked=picked
-                            draggable="true"
-                            on:dragstart=move |ev: web_sys::DragEvent| {
-                                if let Some(d) = ev.data_transfer() {
-                                    let _ = d.set_data("application/x-opnterm-tab", &id.to_string());
-                                }
-                            }
-                        >
-                            <button
-                                class="tab-name"
-                                title="Ctrl-click (Cmd-click) to pick it for snippets"
-                                on:click=move |ev: web_sys::MouseEvent| {
-                                    if ev.ctrl_key() || ev.meta_key() {
-                                        terms.toggle_selected(id);
-                                    } else {
-                                        terms.show(Some(id));
-                                    }
-                                }
-                            >
-                                <span class=dot></span>
-                                {title.clone()}
-                                {on_server.then(|| view! {
-                                    <span
-                                        class="tag-server"
-                                        title="Runs on the server: closing this tab leaves it running"
-                                    >
-                                        "Server"
-                                    </span>
-                                })}
-                            </button>
-                            <button
-                                class="tab-close"
-                                aria-label=format!("Close {title}")
-                                title="Close"
-                                on:click=move |_| terms.close(id)
-                            >
-                                "\u{d7}"
-                            </button>
-                        </span>
-                    }
-                }
-            />
-            <span class="spacer"></span>
-            <button
-                class="icon split"
-                class:hidden=move || terms.phone.get()
-                title="Split right: the same host again, beside"
-                aria-label="Split right"
-                on:click=move |_| split(SplitDir::Horizontal)
-            >
-                "\u{25eb}"
-            </button>
-            <button
-                class="icon split"
-                class:hidden=move || terms.phone.get()
-                title="Split down: the same host again, below"
-                aria-label="Split down"
-                on:click=move |_| split(SplitDir::Vertical)
-            >
-                "\u{2b13}"
-            </button>
+            <crate::frame::PaneDrops />
         </div>
     }
 }
@@ -1181,6 +986,9 @@ fn TerminalView(id: u32) -> impl IntoView {
             }
         });
         let on_resize = OnResize::new(move |cols: u16, rows: u16| {
+            terms.sizes.update(|s| {
+                s.insert(id, (cols, rows));
+            });
             let s = terms
                 .live
                 .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
@@ -1249,11 +1057,6 @@ fn TerminalView(id: u32) -> impl IntoView {
             .find(|t| t.id == id)
             .map(|t| t.state)
     };
-    let label = move || {
-        terms
-            .styling
-            .with(|s| s.get(&id).and_then(|s| s.label.clone()))
-    };
     view! {
         <div class="term-wrap">
             <Show when=move || matches!(state(), Some(TabState::Closed(_)))>
@@ -1264,9 +1067,6 @@ fn TerminalView(id: u32) -> impl IntoView {
                 </div>
             </Show>
             <div class="term" node_ref=el></div>
-            <Show when=move || label().is_some()>
-                <div class="term-status small muted">{label}</div>
-            </Show>
             <Show when=move || terms.phone.get()>
                 <ExtraKeys id=id mods=mods />
             </Show>

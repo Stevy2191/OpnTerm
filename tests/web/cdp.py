@@ -61,6 +61,22 @@ window.__click = (sel, text) => {
       [...document.querySelectorAll(sel)].map(x => x.innerText.trim().split('\n')[0]));
   b.click();
 };
+// The sidebar's row for host or folder `name`.
+window.__row = (name) => {
+  const r = [...document.querySelectorAll('.host-row, .folder-row')]
+      .find(x => (x.querySelector('.name, .folder-name')?.innerText || '').trim() === name);
+  if (!r) throw new Error('no row ' + name + ' among ' +
+      [...document.querySelectorAll('.host-row .name, .folder-name')].map(x => x.innerText));
+  return r;
+};
+// Opens the right-click menu of `el`.
+window.__context = (el) => {
+  const b = el.getBoundingClientRect();
+  el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true,
+      clientX: b.left + 20, clientY: b.top + b.height / 2}));
+};
+// Clicks the open menu's item `text`.
+window.__item = (text) => window.__click('.menu .menu-item', text);
 // Visible terminal i's text.
 window.__screen = (i) => [...document.querySelectorAll('.tabview:not(.hidden)')][i]
     ?.querySelector('.xterm-rows')?.innerText || '';
@@ -161,6 +177,24 @@ class Page:
         self.wait("document.querySelector('#server-status')?.innerText.includes('Connected')",
                   "the server status")
 
+    def menu(self, sel, item):
+        """Right-clicks the first match of `sel` and picks `item`."""
+        self.js(f"window.__context(document.querySelector({json.dumps(sel)}))")
+        self.wait("!!document.querySelector('.menu')", "the menu")
+        self.js(f"window.__item({json.dumps(item)})")
+
+    def row_menu(self, name, item):
+        """Right-clicks the sidebar's row `name` and picks `item`."""
+        self.js(f"window.__context(window.__row({json.dumps(name)}))")
+        self.wait("!!document.querySelector('.menu')", "the menu")
+        self.js(f"window.__item({json.dumps(item)})")
+
+    def settings(self, item):
+        """Picks `item` in the Settings button's menu."""
+        self.js("document.querySelector('.side-foot .settings').click()")
+        self.wait("!!document.querySelector('.menu')", "the Settings menu")
+        self.js(f"window.__item({json.dumps(item)})")
+
     def sign_in(self, password=PASSWORD, wait=True):
         self.js("""(() => { const e = document.querySelector('input[type=email]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
@@ -168,7 +202,7 @@ class Page:
             document.querySelector('form button[type=submit]').click(); })()"""
                 % (json.dumps(EMAIL), json.dumps(password)))
         if wait:
-            self.wait("document.querySelectorAll('.row.host').length >= 6", "the host list", 60)
+            self.wait("document.querySelectorAll('.host-row').length >= 6", "the host list", 60)
             # The sign-in animation (welcome.rs) plays over the page for a moment.
             self.wait("!document.querySelector('.signin-anim')", "the sign-in animation to end")
 

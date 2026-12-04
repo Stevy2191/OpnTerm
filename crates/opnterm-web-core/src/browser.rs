@@ -129,6 +129,14 @@ pub fn utc_offset_minutes() -> i16 {
     -(js_sys::Date::new_0().get_timezone_offset() as i16)
 }
 
+/// Whether the browser runs on a Mac (or an iPhone or iPad), for the names
+/// of shortcuts.
+pub fn is_mac() -> bool {
+    web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .is_some_and(|p| p.starts_with("Mac") || p.starts_with("iP"))
+}
+
 /// Asks a yes/no question with the browser's own dialog.
 pub fn confirm(question: &str) -> bool {
     web_sys::window()

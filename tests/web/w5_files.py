@@ -93,12 +93,11 @@ with Browser(1300, 900) as b:
     sh("rm -rf /home/opnterm/w5 /home/opnterm/.w5-hidden; touch /home/opnterm/.w5-hidden")
     print("1 signed in")
 
-    def select(name):
-        b.js("[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == %s).click()"
-             % json.dumps(name))
-        b.wait("!!document.querySelector('.actions button')", "the host's details")
-
-    actions = lambda: b.js("[...document.querySelectorAll('.actions button')].map(x => x.innerText)")
+    def menu_items(name):
+        b.js("window.__context(window.__row(%s))" % json.dumps(name))
+        items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the menu")
+        b.js("document.querySelector('.menu-backdrop').click()")
+        return items
     path = lambda: b.js(F + ".querySelector('.path input').value")
     names = lambda: b.js("[...(" + F + "?.querySelectorAll('.ftable tbody .fname') || [])]"
                          ".map(x => { const c = x.cloneNode(true); c.querySelector('.ficon')?.remove(); return c.textContent.trim(); })")
@@ -111,10 +110,10 @@ with Browser(1300, 900) as b:
         b.wait("(() => { const r = " + LIVE + "; return r.length > 0 && r.every(l => !l.querySelector('button')); })()",
                what, timeout)
 
-    select("telnet-direct")
-    assert "Files" not in actions(), "Files offered for a Telnet host"
-    select("modern")
-    b.click(".actions button", "Files")
+    assert "Open files" not in menu_items("telnet-direct"), "Files offered for a Telnet host"
+    assert not b.js("!!window.__row('telnet-direct').querySelector('.files-btn')"), "a files button on a Telnet host"
+    assert "Open files" in menu_items("modern")
+    b.js("window.__row('modern').querySelector('.files-btn').click()")
     b.wait("document.querySelector('.dialog')?.innerText.includes('First connection')", "the host key question")
     b.click(".dialog button", "Trust and connect")
     b.wait("!!" + F + "?.querySelector('.ftable')", "the listing", 30)
@@ -210,8 +209,8 @@ with Browser(1300, 900) as b:
     assert b.js("window.__asked.length") == 1 and sh("test -e /home/opnterm/w5 || echo gone") == "gone"
     print("11 deleted the folder and everything in it, after asking")
 
-    b.js("[...document.querySelectorAll('nav.tabs .tab')].find(t => t.innerText == 'Hosts').click()")
-    b.wait("document.querySelector('.sessions').classList.contains('hidden')", "the hosts")
+    b.js("document.querySelector('.page-tab').click()")
+    b.wait("document.querySelector('.sessions').classList.contains('hidden')", "the page")
     b.js("document.querySelector('.tab-close').click()")
     time.sleep(1)
     assert sh("pgrep -u opnterm sftp-server | wc -l") == "0", "sftp-server still running"

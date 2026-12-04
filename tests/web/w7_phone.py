@@ -2,8 +2,8 @@
 """Phones and the installable app (phase W7): the manifest with nothing
 stopping installation, no sideways scrolling, the extra-keys row (a one-shot
 Ctrl, a held Ctrl, arrows, symbols) with the keyboard kept on the terminal,
-one terminal at a time with every tab in the strip, the snippets sheet, and
-the row gone again on a wide window."""
+one terminal at a time with every tab in the title bar, the sidebar as a
+drawer, the snippets sheet, and the row gone again on a wide window."""
 import json
 import os
 import sys
@@ -23,7 +23,16 @@ window.__key = (label) => {
 };
 """
 ROW = VISIBLE + "[0].querySelector('.extra-keys')"
-SPLITS = "[...document.querySelectorAll('.strip .split')].filter(x => x.offsetParent).length"
+TABS = "[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
+DRAWER = "!document.querySelector('.sidebar').classList.contains('hidden')"
+
+
+def splits(b):
+    """The Split entries in a tab's right-click menu."""
+    b.js("window.__context(document.querySelector('.tabstrip .tab:not(.page-tab)'))")
+    items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the tab menu")
+    b.js("document.querySelector('.menu-backdrop').click()")
+    return [i for i in items if i.startswith("Split")]
 
 with Browser(390, 844, mobile=True, scale=3) as b:
     b.call("Page.addScriptToEvaluateOnNewDocument", source=PHONE_JS)
@@ -38,16 +47,16 @@ with Browser(390, 844, mobile=True, scale=3) as b:
 
     b.sign_in()
     assert b.js("document.documentElement.scrollWidth") <= 390
-    print("2 signed in; nothing wider than the phone")
+    assert not b.js(DRAWER), "the sidebar is open on a phone"
+    print("2 signed in; nothing wider than the phone; the sidebar closed")
 
     def connect(name):
-        if b.js("!!document.querySelector('nav.tabs')"):
-            b.click("nav.tabs .tab", "Hosts")
-        b.wait("!!document.querySelector('.row.host')", "the hosts")
-        b.js("[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == %s).click()"
-             % json.dumps(name))
-        b.wait("!!document.querySelector('.actions button')", "the host's details")
-        b.click(".actions button", "Connect")
+        # The title bar's sidebar button opens the drawer; opening a host
+        # closes it again (a long press is a right-click on a phone).
+        b.js("document.querySelector('.show-side').click()")
+        b.wait(DRAWER + " && !!document.querySelector('.side-backdrop')", "the drawer")
+        b.row_menu(name, "Open terminal")
+        b.wait("!(" + DRAWER + ")", "the drawer closed")
 
     def focus_type(text):
         b.js(VISIBLE + "[0].querySelector('textarea').focus()")
@@ -61,7 +70,7 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     b.wait("window.__screen(0).includes('$')", "the prompt", 30)
     labels = b.js("[..." + ROW + ".querySelectorAll('.key')].map(k => k.innerText)")
     assert labels[:4] == ["Esc", "Ctrl", "Alt", "Tab"] and "PgDn" in labels, labels
-    assert b.js(SPLITS) == 0, "split buttons shown on a phone"
+    assert splits(b) == [], "splits offered on a phone"
     print("3 extra keys:", " ".join(labels))
 
     b.type("sleep 30; echo slept-through")
@@ -100,30 +109,33 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     print("7 symbol keys typed")
 
     connect("modern-key")
-    b.wait("document.querySelectorAll('.strip .tab').length == 2 && window.__screen(0).includes('$')",
-           "the second session", 30)
-    assert b.js("document.querySelectorAll('.strip').length") == 1
+    b.wait(TABS + ".length == 2 && window.__screen(0).includes('$')", "the second session", 30)
     assert b.js(VISIBLE + ".length") == 1
     assert b.js("document.documentElement.scrollWidth") <= 390
-    print("8 two sessions: one strip lists both, one terminal shows")
+    print("8 two sessions: the title bar lists both, one terminal shows")
     b.shot("w7-phone.png")
 
-    b.click("nav.tabs .tab", "Snippets")
+    b.js("document.querySelector('.snippets-toggle').click()")
     b.wait("!!document.querySelector('aside.snippets')", "the snippets sheet")
     r = b.js("document.querySelector('aside.snippets').getBoundingClientRect().toJSON()")
     assert r["left"] <= 8 and r["width"] >= 370 and r["bottom"] > 800, r
-    b.click("nav.tabs .tab", "Snippets")
+    b.js("document.querySelector('.snippets-toggle').click()")
     print("9 snippets open as a sheet across the screen")
 
     b.call("Emulation.setDeviceMetricsOverride", width=1200, height=844, deviceScaleFactor=1, mobile=False)
     b.wait("document.querySelectorAll('.extra-keys').length == 0", "the row gone")
-    assert b.js(SPLITS) > 0
-    print("10 a wide window: no extra keys, split buttons back")
+    assert splits(b) == ["Split right", "Split down"], splits(b)
+    print("10 a wide window: no extra keys, splits back")
 
     b.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=3, mobile=True)
-    b.click("nav.tabs .tab", "Hosts")
+    b.js("document.querySelector('.page-tab').click()")
+    b.wait("!!document.querySelector('.show-side')", "the sidebar button back on a phone")
+    b.js("document.querySelector('.show-side').click()")
+    b.wait(DRAWER, "the drawer")
     time.sleep(0.4)
     assert b.js("document.documentElement.scrollWidth") <= 390
     b.shot("w7-hosts.png")
-    print("11 the host list fits the phone")
+    b.js("document.querySelector('.side-backdrop').click()")
+    b.wait("!(" + DRAWER + ")", "the drawer closed by a tap beside it")
+    print("11 the host list fits the phone; a tap beside the drawer closes it")
     b.assert_clean("12")

@@ -8,7 +8,7 @@
 //! never put back into a form: a password or key field starts empty, and
 //! left empty it keeps what is saved.
 
-use crate::app::{Ctx, Pane, Section};
+use crate::app::{Ctx, Pane};
 use crate::text::{
     conflict_reason_text, delete_credential_text, delete_folder_text, delete_text, restore_label,
     unsynced_note,
@@ -711,20 +711,15 @@ pub fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView
             match r {
                 Ok(()) => {
                     settings.clear_secrets();
-                    ctx.move_from(here, Pane::Host(host_id));
+                    ctx.selected.set(Some(crate::app::Sel::Host(host_id)));
+                    ctx.move_from(here, Pane::Empty);
                 }
                 Err(e) => error.set(Some(format!("Not saved: {e}."))),
             }
         });
     };
     let existing = base.is_some();
-    let cancel = move || {
-        ctx.pane.set(if existing {
-            Pane::Host(host_id)
-        } else {
-            Pane::Empty
-        })
-    };
+    let cancel = move || ctx.pane.set(Pane::Empty);
     let delete = base.as_ref().map(|b| {
         let n = b.name.clone();
         Box::new(move || {
@@ -1346,7 +1341,7 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
             }
             let here = ctx.pane.get_untracked();
             ctx.change(Change::Delete(ws, cid.0), move |r| match r {
-                Ok(()) => ctx.move_from(here, Pane::Empty),
+                Ok(()) => ctx.move_from(here, Pane::Credentials),
                 Err(e) => error.set(Some(format!("Not deleted: {e}."))),
             });
         }) as Box<dyn Fn()>
@@ -1474,7 +1469,7 @@ pub fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
                 <p class="muted small">"The SSH agent is on the computer running the app; the browser cannot use it."</p>
             </Show>
             <p class="muted small">"Saved passwords and keys are encrypted in this browser before they are sent."</p>
-            {form_end(error, saving, move || ctx.pane.set(Pane::Empty), delete)}
+            {form_end(error, saving, move || ctx.pane.set(Pane::Credentials), delete)}
         </form>
     }
     .into_any()
@@ -1611,7 +1606,7 @@ pub fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
             }
             let here = ctx.pane.get_untracked();
             ctx.change(Change::Delete(ws, snippet_id.0), move |r| match r {
-                Ok(()) => ctx.move_from(here, Pane::Empty),
+                Ok(()) => ctx.move_from(here, Pane::Snippets),
                 Err(e) => error.set(Some(format!("Not deleted: {e}."))),
             });
         }) as Box<dyn Fn()>
@@ -1645,7 +1640,7 @@ pub fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
                 "Send snippets from the Snippets panel beside your sessions. \u{201c}Show for\u{201d} \
                  limits one to terminals highlighted as that device type."
             </p>
-            {form_end(error, saving, move || ctx.pane.set(Pane::Empty), delete)}
+            {form_end(error, saving, move || ctx.pane.set(Pane::Snippets), delete)}
         </form>
     }
     .into_any()
@@ -1712,7 +1707,7 @@ pub fn WorkspacePane() -> impl IntoView {
             <Show when=move || saved.get()>
                 <p class="note" role="status">"Saved."</p>
             </Show>
-            {form_end(error, saving, move || ctx.section.set(Section::Hosts), None)}
+            {form_end(error, saving, move || ctx.pane.set(Pane::Empty), None)}
         </form>
         <SessionsKey />
         <h3>"Sync"</h3>

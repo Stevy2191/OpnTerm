@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Reading the vault (phase W2): a wrong password refused, the host list and
-a host's details with no secret on the page, copying a password (and the
-clipboard cleared on lock), search, nothing readable in the browser's cache,
-locking and unlocking, signing out, and a reload asking to sign in again."""
+"""Reading the vault (phase W2): a wrong password refused, the host list in
+the sidebar and a host's menu and editor with no secret on the page, copying
+a password (and the clipboard cleared on lock), search, nothing readable in
+the browser's cache, locking and unlocking, signing out, and a reload asking
+to sign in again."""
 import json
 import os
 import sys
@@ -15,7 +16,7 @@ CACHE = """new Promise(r => { const q = indexedDB.open('opnterm-web');
     q.onsuccess = () => { const g = q.result.transaction('cache').objectStore('cache').%s();
     g.onsuccess = () => r(%s); }; q.onerror = () => r(null); })"""
 PLAIN = ["opnterm", "Fixture", "modern-key", "telnet-direct", "127.0.0.1", "PRIVATE KEY"]
-ROWS = "[...document.querySelectorAll('.row')].map(r => r.innerText.split('\\n')[0])"
+ROWS = "[...document.querySelectorAll('.host-row .name')].map(r => r.innerText)"
 
 with Browser(1100, 700) as b:
     b.call("Browser.grantPermissions", origin=URL,
@@ -33,21 +34,25 @@ with Browser(1100, 700) as b:
     assert {"modern", "modern-key", "kbd-only", "telnet-direct", "telnet-via", "tmux-box"} <= set(names), names
     print("3 hosts:", names)
 
-    b.js("[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == 'modern').click()")
-    dl = b.wait("document.querySelector('.details dl')?.innerText", "the details")
-    assert "127.0.0.1" in dl and "2222" in dl and "Fixture" in dl, dl
-    assert "Copy password" in b.js("[...document.querySelectorAll('.actions button')].map(x => x.innerText)")
-    print("4 details:", dl.replace("\n", " | "))
+    b.js("window.__row('modern').click()")
+    b.js("window.__context(window.__row('modern'))")
+    items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the menu")
+    assert {"Open terminal", "Open files", "Edit\u2026", "Copy address", "Copy password"} <= set(items), items
+    b.js("window.__item('Edit\u2026')")
+    b.wait("!!window.__label('Address')", "the host editor")
+    fields = b.js("[window.__label('Address').querySelector('input').value, window.__label('Port').querySelector('input').value, document.querySelector('.details').innerText]")
+    assert fields[0] == "127.0.0.1" and fields[1] == "2222" and "Fixture" in fields[2], fields
+    print("4 menu:", items, "| editor:", fields[:2])
     b.shot("w2-vault.png")
 
-    b.click(".actions button", "Copy password")
-    b.wait("document.querySelector('.note')?.innerText", "the copy note")
+    b.row_menu("modern", "Copy password")
+    b.wait("document.querySelector('.statusbar .status-item.ok')?.innerText", "the copy note")
     assert b.js("navigator.clipboard.readText()", await_promise=True) == "opnterm"
     print("5 copied the password")
 
-    b.js("""(() => { const s = document.querySelector('input[type=search]');
+    b.js("""(() => { const s = document.querySelector('#host-search');
         s.value = 'telnet'; s.dispatchEvent(new Event('input', {bubbles: true})); })()""")
-    b.wait("document.querySelectorAll('.row.host').length == 2", "the search result")
+    b.wait("document.querySelectorAll('.host-row').length == 2", "the search result")
     print("6 search 'telnet':", b.js(ROWS))
 
     keys = b.js(CACHE % ("getAllKeys", "g.result"), await_promise=True)
@@ -57,7 +62,7 @@ with Browser(1100, 700) as b:
     assert not leaked, f"readable in the cache: {leaked}"
     print("7 cache keys:", keys, "| nothing readable in it")
 
-    b.click("header button", "Lock")
+    b.settings("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     assert "modern-key" not in b.js("document.body.innerText")
     assert b.js("navigator.clipboard.readText()", await_promise=True) == ""
@@ -66,10 +71,10 @@ with Browser(1100, 700) as b:
     print("9 a wrong unlock:", b.wait("document.querySelector('.banner.err')?.innerText", "the unlock error"))
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))
-    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts after unlocking")
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking")
     print("10 unlocked")
 
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     time.sleep(0.3)
     left = b.js(CACHE % ("getAllKeys", "g.result"), await_promise=True) or []

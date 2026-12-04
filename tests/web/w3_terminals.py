@@ -21,13 +21,11 @@ with Browser(1300, 800) as b:
     print("1 signed in")
 
     def connect(name):
-        b.js("[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == %s).click()"
-             % json.dumps(name))
-        b.wait("[...document.querySelectorAll('.actions button')].some(x => x.innerText == 'Connect')", "Connect")
-        b.click(".actions button", "Connect")
+        # The row's >_ button, as a click on it would.
+        b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
 
     def hosts():
-        b.click("nav.tabs .tab", "Hosts")
+        b.js("document.querySelector('.page-tab').click()")
 
     def wait_screen(text, what, timeout=25):
         b.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes(%s)" % json.dumps(text), what, timeout)
@@ -117,7 +115,7 @@ with Browser(1300, 800) as b:
     print("8 reconnected to the same tmux session")
 
     # Locked: terminals hidden, still running after unlocking.
-    b.click("header button", "Lock")
+    b.settings("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     assert b.js("document.querySelector('.sessions').classList.contains('hidden')")
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
@@ -132,7 +130,7 @@ with Browser(1300, 800) as b:
     n = b.js("document.querySelectorAll('.tab-close').length")
     b.js("document.querySelector('.tab-close').click()")
     b.wait("document.querySelectorAll('.tab-close').length == %d" % (n - 1), "a tab closed")
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     assert b.js("document.querySelectorAll('.xterm').length") == 0, "terminals left after signing out"
     print("10 closed a tab; signing out ended the rest")

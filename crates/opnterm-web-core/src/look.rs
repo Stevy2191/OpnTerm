@@ -141,6 +141,19 @@ pub fn palette(skin: &SkinData) -> Palette {
         ("--hover", css(c("bg.sidebar"))),
         ("--selected", css(c("accent.soft"))),
         ("--term-bg", css(c("bg.input"))),
+        ("--sidebar", css(c("bg.sidebar"))),
+        ("--titlebar", css(c("bg.titlebar"))),
+        ("--danger-bg", css(c("danger.bg"))),
+        // Folders in the accent colour, or gold where the skin has it (as
+        // the apps' sidebar).
+        (
+            "--folder",
+            css(skin
+                .colors
+                .iter()
+                .find(|(k, _)| *k == "gold")
+                .map_or(c("accent"), |(_, v)| *v)),
+        ),
         (
             "color-scheme",
             if dark { "dark" } else { "light" }.to_string(),
@@ -357,7 +370,7 @@ mod tests {
         assert_eq!(dark.highlight[0], 0x79b8ff);
         for s in data::SKINS {
             let p = palette(s);
-            assert_eq!(p.css.len(), 15, "{}", p.name);
+            assert_eq!(p.css.len(), 19, "{}", p.name);
         }
     }
 

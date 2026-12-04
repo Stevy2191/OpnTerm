@@ -20,26 +20,26 @@ def pick(b, value):
 
 
 def unlock(b):
-    b.click("header button", "Lock")
+    b.settings("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))
-    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts after unlocking")
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking")
 
 
 with Browser(1100, 700) as b:
     b.open()
     b.sign_in(wait=False)
-    b.wait("document.querySelectorAll('.row.host').length >= 6", "the host list", 60)
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the host list", 60)
     got = b.wait(ANIM, "the animation after signing in")
     assert got == "molten_pour", got
-    assert b.js("document.querySelectorAll('.row.host').length") >= 6, "the vault is not underneath"
+    assert b.js("document.querySelectorAll('.host-row').length") >= 6, "the vault is not underneath"
     b.shot("w9-1-molten.png")
     b.js("document.querySelector('.signin-anim').click()")
     b.wait("!document.querySelector('.signin-anim')", "a click to end it")
     print("1 Molten pour played over the vault; a click ended it")
 
-    b.click("header button", "Account")
+    b.settings("Account\u2026")
     b.wait("document.querySelector('#signin-animation') && !document.querySelector('#signin-animation').disabled",
            "the Account dialog")
     first = b.js("document.querySelector('#signin-animation option').innerText")
@@ -68,7 +68,7 @@ with Browser(1100, 700) as b:
     print("4 the choice is kept on the account")
 
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
-    b.click("header button", "Account")
+    b.settings("Account\u2026")
     b.wait("!document.querySelector('#signin-animation').disabled", "the Account dialog")
     pick(b, "off")
     b.wait("!document.querySelector('#signin-animation').disabled", "Off saved")
@@ -79,7 +79,7 @@ with Browser(1100, 700) as b:
     print("5 Off: nothing plays")
 
     # Back to the server's default, then reduced motion: nothing plays.
-    b.click("header button", "Account")
+    b.settings("Account\u2026")
     b.wait("!document.querySelector('#signin-animation').disabled", "the Account dialog")
     pick(b, "")
     b.wait("!document.querySelector('#signin-animation').disabled", "the default saved")

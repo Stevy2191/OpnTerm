@@ -186,14 +186,17 @@ function keys(term) {
   });
 }
 
+const FALLBACK_FONTS = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
+
 globalThis.opntermTerm = {
   // onData(Uint8Array): keystrokes and pastes; onResize(cols, rows).
   // theme: the skin's colours (or null).
   open(el, onData, onResize, theme) {
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace',
-      fontSize: 14,
+      fontFamily: FALLBACK_FONTS,
+      fontSize: 13,
+      lineHeight: 1.35,
       scrollback: 5000,
       theme: xtermTheme(theme),
       // Decorations (highlighting) are proposed API.
@@ -215,6 +218,14 @@ globalThis.opntermTerm = {
     });
     observer.observe(el);
     fit.fit();
+    // The apps' JetBrains Mono, once the browser has it: xterm.js measures
+    // its cells when the font changes, so it starts with the fallback.
+    document.fonts.load('13px "JetBrains Mono"').then(() => {
+      term.options.fontFamily = '"JetBrains Mono", ' + FALLBACK_FONTS;
+      if (el.offsetParent !== null) {
+        fit.fit();
+      }
+    }).catch(() => {});
     return {
       write(bytes) { term.write(bytes, () => hl.written()); },
       setTheme(t) { term.options.theme = xtermTheme(t); },

@@ -220,6 +220,9 @@ pub enum Row {
         depth: u8,
         name: String,
         expanded: bool,
+        /// How its contents are ordered: "Custom" or "A\u{2013}Z", as in the
+        /// apps' sidebar.
+        sort: &'static str,
     },
     Host {
         id: HostId,
@@ -230,6 +233,14 @@ pub enum Row {
         /// Set to server sessions (here or by a folder): "Server".
         badge: Option<&'static str>,
     },
+}
+
+/// A folder's order as the apps' sidebar names it.
+pub fn sort_label(m: SortMode) -> &'static str {
+    match m {
+        SortMode::Custom => "Custom",
+        SortMode::Alphabetical => "A\u{2013}Z",
+    }
 }
 
 pub fn protocol_label(p: Protocol) -> &'static str {
@@ -319,6 +330,7 @@ fn emit(
                     depth,
                     name: f.name.clone(),
                     expanded: open,
+                    sort: sort_label(f.sort_mode),
                 });
                 if open {
                     let d = depth.saturating_add(1);

@@ -49,6 +49,10 @@ cp "$HERE"/static/* "$OUT/"
 # The app's icons (tab, home screen, installed app), from the Linux packages.
 mkdir -p "$OUT/icons"
 cp "$ROOT"/packaging/linux/icons/opnterm-{32,256,512}.png "$OUT/icons/"
+# The apps' fonts (SIL Open Font License, licences beside them); see
+# fonts/make.sh.
+mkdir -p "$OUT/fonts"
+cp "$HERE"/fonts/*.woff2 "$HERE"/fonts/*-LICENSE.txt "$OUT/fonts/"
 # The terminal (xterm.js, MIT), vendored with its licence; see vendor/update.sh.
 mkdir -p "$OUT/vendor"
 cp "$HERE"/vendor/xterm.mjs "$HERE"/vendor/addon-fit.mjs "$HERE"/vendor/xterm.css \

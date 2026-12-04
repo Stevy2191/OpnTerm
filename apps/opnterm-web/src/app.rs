@@ -10,14 +10,9 @@
 //! reloading the page signs out of the tab. Only ciphertext is kept in
 //! IndexedDB.
 
-use crate::editors::{
-    CredentialEditor, CredentialList, FolderEditor, HostEditor, SnippetEditor, SnippetList,
-    WorkspacePane,
-};
-use crate::terminal::{Bench, Place, Questions, TabBar, Terms, open_host};
+use crate::terminal::{Bench, Questions, Terms};
 use crate::text::{
-    ServerState, address_text, clears, copied_note, delete_text, notices, rejected_text,
-    status_text, unsynced_note, unsynced_sign_out,
+    ServerState, clears, copied_note, rejected_text, status_text, unsynced_sign_out,
 };
 use leptos::prelude::*;
 use opnterm_web_core::FetchTransport;
@@ -29,7 +24,7 @@ use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
 use opnterm_web_core::sync::{JoinToken, PendingSignIn, ServerClient, SyncError, check_server};
-use opnterm_web_core::view::{self, CopyWhat, Row, WorkspaceView};
+use opnterm_web_core::view::{self, CopyWhat, WorkspaceView};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,23 +57,20 @@ fn cache_key(user: uuid::Uuid) -> String {
     format!("items:{user}")
 }
 
-/// What the list on the left shows.
+/// What is selected in the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Section {
-    Dashboard,
-    Hosts,
-    Credentials,
-    Snippets,
-    Workspace,
+pub(crate) enum Sel {
+    Host(HostId),
+    Folder(FolderId),
 }
 
-/// What the pane on the right shows.
+/// What the page shows when no session tab is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pane {
+    /// The Dashboard (the page's home).
     Empty,
     /// Every host the server checks, with its figures.
     Dashboard,
-    Host(HostId),
     /// A host's figures and graphs from the server's checks.
     Metrics(HostId),
     /// The host editor: a host, or a new one in `folder`.
@@ -91,9 +83,15 @@ pub(crate) enum Pane {
         id: Option<FolderId>,
         parent: Option<FolderId>,
     },
+    /// The saved credentials, none picked.
+    Credentials,
     Credential(Option<CredentialId>),
+    /// The snippets, none picked.
+    Snippets,
     Snippet(Option<SnippetId>),
     Workspace,
+    /// The server's admin area (admins only).
+    Admin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,17 +126,25 @@ pub(crate) struct Ctx {
     pub(crate) screen: RwSignal<Screen>,
     pub(crate) busy: RwSignal<bool>,
     pub(crate) error: RwSignal<Option<String>>,
-    note: RwSignal<Option<String>>,
+    /// A short note in the status bar ("Address copied").
+    pub(crate) note: RwSignal<Option<String>>,
     /// Shown on the sign-in screen (after a password reset).
     pub(crate) signin_note: RwSignal<Option<String>>,
     pub(crate) email: RwSignal<String>,
     /// Bumped whenever the decrypted vault changes.
     pub(crate) rev: RwSignal<u64>,
-    workspace: RwSignal<Option<WorkspaceId>>,
-    filter: RwSignal<String>,
+    /// The workspace editors and new hosts act on (the one last used in
+    /// the sidebar).
+    pub(crate) workspace: RwSignal<Option<WorkspaceId>>,
+    /// The sidebar's search.
+    pub(crate) filter: RwSignal<String>,
     pub(crate) expanded: RwSignal<HashSet<FolderId>>,
-    pub(crate) section: RwSignal<Section>,
+    pub(crate) selected: RwSignal<Option<Sel>>,
     pub(crate) pane: RwSignal<Pane>,
+    /// The sidebar is shown (on a phone: the drawer is open).
+    pub(crate) side_open: RwSignal<bool>,
+    /// An open menu (right-click, or the Settings button).
+    pub(crate) menu: RwSignal<Option<crate::frame::Menu>>,
     /// Counts sync requests, so only the latest one's timer syncs.
     sync_ticket: StoredValue<u32>,
     /// A password or key is on the clipboard; counts copies so only the
@@ -169,8 +175,6 @@ pub(crate) struct Ctx {
     /// The person's own settings and the server's defaults (once fetched).
     pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
     pub(crate) account_open: RwSignal<bool>,
-    /// The admin area shows in place of the hosts (admins only).
-    pub(crate) admin_open: RwSignal<bool>,
     /// Admin recovery is on and this account is not enrolled: tell the
     /// person (then enroll).
     pub(crate) admin_notice: RwSignal<Option<opnterm_web_core::sync::AdminRecoveryNotice>>,
@@ -195,8 +199,10 @@ impl Ctx {
             workspace: RwSignal::new(None),
             filter: RwSignal::new(String::new()),
             expanded: RwSignal::new(HashSet::new()),
-            section: RwSignal::new(Section::Hosts),
+            selected: RwSignal::new(None),
             pane: RwSignal::new(Pane::Empty),
+            side_open: RwSignal::new(true),
+            menu: RwSignal::new(None),
             sync_ticket: StoredValue::new(0),
             secret_copies: RwSignal::new(0),
             secret_on_clipboard: RwSignal::new(false),
@@ -214,7 +220,6 @@ impl Ctx {
             anim_ticket: StoredValue::new(0),
             prefs: RwSignal::new(None),
             account_open: RwSignal::new(false),
-            admin_open: RwSignal::new(false),
             admin_notice: RwSignal::new(None),
         }
     }
@@ -284,11 +289,11 @@ impl Ctx {
 
     fn reset_view(&self) {
         self.pane.set(Pane::Empty);
-        self.section.set(Section::Hosts);
+        self.selected.set(None);
+        self.menu.set(None);
         self.filter.set(String::new());
         self.expanded.set(HashSet::new());
         self.note.set(None);
-        self.admin_open.set(false);
     }
 
     /// Signed in: use the stored items, show the vault, then sync.
@@ -352,7 +357,7 @@ impl Ctx {
         }
     }
 
-    fn lock(&self) {
+    pub(crate) fn lock(&self) {
         self.clear_clipboard_now();
         self.reset_view();
         self.shown.set_value(None);
@@ -421,14 +426,11 @@ impl Ctx {
         });
     }
 
-    /// The dashboard, from anywhere: closes the admin area and the
-    /// account dialog, and shows the vault instead of the sessions (they
-    /// keep running).
+    /// The Dashboard, from anywhere: closes the account dialog, and shows
+    /// the page instead of the sessions (they keep running).
     pub(crate) fn go_home(self) {
-        self.admin_open.set(false);
         self.account_open.set(false);
         self.terms.show(None);
-        self.section.set(Section::Dashboard);
         self.pane.set(Pane::Dashboard);
     }
 
@@ -489,7 +491,7 @@ impl Ctx {
         self.rev.update(|r| *r += 1);
     }
 
-    fn copy(&self, host: HostId, what: CopyWhat) {
+    pub(crate) fn copy(&self, host: HostId, what: CopyWhat) {
         let Some(ws) = self.workspace_id() else {
             return;
         };
@@ -597,132 +599,112 @@ pub fn App() -> impl IntoView {
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
     crate::welcome::watch_keys(ctx);
+    watch_shortcuts(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
     crate::join::watch_server(ctx);
     recheck_server(ctx);
-    let signed_in = move || matches!(ctx.screen.get(), Screen::Locked | Screen::Vault);
-    let email = move || {
-        ctx.rev.track();
-        ctx.account
-            .with_value(|a| a.as_ref().map(|a| a.user().email))
-            .unwrap_or_default()
-    };
+    // On a phone the sidebar is a drawer, closed until asked for.
+    Effect::new(move |_| ctx.side_open.set(!terms.phone.get()));
     let in_vault = move || ctx.screen.get() == Screen::Vault;
     let is_admin = move || {
         ctx.rev.track();
         ctx.account
             .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
     };
-    // A memo: putting the account back after a sync (or any work) bumps
-    // `rev`; the admin area must not be rebuilt (and lose its tab) for that.
-    let admin_shown = Memo::new(move |_| ctx.admin_open.get() && is_admin());
+    // The admin area only for admins (one who stops being one sees the
+    // Dashboard).
+    Effect::new(move |_| {
+        if ctx.pane.get() == Pane::Admin && in_vault() && !is_admin() {
+            ctx.pane.set(Pane::Empty);
+        }
+    });
+    let page_shown = move || in_vault() && terms.active.get().is_none();
     let terminal_shown = move || in_vault() && terms.active.get().is_some();
     view! {
-        <div class="page" class:wide=terminal_shown>
-            <header class="top">
-                <span class="brand">"OpnTerm"</span>
-                <span class="tag">"Web"</span>
-                <span class="spacer"></span>
-                <crate::look::SkinPicker />
-                <Show when=signed_in>
-                    <span class="muted who">{email}</span>
-                    <Show when=move || ctx.screen.get() == Screen::Vault>
-                        <button
-                            class="secondary"
-                            class:current=move || {
-                                !ctx.admin_open.get()
-                                    && terms.active.get().is_none()
-                                    && ctx.section.get() == Section::Dashboard
-                            }
-                            title="Back to the dashboard, from anywhere"
-                            on:click=move |_| ctx.go_home()
-                        >
-                            "Dashboard"
-                        </button>
-                        <button
-                            class="secondary"
-                            disabled=move || ctx.busy.get()
-                            on:click=move |_| leptos::task::spawn_local(ctx.sync())
-                        >
-                            {move || if ctx.busy.get() { "Syncing\u{2026}" } else { "Refresh" }}
-                        </button>
-                        <button
-                            class="secondary"
-                            title="Unlock with a passkey in this browser"
-                            on:click=move |_| ctx.passkey_open.set(true)
-                        >
-                            "Passkey"
-                        </button>
-                        <button
-                            class="secondary"
-                            title="Your master password, two-factor and sign-in animation"
-                            on:click=move |_| ctx.account_open.set(true)
-                        >
-                            "Account"
-                        </button>
-                        <Show when=is_admin>
+        <div class="window" class:signed-in=in_vault class:side-closed=move || !ctx.side_open.get()>
+            <Show when=in_vault>
+                <crate::frame::Sidebar />
+            </Show>
+            <div class="main" class:hidden=move || !in_vault()>
+                <crate::frame::TitleBar />
+                <div class="content">
+                    <Show when=move || ctx.error.get().is_some()>
+                        <p class="banner err" role="alert">
+                            {move || ctx.error.get()}
                             <button
-                                class="secondary"
-                                class:current=move || ctx.admin_open.get()
-                                title="Users, invites, backups and server features"
-                                on:click=move |_| ctx.admin_open.update(|o| *o = !*o)
+                                type="button"
+                                class="link"
+                                aria-label="Dismiss"
+                                on:click=move |_| ctx.error.set(None)
                             >
-                                "Admin"
+                                "\u{d7}"
                             </button>
-                        </Show>
-                        <button class="secondary" on:click=move |_| ctx.lock()>"Lock"</button>
+                        </p>
                     </Show>
-                    <button
-                        class="secondary"
-                        on:click=move |_| leptos::task::spawn_local(ctx.sign_out())
-                    >
-                        "Sign out"
-                    </button>
-                </Show>
-            </header>
-            <Show when=move || ctx.error.get().is_some()>
-                <p class="banner err" role="alert">{move || ctx.error.get()}</p>
-            </Show>
-            <Show when=move || in_vault() && !terms.tabs.get().is_empty()>
-                <TabBar />
-            </Show>
-            {move || match ctx.screen.get() {
-                Screen::SignIn => view! { <SignIn /> }.into_any(),
-                Screen::Forgot => view! { <crate::recover::ForgotPassword /> }.into_any(),
-                Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),
-                Screen::Recovery => view! { <crate::join::RecoveryKey /> }.into_any(),
-                Screen::Code => view! { <Code /> }.into_any(),
-                Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
-                Screen::Locked => view! { <Locked /> }.into_any(),
-                Screen::Vault if terms.active.get().is_none() && admin_shown.get() => {
-                    view! { <crate::admin::AdminArea /> }.into_any()
-                }
-                Screen::Vault if terms.active.get().is_none() => view! { <Vault /> }.into_any(),
-                Screen::Vault => ().into_any(),
-            }}
-            // Mounted for as long as the tabs are open (locked too), so
-            // sessions and scrollback survive; shown only on their tab.
-            <div class="sessions" class:hidden=move || !terminal_shown()>
-                <Bench />
-                <Show when=move || terms.snippets_open.get()>
-                    <crate::snippets::SnippetsPanel />
-                </Show>
+                    <Show when=page_shown>
+                        <crate::frame::Page />
+                    </Show>
+                    // Mounted for as long as the tabs are open (locked too), so
+                    // sessions and scrollback survive; shown only on their tab.
+                    <div class="sessions" class:hidden=move || !terminal_shown()>
+                        <Bench />
+                        <Show when=move || terms.snippets_open.get()>
+                            <crate::snippets::SnippetsPanel />
+                        </Show>
+                    </div>
+                </div>
+                <crate::frame::StatusBar />
             </div>
+            <Show when=move || !in_vault()>
+                <div class="screen">
+                    <div class="screen-brand">
+                        <span class="brand">"OpnTerm"</span>
+                    </div>
+                    <Show when=move || ctx.error.get().is_some()>
+                        <p class="banner err" role="alert">{move || ctx.error.get()}</p>
+                    </Show>
+                    {move || match ctx.screen.get() {
+                        Screen::SignIn => view! { <SignIn /> }.into_any(),
+                        Screen::Forgot => view! { <crate::recover::ForgotPassword /> }.into_any(),
+                        Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),
+                        Screen::Recovery => view! { <crate::join::RecoveryKey /> }.into_any(),
+                        Screen::Code => view! { <Code /> }.into_any(),
+                        Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
+                        Screen::Locked => view! { <Locked /> }.into_any(),
+                        Screen::Vault => ().into_any(),
+                    }}
+                    <p class="muted small screen-note">
+                        {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
+                        " \u{b7} Your master password, credentials and sessions are encrypted in \
+                         this tab; the server stores only encrypted data and passes on encrypted \
+                         connections."
+                    </p>
+                </div>
+            </Show>
+            <crate::frame::MenuView />
             <Questions />
             <crate::passkey::PasskeyDialog />
             <crate::join::TwoFactorDialog />
             <crate::recover::AdminRecoveryNoticeDialog />
             <crate::welcome::AccountDialog />
             <crate::welcome::SignInAnimation />
-            <footer class="muted">
-                {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
-                " \u{b7} Your master password, credentials and sessions are encrypted in this \
-                 tab; the server stores only encrypted data and passes on encrypted \
-                 connections."
-            </footer>
         </div>
     }
+}
+
+/// The apps' shortcuts: Ctrl+Shift+K (Cmd+Shift+K) searches the hosts.
+fn watch_shortcuts(ctx: Ctx) {
+    window_event_listener(leptos::ev::keydown, move |ev| {
+        if ctx.screen.get_untracked() != Screen::Vault {
+            return;
+        }
+        if (ev.ctrl_key() || ev.meta_key()) && ev.shift_key() && ev.key().eq_ignore_ascii_case("k")
+        {
+            ev.prevent_default();
+            crate::frame::focus_search(ctx);
+        }
+    });
 }
 
 #[component]
@@ -931,385 +913,5 @@ fn Locked() -> impl IntoView {
                 </button>
             </form>
         </section>
-    }
-}
-
-/// Indentation by class: the page's CSP allows no inline styles.
-fn depth_class(depth: u8) -> &'static str {
-    const D: [&str; 9] = ["d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"];
-    D[usize::from(depth).min(D.len() - 1)]
-}
-
-#[component]
-fn Vault() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let workspaces = move || {
-        ctx.with_vault(|v| {
-            v.workspaces
-                .iter()
-                .map(|w| (w.id(), w.name().to_string()))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    };
-    let notes = move || {
-        ctx.with_vault(|v| {
-            let mut n = notices(v.unreadable, v.newer);
-            n.extend(unsynced_note(v.pending));
-            n
-        })
-        .unwrap_or_default()
-    };
-    let conflicts = move || {
-        let ws = ctx.workspace_id();
-        ctx.with_vault(|v| v.notices.iter().filter(|n| Some(n.workspace) == ws).count())
-            .unwrap_or(0)
-    };
-    // On a phone the details are under the list: bring them up when
-    // something is picked (not when the page first shows).
-    let terms = expect_context::<Terms>();
-    Effect::new(move |seen: Option<()>| {
-        let pane = ctx.pane.get();
-        if seen.is_some()
-            && pane != Pane::Empty
-            && terms.phone.get_untracked()
-            && let Some(d) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.query_selector(".details").ok().flatten())
-        {
-            d.scroll_into_view();
-        }
-    });
-    let tab = move |section: Section, label: &'static str| {
-        view! {
-            <button
-                class="seg"
-                class:current=move || ctx.section.get() == section
-                aria-pressed=move || (ctx.section.get() == section).to_string()
-                on:click=move |_| {
-                    ctx.section.set(section);
-                    ctx.pane.set(match section {
-                        Section::Workspace => Pane::Workspace,
-                        Section::Dashboard => Pane::Dashboard,
-                        _ => Pane::Empty,
-                    });
-                }
-            >
-                {label}
-                {(section == Section::Workspace).then(|| view! {
-                    <Show when=move || { conflicts() > 0 }>
-                        <span class="badge" title="Conflicts">{conflicts}</span>
-                    </Show>
-                })}
-            </button>
-        }
-    };
-    view! {
-        <div class="vault">
-            <aside class="card list">
-                <Show when=move || { workspaces().len() > 1 }>
-                    <select
-                        aria-label="Workspace"
-                        on:change=move |ev| {
-                            let v = event_target_value(&ev);
-                            ctx.workspace.set(uuid::Uuid::parse_str(&v).ok().map(WorkspaceId));
-                            ctx.pane.set(Pane::Empty);
-                            ctx.section.set(Section::Hosts);
-                            ctx.expanded.set(HashSet::new());
-                        }
-                    >
-                        {move || {
-                            let current = ctx.workspace_id();
-                            workspaces()
-                                .into_iter()
-                                .map(|(id, name)| {
-                                    view! {
-                                        <option value=id.0.to_string() selected=Some(id) == current>
-                                            {name}
-                                        </option>
-                                    }
-                                })
-                                .collect_view()
-                        }}
-                    </select>
-                </Show>
-                <nav class="segs" aria-label="Show">
-                    {tab(Section::Dashboard, "Dashboard")}
-                    {tab(Section::Hosts, "Hosts")}
-                    {tab(Section::Credentials, "Credentials")}
-                    {tab(Section::Snippets, "Snippets")}
-                    {tab(Section::Workspace, "Workspace")}
-                </nav>
-                {move || match ctx.section.get() {
-                    Section::Dashboard => view! { <crate::dashboard::DashboardSide /> }.into_any(),
-                    Section::Hosts => view! { <HostList /> }.into_any(),
-                    Section::Credentials => view! { <CredentialList /> }.into_any(),
-                    Section::Snippets => view! { <SnippetList /> }.into_any(),
-                    Section::Workspace => view! {
-                        <p class="muted small empty">
-                            "Defaults for every host in this workspace, and what sync could not combine."
-                        </p>
-                    }
-                    .into_any(),
-                }}
-                <Show when=move || ctx.section.get() == Section::Hosts>
-                    <crate::running::RunningOnServer />
-                    <crate::kept::KeptOnServer />
-                </Show>
-                {move || {
-                    notes()
-                        .into_iter()
-                        .map(|n| view! { <p class="muted small">{n}</p> })
-                        .collect_view()
-                }}
-            </aside>
-            <section class="card details">
-                <Details />
-            </section>
-        </div>
-    }
-}
-
-/// The folder tree with its hosts.
-#[component]
-fn HostList() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let rows = move || {
-        let ws = ctx.workspace_id();
-        let filter = ctx.filter.get();
-        let expanded = ctx.expanded.get();
-        ws.and_then(|ws| ctx.with_workspace(ws, |w| view::rows(w, &filter, &expanded)))
-            .unwrap_or_default()
-    };
-    // New hosts and folders go in the folder of what is selected.
-    let here = move || match ctx.pane.get_untracked() {
-        Pane::Host(h) | Pane::EditHost { id: Some(h), .. } => {
-            ctx.with_ws(|w| w.host(h).and_then(|h| h.folder)).flatten()
-        }
-        Pane::EditFolder { id: Some(f), .. } => Some(f),
-        _ => None,
-    };
-    let row_view = move |r: Row| {
-        match r {
-        Row::Folder {
-            id,
-            depth,
-            name,
-            expanded,
-        } => {
-            let label = format!("Edit folder {name}");
-            view! {
-                <li class="folder-line">
-                    <button
-                        class=format!("row folder {}", depth_class(depth))
-                        class:selected=move || matches!(ctx.pane.get(), Pane::EditFolder { id: Some(f), .. } if f == id)
-                        aria-expanded=expanded.to_string()
-                        on:click=move |_| {
-                            ctx.expanded.update(|e| {
-                                if !e.remove(&id) {
-                                    e.insert(id);
-                                }
-                            })
-                        }
-                    >
-                        <span class="chev">{if expanded { "\u{25be}" } else { "\u{25b8}" }}</span>
-                        {name}
-                    </button>
-                    <button
-                        class="icon"
-                        title="Edit folder"
-                        aria-label=label
-                        on:click=move |_| ctx.pane.set(Pane::EditFolder { id: Some(id), parent: None })
-                    >
-                        "\u{270e}"
-                    </button>
-                </li>
-            }
-            .into_any()
-        }
-        Row::Host {
-            id,
-            depth,
-            name,
-            address,
-            protocol,
-            badge,
-        } => view! {
-            <li>
-                <button
-                    class=format!("row host {}", depth_class(depth))
-                    class:selected=move || matches!(ctx.pane.get(), Pane::Host(h) | Pane::Metrics(h) | Pane::EditHost { id: Some(h), .. } if h == id)
-                    on:click=move |_| {
-                        ctx.note.set(None);
-                        ctx.pane.set(Pane::Host(id));
-                    }
-                >
-                    <span class="name">
-                        {name}
-                        {badge.map(|b| view! {
-                            <span
-                                class="tag-server"
-                                title="Server sessions: the server runs this host\u{2019}s sessions when it can be reached"
-                            >
-                                {b}
-                            </span>
-                        })}
-                    </span>
-                    <span class="muted small">{format!("{protocol} \u{b7} {address}")}</span>
-                </button>
-            </li>
-        }
-        .into_any(),
-    }
-    };
-    view! {
-        <div class="toolbar">
-            <button
-                class="secondary"
-                on:click=move |_| ctx.pane.set(Pane::EditHost { id: None, folder: here() })
-            >
-                "New host"
-            </button>
-            <button
-                class="secondary"
-                on:click=move |_| ctx.pane.set(Pane::EditFolder { id: None, parent: here() })
-            >
-                "New folder"
-            </button>
-        </div>
-        <input
-            type="search"
-            placeholder="Search hosts"
-            aria-label="Search hosts"
-            prop:value=move || ctx.filter.get()
-            on:input=move |ev| ctx.filter.set(event_target_value(&ev))
-        />
-        <ul class="rows">{move || rows().into_iter().map(row_view).collect_view()}</ul>
-        <Show when=move || rows().is_empty()>
-            <p class="muted small empty">
-                {move || {
-                    if ctx.busy.get() {
-                        "Loading\u{2026}"
-                    } else if ctx.filter.get().trim().is_empty() {
-                        "No hosts yet. Add one with New host."
-                    } else {
-                        "No hosts match."
-                    }
-                }}
-            </p>
-        </Show>
-    }
-}
-
-#[component]
-fn Details() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    move || match ctx.pane.get() {
-        Pane::Empty => {
-            let hint = match ctx.section.get_untracked() {
-                Section::Credentials => "Choose a credential to edit it, or add a new one.",
-                Section::Snippets => "Choose a snippet to edit it, or add a new one.",
-                _ => "Choose a host to see its details.",
-            };
-            view! { <p class="muted">{hint}</p> }.into_any()
-        }
-        Pane::Dashboard => view! { <crate::dashboard::DashboardTable /> }.into_any(),
-        Pane::Host(id) => view! { <HostDetails id=id /> }.into_any(),
-        Pane::Metrics(id) => view! { <crate::dashboard::HostMetrics id=id /> }.into_any(),
-        Pane::EditHost { id, folder } => view! { <HostEditor id=id folder=folder /> }.into_any(),
-        Pane::EditFolder { id, parent } => {
-            view! { <FolderEditor id=id parent=parent /> }.into_any()
-        }
-        Pane::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
-        Pane::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
-        Pane::Workspace => view! { <WorkspacePane /> }.into_any(),
-    }
-}
-
-#[component]
-fn HostDetails(id: HostId) -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let details = move || {
-        let ws = ctx.workspace_id()?;
-        ctx.with_workspace(ws, |w| view::host_details(w, id))
-            .flatten()
-    };
-    move || match details() {
-        None => view! { <p class="muted">"This host was deleted."</p> }.into_any(),
-        Some(d) => {
-            let copy = move |what| move |_| ctx.copy(id, what);
-            let field = |label: &'static str, value: String| {
-                view! {
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                }
-            };
-            let terminals = ctx.server.get().browser_terminals();
-            let name = d.name.clone();
-            let delete = move |_| {
-                let Some(ws) = ctx.workspace_id() else { return };
-                if !browser::confirm(&delete_text("host", &name)) {
-                    return;
-                }
-                let here = ctx.pane.get_untracked();
-                ctx.change(Change::Delete(ws, id.0), move |r| match r {
-                    Ok(()) => ctx.move_from(here, Pane::Empty),
-                    Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
-                });
-            };
-            view! {
-                <h2>{d.name.clone()}</h2>
-                <dl>
-                    {field("Address", address_text(&d.address, d.port))}
-                    {field("Protocol", d.protocol.to_string())}
-                    {(!d.folder_path.is_empty()).then(|| field("Folder", d.folder_path.clone()))}
-                    {d.username.clone().map(|u| field("Username", u))}
-                    {field("Signs in with", format!("{} ({})", d.sign_in, d.sign_in_from))}
-                    {d.jump_host.clone().map(|j| field("Through", j))}
-                    {(!d.host_keys.is_empty()).then(|| field("Host key", d.host_keys.join("\n")))}
-                </dl>
-                {(!terminals).then(|| view! {
-                    <p class="muted small terminals-off">{crate::text::TERMINALS_OFF}</p>
-                })}
-                <div class="actions">
-                    {(d.connectable && terminals).then(|| view! {
-                        <button on:click=move |_| {
-                            if let Some(ws) = ctx.workspace_id() {
-                                open_host(ctx, ctx.terms, ws, id, Place::Here);
-                            }
-                        }>"Connect"</button>
-                    })}
-                    {(d.has_files && terminals).then(|| view! {
-                        <button class="secondary" on:click=move |_| {
-                            if let Some(ws) = ctx.workspace_id() {
-                                crate::files::open_files(ctx, ctx.terms, ws, id, Place::Here);
-                            }
-                        }>"Files"</button>
-                    })}
-                    <button class="secondary" on:click=move |_| ctx.pane.set(Pane::Metrics(id))>
-                        "Metrics"
-                    </button>
-                    <button class="secondary" on:click=move |_| ctx.pane.set(Pane::EditHost { id: Some(id), folder: None })>
-                        "Edit"
-                    </button>
-                    <button class="secondary" on:click=copy(CopyWhat::Address)>"Copy address"</button>
-                    {d.username.is_some().then(|| view! {
-                        <button class="secondary" on:click=copy(CopyWhat::Username)>"Copy username"</button>
-                    })}
-                    {d.has_password.then(|| view! {
-                        <button class="secondary" on:click=copy(CopyWhat::Password)>"Copy password"</button>
-                    })}
-                    {d.has_key.then(|| view! {
-                        <button class="secondary" on:click=copy(CopyWhat::PrivateKey)>"Copy private key"</button>
-                    })}
-                    <span class="spacer"></span>
-                    <button class="danger" on:click=delete>"Delete"</button>
-                </div>
-                <Show when=move || ctx.note.get().is_some()>
-                    <p class="note" role="status">{move || ctx.note.get()}</p>
-                </Show>
-            }
-            .into_any()
-        }
     }
 }

@@ -91,13 +91,13 @@ with Browser(1100, 800) as b:
     print("6 two-factor on, 10 recovery codes shown")
 
     # The first workspace: hosts can be added at once.
-    b.click(".toolbar button", "New host")
+    b.js("document.querySelector('.side-foot .new-host').click()")
     b.wait("!!document.querySelector('.details form, .details input')", "the host editor")
     assert not b.js("!!document.querySelector('.banner.err')"), b.js("document.querySelector('.banner.err')?.innerText")
     print("7 the first workspace takes hosts")
     b.shot("w8-4-vault.png")
 
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.js("""(() => { const e = document.querySelector('input[type=email]');
         e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
@@ -107,12 +107,12 @@ with Browser(1100, 800) as b:
     b.wait(f"{H1} == 'Two-factor sign-in'", "the code screen", 60)
     fill(b, "input[inputmode=numeric]", totp(secret, step + 1))
     b.js("document.querySelector('form button[type=submit]').click()")
-    b.wait("!!document.querySelector('.vault')", "the vault", 30)
+    b.wait("!!document.querySelector('.sidebar')", "the vault", 30)
     print("8 signed in again with a code")
 
     # Changing the master password in the browser.
     NEW = "changed test master password"
-    b.click("header button", "Account")
+    b.settings("Account\u2026")
     b.wait("!!document.querySelector('#account-title')", "the account dialog")
     b.click(".dialog button", "Change master password\u2026")
     b.wait("!!document.querySelector('.account-form')", "the password form")
@@ -149,7 +149,7 @@ with Browser(1100, 800) as b:
 
     # Signing in again: the old password no longer works, the new one does,
     # without a code.
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
 
     def sign_in(pw):
@@ -162,12 +162,12 @@ with Browser(1100, 800) as b:
     sign_in(PASSWORD)
     err = b.wait("document.querySelector('.banner.err')?.innerText", "the old password refused", 60)
     sign_in(NEW)
-    b.wait("!!document.querySelector('.vault')", "the vault with the new password", 60)
+    b.wait("!!document.querySelector('.sidebar')", "the vault with the new password", 60)
     print("13 the old password refused (%s); the new one signs in" % err.split(".")[0])
 
     # Forgot master password: the recovery key from step 3 sets a new one.
     THIRD = "third test master password"
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
@@ -192,7 +192,7 @@ with Browser(1100, 800) as b:
     sign_in(NEW)
     b.wait("document.querySelector('.banner.err')?.innerText", "the old password refused", 60)
     sign_in(THIRD)
-    b.wait("!!document.querySelector('.vault')", "the vault after the reset", 60)
+    b.wait("!!document.querySelector('.sidebar')", "the vault after the reset", 60)
     print("14 a wrong recovery key refused (%s); reset with the right one, a new key shown, signed in"
           % err.split(".")[0])
 
@@ -224,9 +224,9 @@ with Browser(1100, 800) as b:
         raise AssertionError("the %s tab did not open" % name)
 
     sign_in_as(EMAIL, THIRD)
-    b.wait("!!document.querySelector('.vault')", "the vault", 60)
+    b.wait("!!document.querySelector('.sidebar')", "the vault", 60)
     b.js("window.confirm = () => true")
-    b.click("header button", "Admin")
+    b.settings("Server admin\u2026")
     b.wait(f"{H1} == 'Server admin'", "the admin area")
     admin_tab("Recovery")
     state = b.wait("document.querySelector('#recovery-state')?.innerText", "the recovery state", 30)
@@ -249,7 +249,7 @@ with Browser(1100, 800) as b:
     admin_tab("Invites")
     b.js("document.querySelector('#create-invite').click()")
     invite = b.wait("document.querySelector('#invite-web')?.value", "the invite link")
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     PERSON = "person@example.com"
     PERSON_PW = "the invited person's password"
@@ -272,7 +272,7 @@ with Browser(1100, 800) as b:
     b.js("document.querySelector('.dialog button.secondary')?.click()")
     print("17 the invited person was told, with the same fingerprint, and takes part")
 
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
@@ -284,9 +284,9 @@ with Browser(1100, 800) as b:
     b.click("button", "Back to sign in")
     b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
     sign_in_as(EMAIL, THIRD)
-    b.wait("!!document.querySelector('.vault')", "the admin's vault", 60)
+    b.wait("!!document.querySelector('.sidebar')", "the admin's vault", 60)
     b.js("window.confirm = () => true")
-    b.click("header button", "Admin")
+    b.settings("Server admin\u2026")
     b.wait(f"{H1} == 'Server admin'", "the admin area")
     admin_tab("Recovery")
     b.wait("document.querySelectorAll('#recovery-requests button.approve').length == 1", "the request", 30)
@@ -299,7 +299,7 @@ with Browser(1100, 800) as b:
     b.shot("w8-7-code.png")
     print("19 the admin approved: a one-time code")
 
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
@@ -314,7 +314,7 @@ with Browser(1100, 800) as b:
     b.click("button", "Continue")
     b.wait(f"{H1} == 'Sign in'", "back to sign in")
     sign_in_as(PERSON, RESTORED)
-    b.wait("!!document.querySelector('.vault')", "the person's vault after recovery", 60)
+    b.wait("!!document.querySelector('.sidebar')", "the person's vault after recovery", 60)
     assert not b.js("!!document.querySelector('#admin-notice')"), "told twice"
     print("20 the code set a new password; signed in, not told again")
     # The one console error: the 401 of the old password, typed on purpose.

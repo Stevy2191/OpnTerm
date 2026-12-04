@@ -56,19 +56,33 @@ fn error_text(e: String) -> String {
 }
 
 /// Fetches the latest figures now and every minute while the calling
-/// component is mounted.
-fn poll(ctx: Ctx, monitor: Monitor) {
+/// component is mounted (the sidebar, for its status dots and the
+/// Dashboard).
+pub(crate) fn poll(ctx: Ctx, monitor: Monitor) {
+    let loading = StoredValue::new(false);
     let load = move || {
+        if loading.get_value() {
+            return;
+        }
         let Some(net) = net(ctx) else { return };
+        loading.set_value(true);
         leptos::task::spawn_local(async move {
             let r = opnterm_web_core::server::metrics(&net)
                 .await
                 .map_err(error_text);
             // Gone meanwhile (locked, signed out): dropped.
             let _ = monitor.data.try_set(Some(r));
+            let _ = loading.try_set_value(false);
         });
     };
-    load();
+    // The first figures as soon as the account is free (right after
+    // signing in, a sync has it).
+    Effect::new(move |_| {
+        ctx.rev.track();
+        if monitor.data.with_untracked(Option::is_none) {
+            load();
+        }
+    });
     if let Ok(h) = set_interval_with_handle(load, REFRESH) {
         on_cleanup(move || h.clear());
     }
@@ -219,7 +233,6 @@ pub(crate) fn DashboardSide() -> impl IntoView {
 pub(crate) fn DashboardTable() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let monitor = expect_context::<Monitor>();
-    poll(ctx, monitor);
     let row_view = move |r: Row| {
         let id = r.host;
         let docker = r.docker.map(|(ok, all)| format!("{ok}/{all}"));
@@ -384,14 +397,12 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
         <div class="metrics-head">
             <h2>{name}</h2>
             <span class="spacer"></span>
+            <button class="secondary" on:click=move |_| ctx.pane.set(Pane::Dashboard)>
+                "Dashboard"
+            </button>
             <button class="secondary" on:click=move |_| {
-                ctx.section.set(crate::app::Section::Dashboard);
-                ctx.pane.set(Pane::Dashboard);
-            }>"Dashboard"</button>
-            <button class="secondary" on:click=move |_| {
-                ctx.section.set(crate::app::Section::Hosts);
-                ctx.pane.set(Pane::Host(id));
-            }>"Host"</button>
+                ctx.pane.set(Pane::EditHost { id: Some(id), folder: None })
+            }>"Edit host"</button>
         </div>
         {move || match row() {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),

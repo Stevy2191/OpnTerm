@@ -86,7 +86,6 @@ pub(crate) fn forget(ctx: Ctx) {
     ctx.prefs.set(None);
     ctx.anim.set(None);
     ctx.account_open.set(false);
-    ctx.admin_open.set(false);
     ctx.admin_notice.set(None);
 }
 

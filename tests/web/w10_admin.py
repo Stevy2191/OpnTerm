@@ -50,7 +50,7 @@ with Browser(1200, 900) as b:
            permissions=["clipboardReadWrite", "clipboardSanitizedWrite"])
     b.open()
     b.sign_in()
-    b.click("header button", "Admin")
+    b.settings("Server admin\u2026")
     b.wait(f"{H1} == 'Server admin'", "the admin area")
     assert "no two-factor" in b.js("document.querySelector('.banner.warn').innerText")
     b.wait("document.querySelectorAll('tr.user').length == 1", "the users")
@@ -73,7 +73,7 @@ with Browser(1200, 900) as b:
     print("2 invite links: page", web, "and app", app)
 
     # The invited person, on the page (signed out first).
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
     b.call("Page.navigate", url=web)
     b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
@@ -84,19 +84,20 @@ with Browser(1200, 900) as b:
     b.wait(f"{H1} == 'Save your recovery key'", "the recovery key", 60)
     b.js("document.querySelector('label.check input').click()")
     b.click("button", "Continue")
-    b.wait("!!document.querySelector('header') && [...document.querySelectorAll('header button')]"
-           ".some(x => x.innerText == 'Lock')", "the invited account's vault", 30)
+    b.wait("!!document.querySelector('.side-foot .settings')", "the invited account's vault", 30)
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
     b.js("document.querySelector('.dialog button.secondary')?.click()")
-    assert not b.js("[...document.querySelectorAll('header button')].some(x => x.innerText == 'Admin')"), \
-        "a user sees Admin"
-    print("3 the invite made an account; it has no Admin button")
+    b.js("document.querySelector('.side-foot .settings').click()")
+    items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the Settings menu")
+    assert "Lock" in items and "Server admin\u2026" not in items, items
+    b.js("document.querySelector('.menu-backdrop').click()")
+    print("3 the invite made an account; its Settings menu has no Server admin")
 
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
     b.open()
     b.sign_in()
-    b.click("header button", "Admin")
+    b.settings("Server admin\u2026")
     b.wait("document.querySelectorAll('tr.user').length == 2", "both users")
     row = f"document.querySelector('tr.user[data-email=\"{USER}\"]')"
     assert b.js(f"{row}.querySelector('.totp').innerText") == "Off"
@@ -155,29 +156,38 @@ with Browser(1200, 900) as b:
     b.call("Page.reload")
     b.wait("document.querySelector('#server-status')?.innerText.includes('Connected')", "the page again")
     b.sign_in()
-    b.click("header button", "Admin")
+    b.settings("Server admin\u2026")
     tab(b, "Sign-in")
     b.wait("document.querySelector('#default-animation')?.value == 'torn_open'", "the default kept")
     assert checked(b, "#registration-open")
-    b.click(".admin-head button", "Back to hosts")
-    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts again")
+    b.click(".admin-head button", "Done")
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts again")
     print("10 kept after reloading; back to the hosts")
 
     # Browser terminals off: hosts still show and open, Connect and Files go.
-    CONNECT = "[...document.querySelectorAll('.details .actions button')].some(x => x.innerText == 'Connect')"
-    PICK = "[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == 'modern').click()"
+    CONNECT = "!!window.__row('modern')?.querySelector('.term-btn')"
+    PICK = "window.__row('modern').click()"
+
+    def menu_items():
+        b.js("window.__context(window.__row('modern'))")
+        items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the host menu")
+        b.js("document.querySelector('.menu-backdrop').click()")
+        return items
+
     b.js(PICK)
     b.wait(CONNECT, "Connect with terminals on")
-    b.click("header button", "Admin")
+    assert "Open terminal" in menu_items()
+    b.settings("Server admin\u2026")
     tab(b, "Features")
     toggle(b, "#browser-terminals")
     assert not checked(b, "#browser-terminals")
-    b.click(".admin-head button", "Back to hosts")
-    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts")
+    b.click(".admin-head button", "Done")
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts")
     b.js(PICK)
     b.wait("!!document.querySelector('.terminals-off')", "the note that terminals are off")
     assert not b.js(CONNECT), "Connect while terminals are off"
-    assert "Edit" in b.js("document.querySelector('.details .actions').innerText")
+    items = menu_items()
+    assert "Edit\u2026" in items and "Open terminal" not in items and "Open files" not in items, items
     b.shot("w10-7-terminals-off.png")
     # Another browser (a fresh page) sees it too.
     b.call("Page.reload")
@@ -185,11 +195,11 @@ with Browser(1200, 900) as b:
     b.sign_in()
     b.js(PICK)
     b.wait("!!document.querySelector('.terminals-off')", "the note after signing in again")
-    b.click("header button", "Admin")
+    b.settings("Server admin\u2026")
     tab(b, "Features")
     toggle(b, "#browser-terminals")
-    b.click(".admin-head button", "Back to hosts")
-    b.wait("document.querySelectorAll('.row.host').length >= 6", "the hosts")
+    b.click(".admin-head button", "Done")
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts")
     b.js(PICK)
     b.wait(CONNECT, "Connect again")
     print("11 browser terminals off: no Connect or Files, hosts still shown; on again")

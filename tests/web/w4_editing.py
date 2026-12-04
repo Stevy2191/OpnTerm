@@ -3,7 +3,9 @@
 connects, a key credential loaded from a file and used, snippets, workspace
 defaults, a conflict between two tabs (two devices) and Restore, deleting a
 folder with its host, a folder and a credential made from inside the host
-editor, and the header's Dashboard button."""
+editor, and the page tab back to the Dashboard. Everything is reached as in
+the apps: the sidebar's rows and their right-click menus, New host,
+Credentials and the Settings menu."""
 import json
 import os
 import sys
@@ -20,7 +22,12 @@ with Browser(1300, 900) as a:
     print("1 signed in")
 
     def section(t, name):
-        t.click(".seg", name)
+        if name == "Credentials":
+            t.js("document.querySelector('.side-foot .ghost').click()")
+        elif name == "Snippets":
+            t.settings("Snippets\u2026")
+        elif name == "Workspace":
+            t.settings("Workspace settings\u2026")
 
     def rows(t):
         return t.js("[...document.querySelectorAll('.rows .row')].map(r => r.innerText.replace(/\\n/g, ' | '))")
@@ -34,26 +41,34 @@ with Browser(1300, 900) as a:
     def wait_screen(t, text, what, timeout=25):
         t.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes(%s)" % json.dumps(text), what, timeout)
 
-    def host_row(t, name):
-        t.js("[...document.querySelectorAll('.row.host')].find(r => r.querySelector('.name').innerText == %s).click()"
-             % json.dumps(name))
+    def has_row(t, name, what, timeout=20):
+        t.wait("[...document.querySelectorAll('.host-row .name, .folder-name')].some(n => n.innerText == %s)"
+               % json.dumps(name), what, timeout)
+
+    def expand(t, folder):
+        t.js("""(() => { const f = window.__row(%s);
+            if (f.getAttribute('aria-expanded') != 'true') f.querySelector('.chev').click(); })()"""
+             % json.dumps(folder))
+
+    def connect(t, name):
+        t.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
 
     def back_to_hosts(t):
-        t.js("[...document.querySelectorAll('nav.tabs .tab')].find(x => x.innerText == 'Hosts')?.click()")
+        t.js("document.querySelector('.page-tab').click()")
 
     # A folder whose hosts sign in with the saved "Fixture" password.
-    a.click(".toolbar button", "New folder")
+    a.js("document.querySelector('.ws-head .plus').click()")
     heading(a, "New folder", "the folder editor")
     a.js("window.__set('Name', 'Web lab')")
     a.js("window.__pick('Login', 'A saved credential')")
     a.wait("!!window.__label('Saved credential')", "the credential choice")
     a.js("window.__pick('Saved credential', 'Fixture · Password')")
     submit(a)
-    a.wait("[...document.querySelectorAll('.row.folder')].some(r => r.innerText.includes('Web lab'))", "the folder")
+    has_row(a, "Web lab", "the folder")
     print("2 folder made")
 
     # A host in it: the login is inherited, and the editor says from where.
-    a.click(".toolbar button", "New host")
+    a.js("document.querySelector('.side-foot .new-host').click()")
     heading(a, "New host", "the host editor")
     a.js("window.__set('Name', 'made-in-web')")
     a.js("window.__pick('Folder', 'Web lab')")
@@ -63,10 +78,11 @@ with Browser(1300, 900) as a:
     inherited = a.js("window.__options('Login')[0]")
     assert "Fixture" in inherited and "Web lab" in inherited, inherited
     submit(a)
-    heading(a, "made-in-web", "the host's details")
+    expand(a, "Web lab")
+    has_row(a, "made-in-web", "the host in the sidebar")
     print("3 host made; login inherited:", inherited)
 
-    a.click(".details .actions button", "Connect")
+    connect(a, "made-in-web")
     a.wait("document.querySelector('.dialog')?.innerText.includes('First connection')", "the host key")
     a.click(".dialog button", "Trust and connect")
     wait_screen(a, "$", "the prompt")
@@ -77,7 +93,7 @@ with Browser(1300, 900) as a:
 
     # A key credential, loaded from a file.
     section(a, "Credentials")
-    a.click(".toolbar button", "New credential")
+    a.click(".list .toolbar button", "New credential")
     heading(a, "New credential", "the credential editor")
     a.js("window.__set('Name', 'Ops key')")
     a.js("window.__set('Username', 'opnterm')")
@@ -92,23 +108,22 @@ with Browser(1300, 900) as a:
     print("5 key credential made from a file")
 
     # The host uses it now; it signs in with the key.
-    section(a, "Hosts")
-    host_row(a, "made-in-web")
-    heading(a, "made-in-web", "details")
-    a.click(".details .actions button", "Edit")
+    a.row_menu("made-in-web", "Edit\u2026")
     heading(a, "Edit host", "the host editor")
     a.js("window.__pick('Login', 'A saved credential')")
     a.wait("!!window.__label('Saved credential')", "the credential choice")
     a.js("window.__pick('Saved credential', 'Ops key')")
     submit(a)
-    a.wait("document.querySelector('.details')?.innerText.includes('a saved key')", "the host using the key")
+    a.wait("!document.querySelector('.details form.editor')", "the host saved")
+    a.row_menu("made-in-web", "Edit\u2026")
+    heading(a, "Edit host", "the host editor")
+    a.wait("window.__label('Saved credential')?.querySelector('select').selectedOptions[0]?.text.startsWith('Ops key')",
+           "the host using the key")
     section(a, "Credentials")
+    a.wait("[...document.querySelectorAll('.rows .row')].some(r => r.innerText.includes('Ops key'))", "the list")
     used = [r for r in rows(a) if "Ops key" in r]
     assert any("made-in-web" in r or "1 host" in r for r in used), used
-    section(a, "Hosts")
-    host_row(a, "made-in-web")
-    heading(a, "made-in-web", "details")
-    a.click(".details .actions button", "Connect")
+    connect(a, "made-in-web")
     time.sleep(0.5)
     assert not a.js("!!document.querySelector('.dialog')"), "asked about the host key again"
     wait_screen(a, "$", "the key sign-in prompt")
@@ -119,7 +134,7 @@ with Browser(1300, 900) as a:
 
     # Snippets: make, rename, delete.
     section(a, "Snippets")
-    a.click(".toolbar button", "New snippet")
+    a.click(".list .toolbar button", "New snippet")
     heading(a, "New snippet", "the snippet editor")
     a.js("window.__set('Name', 'disk')")
     a.js("window.__set('Command', 'df -h')")
@@ -145,41 +160,35 @@ with Browser(1300, 900) as a:
     b = a.browser.new_page()
     b.open()
     b.sign_in()
-    section(a, "Hosts")
-    section(b, "Hosts")
     for t, name in ((a, "from-a"), (b, "from-b")):
-        t.js("""(() => { const f = [...document.querySelectorAll('.row.folder')].find(r => r.innerText.includes('Web lab'));
-            if (f.getAttribute('aria-expanded') != 'true') f.click(); })()""")
-        t.wait("[...document.querySelectorAll('.row.host .name')].some(n => n.innerText == 'made-in-web')", "the host")
-        host_row(t, "made-in-web")
-        heading(t, "made-in-web", "details")
-        t.click(".details .actions button", "Edit")
+        expand(t, "Web lab")
+        has_row(t, "made-in-web", "the host")
+        t.row_menu("made-in-web", "Edit\u2026")
         heading(t, "Edit host", "the editor")
         t.js("window.__set('Name', %s)" % json.dumps(name))
         submit(t)
-        heading(t, name, "saved as " + name)
+        has_row(t, name, "saved as " + name)
         time.sleep(3)  # synced
-    b.wait("document.querySelector('.seg .badge')?.innerText == '1'", "the conflict badge")
-    section(b, "Workspace")
+    b.wait("document.querySelector('.statusbar .conflicts')?.innerText == '1 conflict'", "the conflict in the status bar")
+    b.js("document.querySelector('.statusbar .conflicts').click()")
     notice = b.wait("document.querySelector('.notices li')?.innerText", "the conflict notice")
     b.click(".notices button", "Restore")
     b.wait("!document.querySelector('.notices li')", "the notice gone")
     time.sleep(3)
-    a.click("header button", "Refresh")
-    a.wait("[...document.querySelectorAll('.row.host .name')].some(n => n.innerText == 'from-a')",
-           "the restored name in the first tab", 15)
+    a.settings("Sync now")
+    has_row(a, "from-a", "the restored name in the first tab", 15)
     print("9 conflict shown in the second tab; Restore reached the first:", notice.split("\n")[0])
 
     # Delete the folder with its host.
-    a.js("[...document.querySelectorAll('.folder-line')].find(l => l.innerText.includes('Web lab')).querySelector('button.icon').click()")
-    heading(a, "Edit folder", "the folder editor")
-    a.click(".details button", "Delete")
-    a.wait("![...document.querySelectorAll('.row')].some(r => r.innerText.includes('Web lab') || r.innerText.includes('from-a'))",
+    a.row_menu("Web lab", "Delete\u2026")
+    asked = a.js("window.__asked[window.__asked.length - 1]")
+    assert "Web lab" in asked, asked
+    TREE = "[...document.querySelectorAll('.host-row, .folder-row')]"
+    a.wait("!" + TREE + ".some(r => r.innerText.includes('Web lab') || r.innerText.includes('from-a'))",
            "the folder gone")
     time.sleep(3)
-    b.click("header button", "Refresh")
-    b.wait("![...document.querySelectorAll('.row')].some(r => r.innerText.includes('Web lab'))",
-           "the folder gone in the second tab", 15)
+    b.settings("Sync now")
+    b.wait("!" + TREE + ".some(r => r.innerText.includes('Web lab'))", "the folder gone in the second tab", 15)
     print("10 folder and its host deleted, on both tabs")
 
     # A folder and a credential made from the host editor: it stays open,
@@ -190,8 +199,7 @@ with Browser(1300, 900) as a:
     def heading_text(t):
         return t.js("document.querySelector('.details h2')?.innerText")
 
-    section(a, "Hosts")
-    a.click(".toolbar button", "New host")
+    a.js("document.querySelector('.side-foot .new-host').click()")
     heading(a, "New host", "the host editor")
     a.js("window.__set('Name', 'inline-made')")
     a.js("window.__set('Address', '127.0.0.1')")
@@ -221,10 +229,11 @@ with Browser(1300, 900) as a:
     assert chosen(a, "Run sessions on the server") == "Credential kept on the server", \
         chosen(a, "Run sessions on the server")
     submit(a)
-    heading(a, "inline-made", "the host saved")
-    assert "Inline lab" in str(rows(a)), rows(a)
+    has_row(a, "Inline lab", "the new folder in the sidebar")
+    expand(a, "Inline lab")
+    has_row(a, "inline-made", "the host saved")
     # The settings the apps used to own are kept and shown again.
-    a.click(".details .actions button", "Edit")
+    a.row_menu("inline-made", "Edit\u2026")
     heading(a, "Edit host", "the host editor again")
     assert chosen(a, "SSH algorithms").startswith("Also older ones"), chosen(a, "SSH algorithms")
     assert chosen(a, "Collect metrics") == "On", chosen(a, "Collect metrics")
@@ -232,15 +241,17 @@ with Browser(1300, 900) as a:
     a.click(".details button", "Cancel")
     print("11 folder and credential made inside the host editor, typed fields kept; algorithms and metrics saved")
 
-    # Dashboard from anywhere: the header button.
-    a.click("header button", "Dashboard")
-    a.wait("document.querySelector('.seg.current')?.innerText.startsWith('Dashboard')", "the dashboard")
+    # Back to the Dashboard: the page tab, clicked again.
+    a.row_menu("inline-made", "Edit\u2026")
+    heading(a, "Edit host", "the editor")
+    a.js("document.querySelector('.page-tab').click()")
+    a.wait("!!document.querySelector('.dashboard-page')", "the dashboard")
     # Hosts the server does not check, each with a way to set it up.
     a.wait("!!document.querySelector('.unchecked-row')", "the hosts not checked", 20)
     a.js("document.querySelector('.unchecked-row button').click()")
     heading(a, "Edit host", "the host editor from the Dashboard")
     a.click(".details button", "Cancel")
-    print("12 Dashboard button; unchecked hosts open their editor")
+    print("12 the page tab goes back to the Dashboard; unchecked hosts open their editor")
 
     a.assert_clean("13 first tab:")
     b.assert_clean("14 second tab:")

@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import PASSWORD, Browser  # noqa: E402
 
 DIALOG = "document.querySelector('.dialog.passkey')"
-HOSTS = "document.querySelectorAll('.row.host').length >= 6"
+HOSTS = "document.querySelectorAll('.host-row').length >= 6"
 
 with Browser(1300, 900) as b:
     b.call("WebAuthn.enable")
@@ -34,7 +34,7 @@ with Browser(1300, 900) as b:
         b.js(DIALOG + ".querySelector('form').requestSubmit()")
 
     def open_dialog():
-        b.click("header button", "Passkey")
+        b.settings("Passkey\u2026")
         b.wait("!!" + DIALOG, "the passkey dialog")
 
     error = lambda: b.js(DIALOG + "?.querySelector('.err')?.innerText || ''")
@@ -66,7 +66,7 @@ with Browser(1300, 900) as b:
     b.click(".dialog.passkey button", "Close")
     print("4 set up; one credential for", creds[0]["rpId"])
 
-    b.click("header button", "Lock")
+    b.settings("Lock")
     b.wait("!!document.querySelector('button.passkey-unlock')", "the passkey unlock button")
     signs = creds[0]["signCount"]
     b.js("document.querySelector('button.passkey-unlock').click()")
@@ -84,7 +84,7 @@ with Browser(1300, 900) as b:
 
     remove(auth)
     other = authenticator(True)
-    b.click("header button", "Lock")
+    b.settings("Lock")
     b.wait("!!document.querySelector('button.passkey-unlock')", "locked")
     b.js("document.querySelector('button.passkey-unlock').click()")
     b.wait("!!document.querySelector('.banner.err')", "the refusal", 30)
@@ -110,7 +110,7 @@ with Browser(1300, 900) as b:
     submit_password(PASSWORD)
     b.wait(DIALOG + "?.innerText.includes('On in this browser')", "set up again", 30)
     b.click(".dialog.passkey button", "Close")
-    b.click("header button", "Sign out")
+    b.settings("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     time.sleep(0.5)
     assert not offered()

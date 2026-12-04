@@ -157,6 +157,7 @@ fn content_type(rel: &str) -> &'static str {
         Some("png") => "image/png",
         Some("ico") => "image/x-icon",
         Some("txt") => "text/plain; charset=utf-8",
+        Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     }
 }
@@ -194,6 +195,7 @@ mod tests {
     fn types() {
         assert_eq!(content_type("pkg/x_bg.wasm"), "application/wasm");
         assert_eq!(content_type("index.html"), "text/html; charset=utf-8");
+        assert_eq!(content_type("fonts/Inter-Regular.woff2"), "font/woff2");
         assert_eq!(content_type("main.js"), "text/javascript; charset=utf-8");
         assert_eq!(
             content_type("vendor/xterm.mjs"),

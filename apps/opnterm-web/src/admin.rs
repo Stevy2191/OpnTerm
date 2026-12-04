@@ -189,8 +189,8 @@ pub(crate) fn AdminArea() -> impl IntoView {
             <div class="admin-head">
                 <h1>"Server admin"</h1>
                 <span class="spacer"></span>
-                <button class="secondary" on:click=move |_| ctx.admin_open.set(false)>
-                    "Back to hosts"
+                <button class="secondary" on:click=move |_| ctx.go_home()>
+                    "Done"
                 </button>
             </div>
             <p class="muted small">"These apply to everyone on this server."</p>
