@@ -769,7 +769,7 @@ fn SignIn() -> impl IntoView {
         });
     };
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             <h1>"Sign in"</h1>
             <Show when=move || ctx.signin_note.get().is_some()>
                 <p class="note" role="status" id="signin-note">{move || ctx.signin_note.get()}</p>
@@ -798,42 +798,43 @@ fn SignIn() -> impl IntoView {
                     "Master password"
                     <input type="password" autocomplete="current-password" required node_ref=pw />
                 </label>
-                <button type="submit" disabled=move || ctx.busy.get()>
-                    {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
-                </button>
-                <button
-                    type="button"
-                    class="link"
-                    on:click=move |_| {
-                        ctx.error.set(None);
-                        ctx.signin_note.set(None);
-                        ctx.screen.set(Screen::Forgot);
-                    }
-                >
-                    "Forgot master password?"
-                </button>
+                <p class="caption">
+                    "The master password is checked in this browser; only a key derived from it \
+                     is sent."
+                </p>
+                <Show when=move || !crate::join::can_create(ctx)>
+                    <p class="caption">"New here? Ask this server's admin for an invite link."</p>
+                </Show>
+                <div class="screen-foot">
+                    <button
+                        type="button"
+                        class="ghost"
+                        on:click=move |_| {
+                            ctx.error.set(None);
+                            ctx.signin_note.set(None);
+                            ctx.screen.set(Screen::Forgot);
+                        }
+                    >
+                        "Forgot master password?"
+                    </button>
+                    <span class="spacer"></span>
+                    <Show when=move || crate::join::can_create(ctx)>
+                        <button
+                            type="button"
+                            class="secondary"
+                            on:click=move |_| {
+                                ctx.error.set(None);
+                                ctx.screen.set(Screen::Create);
+                            }
+                        >
+                            "Create an account"
+                        </button>
+                    </Show>
+                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>
+                        {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
+                    </button>
+                </div>
             </form>
-            <Show
-                when=move || crate::join::can_create(ctx)
-                fallback=|| view! {
-                    <p class="muted small">"New here? Ask this server's admin for an invite link."</p>
-                }
-            >
-                <button
-                    type="button"
-                    class="secondary"
-                    on:click=move |_| {
-                        ctx.error.set(None);
-                        ctx.screen.set(Screen::Create);
-                    }
-                >
-                    "Create an account"
-                </button>
-            </Show>
-            <p class="muted small">
-                "The master password is checked in this browser; only a key derived from it is \
-                 sent."
-            </p>
         </section>
     }
 }
@@ -869,9 +870,9 @@ fn Code() -> impl IntoView {
         });
     };
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             <h1>"Two-factor sign-in"</h1>
-            <p>"Enter the 6-digit code from your authenticator app, or a recovery code."</p>
+            <p class="caption">"Enter the 6-digit code from your authenticator app, or a recovery code."</p>
             <form on:submit=submit>
                 <label>
                     "Code"
@@ -884,17 +885,20 @@ fn Code() -> impl IntoView {
                         on:input=move |ev| code.set(event_target_value(&ev))
                     />
                 </label>
-                <button type="submit" disabled=move || ctx.busy.get()>"Continue"</button>
-                <button
-                    type="button"
-                    class="secondary"
-                    on:click=move |_| {
-                        ctx.pending.set_value(None);
-                        ctx.screen.set(Screen::SignIn);
-                    }
-                >
-                    "Cancel"
-                </button>
+                <div class="screen-foot">
+                    <span class="spacer"></span>
+                    <button
+                        type="button"
+                        class="secondary"
+                        on:click=move |_| {
+                            ctx.pending.set_value(None);
+                            ctx.screen.set(Screen::SignIn);
+                        }
+                    >
+                        "Cancel"
+                    </button>
+                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>"Continue"</button>
+                </div>
             </form>
         </section>
     }
@@ -903,6 +907,7 @@ fn Code() -> impl IntoView {
 #[component]
 fn Locked() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let look = expect_context::<crate::look::Look>();
     let pw: NodeRef<leptos::html::Input> = NodeRef::new();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -929,18 +934,22 @@ fn Locked() -> impl IntoView {
         );
     };
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             <h1>"Locked"</h1>
+            <p class="caption locked-words">{move || look.word("vault_locked")}</p>
             <crate::passkey::UnlockWithPasskey />
-            <p>"Enter your master password to unlock. It is checked in this browser."</p>
             <form on:submit=submit>
                 <label>
                     "Master password"
                     <input type="password" autocomplete="current-password" required node_ref=pw />
                 </label>
-                <button type="submit" disabled=move || ctx.busy.get()>
-                    {move || if ctx.busy.get() { "Unlocking\u{2026}" } else { "Unlock" }}
-                </button>
+                <p class="caption">"It is checked in this browser."</p>
+                <div class="screen-foot">
+                    <span class="spacer"></span>
+                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>
+                        {move || if ctx.busy.get() { "Unlocking\u{2026}" } else { look.word("unlock") }}
+                    </button>
+                </div>
             </form>
         </section>
     }

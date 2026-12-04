@@ -25,6 +25,7 @@ const TOAST_MS: u64 = 4000;
 #[component]
 pub fn SnippetsPanel() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let look = expect_context::<crate::look::Look>();
     let terms = expect_context::<Terms>();
     let target = RwSignal::new(SendTarget::ThisTab);
     let show_all = RwSignal::new(false);
@@ -171,9 +172,9 @@ pub fn SnippetsPanel() -> impl IntoView {
     };
 
     view! {
-        <aside class="snippets" aria-label="Snippets">
+        <aside class="snippets" aria-label=move || look.word("snippets")>
             <div class="snippets-head">
-                <span class="section-head">"Snippets"</span>
+                <span class="section-head">{move || look.word("snippets")}</span>
                 <span class="snippets-profile">{profile_label}</span>
                 <span class="spacer"></span>
                 <button
@@ -243,7 +244,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                                     })
                                     .collect_view()}
                                 <div class="actions">
-                                    <button type="submit">"Send"</button>
+                                    <button type="submit">{move || look.word("send")}</button>
                                     <button type="button" class="secondary" on:click=move |_| asking.set(None)>
                                         "Cancel"
                                     </button>
@@ -301,7 +302,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                                         "\u{22ef}"
                                     </button>
                                     <button class="secondary snippet-send" on:click=move |_| send(one.clone())>
-                                        "Send"
+                                        {move || look.word("send")}
                                     </button>
                                 </div>
                                 <div class="snippet-body">

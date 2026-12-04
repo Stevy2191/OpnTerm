@@ -6,6 +6,7 @@
 
 use crate::app::{Ctx, Pane, Sel};
 use crate::dashboard::{DashboardSide, DashboardTable, HostMetrics, Monitor};
+use crate::look::{Look, word_now};
 use crate::modal::{Ask, Dialog, Renaming, ask_then};
 use crate::settings::Section;
 use crate::terminal::{Place, TabState, Terms, open_host};
@@ -402,7 +403,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             out
         }
         Target::Folder(ws, f) => vec![
-            act("New host", move || {
+            act(word_now("new_host"), move || {
                 open_in(
                     ctx,
                     ws,
@@ -412,7 +413,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     },
                 )
             }),
-            act("New folder", move || {
+            act(word_now("new_folder"), move || {
                 open_in(
                     ctx,
                     ws,
@@ -439,7 +440,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             danger("Delete\u{2026}", move || delete_folder(ctx, ws, f)),
         ],
         Target::Workspace(ws) => vec![
-            act("New host", move || {
+            act(word_now("new_host"), move || {
                 open_in(
                     ctx,
                     ws,
@@ -449,7 +450,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     },
                 )
             }),
-            act("New folder", move || {
+            act(word_now("new_folder"), move || {
                 open_in(
                     ctx,
                     ws,
@@ -490,12 +491,12 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             out
         }
         Target::Settings => vec![
-            act("Settings\u{2026}", move || {
+            act(format!("{}\u{2026}", word_now("settings")), move || {
                 ctx.settings(Section::General);
                 leave_drawer(ctx);
             }),
             Item::Line,
-            act("Lock", move || ctx.lock()),
+            act(word_now("lock"), move || ctx.lock()),
             act("Sign out", move || {
                 leptos::task::spawn_local(ctx.sign_out())
             }),
@@ -637,17 +638,19 @@ pub(crate) fn Sidebar() -> impl IntoView {
         .unwrap_or_default()
     };
     let terminals = move || ctx.server.get().browser_terminals();
+    let look = expect_context::<Look>();
     let shortcut = if browser::is_mac() {
-        "Search hosts  \u{21e7}\u{2318}K"
+        "\u{21e7}\u{2318}K"
     } else {
-        "Search hosts  Ctrl+Shift+K"
+        "Ctrl+Shift+K"
     };
     // No keyboard shortcut to show on a phone.
     let placeholder = move || {
+        let words = look.word("search_hosts");
         if terms.phone.get() {
-            "Search hosts"
+            words.to_string()
         } else {
-            shortcut
+            format!("{words}  {shortcut}")
         }
     };
     // New hosts go in the selected folder, or the selected host's.
@@ -734,7 +737,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         leave_drawer(ctx);
                     }
                 >
-                    "+ New host"
+                    {move || format!("+ {}", look.word("new_host"))}
                 </button>
                 <button
                     type="button"
@@ -751,8 +754,8 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 <button
                     type="button"
                     class="icon-btn settings"
-                    title="Settings"
-                    aria-label="Settings"
+                    title=move || look.word("settings")
+                    aria-label=move || look.word("settings")
                     aria-haspopup="menu"
                     on:click=move |ev: web_sys::MouseEvent| {
                         ev.stop_propagation();

@@ -51,6 +51,22 @@ fn rgba(c: opnterm_skin::Rgba) -> String {
     format!("[{}, {}, {}, {}]", c.r, c.g, c.b, c.a)
 }
 
+/// A variant's value as `skin.toml` writes it: `IndexCard` is "index_card".
+fn snake(v: impl std::fmt::Debug) -> String {
+    let mut out = String::new();
+    for (i, ch) in format!("{v:?}").chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     for dir in ["../opnterm-skin/skins", "../opnterm-highlight/profiles"] {
@@ -65,6 +81,13 @@ fn main() {
         profile(&mut out, p);
     }
     out.push_str("    ]\n}\n\n");
+
+    out.push_str("/// The apps' English wording, which a skin's strings replace.\n");
+    out.push_str("pub(crate) const PLAIN: &[(&str, &str)] = &[\n");
+    for (k, v) in opnterm_skin::default_strings() {
+        let _ = writeln!(out, "({k:?}, {v:?}),");
+    }
+    out.push_str("];\n\n");
 
     out.push_str("/// The built-in skins, in the order Settings lists them.\n");
     out.push_str("pub(crate) const SKINS: &[SkinData] = &[\n");
@@ -86,6 +109,38 @@ fn main() {
         out.push_str("], highlight: [");
         for s in opnterm_highlight::Slot::ALL {
             let _ = write!(out, "{},", rgba(skin.highlight_color(s)));
+        }
+        let t = &skin.tokens;
+        let v = &skin.variants;
+        let _ = write!(
+            out,
+            "], ui_font: {:?}, mono_font: {:?}, display_font: {:?}, ui_size: {:?}, \
+             radius: {:?}, variants: [",
+            t.ui_font,
+            t.mono_font,
+            t.display_font.as_deref().unwrap_or(&t.ui_font),
+            t.ui_size,
+            t.radius,
+        );
+        for (k, value) in [
+            ("tab", snake(v.tab)),
+            ("status", snake(v.status_bar)),
+            ("button", snake(v.button)),
+            ("section", snake(v.section_header)),
+            ("frame", snake(v.frame)),
+            ("title", snake(v.title)),
+            ("dot", snake(v.status_dot)),
+            ("term-frame", snake(v.terminal_frame)),
+            ("card", snake(v.card)),
+        ] {
+            let _ = write!(out, "({k:?}, {value:?}),");
+        }
+        out.push_str("], strings: &[");
+        for k in opnterm_skin::default_strings().keys() {
+            let said = skin.strings.get(k, false);
+            if said != skin.strings.get(k, true) {
+                let _ = write!(out, "({k:?}, {said:?}),");
+            }
         }
         out.push_str("] },\n");
     }

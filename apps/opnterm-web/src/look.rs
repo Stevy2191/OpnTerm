@@ -2,7 +2,10 @@
 //! The skin (phase W6): the apps' built-in skins, picked in Settings and
 //! kept in this browser (like the apps' skin, it does not sync). It sets
 //! the page's colours (CSS variables, through the CSSOM, which the page's
-//! CSP allows) and the terminals' theme and highlight colours.
+//! CSP allows) and the terminals' theme and highlight colours. The skin's
+//! variants (tab shape, buttons, section headers...) are `data-*`
+//! attributes on the page's root for the CSS, its fonts and size are CSS
+//! variables, and its wording is [`Look::word`].
 
 use std::cell::RefCell;
 
@@ -15,8 +18,10 @@ const KEY: &str = "opnterm.skin";
 const UI_SIZE: &str = "opnterm.ui-size";
 const TERM_SIZE: &str = "opnterm.terminal-size";
 const LOCK: &str = "opnterm.lock-minutes";
+const PLAIN: &str = "opnterm.plain-wording";
 
-/// The page's and the terminals' own text size, in px.
+/// The size the page's CSS is written at, in px (`--z` scales from it);
+/// a skin's own size is the default in Settings.
 pub const UI_DEFAULT: u32 = 13;
 pub const TERM_DEFAULT: u32 = 13;
 /// The sizes to pick from, as in the app.
@@ -29,6 +34,7 @@ pub const LOCK_DEFAULT: u32 = 15;
 thread_local! {
     static CURRENT: RefCell<Option<Palette>> = const { RefCell::new(None) };
     static TERM_PX: std::cell::Cell<u32> = const { std::cell::Cell::new(TERM_DEFAULT) };
+    static PLAIN_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// "15 minutes", "1 hour".
@@ -80,6 +86,11 @@ pub fn palette() -> Palette {
         .unwrap_or_else(|| look::palette(look::resolve(SYSTEM, prefers_dark())))
 }
 
+/// [`Look::word`] once, for a menu or a handler.
+pub fn word_now(key: &'static str) -> &'static str {
+    palette().word(key, PLAIN_ON.with(|p| p.get()))
+}
+
 /// The terminal theme for `term.js`.
 pub fn term_theme(p: &Palette) -> JsValue {
     let o = js_sys::Object::new();
@@ -97,6 +108,7 @@ pub fn term_theme(p: &Palette) -> JsValue {
     let _ = js_sys::Reflect::set(&o, &"ansi".into(), &ansi);
     let px = TERM_PX.with(|t| t.get());
     let _ = js_sys::Reflect::set(&o, &"fontSize".into(), &px.into());
+    set("font", p.mono_font);
     o.into()
 }
 
@@ -118,6 +130,8 @@ pub struct Look {
     /// Interface and terminal text size; None is the default.
     pub ui_size: RwSignal<Option<u32>>,
     pub term_size: RwSignal<Option<u32>>,
+    /// The apps' English labels instead of the skin's ("Plain wording").
+    pub plain: RwSignal<bool>,
 }
 
 impl Look {
@@ -132,7 +146,13 @@ impl Look {
             changed: RwSignal::new(0),
             ui_size: RwSignal::new(stored_size(UI_SIZE)),
             term_size: RwSignal::new(stored_size(TERM_SIZE)),
+            plain: RwSignal::new(
+                storage()
+                    .and_then(|s| s.get_item(PLAIN).ok().flatten())
+                    .is_some_and(|v| v == "1"),
+            ),
         };
+        PLAIN_ON.with(|p| p.set(me.plain.get_untracked()));
         me.apply();
         if let Some(m) = web_sys::window()
             .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
@@ -169,10 +189,30 @@ impl Look {
         self.apply();
     }
 
+    pub fn set_plain(&self, plain: bool) {
+        keep(PLAIN, plain.then(|| "1".to_string()));
+        PLAIN_ON.with(|p| p.set(plain));
+        self.plain.set(plain);
+    }
+
+    /// The skin's words for `key` ("new_host", "snippets"), or the apps'
+    /// English ones with Plain wording; follows the skin and the setting.
+    pub fn word(&self, key: &'static str) -> &'static str {
+        self.changed.track();
+        self.plain.track();
+        word_now(key)
+    }
+
+    /// The skin's own interface size, the default in Settings.
+    pub fn skin_ui_size(&self) -> u32 {
+        self.changed.track();
+        palette().ui_size.round() as u32
+    }
+
     fn apply(&self) {
-        let ui = self.ui_size.get_untracked().unwrap_or(UI_DEFAULT);
         TERM_PX.with(|t| t.set(self.term_size.get_untracked().unwrap_or(TERM_DEFAULT)));
         let p = look::palette(look::resolve(&self.key.get_untracked(), prefers_dark()));
+        let ui = self.ui_size.get_untracked().map_or(p.ui_size, |s| s as f32);
         let doc = web_sys::window().and_then(|w| w.document());
         // The browser's and the installed app's title bar.
         if let Some(meta) = doc
@@ -191,7 +231,14 @@ impl Look {
                 let _ = style.set_property(name, value);
             }
             // Every text size in the page's CSS is scaled by this.
-            let _ = style.set_property("--z", &format!("{}", ui as f64 / UI_DEFAULT as f64));
+            let _ = style.set_property("--z", &format!("{}", ui / UI_DEFAULT as f32));
+            // For the silkscreened title ("OPNTERM · COPPER CIRCUIT").
+            let name = p.name.to_uppercase().replace(['"', '\\'], "");
+            let _ = style.set_property("--skin-name", &format!("\"{name}\""));
+            // The skin's variants, for the CSS: data-tab="tag".
+            for (slot, value) in p.variants {
+                let _ = root.set_attribute(&format!("data-{slot}"), value);
+            }
         }
         CURRENT.with(|c| *c.borrow_mut() = Some(p));
         self.changed.update(|n| *n += 1);

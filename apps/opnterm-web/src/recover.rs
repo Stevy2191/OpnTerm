@@ -177,9 +177,9 @@ pub(crate) fn ForgotPassword() -> impl IntoView {
         });
     };
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             <h1>"Forgot master password"</h1>
-            <p>
+            <p class="caption">
                 "Set a new master password with the recovery key you saved when you created \
                  your account, or with a one-time code from an admin. It works in this browser: \
                  the server never sees the key or the new password."
@@ -223,32 +223,34 @@ pub(crate) fn ForgotPassword() -> impl IntoView {
                         on:input=move |ev| code.set(event_target_value(&ev))
                     />
                 </label>
-                <p class="muted small">
+                <p class="caption">
                     {format!(
                         "At least {MIN_PASSWORD_CHARS} characters. A code from your \
                          authenticator app or one of your recovery codes. You get a new \
                          recovery key; the old one stops working."
                     )}
                 </p>
+                <h2>"No recovery key?"</h2>
+                <p class="caption">
+                    "If the server's admins turned on admin account recovery (you were told \
+                     when you signed in), ask them to restore your access. Otherwise the \
+                     password cannot be reset: the server cannot read your vault, so it \
+                     cannot give it back."
+                </p>
                 <div class="actions">
-                    <button type="submit" disabled=move || ctx.busy.get()>
+                    <button type="button" class="secondary" id="ask-admin" on:click=ask_admin>
+                        "Ask an admin"
+                    </button>
+                </div>
+                {move || asked.get().map(|t| view! { <p class="ok" id="ask-admin-note">{t}</p> })}
+                <div class="screen-foot">
+                    <span class="spacer"></span>
+                    <button type="button" class="secondary" on:click=back>"Back to sign in"</button>
+                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>
                         {move || if ctx.busy.get() { "Resetting\u{2026}" } else { "Reset master password" }}
                     </button>
-                    <button type="button" class="secondary" on:click=back>"Back to sign in"</button>
                 </div>
             </form>
-            <h2>"No recovery key?"</h2>
-            <p class="muted small">
-                "If the server's admins turned on admin account recovery (you were told when \
-                 you signed in), ask them to restore your access. Otherwise the password \
-                 cannot be reset: the server cannot read your vault, so it cannot give it back."
-            </p>
-            <div class="actions">
-                <button type="button" class="secondary" id="ask-admin" on:click=ask_admin>
-                    "Ask an admin"
-                </button>
-            </div>
-            {move || asked.get().map(|t| view! { <p class="ok" id="ask-admin-note">{t}</p> })}
         </section>
     }
 }

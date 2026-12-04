@@ -3,7 +3,8 @@
 #
 # Makes the web page's fonts from the app's own font files
 # (apps/opnterm-mac/assets/fonts): Inter for the interface and JetBrains Mono
-# for terminals, as WOFF2 cut down to the characters the page and terminals
+# for terminals, and the skins' own fonts (Steampunk: Crimson Pro, Courier
+# Prime, Cinzel; Cursed: Cormorant Garamond, Grenze Gotisch), as WOFF2 cut down to the characters the page and terminals
 # use (the browser falls back to the system's fonts for anything else). The
 # results are committed, so building the page needs no font tools.
 #
@@ -29,4 +30,16 @@ for f in JetBrainsMono-Regular JetBrainsMono-Bold; do
   "$SUBSET" "$SRC/$f.ttf" --unicodes="$MONO" --layout-features='*' \
     --flavor=woff2 --output-file="$HERE/$f.woff2"
 done
-cp "$SRC/Inter-LICENSE.txt" "$SRC/JetBrainsMono-LICENSE.txt" "$HERE/"
+# The skins' fonts: a browser fetches them only for the skin that uses them.
+for f in CrimsonPro-Regular CrimsonPro-SemiBold Cinzel-Regular Cinzel-Bold \
+  CormorantGaramond-Medium CormorantGaramond-SemiBold GrenzeGotisch-Regular GrenzeGotisch-Bold; do
+  "$SUBSET" "$SRC/$f.ttf" --unicodes="$TEXT" --layout-features='*' \
+    --flavor=woff2 --output-file="$HERE/$f.woff2"
+done
+for f in CourierPrime-Regular CourierPrime-Bold; do
+  "$SUBSET" "$SRC/$f.ttf" --unicodes="$MONO" --layout-features='*' \
+    --flavor=woff2 --output-file="$HERE/$f.woff2"
+done
+for f in Inter JetBrainsMono CrimsonPro Cinzel CormorantGaramond GrenzeGotisch CourierPrime; do
+  cp "$SRC/$f-LICENSE.txt" "$HERE/"
+done

@@ -34,7 +34,7 @@ restoring a backup, discovery) is 0.4.2 and is built in this layout.
 | 3: dialogs: host editor, folder settings, credentials, snippets, confirmations | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 4: the Settings dialog, with the server's admin sections | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 6: sign-in, lock and account screens; skin variants and wording | Not started | |
+| 6: sign-in, lock and account screens; skin variants and wording | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 7: phones and tablets; tests, screenshots and docs | Not started | |
 
 ## Decisions (2026-12-04, with the coworker)
@@ -264,3 +264,41 @@ explanation on the left and the control on the right, **Done** in the footer.
     shown on hover elsewhere.
   - Browser tests: `w13_tabs.py` covers the tabs, the shortcuts and the
     snippets panel; `w5_files.py` uses the row menu and the toolbar.
+- 2026-12-04, part 6:
+  - **Screens:** sign-in, two-factor code, lock, create account, recovery
+    key, forgot password and required two-factor set-up are the app's
+    unlock dialog: a 440 px panel centred on the skin's background, the
+    title, the fields with their notes, and a footer with the actions
+    (Forgot master password? on the left of sign-in; Cancel or Back, then
+    the main action, on the right). The titles stay ("Sign in", "Locked");
+    the lock screen also says the skin's words for a locked vault. The
+    sign-in animation is as before.
+  - **Skin data:** `opnterm-web-core`'s build.rs also writes each skin's
+    fonts, interface size, radius, variants and wording, and the apps'
+    English wording; `look::tests` checks them against parsing the skins.
+  - **Variants** are `data-*` attributes on the page's root (`data-tab`,
+    `data-button`, `data-section`, `data-title`, `data-frame`, `data-dot`,
+    `data-term-frame`, `data-card`, `data-status`) with CSS after the app's
+    `chrome.rs`: tag, arched and connector tabs; pill, seal and connector
+    main buttons (snippet cards send with them in decorated skins); plaque
+    and blackletter section headers (workspaces in the sidebar, the
+    snippets panel); the nameplate, blackletter and silkscreen title; the
+    brass window frame, the drips and the circuit's gold lines; bulb,
+    candle and pad status dots; the porthole, mirror and component terminal
+    frames (on the terminal's wrapper, as xterm.js sizes the terminal from
+    its own box); index-card and slab snippet cards. Left out: the circuit
+    board's traces behind the panels, the porthole's rivets, and the
+    status bar's traffic gauges (the web page's status bar shows no
+    traffic, so `data-status` is set but draws nothing yet).
+  - **Fonts and size:** the skins' fonts (Crimson Pro, Courier Prime,
+    Cinzel, Cormorant Garamond, Grenze Gotisch) are subset like Inter
+    (`fonts/make.sh`) and served; a browser loads them only for a skin that
+    uses them. Terminals use the skin's mono font. The skin's interface
+    size is the default in Settings > Appearance (Steampunk 14 pt, Cursed
+    15 pt).
+  - **Wording:** the skin's labels as in the app (New host, New folder,
+    Search hosts, Settings, Lock, Unlock, the locked vault, Snippets,
+    Send), with **Plain wording** in Settings > General (kept in this
+    browser).
+  - Browser tests: `w14_skins.py` covers the screens, the variants, the
+    fonts and the wording.

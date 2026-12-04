@@ -1,11 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The apps' fonts: Inter for the interface, JetBrains Mono for terminals
-   (SIL Open Font License; fonts/*-LICENSE.txt). */
+/* The apps' fonts: Inter for the interface, JetBrains Mono for terminals,
+   and the decorated skins' own (Crimson Pro, Courier Prime and Cinzel for
+   Steampunk, Cormorant Garamond and Grenze Gotisch for Cursed), which a
+   browser fetches only when the skin in use asks for them (SIL Open Font
+   License; fonts/*-LICENSE.txt). */
 @font-face { font-family: "Inter"; src: url("fonts/Inter-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Inter"; src: url("fonts/Inter-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
 @font-face { font-family: "Inter"; src: url("fonts/Inter-SemiBold.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Crimson Pro"; src: url("fonts/CrimsonPro-Regular.woff2") format("woff2"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Crimson Pro"; src: url("fonts/CrimsonPro-SemiBold.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
+@font-face { font-family: "Courier Prime"; src: url("fonts/CourierPrime-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Courier Prime"; src: url("fonts/CourierPrime-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Cinzel"; src: url("fonts/Cinzel-Regular.woff2") format("woff2"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Cinzel"; src: url("fonts/Cinzel-Bold.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
+@font-face { font-family: "Cormorant Garamond"; src: url("fonts/CormorantGaramond-Medium.woff2") format("woff2"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Cormorant Garamond"; src: url("fonts/CormorantGaramond-SemiBold.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
+@font-face { font-family: "Grenze Gotisch"; src: url("fonts/GrenzeGotisch-Regular.woff2") format("woff2"); font-weight: 400 500; font-display: swap; }
+@font-face { font-family: "Grenze Gotisch"; src: url("fonts/GrenzeGotisch-Bold.woff2") format("woff2"); font-weight: 600 700; font-display: swap; }
 
 :root {
   --z: 1;
@@ -18,6 +31,7 @@
   --folder: #b9532a;
   --ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  --display: var(--ui);
   --radius: 8px;
   color-scheme: light dark;
 }
@@ -167,7 +181,8 @@ button:disabled { opacity: 0.6; cursor: default; }
   border-top: 1px solid var(--border);
 }
 .side-foot .new-host { padding: 7px 14px; font-weight: 500; white-space: nowrap; }
-.side-foot .ghost { white-space: nowrap; }
+.side-foot .ghost { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.side-foot .settings { flex: none; }
 .side-foot .ghost {
   background: transparent; border: 0; color: var(--muted); padding: 7px 8px;
 }
@@ -218,11 +233,11 @@ button:disabled { opacity: 0.6; cursor: default; }
   padding: 6px 10px;
 }
 .titlebar-btn:hover, .titlebar-btn.on { color: var(--text); }
-.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
-.dot.ok { background: var(--ok); }
-.dot.busy, .dot.warn { background: var(--warn); }
-.dot.err { background: var(--err); }
-.dot.off { background: var(--muted); }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--c); --c: var(--muted); }
+.dot.ok { --c: var(--ok); }
+.dot.busy, .dot.warn { --c: var(--warn); }
+.dot.err { --c: var(--err); }
+.dot.off { --c: var(--muted); }
 
 /* The status bar. */
 .statusbar {
@@ -270,12 +285,37 @@ button:disabled { opacity: 0.6; cursor: default; }
 .dashboard-page > .card { width: 100%; margin: 0; }
 .dash-hosts { padding: 12px 16px; }
 
-/* Signed out: sign-in, two-factor, lock, set-up. */
+/* Signed out: sign-in, two-factor, lock, set-up, in the app's unlock
+   dialog (vault_dialogs.rs): a 440 px panel centred on the skin's
+   background, the title, the fields, and a footer with the actions. */
 .screen {
   height: 100vh; height: 100dvh; overflow: auto; display: flex; flex-direction: column;
-  align-items: center; padding: 48px 16px 24px; gap: 16px;
+  align-items: center; padding: 24px 16px; gap: 16px; background: var(--bg);
 }
-.screen > * { width: 100%; max-width: 480px; }
+.screen > * { width: 100%; max-width: 440px; }
+.screen > :first-child { margin-top: auto; }
+.screen > :last-child { margin-bottom: auto; }
+.screen-panel {
+  display: flex; flex-direction: column; gap: 14px; padding: 22px;
+  background: var(--sidebar); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45); color: var(--text);
+}
+.screen-panel h1 { font-size: calc(16px * var(--z)); font-weight: 600; margin: 0; }
+.screen-panel h2 { font-size: calc(13px * var(--z)); font-weight: 600; margin: 4px 0 0; }
+.screen-panel p { margin: 0; }
+.screen-panel form { gap: 14px; }
+.screen-panel label { font-size: calc(12px * var(--z)); font-weight: 400; color: var(--muted); gap: 6px; }
+.screen-panel label.check { color: var(--text); font-size: calc(13px * var(--z)); }
+.screen-panel input:not([type=checkbox]) { padding: 8px 12px; border-radius: 7px; color: var(--text); }
+.screen-panel button { height: 32px; padding: 0 14px; border-radius: 7px; white-space: nowrap; }
+.screen-panel button.primary { font-weight: 600; }
+.screen-panel button.secondary { background: var(--card); }
+.screen-panel button.secondary:hover { background: var(--input); }
+.screen-panel button.ghost { padding: 0 4px; }
+.screen-foot {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 4px -22px -22px; padding: 14px 22px; border-top: 1px solid var(--border);
+}
 .screen-brand { text-align: center; }
 .screen-brand .brand { font-size: calc(22px * var(--z)); }
 .screen-note { text-align: center; margin: 0; }
@@ -881,3 +921,139 @@ button.secondary.current { background: var(--selected); }
   .setting-row { flex-direction: column; align-items: stretch; gap: 8px; }
   .setting-control { width: auto; justify-content: flex-start; }
 }
+
+/* The skin's variants, as the app's chrome.rs draws them: `data-*` on the
+   page's root (look.rs) picks the tab shape, buttons, section headers,
+   title, window frame, status dots, terminal frame and snippet cards. The
+   plain values draw nothing extra. */
+
+/* Tabs: a tombstone arch, a brass-edged tag, a gold connector finger. */
+[data-tab=arched] .tab { border-radius: 16px 16px 0 0; }
+[data-tab=tag] .tab { border-radius: 9px 9px 0 0; }
+[data-tab=connector] .tab { border-radius: 3px 3px 0 0; }
+[data-tab=connector] .tab.current {
+  background: linear-gradient(180deg, var(--gold), var(--gold-dark)); border-color: var(--gold);
+  color: var(--accent-text); font-weight: 700;
+}
+[data-tab=connector] .tab.current :is(.tab-glyph, .tab-close, .tab-badge) { color: var(--accent-text); }
+[data-tab=connector] .tab.current .dot { box-shadow: 0 0 0 1.5px var(--accent-text); }
+
+/* Primary buttons: a brass pill, a gold connector, red wax. Snippets send
+   with them too, as the app's cards do in decorated skins. */
+[data-button=pill] :is(button.primary, .snippet-send) {
+  border-radius: 999px; border-color: transparent; color: var(--accent-text); font-weight: 600;
+  background: linear-gradient(180deg, var(--brass-light), var(--brass));
+}
+[data-button=connector] :is(button.primary, .snippet-send) {
+  border-radius: 3px; border-color: var(--gold); color: var(--accent-text); font-weight: 600;
+  background: linear-gradient(180deg, var(--gold), var(--gold-dark));
+}
+[data-button=seal] :is(button.primary, .snippet-send) {
+  border-radius: 999px; border-color: transparent; color: var(--accent-text); font-weight: 600;
+  background: linear-gradient(160deg, var(--blood), var(--blood-dark));
+}
+
+/* Section headers (the sidebar's workspaces, the snippets panel): an
+   engraved brass plaque, or blackletter. */
+[data-section=plaque] :is(.section-head, .ws-name) {
+  flex: 0 1 auto; padding: 1px 8px; border-radius: 3px; border: 1px solid var(--brass-dark);
+  background: linear-gradient(180deg, var(--brass-light), var(--brass));
+  font-family: var(--display); font-size: calc(10.5px * var(--z)); font-weight: 700;
+  color: var(--accent-text); text-transform: uppercase;
+}
+[data-section=plaque] .ws-head .plus { margin-left: auto; }
+[data-section=blackletter] :is(.section-head, .ws-head) {
+  font-family: var(--display); font-size: calc(19px * var(--z)); font-weight: 400;
+  color: var(--text); text-transform: none; letter-spacing: 0;
+}
+
+/* The app's name: an engraved nameplate between gears, blackletter between
+   skulls, or a silkscreened board label. */
+[data-title=nameplate] .brand {
+  font-family: var(--display); font-size: calc(15px * var(--z)); color: var(--brass-light);
+  text-transform: uppercase; letter-spacing: 0.35em;
+}
+[data-title=nameplate] .brand::before, [data-title=nameplate] .brand::after {
+  content: "\2699"; color: var(--brass); letter-spacing: 0; margin: 0 8px;
+}
+[data-title=blackletter] .brand { font-family: var(--display); font-size: calc(22px * var(--z)); font-weight: 400; }
+[data-title=blackletter] .brand::before, [data-title=blackletter] .brand::after {
+  content: "\2620"; font-family: var(--ui); font-size: calc(14px * var(--z)); margin: 0 8px;
+}
+[data-title=silkscreen] .brand {
+  font-family: var(--mono); font-size: calc(10.5px * var(--z)); font-weight: 400;
+  color: var(--trace); text-transform: uppercase; white-space: nowrap;
+}
+[data-title=silkscreen] .brand::after { content: " \00b7  " var(--skin-name, ""); }
+
+/* The window's frame: a brass border; a blood line with drips under the
+   title bar; gold lines under the title bar and above the status bar. */
+[data-frame=brass] .window.signed-in {
+  border: 3px solid; border-image: linear-gradient(135deg, var(--brass-light), var(--brass-dark)) 1;
+}
+[data-frame=drips] .titlebar { position: relative; border-bottom-color: var(--blood); }
+[data-frame=drips] .titlebar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: calc(100% - 1px); height: 21px;
+  pointer-events: none; z-index: 3;
+  background:
+    linear-gradient(var(--blood), var(--blood)) 0 0 / 100% 2px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 6% 0 / 4px 10px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 14% 0 / 5px 17px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 27% 0 / 3px 8px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 38% 0 / 4px 13px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 52% 0 / 5px 21px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 63% 0 / 3px 9px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 74% 0 / 4px 15px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 86% 0 / 4px 11px no-repeat,
+    linear-gradient(var(--blood), var(--blood-dark)) 95% 0 / 5px 19px no-repeat;
+}
+[data-frame=circuit] .titlebar { border-bottom-color: var(--trace); }
+[data-frame=circuit] .statusbar { border-top-color: var(--trace); }
+
+/* Status dots: an amber bulb, a small flame, a solder pad. */
+[data-dot=bulb] .dot {
+  width: 9px; height: 9px; background: linear-gradient(160deg, var(--brass-light), var(--c) 70%);
+  box-shadow: 0 0 6px var(--c);
+}
+[data-dot=candle] .dot {
+  width: 6px; height: 11px; border-radius: 50% 50% 7px 7px / 60% 60% 40% 40%;
+  background: linear-gradient(180deg, var(--ember), var(--c)); box-shadow: 0 0 5px var(--glow);
+}
+[data-dot=pad] .dot {
+  width: 10px; height: 10px; border-radius: 2px; padding: 1.5px; border: 1px solid var(--c);
+  background: var(--c); background-clip: content-box;
+}
+
+/* The terminal's frame: a brass porthole bezel, a dark mirror with a red
+   glow, a gold component outline. On the terminal's wrapper, as xterm.js
+   sizes the terminal from its own box. */
+[data-term-frame=porthole] .term-wrap {
+  margin: 10px; height: calc(100% - 20px); padding: 4px; border-radius: 6px; overflow: hidden;
+  background: linear-gradient(135deg, var(--brass-light), var(--brass-dark));
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.6);
+}
+[data-term-frame=porthole] .term-wrap > :first-child { border-radius: 3px 3px 0 0; }
+[data-term-frame=porthole] .term-wrap > .term { border-radius: 0 0 3px 3px; }
+[data-term-frame=porthole] .term-wrap > .term:first-child { border-radius: 3px; }
+[data-term-frame=mirror] .term-wrap {
+  margin: 10px; height: calc(100% - 20px); border-radius: 4px; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--blood) 55%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--blood) 35%, transparent);
+}
+[data-term-frame=component] .term-wrap {
+  margin: 15px; height: calc(100% - 30px); border-radius: 3px; border: 1px solid var(--border);
+  outline: 1px solid var(--trace); outline-offset: 3px;
+}
+
+/* Snippet cards: ruled parchment, dark stone. */
+[data-card=index_card] .snippet {
+  border-radius: 2px; border-color: var(--brass-dark); color: var(--parchment-text);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.5);
+  background:
+    repeating-linear-gradient(180deg, transparent 0 17px, color-mix(in srgb, var(--brass) 25%, transparent) 17px 18px) 0 13px / 100% calc(100% - 13px) no-repeat,
+    var(--parchment);
+}
+[data-card=index_card] :is(.snippet-body, .snippet-asks, .snippet-menu) {
+  color: color-mix(in srgb, var(--parchment-text) 80%, transparent);
+}
+[data-card=slab] .snippet { border-radius: 3px; background: linear-gradient(180deg, var(--card), var(--bg)); }

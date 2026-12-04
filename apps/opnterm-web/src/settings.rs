@@ -59,6 +59,7 @@ pub(crate) fn row(
 #[component]
 pub(crate) fn SettingsDialog() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let look = expect_context::<Look>();
     crate::admin::provide(ctx);
     let panel: NodeRef<leptos::html::Div> = NodeRef::new();
     Effect::new(move |_| {
@@ -116,7 +117,7 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
                 }
             >
                 <div class="modal-head">
-                    <span class="modal-title" id="settings-title">"Settings"</span>
+                    <span class="modal-title" id="settings-title">{move || look.word("settings")}</span>
                 </div>
                 <div class="settings-main">
                     <nav class="settings-nav" aria-label="Settings">
@@ -149,6 +150,7 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
 #[component]
 fn General() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
+    let look = expect_context::<Look>();
     let minutes = RwSignal::new(look::lock_minutes());
     let pick = move |ev: leptos::ev::Event| {
         let Ok(m) = event_target_value(&ev).parse::<u32>() else {
@@ -198,6 +200,19 @@ fn General() -> impl IntoView {
             },
         )}
         <crate::passkey::PasskeySetting />
+        {row(
+            "Plain wording",
+            Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s.".to_string()),
+            view! {
+                <input
+                    type="checkbox"
+                    id="plain-wording"
+                    aria-label="Plain wording"
+                    prop:checked=move || look.plain.get()
+                    on:change=move |ev| look.set_plain(event_target_checked(&ev))
+                />
+            },
+        )}
         <p class="caption settings-note">
             {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
         </p>
@@ -264,10 +279,10 @@ fn Appearance() -> impl IntoView {
             Some("Kept in this browser, as the app keeps its skin on each computer.".to_string()),
             view! { <div class="segments skins" role="radiogroup" aria-label="Skin">{skins}</div> },
         )}
-        {row(
+        {move || row(
             "Interface size",
             None,
-            size_select("ui-size", "Interface size", look::UI_DEFAULT, look.ui_size, move |v| {
+            size_select("ui-size", "Interface size", look.skin_ui_size(), look.ui_size, move |v| {
                 look.set_ui_size(v)
             }),
         )}

@@ -25,6 +25,18 @@ pub struct SkinData {
     pub ansi: [Rgba; 16],
     /// In `Slot::ALL` order.
     pub highlight: [Rgba; 10],
+    pub ui_font: &'static str,
+    pub mono_font: &'static str,
+    /// Headings and the title in decorated skins (the UI font if none).
+    pub display_font: &'static str,
+    /// The interface's text size and corner radius, in px.
+    pub ui_size: f32,
+    pub radius: f32,
+    /// The variant slots: `data-*` name on the page and value ("tab",
+    /// "tag"), as `skin.toml` writes them.
+    pub variants: [(&'static str, &'static str); 9],
+    /// The skin's wording: the keys it changes and its words.
+    pub strings: &'static [(&'static str, &'static str)],
 }
 
 type Rgba = [u8; 4];
@@ -115,7 +127,37 @@ pub struct Palette {
     pub term: TermTheme,
     /// Highlight colours (`0xRRGGBB`) in `Slot::ALL` order.
     pub highlight: [u32; 10],
+    /// The interface's text size in px when Settings keeps the default.
+    pub ui_size: f32,
+    /// The terminals' font.
+    pub mono_font: &'static str,
+    /// The variant slots, for `data-*` attributes on the page's root.
+    pub variants: [(&'static str, &'static str); 9],
+    strings: &'static [(&'static str, &'static str)],
 }
+
+impl Palette {
+    /// The words for `key` ("new_host"): the skin's, unless `plain`, else
+    /// the apps' English wording (as the apps' `Strings::get`).
+    pub fn word(&self, key: &'static str, plain: bool) -> &'static str {
+        let find = |list: &'static [(&'static str, &'static str)]| {
+            list.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+        };
+        (!plain)
+            .then(|| find(self.strings))
+            .flatten()
+            .or_else(|| find(data::PLAIN))
+            .unwrap_or(key)
+    }
+}
+
+/// A font stack: the skin's font, then the page's own.
+fn stack(font: &str, fallback: &str) -> String {
+    format!("\"{font}\", {fallback}")
+}
+
+const UI_STACK: &str = "\"Inter\", system-ui, -apple-system, \"Segoe UI\", sans-serif";
+const MONO_STACK: &str = "\"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace";
 
 /// The page's colours from skin `skin`.
 pub fn palette(skin: &SkinData) -> Palette {
@@ -125,8 +167,17 @@ pub fn palette(skin: &SkinData) -> Palette {
             .find(|(k, _)| *k == key)
             .map_or([0x80, 0x80, 0x80, 255], |(_, v)| *v)
     };
+    // A decoration colour, or `or` where the skin has none (as the apps'
+    // `Theme::color_or`).
+    let or = |key: &str, or: Rgba| {
+        skin.colors
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(or, |(_, v)| *v)
+    };
+    let gold = or("gold", c("accent"));
     let dark = luminance(c("bg")) < 0.4;
-    let css_vars = vec![
+    let mut css_vars = vec![
         ("--bg", css(c("bg"))),
         ("--card", css(c("bg.panel"))),
         ("--input", css(c("bg.input"))),
@@ -159,6 +210,27 @@ pub fn palette(skin: &SkinData) -> Palette {
             if dark { "dark" } else { "light" }.to_string(),
         ),
     ];
+    css_vars.extend([
+        ("--ui", stack(skin.ui_font, UI_STACK)),
+        ("--mono", stack(skin.mono_font, MONO_STACK)),
+        ("--display", stack(skin.display_font, UI_STACK)),
+        ("--radius", format!("{}px", skin.radius)),
+        ("--brass-light", css(or("brass.light", c("accent")))),
+        ("--brass", css(or("brass", c("accent")))),
+        ("--brass-dark", css(or("brass.dark", c("border")))),
+        ("--gold", css(gold)),
+        ("--gold-dark", css(or("gold.dark", gold))),
+        ("--trace", css(or("trace", gold))),
+        ("--blood", css(or("blood", c("accent")))),
+        ("--blood-dark", css(or("blood.dark", c("danger.bg")))),
+        ("--parchment", css(or("parchment", c("text")))),
+        (
+            "--parchment-text",
+            css(or("parchment.text", c("accent.text"))),
+        ),
+        ("--ember", css(or("ember", c("warning")))),
+        ("--glow", css(or("glow", c("warning")))),
+    ]);
     let mut selection = c("accent");
     selection[3] = 0x55;
     Palette {
@@ -173,6 +245,10 @@ pub fn palette(skin: &SkinData) -> Palette {
         },
         highlight: skin.highlight.map(rgb),
         css: css_vars,
+        ui_size: skin.ui_size,
+        mono_font: skin.mono_font,
+        variants: skin.variants,
+        strings: skin.strings,
     }
 }
 
@@ -370,8 +446,22 @@ mod tests {
         assert_eq!(dark.highlight[0], 0x79b8ff);
         for s in data::SKINS {
             let p = palette(s);
-            assert_eq!(p.css.len(), 19, "{}", p.name);
+            assert_eq!(p.css.len(), 35, "{}", p.name);
         }
+        let steam = palette(resolve("steampunk", false));
+        assert!(steam.css.contains(&(
+            "--display",
+            "\"Cinzel\", \"Inter\", system-ui, -apple-system, \"Segoe UI\", sans-serif".to_string()
+        )));
+        assert!(steam.variants.contains(&("card", "index_card")));
+        assert!(steam.variants.contains(&("term-frame", "porthole")));
+        assert_eq!(steam.ui_size, 14.0);
+        let cursed = palette(resolve("cursed", false));
+        assert_eq!(cursed.word("new_host", false), "Summon host");
+        assert_eq!(cursed.word("new_host", true), "New host");
+        assert_eq!(cursed.word("lock", false), "Lock");
+        assert_eq!(dark.word("snippets", false), "Snippets");
+        assert!(dark.variants.contains(&("tab", "rect")));
     }
 
     /// build.rs wrote the same skins and profiles as parsing them now.
@@ -395,6 +485,19 @@ mod tests {
             let made: Vec<(String, Rgba)> =
                 d.colors.iter().map(|(k, v)| (k.to_string(), *v)).collect();
             assert_eq!(made, colors);
+            let t = &skin.tokens;
+            assert_eq!(d.ui_font, t.ui_font);
+            assert_eq!(d.mono_font, t.mono_font);
+            assert_eq!(
+                d.display_font,
+                t.display_font.as_deref().unwrap_or(&t.ui_font)
+            );
+            assert_eq!((d.ui_size, d.radius), (t.ui_size, t.radius));
+            for (k, _) in data::PLAIN {
+                let p = palette(d);
+                assert_eq!(p.word(k, false), skin.strings.get(k, false), "{}", d.key);
+                assert_eq!(p.word(k, true), skin.strings.get(k, true));
+            }
         }
     }
 

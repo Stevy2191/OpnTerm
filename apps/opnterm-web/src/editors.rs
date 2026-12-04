@@ -929,9 +929,10 @@ fn HostEditor(id: Option<HostId>, folder: Option<FolderId>) -> impl IntoView {
         })
     });
     let existing = base.is_some();
-    let title = base
-        .as_ref()
-        .map_or_else(|| "New host".to_string(), |b| b.name.clone());
+    let title = base.as_ref().map_or_else(
+        || crate::look::word_now("new_host").to_string(),
+        |b| b.name.clone(),
+    );
     let subtitle = Signal::derive(move || {
         let at = place(ctx, folder_now.get());
         if existing {

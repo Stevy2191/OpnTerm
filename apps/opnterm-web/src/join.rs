@@ -180,9 +180,9 @@ pub(crate) fn CreateAccount() -> impl IntoView {
         Purpose::Open => "This server is open for new accounts.",
     };
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             <h1>{title}</h1>
-            <p>{intro}</p>
+            <p class="caption">{intro}</p>
             <form on:submit=submit>
                 <label>
                     "Email"
@@ -231,30 +231,33 @@ pub(crate) fn CreateAccount() -> impl IntoView {
                         }}
                     </p>
                 </Show>
-                <button type="submit" disabled=move || ctx.busy.get()>
-                    {move || if ctx.busy.get() { "Creating\u{2026}" } else { "Create account" }}
-                </button>
-                <Show when=move || !setup_needed()>
-                    <button
-                        type="button"
-                        class="secondary"
-                        on:click=move |_| {
-                            ctx.error.set(None);
-                            ctx.screen.set(Screen::SignIn);
-                        }
-                    >
-                        "Back to sign in"
+                <p class="caption">
+                    {format!(
+                        "Use at least {} characters. Your master password is used in this \
+                         browser only and cannot be reset: if you forget it, only the recovery \
+                         key shown next gets you back in.",
+                        opnterm_web_core::join::MIN_PASSWORD_CHARS,
+                    )}
+                </p>
+                <div class="screen-foot">
+                    <span class="spacer"></span>
+                    <Show when=move || !setup_needed()>
+                        <button
+                            type="button"
+                            class="secondary"
+                            on:click=move |_| {
+                                ctx.error.set(None);
+                                ctx.screen.set(Screen::SignIn);
+                            }
+                        >
+                            "Back to sign in"
+                        </button>
+                    </Show>
+                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>
+                        {move || if ctx.busy.get() { "Creating\u{2026}" } else { "Create account" }}
                     </button>
-                </Show>
+                </div>
             </form>
-            <p class="muted small">
-                {format!(
-                    "Use at least {} characters. Your master password is used in this browser \
-                     only and cannot be reset: if you forget it, only the recovery key shown \
-                     next gets you back in.",
-                    opnterm_web_core::join::MIN_PASSWORD_CHARS,
-                )}
-            </p>
         </section>
     }
 }
@@ -300,7 +303,7 @@ pub(crate) fn RecoveryKey() -> impl IntoView {
     // After "Forgot master password" (no new account waiting): the new key.
     let after_reset = ctx.created.with_value(Option::is_none);
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             <h1>{if after_reset { "Save your new recovery key" } else { "Save your recovery key" }}</h1>
             <p>
                 "If you forget your master password, this key is the only way back into your \
@@ -325,8 +328,9 @@ pub(crate) fn RecoveryKey() -> impl IntoView {
                 />
                 "I saved my recovery key somewhere safe"
             </label>
-            <div class="actions">
-                <button type="button" disabled=move || !saved.get() on:click=go_on>
+            <div class="screen-foot">
+                <span class="spacer"></span>
+                <button type="button" class="primary" disabled=move || !saved.get() on:click=go_on>
                     "Continue"
                 </button>
             </div>
@@ -460,12 +464,12 @@ pub(crate) fn RequiredTwoFactor() -> impl IntoView {
         }
     });
     view! {
-        <section class="card narrow">
+        <section class="screen-panel">
             {move || match codes.get() {
                 Some(list) => view! { <RecoveryCodes codes=list done=done /> }.into_any(),
                 None => view! {
                     <h1>"Set up two-factor sign-in"</h1>
-                    <p>"This server requires a code from an authenticator app when you sign in."</p>
+                    <p class="caption">"This server requires a code from an authenticator app when you sign in."</p>
                     {move || setup.get().map(|(url, secret)| view! {
                         <AuthenticatorCode otpauth_url=url secret=secret />
                     })}
@@ -481,12 +485,19 @@ pub(crate) fn RequiredTwoFactor() -> impl IntoView {
                                 on:input=move |ev| code.set(event_target_value(&ev))
                             />
                         </label>
-                        <button type="submit" disabled=move || ctx.busy.get() || setup.get().is_none()>
-                            "Turn on two-factor"
-                        </button>
-                        <button type="button" class="secondary" on:click=move |_| start_over()>
-                            "Cancel"
-                        </button>
+                        <div class="screen-foot">
+                            <span class="spacer"></span>
+                            <button type="button" class="secondary" on:click=move |_| start_over()>
+                                "Cancel"
+                            </button>
+                            <button
+                                type="submit"
+                                class="primary"
+                                disabled=move || ctx.busy.get() || setup.get().is_none()
+                            >
+                                "Turn on two-factor"
+                            </button>
+                        </div>
                     </form>
                 }
                 .into_any(),

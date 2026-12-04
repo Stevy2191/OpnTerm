@@ -227,18 +227,28 @@ globalThis.opntermTerm = {
     });
     observer.observe(el);
     fit.fit();
-    // The apps' JetBrains Mono, once the browser has it: xterm.js measures
-    // its cells when the font changes, so it starts with the fallback.
-    document.fonts.load('13px "JetBrains Mono"').then(() => {
-      term.options.fontFamily = '"JetBrains Mono", ' + FALLBACK_FONTS;
-      if (el.offsetParent !== null) {
-        fit.fit();
-      }
-    }).catch(() => {});
+    // The skin's mono font (the apps' JetBrains Mono, or Courier Prime),
+    // once the browser has it: xterm.js measures its cells when the font
+    // changes, so it starts with the fallback.
+    let font = null;
+    const useFont = (name) => {
+      name = name || 'JetBrains Mono';
+      if (name === font) { return; }
+      font = name;
+      document.fonts.load('13px "' + name + '"').then(() => {
+        if (font !== name) { return; }
+        term.options.fontFamily = '"' + name + '", ' + FALLBACK_FONTS;
+        if (el.offsetParent !== null) {
+          fit.fit();
+        }
+      }).catch(() => {});
+    };
+    useFont(theme && theme.font);
     return {
       write(bytes) { term.write(bytes, () => hl.written()); },
       setTheme(t) {
         term.options.theme = xtermTheme(t);
+        useFont(t && t.font);
         if (t && t.fontSize && t.fontSize !== term.options.fontSize) {
           term.options.fontSize = t.fontSize;
           if (el.offsetParent !== null) { fit.fit(); }
