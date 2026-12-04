@@ -42,7 +42,7 @@ traffic graphs.
 | Part | Status | Done (date · commit · who) |
 |---|---|---|
 | Plan written | Done | 2026-12-04 · LordSodomiser (Claude) |
-| Owner answers to the questions below | Not started | |
+| Owner answers to the questions below | Done | 2026-12-04 · see the commit · LordSodomiser (Claude), the owner's answers |
 | 1: getting hosts in: SSH config import, workspace export and import, Duplicate host | Not started | |
 | 2: back up and restore in the browser | Not started | |
 | 3: no "use the OpnTerm app" dead ends (#66) | Not started | |
@@ -55,9 +55,17 @@ traffic graphs.
 
 - **0.4.2 is "the web on its own"**, so it ships soon. Anything else waits for
   0.4.3.
-- **Discovery on the server is on by default.** Admins can always use it.
-  **Settings > Features** has a switch, **Members may use discovery**, so an
-  admin can take it away from invited users (on by default; see question 1).
+- **Discovery on the server is on by default, for admins.** Invited users
+  start without it: an admin turns it on for each person who needs it
+  (**Allow discovery** in the user list, like **Allow server sessions**).
+- **Inventory:** each person sees their own scans, and admins see everyone's.
+  An admin can turn on **Shared inventory**, so everyone allowed to use
+  discovery sees one inventory.
+- **Docker networking** is asked by the installer, and the docs and the
+  Discovery tab say what each choice can and cannot find.
+- **ARP and DHCP capture** is opt-in, from the installer.
+- **Scheduled scans** can be turned on and off by an admin.
+- **Switch secrets** (SNMP) are kept encrypted on the server.
 - **Discovery works like Panopticon:** it runs in the server itself, with no
   agent on any host. It scans, keeps an inventory of what it found and maps
   how the network is connected.
@@ -79,11 +87,12 @@ traffic graphs.
   `opnterm-state`'s `device_kind`; remembering, new, gone and changed are
   `opnterm-state`'s `inventory` (discovery part 5). The server runs the same
   code the app runs, so both find the same things.
-- **Code from Panopticon** is AGPL-3.0-or-later, like the server, so it may be
-  reused in `apps/opnterm-server` with a line naming where it came from. Code
-  in the shared crates (`opnterm-scan`, `opnterm-state`) is GPL-3.0-or-later:
-  Panopticon code goes there only if its copyright holder relicenses that
-  code (question 8).
+- **Code from Panopticon** (Abyssal Arsenal's `LICENSE`: AGPL-3.0-or-later)
+  may be reused in `apps/opnterm-server`, which is AGPL-3.0-or-later too,
+  with a line naming where it came from. The shared crates (`opnterm-scan`,
+  `opnterm-state`) are GPL-3.0-or-later, so Panopticon code is not copied
+  into them: what they need is written for them, and Panopticon-derived code
+  stays in the server (question 8).
 - **The 0.4.1 rules stay:** the app is right where the two differ, the CSP
   forbids inline styles, the bundle stays inside its size budget, and every
   part keeps `tests/web` green and adds its own browser test.
@@ -118,7 +127,13 @@ traffic graphs.
   OpnTerm…**, as in the app (whose File menu on macOS has them too). The person picks an `.opnbackup` and types its password;
   the tab decrypts it (`opnterm-core::backup::read_backup`), shows what it
   holds, and makes **new workspaces** from it, as the app does (never merging).
-  The workspaces become server workspaces of this account (question 7).
+  The workspaces become server workspaces of this account (question 7):
+  - one screen: the backup's workspaces, each with a tick (all ticked), and
+    **Restore**;
+  - a workspace whose name is already taken gets " (restored)" added, so
+    nothing is overwritten and nothing more is asked;
+  - afterwards a short note says what was restored and what was skipped, and
+    the restored workspaces open in the sidebar.
   Highlighting profiles and skins in the backup are listed and skipped, since
   the browser has only the built-in ones.
 - **Back up:** **Back up OpnTerm…** writes the same `.opnbackup`, in the tab,
@@ -153,12 +168,28 @@ Every message that sends someone to the app, as of 0.4.1, and what it becomes:
   drives nmap from its control plane. No nmap: OpnTerm's scanner already does
   ping, ports, names (Bonjour, NetBIOS, UPnP, SNMP, reverse DNS), banners,
   MACs and the manufacturer, without admin rights.
-- **What it sees from Docker:** behind Docker's bridge network the server
-  reaches the LAN through NAT: ping, ports and names work, but MACs and
-  Bonjour and UPnP answers do not (Panopticon has the same limit). Host
-  networking sees everything. The installer asks which one (question 2).
-- **Who may scan:** admins always; members while **Members may use discovery**
-  is on. Disabled accounts never.
+- **What it sees from Docker** (question 2): the installer asks "Let
+  discovery see this network fully?" and writes the answer.
+  - **Bridge** (the default, as today): the server reaches the LAN through
+    Docker's NAT. Ping, open ports, reverse DNS, NetBIOS and SNMP names
+    work; **MAC addresses, manufacturers, Bonjour and UPnP names do not**,
+    and device types are guessed from less (Panopticon has the same limit).
+  - **Host networking** (`network_mode: host`): the server sees the
+    machine's networks directly, so it finds everything the app finds. The
+    server's port is then the machine's own port, not a published one, and
+    the installer checks that it is free.
+  - The server knows which one it is in (`OPNTERM_DISCOVERY_NETWORK=bridge`
+    or `host`, written by the installer), and the Discovery tab shows a note
+    on bridge networking: "This server is on Docker's bridge network, so
+    scans find addresses, ports and some names, but no MAC addresses,
+    manufacturers or Bonjour names." `docs/SERVER.md` has the same table.
+- **Who may scan** (question 1): admins always. Members only when an admin
+  has turned on **Allow discovery** for them in Users and invites (off for
+  every new and existing member). Disabled accounts never.
+- **Who sees what** (question 5): each scan belongs to the person who ran
+  it. Members see their own; admins see everyone's, with who ran each. With
+  **Shared inventory** on (Settings > Features, off by default), everyone
+  allowed to use discovery sees one inventory of the server's networks.
 - **What may be scanned:** the server's own networks (its interfaces), and
   ranges the person types, both limited by the relay's rules
   (`OPNTERM_RELAY_ALLOW`, `OPNTERM_RELAY_DENY` and the built-in rules), so
@@ -169,10 +200,22 @@ Every message that sends someone to the app, as of 0.4.1, and what it becomes:
 - **Passive listening:** a Bonjour (mDNS) listener, as Panopticon's: an
   ordinary multicast socket, no privileges, so devices that only announce
   themselves are found between scans. It needs host networking to hear the
-  LAN. ARP and DHCP capture need `CAP_NET_RAW` and are question 3.
-- **Scheduled scans:** an admin can set a network to be scanned every 15
-  minutes to every day, so the inventory stays fresh (Panopticon's refresh
-  loop). Watching and alerting (#30) stays for later.
+  LAN.
+- **ARP and DHCP capture (opt-in, question 3):** off unless the installer's
+  question "Listen for devices passively (needs extra network rights)?" is
+  answered yes, which adds `cap_add: [NET_RAW]` (only that one) and
+  `OPNTERM_DISCOVERY_CAPTURE=true`. The capture reads ARP (address and MAC)
+  and DHCP requests (the client's hostname, vendor class and parameter list,
+  for the device type), like Panopticon's `panopticon_arp.rs`, never in
+  promiscuous mode. It needs host networking to see the LAN. Without the
+  right, the server never opens a raw socket, and Settings says the capture
+  is off and how to turn it on.
+- **Scheduled scans (question 6):** **Scheduled scans** in Settings > Features
+  (off by default). When on, an admin can set a network to be scanned every
+  15 minutes to every day, so the inventory stays fresh (Panopticon's refresh
+  loop), and anyone allowed to use discovery can schedule their own scans.
+  Turning it off stops every schedule. Watching and alerting (#30) stays for
+  later.
 - **API:** start a scan, watch its progress (streamed, like the app's scan),
   stop it, read the inventory, change a device (name, type, notes), forget a
   device or a network. All behind sign-in, with the same checks as the admin
@@ -181,10 +224,11 @@ Every message that sends someone to the app, as of 0.4.1, and what it becomes:
 - **Storage:** server tables for networks, devices, their addresses, ports
   and history, holding what `opnterm-state::inventory` holds on the app.
   In server backups (they are not secret); `--restore` brings them back.
-- **Tests:** permission checks (admin, member with and without the switch,
-  disabled account, `OPNTERM_DISCOVERY=false`), range limits and the relay's
-  rules, a scan of the test fixtures' network, the inventory's new, gone and
-  changed, the log.
+- **Tests:** permission checks (admin, member with and without Allow
+  discovery, disabled account, `OPNTERM_DISCOVERY=false`), who sees which
+  scans with Shared inventory off and on, range limits and the relay's rules,
+  a scan of the test fixtures' network, the inventory's new, gone and
+  changed, schedules on and off, capture off without `NET_RAW`, the log.
 
 ## Part 5: discovery in the web page
 
@@ -205,8 +249,12 @@ Every message that sends someone to the app, as of 0.4.1, and what it becomes:
 - **Known hosts:** a device that is already a host in one of the person's
   workspaces shows its host name and a link to it (matched in the tab, since
   the server cannot read the vault).
-- **Settings > Features:** **Network discovery** (on) and **Members may use
-  discovery** (on); scheduled scans per network for admins.
+- **Settings, for admins:** in Features, **Network discovery** (on),
+  **Shared inventory** (off), **Scheduled scans** (off), and whether the
+  passive capture is on (set by the installer); in Users and invites, **Allow
+  discovery** per member (off).
+- **Bridge note:** on bridge networking the tab shows what scans cannot find,
+  as in part 4.
 - **Tests:** a browser test runs a scan of the fixtures, adds a device as a
   host and connects to it, edits a device, exports, and checks that a member
   without permission sees no Discovery tab.
@@ -216,7 +264,15 @@ Every message that sends someone to the app, as of 0.4.1, and what it becomes:
 Panopticon's Topology page, for networks with managed switches.
 
 - **Switches:** an admin adds a switch (address and SNMP v2c community, or
-  v3 user and keys; question 4 is where these are kept).
+  v3 user and keys).
+- **The switch secrets (question 4):** the server has to use them itself, on
+  a schedule, so they cannot be end to end encrypted like the vault (only the
+  browser holds the vault's keys). They are kept **encrypted on the server**,
+  as credentials kept on the server are (level 2): sealed with a key from
+  `OPNTERM_SECRET_KEY`, opened only in memory to poll, never sent back to a
+  browser after saving (the form shows "saved; type a new one to change
+  it"), never logged, and in backups only in sealed form. Only admins add,
+  change or remove switches. `docs/SECURITY-MODEL.md` says so.
 - **Neighbours:** the server polls each switch over SNMP for LLDP (every
   vendor) and CDP (Cisco) neighbours, as Panopticon's
   `panopticon_neighbors.rs` and `panopticon_topology.rs` do, and the
@@ -227,7 +283,8 @@ Panopticon's Topology page, for networks with managed switches.
   devices under the port they are on. Drawn in the page (SVG, no new
   library), in the skin's colours.
 - **Tests:** the LLDP and CDP parsers and the forwarding table on recorded
-  SNMP walks (no switch needed), and the map in a browser test on seeded data.
+  SNMP walks (no switch needed), the secrets sealed at rest and never in an
+  API answer, and the map in a browser test on seeded data.
 
 ## Part 7: the browser-only lifecycle test, docs and screenshots
 
@@ -242,33 +299,31 @@ Panopticon's Topology page, for networks with managed switches.
   `docs/FEATURES.md`, and new screenshots of the Discovery tab and the map.
 - **Plans:** the discovery plan's part 7 points here.
 
-## Questions for the owner
+## Questions for the owner (answered 2026-12-04)
 
-1. **Members and discovery.** Read as: discovery is on, admins always have
-   it, and **Members may use discovery** is on by default and can be turned
-   off. Is that right, or should members start without it?
-2. **Docker networking.** To see MACs and Bonjour, the server needs host
-   networking (`network_mode: host`), which also changes how its port is
-   published. Should the installer ask ("Let discovery see this network
-   fully"), with bridge networking as the default as today?
-3. **ARP and DHCP capture.** Panopticon listens to ARP and DHCP to find quiet
-   devices and to classify them by their DHCP fingerprint. That needs
-   `CAP_NET_RAW` in a container that drops every capability today. Include it
-   (opt in from the installer), or leave it out of 0.4.2?
-4. **SNMP secrets for topology.** The server must keep switch communities and
-   SNMPv3 keys to poll them: a server-held secret, like credentials kept on
-   the server (level 2), encrypted with the server's key, admin-only. Is that
-   acceptable, or should topology wait?
-5. **Who sees the inventory.** One inventory for the whole server, seen by
-   everyone allowed to use discovery? Or each person sees their own scans,
-   and admins see all?
-6. **Scheduled scans in 0.4.2,** or only scans someone starts?
-7. **Restoring a backup in the browser** makes new workspaces on the server
-   for this account. Is that what you want, or should the browser restore
-   only into Local workspaces of the app (which a browser does not have)?
-8. **Panopticon's code.** It is AGPL like the server, so the server may reuse
-   it. For parsers that belong in the shared, GPL crates (LLDP and CDP, DHCP
-   fingerprints), do you, as its copyright holder, relicense those pieces to
-   GPL-3.0-or-later, or should they stay in the server?
+1. **Members and discovery:** invited users start without it; only an admin
+   turns it on, per user. (Part 4, Who may scan.)
+2. **Docker networking:** the installer asks; the docs and the Discovery tab
+   say how the choice changes what scans find. (Part 4.)
+3. **ARP and DHCP capture:** opt-in. (Part 4.)
+4. **SNMP secrets:** yes, kept encrypted. End to end is not possible for a
+   secret the server must use by itself, so they are encrypted at rest with
+   the server's key. (Part 6.)
+5. **Inventory:** own scans for members, all for admins, and a **Shared
+   inventory** switch for admins. (Part 4.)
+6. **Scheduled scans:** in, behind a switch. (Part 4.)
+7. **Restore in the browser:** left to us, for ease of use: new workspaces in
+   the account, all ticked, " (restored)" on a taken name, no further
+   questions. (Part 2.)
+8. **Panopticon's code:** Abyssal Arsenal's `LICENSE` says AGPL-3.0-or-later
+   (GPL 3 plus the clause for software used over a network), the same as the
+   server. For now Panopticon-derived code goes only in the server; the
+   shared GPL crates get their own code. Nothing to decide unless you later
+   want Panopticon code in the desktop app too. (Shared rules.)
 
 ## Changes to the plan
+- 2026-12-04, the owner's answers: discovery is admin-only until an admin
+  allows a member, the inventory is per person unless an admin shares it,
+  scheduled scans and the passive capture are switched, the installer asks
+  about Docker networking, switch secrets are encrypted at rest, and
+  Panopticon code stays in the server. See the questions above.
