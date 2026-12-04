@@ -258,7 +258,7 @@ The server pings every 30 seconds, so any idle timeout above a minute is enough.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
   `latest`).
 - **Update from the web page:** with **Tell me when a newer server is out** on
-  (Admin > Server), the server asks GitHub at most once an hour, or at once with
+  (the web page's Settings > Server and updates), the server asks GitHub at most once an hour, or at once with
   **Check now**. When a newer release is out, **Update to X.Y.Z** asks the host to
   update. The server itself never touches Docker: it only writes
   `data/update/request`. The installer sets up a systemd path unit
@@ -396,12 +396,49 @@ if you don't want to wait.
 ## Web client
 
 People can use OpnTerm in a browser at `https://<your server>/app/`. Connecting to
-hosts from it (**Browser terminals**, in the web page's Admin > Features or the app's
-Settings > Workspaces > your server workspace > **Web client**) is on for servers set
-up with 0.3.5 or later; a server set up before keeps what it had (off unless an admin
-turned it on). It is a preview: it can sign in, open SSH and Telnet terminals side by side, send
-snippets, highlight terminal output, browse and copy files over SFTP, and add, change
-and delete hosts, folders, saved credentials, snippets and workspace defaults.
+hosts from it (**Browser terminals**, in the web page's Settings > Features or the
+app's Settings > Workspaces > your server workspace > **Web client**) is on for
+servers set up with 0.3.5 or later; a server set up before keeps what it had (off
+unless an admin turned it on). It is a preview: it can sign in, open SSH and Telnet
+terminals side by side, send snippets, highlight terminal output, browse and copy
+files over SFTP, and add, change and delete hosts, folders, saved credentials,
+snippets and workspace defaults.
+
+**It looks and works like the desktop app** (from 0.4.1), so someone who knows one
+finds their way in the other:
+
+<table>
+  <tr>
+    <td width="70%"><a href="screenshots/web.png"><img src="screenshots/web.png" alt="The web page: the sidebar with the hosts, two terminals side by side and the snippets panel"></a><br><sub>The web page, Default Dark</sub></td>
+    <td width="30%" rowspan="2"><a href="screenshots/web-phone.png"><img src="screenshots/web-phone.png" alt="The web page on a phone: one terminal and the extra keys"></a><br><sub>On a phone</sub></td>
+  </tr>
+  <tr>
+    <td><a href="screenshots/web-steampunk.png"><img src="screenshots/web-steampunk.png" alt="The web page in the Steampunk skin, with its brass frames and fonts"></a><br><sub>Steampunk skin</sub></td>
+  </tr>
+</table>
+
+- **The window:** the sidebar on the left (search, each workspace's host tree,
+  **+ New host**, **Credentials** and the Settings gear), the title bar with the
+  tabs (**Dashboard** first, a host's **Metrics**, then the terminals and Files) and
+  **Snippets**, and the status bar. The sidebar button hides the sidebar.
+- **Host rows** show the protocol, and a terminal and a Files button on hover; a
+  right-click (a long press on a touch screen) opens the app's menus: Open terminal,
+  Open files, Open metrics, Edit, Copy (the address, username, password or private
+  key), Rename and Delete, and New host and New folder on a folder or a workspace.
+- **Dialogs** are the app's: the host editor with its tabs, folder settings, saved
+  credentials, snippets, and confirmations.
+- **Settings** (the gear, or Ctrl+Shift+comma) has the app's sections: **General**
+  (lock after inactivity, Sync now, passkey, Plain wording), **Appearance** (skin,
+  interface and terminal size), **Account**, **Workspace**, and for an admin the
+  server's: **Users and invites**, **Features**, **Sessions**, **Backups**,
+  **Recovery**, **Server and updates**.
+- **Shortcuts** are the app's, with Ctrl+Shift (Cmd+Shift on a Mac): K searches the
+  hosts, D and E split right and down, [ and ] go to the previous and next tab, 0
+  shows the Dashboard, comma opens Settings, B hides the sidebar, L locks;
+  Ctrl+Alt+S shows the snippets. The browser keeps Ctrl+W and Ctrl+Shift+W, so a
+  tab's x or its menu closes it.
+- **Signing in and unlocking** use the app's unlock dialog, on the skin's
+  background, followed by the sign-in animation.
 
 - **Encryption still happens in the browser.** The master password, the vault and the
   SSH keys exist only in the browser tab, and SSH sessions are encrypted from the tab
@@ -431,26 +468,31 @@ and delete hosts, folders, saved credentials, snippets and workspace defaults.
   the listing, and download. Downloads in Chrome and Edge are written straight to the
   file you pick, whatever their size; other browsers keep the file in memory first,
   so they stop at 256 MiB. The browser uploads files, not whole folders.
-- **Panes and snippets:** the split buttons above a pane open the same host (or its
-  files) beside it or below it, and a tab can be dragged to another pane. The
-  **Snippets** panel sends a snippet to the focused tab, to the tabs picked with
-  Ctrl-click (Cmd-click), or to every tab, and asks first before reaching more than
-  one.
+- **Panes and snippets:** **Split right** and **Split down** in a tab's menu (or
+  Ctrl+Shift+D and E) open the same host (or its files) beside it or below it, and a
+  tab can be dragged to another pane. The **Snippets** panel sends a snippet to
+  **This tab**, to the **Selected** tabs (picked with Ctrl-click or Cmd-click), or to
+  **All**, and asks first before reaching more than one.
 - **Highlighting and skins:** terminals are highlighted with the apps' built-in device
   profiles (Cisco IOS, Junos, Linux), picked by the **Device type** setting of a host,
   folder or workspace, or detected from the first lines of output. The apps' built-in
-  skins are in the header's menu, light and dark ("Match system" follows the browser);
-  the choice stays in that browser and does not sync. Profiles and skins you made
-  yourself in the apps are not in the browser yet.
-- **Phones and tablets:** on a narrow screen one terminal shows at a time, with every
-  open tab in the strip above it, and a row of extra keys (Esc, Ctrl, Alt, Tab, the
+  skins are in **Settings > Appearance** ("Match system" follows the browser), with
+  their fonts, tab shapes, buttons, frames and wording as in the app (Steampunk's
+  brass, Cursed's "Summon host"; **Plain wording** in Settings > General turns the
+  wording off). The choice stays in that browser and does not sync. Profiles and
+  skins you made yourself in the apps are not in the browser yet.
+- **Phones and tablets:** on a narrow screen (up to 700 px wide) the sidebar is a
+  drawer that the title bar's sidebar button opens and that closes when a host
+  opens; one terminal shows at a time, with every open tab in the strip above it
+  (the current one scrolled into view); the snippets open as a sheet; and a row of
+  extra keys (Esc, Ctrl, Alt, Tab, the
   arrows, Home, End, Page Up and Down, and `| ~ / - :`) sits under the terminal. Tap
   Ctrl or Alt once for the next key, twice to keep it on, and a third time to turn it
   off.
 - **Install it as an app:** browsers that install web apps (Chrome, Edge, Safari's
   "Add to Home Screen") offer to install OpnTerm, which then opens in a window of its
   own. It is the same page: it still needs the server, and nothing is kept offline.
-- **Passkeys:** after signing in, **Passkey** in the header sets up a passkey that
+- **Passkeys:** after signing in, **Passkey** in Settings > General sets up a passkey that
   unlocks this browser without typing the master password, and signs in again after
   the tab was closed (a two-step code is still asked for when the account has one).
   The passkey keeps the vault's keys sealed in that browser only, so set it up in each
@@ -465,15 +507,15 @@ and delete hosts, folders, saved credentials, snippets and workspace defaults.
     They still save the passkey when you try, so delete the "OpnTerm" passkey from the
     manager afterwards. When the manager offers to save the passkey, choose the browser
     or device instead, or turn its passkey prompts off for now.
-- **Dashboard and Metrics:** **Dashboard** in the list shows every host of the
+- **Dashboard and Metrics:** the **Dashboard** tab shows every host of the
   workspace the server monitors (see Monitoring above): its status, CPU, memory and
   disk, uptime and Docker, with what needs attention and since when. A host's
-  **Metrics** (from the Dashboard or the host's details) shows the latest figures
+  **Metrics** (from the Dashboard or the host's menu, in a tab of its own) shows the latest figures
   (load, memory, each disk, containers, system) and graphs of CPU, memory and disk
   for 1 hour to 30 days, from the server's samples. A browser can't check hosts
   itself, so hosts the server does not monitor are only counted; both refresh every
   minute while shown.
-- **Your account:** **Account** in the header changes the master password (in the
+- **Your account:** **Settings > Account** changes the master password (in the
   browser: the server never sees the old or the new one, and your other devices and
   browsers are signed out) and turns two-factor sign-in off. A forgotten master
   password is reset from the sign-in page (see [Good to know](#good-to-know)).
@@ -537,8 +579,8 @@ turned off.
 
 On for servers set up with 0.3.5 or later, when the server has a sessions key (the
 installer adds one): both levels are on, and **New accounts may use server sessions**
-(Admin > Features) lets everyone who joins use them; an admin can still turn them off,
-for everyone or one account (Admin > Users). A server set up before keeps what it had
+(the web page's Settings > Features) lets everyone who joins use them; an admin can
+still turn them off, for everyone or one account (Settings > Users and invites). A server set up before keeps what it had
 (off unless an admin turned them on). Nothing is handed to the server until an
 account's owner chooses it for a host. When an admin allows an account, its owner can
 choose, per host or per folder, to let the server run that host's SSH and Telnet
@@ -678,14 +720,15 @@ project's own.
 - **Admin account recovery** (from 0.4.0, **off** by default): with it on, the
   server's admins can restore the access of someone who lost both their master
   password and their recovery key, and so **can read the vault of every account
-  that takes part**. Turn it on in the web page, **Admin > Recovery**, with your
+  that takes part**. Turn it on in the web page, **Settings > Recovery**, with your
   master password. Everyone is told at their next sign-in or unlock (web page or
   app), with the recovery key's fingerprint, before their vault takes part. Someone
   locked out presses **Forgot master password? > Ask an admin**; an admin checks it
-  is really them (in person, or on a call you trust), then **Approve** in Admin >
+  is really them (in person, or on a call you trust), then **Approve** in Settings >
   Recovery gives a one-time code, usable once within 24 hours, which they type where
   the recovery key goes. Two-factor still applies (an admin can reset it in
-  Users). Other admins get the key when an admin who holds it opens that tab.
+  Users and invites). Other admins get the key when an admin who holds it opens that
+  section.
   Turning it off deletes the key and every account's sealed copy. Each step is
   logged, with account ids only. See [Security model](SECURITY-MODEL.md).
 - The server is **AGPL-3.0-or-later** (see

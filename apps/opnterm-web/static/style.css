@@ -177,7 +177,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 }
 .side-empty, .side-note { padding: 8px; margin: 0; color: var(--muted); font-size: calc(12px * var(--z)); }
 .side-foot {
-  flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  flex: none; display: flex; align-items: center; gap: 4px; padding: 10px 12px;
   border-top: 1px solid var(--border);
 }
 .side-foot .new-host { padding: 7px 14px; font-weight: 500; white-space: nowrap; }
@@ -233,6 +233,7 @@ button:disabled { opacity: 0.6; cursor: default; }
   padding: 6px 10px;
 }
 .titlebar-btn:hover, .titlebar-btn.on { color: var(--text); }
+.snippets-toggle { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--c); --c: var(--muted); }
 .dot.ok { --c: var(--ok); }
 .dot.busy, .dot.warn { --c: var(--warn); }
@@ -361,7 +362,9 @@ button.small { padding: 4px 10px; font-size: calc(13px * var(--z)); }
 .pane-drop { position: absolute; z-index: 4; border: 2px dashed transparent; }
 .pane-drop.over { border-color: var(--accent); background: var(--selected); }
 .term-wrap { display: flex; flex-direction: column; height: 100%; }
-.term { flex: 1; min-height: 0; padding: 14px 18px; background: var(--term-bg); }
+/* content-box: xterm.js's fit reads the parent's computed size as room for
+   the rows, which under border-box would include the padding. */
+.term { flex: 1; min-height: 0; padding: 14px 18px; background: var(--term-bg); box-sizing: content-box; }
 .term-bar {
   display: flex; align-items: center; gap: 8px; padding: 6px 12px;
   border-bottom: 1px solid var(--border); background: var(--card);
@@ -709,6 +712,7 @@ button.link:hover { text-decoration: underline; }
   }
   .side-backdrop { position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.4); }
   .titlebar { padding: 0 4px; }
+  .snippets-toggle .snippets-label { display: none; }
   .page-body { padding: 10px; }
   .split-page { grid-template-columns: 1fr; }
   .dashboard-page .dash-cards { grid-template-columns: 1fr 1fr; }

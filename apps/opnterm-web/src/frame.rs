@@ -1081,6 +1081,20 @@ pub(crate) fn TitleBar() -> impl IntoView {
             .collect::<Vec<_>>()
     };
     let page_shown = move || terms.active.get().is_none();
+    let look = expect_context::<Look>();
+    let strip: NodeRef<leptos::html::Nav> = NodeRef::new();
+    // The current tab stays in view when the strip is wider than the
+    // window (a phone, many tabs).
+    Effect::new(move |_| {
+        terms.active.track();
+        ctx.pane.track();
+        terms.tabs.track();
+        request_animation_frame(move || {
+            if let Some(nav) = strip.get_untracked() {
+                show_current_tab(&nav);
+            }
+        });
+    });
     view! {
         <div class="titlebar">
             <Show when=move || !ctx.side_open.get() || terms.phone.get()>
@@ -1094,7 +1108,7 @@ pub(crate) fn TitleBar() -> impl IntoView {
                     {sidebar_icon()}
                 </button>
             </Show>
-            <nav class="tabstrip" aria-label="Tabs">
+            <nav class="tabstrip" aria-label="Tabs" node_ref=strip>
                 <button
                     type="button"
                     class="tab page-tab"
@@ -1132,13 +1146,36 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 type="button"
                 class="titlebar-btn snippets-toggle"
                 class:on=move || terms.snippets_open.get()
+                title=move || look.word("snippets")
+                aria-label=move || look.word("snippets")
                 aria-pressed=move || terms.snippets_open.get().to_string()
                 on:click=move |_| terms.snippets_open.update(|o| *o = !*o)
             >
-                "</> Snippets"
+                <span class="snippets-glyph" aria-hidden="true">"</>"</span>
+                // Only the glyph on a phone.
+                <span class="snippets-label">{move || look.word("snippets")}</span>
             </button>
         </div>
     }
+}
+
+/// Scrolls the tab strip so its current tab is wholly in view.
+fn show_current_tab(nav: &web_sys::Element) {
+    let Ok(Some(tab)) = nav.query_selector(".tab.current") else {
+        return;
+    };
+    let (n, t) = (
+        nav.get_bounding_client_rect(),
+        tab.get_bounding_client_rect(),
+    );
+    let by = if t.left() < n.left() {
+        t.left() - n.left()
+    } else if t.right() > n.right() {
+        t.right() - n.right()
+    } else {
+        return;
+    };
+    nav.set_scroll_left(nav.scroll_left() + by.round() as i32);
 }
 
 /// A host's Metrics tab: its name, and a close button.

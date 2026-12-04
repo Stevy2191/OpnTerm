@@ -35,7 +35,7 @@ restoring a backup, discovery) is 0.4.2 and is built in this layout.
 | 4: the Settings dialog, with the server's admin sections | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 5: tabs and panes: Dashboard and Metrics tabs, Files, snippets panel | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 6: sign-in, lock and account screens; skin variants and wording | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 7: phones and tablets; tests, screenshots and docs | Not started | |
+| 7: phones and tablets; tests, screenshots and docs | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 
 ## Decisions (2026-12-04, with the coworker)
 
@@ -302,3 +302,28 @@ explanation on the left and the control on the right, **Done** in the footer.
     browser).
   - Browser tests: `w14_skins.py` covers the screens, the variants, the
     fonts and the wording.
+- 2026-12-04, part 7:
+  - **Phones and tablets:** the drawer, one pane at a time and the extra
+    keys were in place from the earlier parts. Added: the tab strip scrolls
+    the current tab into view, and the title bar's Snippets button shows
+    only its `</>` glyph on a phone (its label is the skin's word, as its
+    tooltip and accessible name). Tablets wider than 700 px get the desktop
+    layout; on a touch screen a tap selects a host row and shows its
+    buttons, and a long press opens its menu.
+  - **Terminals:** xterm.js's fit read the terminal's padded box as room for
+    rows (the page uses border-box), so on every skin the last columns and
+    part of a row ran over the padding. `.term` is content-box now and the
+    padding is kept. The sidebar's foot is 4 px tighter so Credentials fits
+    beside New host and the gear.
+  - **Docs:** `docs/SERVER.md` (Web client) describes the app's layout on
+    the web page (the window, host rows and menus, dialogs, Settings and its
+    sections, the shortcuts, the sign-in screens, skins, phones) and the
+    Settings sections instead of the old Admin tabs and header menus, also
+    under Upgrade, Server sessions and Good to know; `SECURITY-MODEL.md`
+    likewise. New screenshots: `web.png`, `web-steampunk.png`,
+    `web-phone.png`.
+  - Browser tests: `w7_phone.py` checks the current tab in view and the
+    Snippets glyph; `w13_tabs.py` checks the rows fit inside the padding,
+    and types its check after the splits again when the keys went nowhere
+    while the new pane took focus (it failed about one run in three, before
+    this part too).

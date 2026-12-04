@@ -110,7 +110,7 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   private key or an account key in the clear. **What it does not protect against:**
   a server that is taken over could hand out its own public key to accounts not yet
   enrolled; comparing the fingerprint people are shown with the one admins see
-  (Admin > Recovery) catches that. Turning it off deletes the key, every copy and
+  (the web page's Settings > Recovery) catches that. Turning it off deletes the key, every copy and
   every account's sealed key.
 - **Two-factor sign-in** with an authenticator app (TOTP), plus 10 one-time recovery
   codes. The server stores the two-factor secrets encrypted with its own secret key,

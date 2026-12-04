@@ -2,8 +2,8 @@
 """Phones and the installable app (phase W7): the manifest with nothing
 stopping installation, no sideways scrolling, the extra-keys row (a one-shot
 Ctrl, a held Ctrl, arrows, symbols) with the keyboard kept on the terminal,
-one terminal at a time with every tab in the title bar, the sidebar as a
-drawer, the snippets sheet, and the row gone again on a wide window."""
+one terminal at a time with every tab in the title bar (the current one
+scrolled into view, Snippets as its glyph), the sidebar as a drawer, the snippets sheet, and the row gone again on a wide window."""
 import json
 import os
 import sys
@@ -112,7 +112,13 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     b.wait(TABS + ".length == 2 && window.__screen(0).includes('$')", "the second session", 30)
     assert b.js(VISIBLE + ".length") == 1
     assert b.js("document.documentElement.scrollWidth") <= 390
-    print("8 two sessions: the title bar lists both, one terminal shows")
+    # The current tab scrolled into view; Snippets only its glyph.
+    b.wait("(() => { const n = document.querySelector('.tabstrip').getBoundingClientRect();"
+           " const t = document.querySelector('.tabstrip .tab.current').getBoundingClientRect();"
+           " return t.left >= n.left - 1 && t.right <= n.right + 1; })()", "the current tab in view")
+    assert b.js("getComputedStyle(document.querySelector('.snippets-toggle .snippets-label')).display") == "none"
+    assert b.js("document.querySelector('.snippets-toggle').getAttribute('aria-label')") == "Snippets"
+    print("8 two sessions: the title bar lists both, the current one in view, one terminal shows")
     b.shot("w7-phone.png")
 
     b.js("document.querySelector('.snippets-toggle').click()")

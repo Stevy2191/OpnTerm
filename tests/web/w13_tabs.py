@@ -78,8 +78,15 @@ with Browser(1500, 900) as b:
     assert r[0][0] < r[1][0] and r[1][0] == r[2][0] and r[1][1] < r[2][1], r
     # Not typed into the shell: Ctrl+D would have ended it.
     assert "logout" not in b.screen(0) and "logout" not in b.screen(1), b.screen(0)
-    b.type("echo still-here")
-    b.wait("[0, 1, 2].some(i => window.__screen(i).includes('still-here'))", "the shell still there")
+    # Typed again if the keys went nowhere while the new pane took focus.
+    for attempt in range(3):
+        b.type("echo still-here")
+        try:
+            b.wait("[0, 1, 2].some(i => window.__screen(i).includes('still-here'))", "the shell still there", 8)
+            break
+        except AssertionError:
+            if attempt == 2:
+                raise
     print("3 Ctrl+Shift+D and E split, and the shells did not get Ctrl+D")
 
     # The app's line height and padding.
@@ -88,6 +95,11 @@ with Browser(1500, 900) as b:
     assert row >= 13 * 1.65, row
     pad = b.js("getComputedStyle(document.querySelector('.tabview:not(.hidden) .term')).padding")
     assert pad == "14px 18px", pad
+    # xterm.js fits the rows inside the padding, not over it.
+    fit = b.js("(() => { const t = document.querySelector('.tabview:not(.hidden) .term').getBoundingClientRect();"
+               " const x = document.querySelector('.tabview:not(.hidden) .xterm-screen').getBoundingClientRect();"
+               " return [t.bottom - x.bottom, t.right - x.right]; })()")
+    assert fit[0] >= 14 and fit[1] >= 0, fit
     print("4 terminal rows %.1f px (line height 1.65), padding %s" % (row, pad))
 
     keys(b, "Digit0", ")", vk=48)
