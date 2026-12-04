@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! macOS: sleep, screen lock and fast user switching notifications.
+//! macOS: sleep, screen lock and fast user switching notifications, and
+//! opening links without activating the browser.
 #![allow(unsafe_code)]
 
 use std::ptr::NonNull;
@@ -7,9 +8,10 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString, ns_string,
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString, NSURL,
+    ns_string,
 };
 
 use crate::SystemEvent;
@@ -86,4 +88,16 @@ pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {
 /// may be used from any thread.
 pub fn reduce_motion() -> Option<bool> {
     Some(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+}
+
+/// See [`crate::open_url_behind`]. Asynchronous: the open's result is not
+/// waited for (as with a plain `openURL:`).
+pub fn open_url_behind(url: &str) -> bool {
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else {
+        return false;
+    };
+    let config = NSWorkspaceOpenConfiguration::configuration();
+    config.setActivates(false);
+    NSWorkspace::sharedWorkspace().openURL_configuration_completionHandler(&url, &config, None);
+    true
 }

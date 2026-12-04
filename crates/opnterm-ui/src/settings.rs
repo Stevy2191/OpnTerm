@@ -36,6 +36,15 @@ use crate::widgets::{
     modal_panel, segment, segments, switch,
 };
 
+/// Opens a link in its app (a web page in the browser). On macOS the
+/// browser is not brought to the front unless Settings > General asks for
+/// it, so OpnTerm is not hidden behind the browser's other windows.
+pub fn open_link(url: &str, cx: &mut App) {
+    if AppSettings::get(cx).raise_browser || !opnterm_sysevents::open_url_behind(url) {
+        cx.open_url(url);
+    }
+}
+
 /// The settings file, as a GPUI global.
 pub struct AppSettings {
     file: SettingsFile,
@@ -833,6 +842,16 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .when(cfg!(target_os = "macos"), |d| {
+                d.child(Self::row(
+                    "Bring the browser to the front when opening links",
+                    Some("Off: a page opens in the browser where it already is, and OpnTerm stays in front. Turn it on when the browser sits behind OpnTerm on the same screen."),
+                    switch("raise-browser", s.raise_browser, true, theme).on_click(cx.listener(
+                        |this, _, _, cx| this.set(cx, |s| s.raise_browser = !s.raise_browser),
+                    )),
+                    theme,
+                ))
+            })
             .child(Self::row(
                 "Backup",
                 Some("One encrypted file with your Local workspaces, settings, highlighting profiles and skins, to set OpnTerm up again on a new computer."),
@@ -903,7 +922,7 @@ impl SettingsView {
                     theme,
                 )
                 .h(px(30.0))
-                .on_click(move |_, _, cx| cx.open_url(&url)),
+                .on_click(move |_, _, cx| open_link(&url, cx)),
             );
         }
         Some(Self::row("Update", Some(&text), control, theme))

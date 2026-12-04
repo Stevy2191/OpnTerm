@@ -177,6 +177,11 @@ fn gsettings_enable_animations() -> Option<bool> {
     }
 }
 
+/// Links open with `xdg-open` (see [`crate::open_url_behind`]).
+pub fn open_url_behind(_: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::decide;

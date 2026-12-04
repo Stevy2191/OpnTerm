@@ -1030,7 +1030,7 @@ impl TerminalView {
         };
         if e.modifiers.secondary(cx) {
             if let Some(url) = self.model.url_at(pos.0, pos.1) {
-                cx.open_url(&url);
+                crate::settings::open_link(&url, cx);
             }
             return;
         }

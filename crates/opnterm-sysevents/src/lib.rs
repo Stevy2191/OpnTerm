@@ -9,7 +9,8 @@
 //!   signal and `LockedHint` property).
 //!
 //! It also reads whether the system asks for reduced motion
-//! ([`reduce_motion`]), which skips the unlock animation.
+//! ([`reduce_motion`]), which skips the unlock animation, and opens links
+//! without bringing the browser to the front ([`open_url_behind`]).
 //!
 //! The app also notices a sleep afterwards with
 //! `opnterm_vault::SleepDetector`, which needs no system support at all, so
@@ -45,6 +46,9 @@ mod imp {
     pub fn reduce_motion() -> Option<bool> {
         None
     }
+    pub fn open_url_behind(_: &str) -> bool {
+        false
+    }
 }
 
 /// Keeps the notifications coming while it is alive.
@@ -69,4 +73,17 @@ pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {
 ///   `AnimationDurationFactor`; without a portal, `gsettings`.
 pub fn reduce_motion() -> Option<bool> {
     imp::reduce_motion()
+}
+
+/// Opens `url` in its app (the browser for a web page) without bringing
+/// that app to the front, so the page opens where the browser already is
+/// and OpnTerm stays in front. False when this system cannot do that or
+/// `url` is not a URL: open it the usual way then.
+///
+/// - macOS: `NSWorkspace.openURL:configuration:completionHandler:` with
+///   `activates` off. A plain open activates the browser, which raises
+///   every one of its windows on every display over OpnTerm.
+/// - Linux: false (`xdg-open` does not raise every browser window).
+pub fn open_url_behind(url: &str) -> bool {
+    imp::open_url_behind(url)
 }

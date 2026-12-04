@@ -75,7 +75,7 @@ pub use server_dialogs::AddWorkspaceDialog;
 pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
     AppSettings, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
-    apply_appearance, load_user_fonts,
+    apply_appearance, load_user_fonts, open_link,
 };
 pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};

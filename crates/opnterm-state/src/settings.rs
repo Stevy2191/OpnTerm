@@ -131,6 +131,10 @@ pub struct Settings {
     pub skin: SkinChoice,
     /// Use the built-in English wording instead of the skin's.
     pub plain_wording: bool,
+    /// Opening a link brings the browser to the front (macOS; Settings >
+    /// General). Off: the page opens where the browser already is, and
+    /// OpnTerm stays in front.
+    pub raise_browser: bool,
     pub auto_lock_minutes: u32,
     /// Lock the vault when the computer sleeps or its screen locks.
     pub lock_on_sleep: bool,
@@ -181,6 +185,7 @@ impl Default for Settings {
             terminal_size: None,
             skin: SkinChoice::DefaultDark,
             plain_wording: false,
+            raise_browser: false,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             lock_on_sleep: true,
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
@@ -253,6 +258,7 @@ const KNOWN: &[&str] = &[
     "terminal_size",
     "skin",
     "plain_wording",
+    "raise_browser",
     "auto_lock_minutes",
     "lock_on_sleep",
     "option_as_meta",
@@ -315,6 +321,7 @@ impl SettingsFile {
                 .and_then(Value::as_str)
                 .map_or(d.skin, SkinChoice::from_key),
             plain_wording: flag("plain_wording", d.plain_wording),
+            raise_browser: flag("raise_browser", d.raise_browser),
             auto_lock_minutes: get("auto_lock_minutes")
                 .and_then(Value::as_u64)
                 .and_then(|m| u32::try_from(m).ok())
@@ -385,6 +392,7 @@ impl SettingsFile {
             "terminal_size": s.terminal_size,
             "skin": s.skin.key(),
             "plain_wording": s.plain_wording,
+            "raise_browser": s.raise_browser,
             "auto_lock_minutes": s.auto_lock_minutes,
             "lock_on_sleep": s.lock_on_sleep,
             "option_as_meta": s.option_as_meta,

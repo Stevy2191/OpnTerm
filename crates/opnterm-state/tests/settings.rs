@@ -13,6 +13,10 @@ fn settings_round_trip_and_defaults() {
     let d = Settings::default();
     assert_eq!(d.auto_lock_minutes, 15);
     assert!(d.update_check && d.option_as_meta && !d.plain_wording);
+    assert!(
+        !d.raise_browser,
+        "links leave the browser behind by default"
+    );
     assert_eq!(d.auto_lock(), std::time::Duration::from_secs(900));
     assert!(d.lock_on_sleep, "locking on sleep is on by default");
 
@@ -28,6 +32,7 @@ fn settings_round_trip_and_defaults() {
     s.lock_on_sleep = false;
     s.option_as_meta = false;
     s.auto_update = true;
+    s.raise_browser = true;
     s.set_last_update_check(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000));
     SettingsFile::new(s.clone()).save(&path).unwrap();
     let back = SettingsFile::load(&path);

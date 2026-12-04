@@ -3026,7 +3026,7 @@ fn update_banner(
             d.child(
                 link("update-link", "View release")
                     .font_weight(gpui::FontWeight::NORMAL)
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                    .on_click(move |_, _, cx| opnterm_ui::open_link(&url, cx)),
             )
         })
         .child(div().flex_1())
