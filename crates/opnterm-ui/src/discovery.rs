@@ -62,8 +62,8 @@ use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
     Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset, WebPage,
     apply_overrides, browser_urls, can_wake, connect_host, device_id, export_csv, export_file_name,
-    export_json, host_from_device, kind_text, mac_counts, parse_ports, parse_targets, ports_text,
-    rtt_text, service_name, suggested_protocol, time_text, view_rows,
+    export_json, host_from_device, kind_text, mac_counts, parse_ports, parse_targets,
+    port_list_text, ports_text, rtt_text, service_name, suggested_protocol, time_text, view_rows,
 };
 use opnterm_state::inventory::{
     Change, DeviceStatus, Inventory, Remembered, ScanSummary, SeenNetwork, change_text,
@@ -535,7 +535,10 @@ impl DiscoveryView {
                 let ports = self.ports(cx);
                 let many = ports.as_ref().is_ok_and(|p| p.len() > 10);
                 let ports = match ports {
-                    Ok(p) if p.len() == 1 => "1 port".to_string(),
+                    Ok(p) if p.len() == 1 => format!("1 port ({})", port_list_text(&p)),
+                    Ok(p) if p.len() <= 6 => {
+                        format!("{} ports ({})", p.len(), port_list_text(&p))
+                    }
                     Ok(p) => format!("{} ports", p.len()),
                     Err(_) => "no ports".to_string(),
                 };
@@ -601,6 +604,27 @@ impl DiscoveryView {
         }
     }
 
+    /// Picks a port preset; Custom starts from the ports chosen before,
+    /// when its own list is empty.
+    fn choose_ports(&mut self, p: PortPreset, cx: &mut Context<Self>) {
+        self.setup_error = None;
+        if p == PortPreset::Custom
+            && self.prefs.ports != PortPreset::Custom
+            && self.custom_ports.read(cx).text().trim().is_empty()
+            && let Ok(current) = self.ports(cx)
+        {
+            let text = current
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            // Saved to the prefs by the field's Changed event.
+            self.custom_ports.update(cx, |f, cx| f.set_text(&text, cx));
+        }
+        self.set_prefs(cx, |pr| pr.ports = p);
+        self.refresh_summary(cx);
+    }
+
     fn options(&self, cx: &App) -> Result<ScanOptions, String> {
         let ports = self.ports(cx)?;
         let parallel = self.parallel.read(cx).text().trim().parse::<u32>().ok();
@@ -664,10 +688,13 @@ impl DiscoveryView {
                 return;
             }
         };
-        self.probing = opts.ports.clone();
         let Some(scanner) = self.scanner(cx) else {
             return;
         };
+        if !self.prefs.keep_results {
+            self.clear(cx);
+        }
+        self.probing = opts.ports.clone();
         self.setup_error = None;
         self.notes.clear();
         self.badges.clear();
@@ -698,6 +725,36 @@ impl DiscoveryView {
         );
         self.running = Some(handle);
         cx.notify();
+    }
+
+    /// Empties the table, the details and the scan's results. Remembered
+    /// networks and the user's names, types and notes stay.
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        self.rescan = None;
+        self.ping = None;
+        self.devices.clear();
+        self.index.clear();
+        self.selected = None;
+        self.menu = None;
+        self.row_menu = None;
+        self.rename = None;
+        self.rename_sub = None;
+        self.notes_edit = None;
+        self.network = None;
+        self.badges.clear();
+        self.keys.clear();
+        self.scan_summary = None;
+        self.not_remembered = None;
+        self.remembering = None;
+        self.notes.clear();
+        self.scanning.clear();
+        self.added_now.clear();
+        self.started = None;
+        self.state = ScanState::default();
+        self.rebuild(cx);
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -1307,7 +1364,7 @@ impl DiscoveryView {
         match action {
             Action::Connect(kind) => self.connect(&d, kind, cx),
             Action::AddHost => self.add_host(&d, suggested_protocol(&d.open_ports), None, cx),
-            Action::Browse(url) => cx.open_url(&url),
+            Action::Browse(url) => crate::settings::open_link(&url, cx),
             Action::CopyIp => {
                 cx.write_to_clipboard(ClipboardItem::new_string(addr.to_string()));
                 self.note = Some((format!("Copied {addr}."), false));
@@ -2001,20 +2058,32 @@ impl DiscoveryView {
         // Ports, parallel connections, SNMP, Start / Stop.
         let mut presets = segments(theme).flex_none();
         for (i, p) in PortPreset::ALL.into_iter().enumerate() {
+            let (label, tip) = match p {
+                PortPreset::OpnTerm => (
+                    format!("{} ({})", p.label(), DEFAULT_PORTS.len()),
+                    format!(
+                        "The ports OpnTerm can connect to: {}",
+                        port_list_text(DEFAULT_PORTS)
+                    ),
+                ),
+                PortPreset::Common => (
+                    format!("{} ({})", p.label(), COMMON_PORTS.len()),
+                    format!(
+                        "The {} TCP ports most often found open: {}",
+                        COMMON_PORTS.len(),
+                        port_list_text(&COMMON_PORTS)
+                    ),
+                ),
+                PortPreset::Custom => (
+                    p.label().to_string(),
+                    "Your own list, such as 22, 80, 8000-8100".to_string(),
+                ),
+            };
             presets = presets.child(
-                segment(
-                    ("disc-ports", i),
-                    p.label(),
-                    self.prefs.ports == p,
-                    true,
-                    theme,
-                )
-                .flex_none()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.setup_error = None;
-                    this.set_prefs(cx, |pr| pr.ports = p);
-                    this.refresh_summary(cx);
-                })),
+                segment(("disc-ports", i), label, self.prefs.ports == p, true, theme)
+                    .flex_none()
+                    .tooltip(tooltip(tip))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_ports(p, cx))),
             );
         }
         let start = if running {
@@ -2024,13 +2093,43 @@ impl DiscoveryView {
             button("disc-start", "Start scan", ButtonKind::Primary, theme)
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         };
+        let clear = button("disc-clear", "Clear", ButtonKind::Secondary, theme).tooltip(tooltip(
+            "Empty the table. Remembered networks and your names, types and notes stay.",
+        ));
+        let clear = if running || self.devices.is_empty() {
+            disabled(clear)
+        } else {
+            clear.on_click(cx.listener(|this, _, _, cx| this.clear(cx)))
+        };
+        let keep = checkbox(
+            "disc-keep",
+            self.prefs.keep_results,
+            !running,
+            div().child("Keep earlier results"),
+            theme,
+        )
+        .tooltip(tooltip(
+            "On: each scan adds to the devices already listed. Off: each scan starts with an \
+             empty table.",
+        ))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_prefs(cx, |p| p.keep_results = !p.keep_results);
+        }));
         let options = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
             .gap(px(10.0))
-            .child(caption("Ports", theme))
+            .child(
+                caption("Ports to check", theme)
+                    .id("disc-ports-caption")
+                    .tooltip(tooltip(
+                        "Each address is pinged and these TCP ports are tried. A device that does \
+                     not answer ping is still found when one of them answers, and the open ones \
+                     are listed under Open ports. More ports make a slower scan.",
+                    )),
+            )
             .child(presets)
             .when(self.prefs.ports == PortPreset::Custom, |d| {
                 d.child(div().w(px(220.0)).child(self.custom_ports.clone()))
@@ -2058,6 +2157,8 @@ impl DiscoveryView {
                 d.child(div().w(px(150.0)).child(self.community.clone()))
             })
             .child(div().flex_1())
+            .child(keep)
+            .child(clear)
             .child(start);
 
         // What would be scanned (worked out when the choice changed).
@@ -2183,11 +2284,14 @@ impl DiscoveryView {
                 .tooltip(tooltip("Forget every remembered network and its devices"))
                 .on_click(cx.listener(|this, _, _, cx| this.confirm_forget(true, cx)))
         };
-        if let Some((net, _, _)) = &self.network {
+        if let Some((net, subnet, _)) = &self.network {
             let mut about = vec![net.subnet.clone()];
             // The label is the Wi-Fi name when the user gave it no name.
             if let Some(w) = net.wifi.as_ref().filter(|_| net.name.is_some()) {
                 about.push(format!("Wi-Fi {w}"));
+            }
+            if self.devices.iter().any(|d| !subnet.contains(d.ip())) {
+                about.push("the table also lists devices from other scans".into());
             }
             let summary = if self.remembering.is_some() {
                 "Comparing with the last scan\u{2026}".to_string()
@@ -3102,12 +3206,7 @@ impl DiscoveryView {
             ))
             .children(d.ttl.map(|t| line("Ping TTL", t.to_string())))
             .child(line("First seen", time_text(d.first_seen)))
-            .child(line("Last seen", time_text(d.last_seen)))
-            .child(section("Notes"))
-            .child(caption(
-                "Notes come with remembered networks in a later version.",
-                theme,
-            ));
+            .child(line("Last seen", time_text(d.last_seen)));
         body
     }
 }
@@ -3203,9 +3302,9 @@ impl DiscoveryView {
             ));
         }
         let (t, dm) = (this.clone(), this.clone());
-        let kind_menu = div().w(px(170.0)).child(dropdown(
+        let kind_menu = div().w(px(190.0)).child(dropdown(
             "disc-kind",
-            format!("Type: {}", kind.label()),
+            kind.label(),
             self.menu == Some(Menu::Kind),
             true,
             items,
@@ -3231,6 +3330,7 @@ impl DiscoveryView {
             .flex_wrap()
             .items_center()
             .gap(px(6.0))
+            .child(caption("Type", theme))
             .child(kind_menu);
         match &self.rename {
             Some((a, field, _)) if *a == addr => {

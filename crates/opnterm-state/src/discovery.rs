@@ -358,6 +358,18 @@ pub fn ports_text(d: &DiscoveredDevice) -> String {
         .join(", ")
 }
 
+/// "22 SSH, 23 Telnet, 8081": a port list with the services known.
+pub fn port_list_text(ports: &[u16]) -> String {
+    ports
+        .iter()
+        .map(|p| match service_name(*p) {
+            Some(s) if !s.contains(' ') => format!("{p} {s}"),
+            _ => p.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// "0.4 ms", "12 ms".
 pub fn rtt_text(us: u64) -> String {
     let ms = us as f64 / 1000.0;
@@ -491,8 +503,8 @@ impl PortPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            PortPreset::OpnTerm => "OpnTerm ports",
-            PortPreset::Common => "Common 100",
+            PortPreset::OpnTerm => "Connect ports",
+            PortPreset::Common => "Common",
             PortPreset::Custom => "Custom",
         }
     }
@@ -522,6 +534,9 @@ pub struct DiscoveryPrefs {
     pub custom_ports: String,
     pub parallel: u32,
     pub saved_targets: Vec<SavedTargets>,
+    /// Start scan adds to the devices already listed; off, each scan
+    /// starts with an empty table.
+    pub keep_results: bool,
 }
 
 impl Default for DiscoveryPrefs {
@@ -535,6 +550,7 @@ impl Default for DiscoveryPrefs {
             custom_ports: String::new(),
             parallel: DEFAULT_PARALLEL,
             saved_targets: Vec::new(),
+            keep_results: false,
         }
     }
 }
@@ -724,6 +740,10 @@ impl DiscoveryPrefs {
                     ) as u32
                 }),
             saved_targets,
+            keep_results: o
+                .get("keep_results")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.keep_results),
         }
     }
 
@@ -742,6 +762,7 @@ impl DiscoveryPrefs {
                 "name": s.name,
                 "targets": s.targets,
             })).collect::<Vec<_>>(),
+            "keep_results": self.keep_results,
         })
     }
 }

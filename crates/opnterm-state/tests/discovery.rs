@@ -141,6 +141,7 @@ fn column_prefs_round_trip_and_repair() {
     assert_eq!(p.columns[i + 1], Column::Mac);
     assert_eq!((p.sort, p.descending), (Column::Rtt, true));
 
+    p.keep_results = true;
     let back = DiscoveryPrefs::from_json(Some(&p.to_json()));
     assert_eq!(back, p);
 
@@ -174,6 +175,15 @@ fn column_prefs_round_trip_and_repair() {
         DiscoveryPrefs::from_json(Some(&new)).hidden,
         vec![Column::Type, Column::Mac]
     );
+}
+
+#[test]
+fn port_lists_name_their_services() {
+    assert_eq!(
+        port_list_text(&[22, 23, 80, 443, 3389, 8080, 8081]),
+        "22 SSH, 23 Telnet, 80 HTTP, 443 HTTPS, 3389 RDP, 8080, 8081"
+    );
+    assert_eq!(port_list_text(&[]), "");
 }
 
 #[test]

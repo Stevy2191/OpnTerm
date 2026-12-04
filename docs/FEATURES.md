@@ -221,7 +221,14 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   typed as `192.168.1.0/24` or `10.0.9.10-50`) and add the ones you tick as hosts.
   It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
   suggests SSH or Telnet, and marks devices you already have. Right-click a folder,
-  or Shell > Scan Network for Hosts.
+  or Shell > Scan Network for Hosts. "Ports to check" picks the TCP ports tried
+  (Connect ports, Common or your own list; hover one to see its ports). Each scan
+  starts with an empty table unless "Keep earlier results" is on, and Clear empties
+  it without forgetting remembered networks or your names, types and notes.
+- On macOS, Open in browser, terminal links and "View release" open the page where
+  the browser already is, without bringing all its windows over OpnTerm. Settings >
+  General > "Bring the browser to the front when opening links" restores the old
+  behaviour.
 - **Import SSH config**: add the hosts from your `~/.ssh/config` (right-click a folder,
   or Shell > Import SSH Config). It reads `HostName`, `Port`, `User` and
   `IdentityFile`, follows `Include`, and applies `Host *` defaults the way `ssh` does.
