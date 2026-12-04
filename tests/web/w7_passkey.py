@@ -49,7 +49,8 @@ with Browser(1300, 900) as b:
     open_dialog()
     submit_password(PASSWORD)
     b.wait("!!" + DIALOG + ".querySelector('.err')", "the refusal without PRF", 30)
-    assert "PRF" in error() or "passkey" in error().lower(), error()
+    # The authenticator kept the passkey it made: the message says so.
+    assert "PRF" in error() and "delete it" in error(), error()
     remove(no_prf)
     print("2 an authenticator without PRF is refused:", error()[:70])
 

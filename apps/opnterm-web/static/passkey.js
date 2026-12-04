@@ -7,7 +7,9 @@
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
 // Errors the page explains: 'noprf' (the passkey cannot give a PRF
-// output), or the WebAuthn error's name ('NotAllowedError' when cancelled).
+// output), 'noprf-saved' (the same found while setting one up: the passkey
+// manager has saved it all the same), or the WebAuthn error's name
+// ('NotAllowedError' when cancelled).
 function fail(e) {
   throw (e && e.name) ? e.name : String(e);
 }
@@ -39,6 +41,19 @@ globalThis.opntermPasskey = {
     return !!(globalThis.PublicKeyCredential && navigator.credentials && globalThis.isSecureContext);
   },
 
+  // Whether the browser says it can give passkeys' PRF output: true, false,
+  // or null when it does not say. A passkey manager in an extension (such
+  // as Bitwarden) answers for itself later, so true is no promise.
+  async prfSupport() {
+    try {
+      const caps = await globalThis.PublicKeyCredential?.getClientCapabilities?.();
+      const v = caps?.['extension:prf'];
+      return typeof v === 'boolean' ? v : null;
+    } catch (e) {
+      return null;
+    }
+  },
+
   // A new passkey for this site: { id: Uint8Array, prf: Uint8Array }.
   async create(userId, name, salt) {
     let cred;
@@ -63,12 +78,20 @@ globalThis.opntermPasskey = {
     }
     const id = new Uint8Array(cred.rawId);
     const prf = cred.getClientExtensionResults().prf;
+    // The passkey exists now, in the passkey manager, whatever happens next.
     if (!prf || prf.enabled === false) {
-      fail('noprf');
+      fail('noprf-saved');
     }
     // Some passkeys give the output only when used: use it once now.
     const first = prf.results?.first;
-    return { id, prf: first ? new Uint8Array(first) : await ask(id, salt) };
+    if (first) {
+      return { id, prf: new Uint8Array(first) };
+    }
+    try {
+      return { id, prf: await ask(id, salt) };
+    } catch (e) {
+      fail(e === 'noprf' ? 'noprf-saved' : e);
+    }
   },
 
   // The PRF output of the passkey with this id.

@@ -25,7 +25,25 @@ extern "C" {
     ) -> js_sys::Promise;
     #[wasm_bindgen(js_namespace = opntermPasskey, js_name = get)]
     fn js_get(id: &js_sys::Uint8Array, salt: &js_sys::Uint8Array) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = opntermPasskey, js_name = prfSupport)]
+    fn js_prf_support() -> js_sys::Promise;
 }
+
+/// Setting up failed for want of PRF, after the passkey manager had
+/// already saved the passkey.
+const NO_PRF_SAVED: &str = "Your passkey manager made a passkey, but it can't unlock OpnTerm: \
+     it doesn't offer the PRF feature that turns a passkey into a key (Bitwarden doesn't, for \
+     example). The passkey it saved under \u{201c}OpnTerm\u{201d} is no use here: delete it \
+     there. Try again with your browser's or device's own passkeys (Google Password Manager, \
+     iCloud Keychain, Windows Hello) or a security key. If the passkey manager offers no other \
+     choice, turn off its passkey prompts in its settings for now. Your master password keeps \
+     working.";
+
+/// Before setting up: which passkeys work.
+const WHICH_PASSKEYS: &str = "It needs a passkey with the PRF feature: your browser's or \
+     device's own passkeys (Google Password Manager, iCloud Keychain, Windows Hello) or a \
+     recent security key. Some passkey managers, such as Bitwarden, don't offer it yet: when \
+     one offers to save the passkey, choose your browser or device instead.";
 
 const STALE: &str = "Your master password was changed on another device, so the passkey set up \
                      in this browser no longer works and has been turned off. Use the new \
@@ -36,10 +54,11 @@ fn why(e: JsValue) -> String {
     match e.as_string().as_deref() {
         Some("NotAllowedError") => "The passkey was cancelled or did not answer in time.".into(),
         Some("noprf") => "This passkey cannot unlock OpnTerm: it does not offer the PRF \
-                          feature that turns it into a key. Try another passkey manager or \
-                          security key, or a current version of Chrome, Edge, Safari or \
-                          Firefox."
+                          feature that turns it into a key. Use your master password, then \
+                          set up a passkey with your browser's or device's own passkeys or a \
+                          security key."
             .into(),
+        Some("noprf-saved") => NO_PRF_SAVED.into(),
         Some("SecurityError") => "Passkeys need the page on https:// (or on localhost).".into(),
         Some("InvalidStateError") => "That passkey is already in use here.".into(),
         Some(other) => format!("The passkey did not work ({other})."),
@@ -207,6 +226,19 @@ pub fn PasskeyDialog() -> impl IntoView {
     let pw: NodeRef<leptos::html::Input> = NodeRef::new();
     let working = RwSignal::new(false);
     let problem: RwSignal<Option<String>> = RwSignal::new(None);
+    // What the browser says about PRF, asked each time the dialog opens.
+    let prf_support: RwSignal<Option<bool>> = RwSignal::new(None);
+    Effect::new(move |_| {
+        if ctx.passkey_open.get() && js_available() {
+            leptos::task::spawn_local(async move {
+                let v = JsFuture::from(js_prf_support())
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_bool());
+                let _ = prf_support.try_set(v);
+            });
+        }
+    });
     let close = move || {
         problem.set(None);
         ctx.passkey_open.set(false);
@@ -343,6 +375,14 @@ pub fn PasskeyDialog() -> impl IntoView {
                                  other devices. Only set this up on a device you trust: \
                                  anyone who can use the passkey can open your vault here."
                             </p>
+                            <p class="muted small">{WHICH_PASSKEYS}</p>
+                            <Show when=move || prf_support.get() == Some(false)>
+                                <p class="banner warn" role="note">
+                                    "This browser says it can't give passkeys the PRF feature, so \
+                                     setting one up will most likely fail. A current Chrome, Edge \
+                                     or Safari can."
+                                </p>
+                            </Show>
                             <form on:submit=set_up>
                                 <label>
                                     "Master password (to confirm)"

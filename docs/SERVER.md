@@ -421,6 +421,12 @@ and delete hosts, folders, saved credentials, snippets and workspace defaults.
   support depends on the version) and the page at an `https://` address (or
   `localhost`). Changing the master password elsewhere turns it off; signing out
   removes it.
+  - **Passkeys that work:** the browser's or device's own passkeys (Google Password
+    Manager, iCloud Keychain, Windows Hello) and recent security keys.
+  - **Passkey managers without PRF**, such as Bitwarden today, can't unlock OpnTerm.
+    They still save the passkey when you try, so delete the "OpnTerm" passkey from the
+    manager afterwards. When the manager offers to save the passkey, choose the browser
+    or device instead, or turn its passkey prompts off for now.
 - **Dashboard and Metrics:** **Dashboard** in the list shows every host of the
   workspace the server monitors (see Monitoring above): its status, CPU, memory and
   disk, uptime and Docker, with what needs attention and since when. A host's

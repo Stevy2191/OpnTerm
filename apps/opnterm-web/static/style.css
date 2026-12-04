@@ -59,6 +59,7 @@ button.secondary { background: transparent; color: var(--text); border-color: va
 button:disabled { opacity: 0.6; cursor: default; }
 .banner { padding: 10px 14px; border-radius: 8px; margin: 0 0 16px; }
 .banner.err { color: var(--err); border: 1px solid var(--err); }
+.banner.warn { color: var(--warn); border: 1px solid var(--warn); }
 .note { color: var(--ok); }
 
 .vault { display: grid; grid-template-columns: minmax(260px, 360px) 1fr; gap: 16px; align-items: start; }
