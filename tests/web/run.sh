@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -69,9 +69,10 @@ for t in "${TESTS[@]}"; do
   if [ "$t" = w7_passkey ]; then host=localhost; fi
   url="http://$host:$port"
   secret="$(head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')"
-  # Server sessions (w17_dead_ends's tunnels) need their own key.
+  # Server sessions (w17_dead_ends's tunnels, w21_metrics's monitoring)
+  # need their own key.
   sessions_key=""
-  if [ "$t" = w17_dead_ends ]; then sessions_key="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; fi
+  if [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ]; then sessions_key="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; fi
   OPNTERM_SESSIONS_KEY="$sessions_key" OPNTERM_DATA="$data" OPNTERM_PORT="$port" OPNTERM_SECRET_KEY="$secret" OPNTERM_PUBLIC_URL="$url" \
     OPNTERM_WEB_DIR="$WEB" OPNTERM_RELAY_ALLOW=127.0.0.1/32 "$SERVER" >"$data/server.log" 2>&1 &
   pid=$!
@@ -89,13 +90,14 @@ for t in "${TESTS[@]}"; do
   # w8_setup creates the first account on the page itself.
   if [ "$t" = w8_setup ]; then
     export OPNTERM_SETUP_TOKEN="$token"
-  elif [ "$t" = w17_dead_ends ]; then
-    # Tunnels need server sessions, off in the other tests.
+  elif [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ]; then
+    # Tunnels and monitoring need server sessions, off in the other tests.
     OPNTERM_SEED_SERVER_SESSIONS=1 "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
   else
     "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
   fi
-  if OPNTERM_URL="$url" python3 "$HERE/$t.py"; then
+  # OPNTERM_DATA: the server's folder (w21_metrics seeds its database).
+  if OPNTERM_URL="$url" OPNTERM_DATA="$data" python3 "$HERE/$t.py"; then
     echo "=== $t passed"
   else
     echo "=== $t FAILED (server log: $data/server.log)"

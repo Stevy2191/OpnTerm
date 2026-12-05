@@ -827,6 +827,40 @@ td.metric { white-space: nowrap; }
   display: inline-flex; gap: 2px; padding: 2px; margin: 4px 0 12px;
   border: 1px solid var(--border); border-radius: 8px;
 }
+.page-body > .card.metrics-page { width: 100%; max-width: 1400px; display: flex; flex-direction: column; gap: 10px; }
+.metrics-page .metrics-head h2 { margin-right: 4px; }
+.metrics-page p { margin: 0; }
+.metrics-page .seg-row { align-self: flex-start; margin: 4px 0 0; }
+.metrics-attention { margin: 0; }
+.metric-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.metric-card {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.metric-card .num { font-size: calc(20px * var(--z)); font-weight: 600; }
+.metric-card .num.ok { color: var(--text); }
+.metric-card .num.warn { color: var(--warn); }
+.metric-card .num.err { color: var(--err); }
+.metric-card > .muted { overflow-wrap: anywhere; }
+.metric-card .bar { display: block; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.metric-card .bar .fill { display: block; height: 100%; }
+.metric-card .bar .fill.ok { background: var(--ok); }
+.metric-card .bar .fill.warn { background: var(--warn); }
+.metric-card .bar .fill.err { background: var(--err); }
+.metrics-page .graphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.graph .cursor { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.graph .dot { stroke: var(--accent); stroke-width: 7; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.graph-head .num.hovering { font-weight: 500; color: var(--muted); }
+.metrics-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; align-items: start; }
+.metrics-part h3 { display: inline; margin: 0; font-size: calc(15px * var(--z)); }
+.metrics-part > h3 { display: block; margin-bottom: 6px; }
+.metrics-part summary { cursor: pointer; margin-bottom: 6px; }
+.metrics-part tr.system td { color: var(--muted); }
+.metrics-part td.mono { font-family: var(--mono); font-size: calc(12.5px * var(--z)); overflow-wrap: anywhere; }
+.metrics-part .bar-col { width: 40%; }
+.meter.wide { width: calc(100% - 52px); min-width: 40px; }
+.metrics-filter { margin-bottom: 6px; width: 100%; max-width: 280px; }
+.pill.muted { color: var(--muted); }
 .graphs { display: flex; flex-direction: column; gap: 12px; }
 .graph { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
 .graph-head { display: flex; justify-content: space-between; font-size: calc(13px * var(--z)); font-weight: 600; }

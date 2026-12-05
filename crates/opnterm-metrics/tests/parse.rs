@@ -42,6 +42,8 @@ fn assert_close(actual: Option<f32>, expected: f32) {
 fn ubuntu_full() {
     let r = fixture("ubuntu_full");
     assert_eq!(r.os.as_deref(), Some("Linux 6.8.0-49-generic"));
+    assert_eq!(r.os_name.as_deref(), Some("Ubuntu 24.04.1 LTS"));
+    assert_eq!(r.cores, Some(8));
     assert_eq!(r.uptime_secs, Some(350_735));
     assert_eq!(r.load, Some([0.52, 0.58, 0.59]));
     // Busy 68 of 454 jiffies.
@@ -175,6 +177,8 @@ fn old_kernel_no_memavailable() {
 fn macos_no_proc() {
     let r = fixture("macos_no_proc");
     assert_eq!(r.os.as_deref(), Some("Darwin 23.4.0"));
+    // No nproc or /etc/os-release there.
+    assert_eq!((r.cores, r.os_name.as_deref()), (None, None));
     assert_eq!(r.uptime_secs, None);
     assert_eq!(r.load, None);
     assert_eq!(r.cpu_percent, None);

@@ -547,9 +547,12 @@ finds their way in the other:
 - **Dashboard and Metrics:** the **Dashboard** tab shows every host of the
   workspace the server monitors (see Monitoring above): its status, CPU, memory and
   disk, uptime and Docker, with what needs attention and since when. A host's
-  **Metrics** (from the Dashboard or the host's menu, in a tab of its own) shows the latest figures
-  (load, memory, each disk, containers, system) and graphs of CPU, memory and disk
-  for 1 hour to 30 days, from the server's samples. A browser can't check hosts
+  **Metrics** (from the Dashboard or the host's menu, in a tab of its own) shows what
+  needs attention first, then cards for CPU (with the load and the number of cores),
+  memory, the fullest disk, uptime and Docker, then graphs of CPU, memory and all
+  disks for 1 hour to 30 days (point at one for the figure and the time), then each
+  disk with a bar, fullest first, and the containers, problems first, with a filter
+  box when there are many. All from the server's samples. A browser can't check hosts
   itself, so hosts the server does not monitor are only counted; both refresh every
   minute while shown.
 - **Your account:** **Settings > Account** changes the master password (in the

@@ -836,7 +836,7 @@ fn parse_interfaces(
 }
 
 /// `PRETTY_NAME="Ubuntu 24.04.1 LTS"`.
-fn parse_os_release(lines: &[&str]) -> Option<String> {
+pub(crate) fn parse_os_release(lines: &[&str]) -> Option<String> {
     lines.iter().find_map(|l| {
         let v = l.trim().strip_prefix("PRETTY_NAME=")?;
         let v = v.trim();

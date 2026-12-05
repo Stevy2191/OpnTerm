@@ -1582,7 +1582,7 @@ pub(crate) fn Page() -> impl IntoView {
         Pane::Discovery => view! { <crate::discovery::DiscoveryPage /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
-                <section class="card details">
+                <section class="card details metrics-page">
                     <HostMetrics id=id />
                 </section>
             </div>

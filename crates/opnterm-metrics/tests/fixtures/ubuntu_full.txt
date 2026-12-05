@@ -33,4 +33,8 @@ nginx|Up 3 hours (healthy)
 postgres|Up 3 hours (healthy)
 redis|Up 3 hours
 certbot|Exited (0) 2 days ago
+@@nproc
+8
+@@osrel
+PRETTY_NAME="Ubuntu 24.04.1 LTS"
 @@end

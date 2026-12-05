@@ -10,11 +10,11 @@ use std::time::Duration;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::HostId;
+use opnterm_web_core::metrics::ServerMetrics;
 use opnterm_web_core::metrics::{
     self, Badge, Dashboard, Figure, History, Row, Span, Unchecked, age_text, container_text,
     percent_text, size_text, uptime_text,
 };
-use opnterm_web_core::metrics::{DockerState, ServerMetrics};
 use opnterm_web_core::session::Net;
 
 use crate::app::{Ctx, Pane};
@@ -324,35 +324,88 @@ pub(crate) fn DashboardTable() -> impl IntoView {
     }
 }
 
-/// One graph of the Metrics page.
-fn graph(label: &'static str, values: Vec<Option<f64>>, span: Span) -> impl IntoView {
+/// One graph of the Metrics page. Pointing at it shows the figure and
+/// the time under the pointer.
+fn graph(label: &'static str, values: Vec<Option<f64>>, span: Span, now: i64) -> impl IntoView {
     let latest = values.iter().rev().find_map(|v| *v);
     let lines = metrics::lines(&values, span.bridge_buckets(), GRAPH_W, GRAPH_H);
     let empty = lines.is_empty();
+    let n = values.len();
+    let values = std::sync::Arc::new(values);
+    let hover = RwSignal::new(None::<usize>);
+    let point = move |ev: leptos::ev::MouseEvent| {
+        use wasm_bindgen::JsCast;
+        let Some(el) = ev
+            .current_target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        let rect = el.get_bounding_client_rect();
+        if rect.width() <= 0.0 || n < 2 {
+            return;
+        }
+        let x = ((f64::from(ev.client_x()) - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        hover.set(Some((x * (n - 1) as f64).round() as usize));
+    };
+    let at_x = move |i: usize| i as f64 / (n.max(2) - 1) as f64 * GRAPH_W;
+    let vals = values.clone();
+    let readout = move || match hover.get() {
+        Some(i) => {
+            let when = metrics::time_text(
+                metrics::bucket_start_ms(span, now, i),
+                i32::from(browser::utc_offset_minutes()),
+                span,
+            );
+            match vals.get(i).copied().flatten() {
+                Some(v) => format!("{} at {when}", percent_text(Some(v))),
+                None => format!("no figure at {when}"),
+            }
+        }
+        None => percent_text(latest),
+    };
+    let vals = values.clone();
+    let marker = move || {
+        hover.get().map(|i| {
+            let x = at_x(i);
+            let dot = vals.get(i).copied().flatten().map(|v| {
+                let y = GRAPH_H - v.clamp(0.0, 100.0) / 100.0 * GRAPH_H;
+                view! { <line class="dot" x1=x x2=x y1=y y2=y></line> }
+            });
+            view! {
+                <line class="cursor" x1=x x2=x y1="0" y2=GRAPH_H.to_string()></line>
+                {dot}
+            }
+        })
+    };
     view! {
         <div class="graph">
             <div class="graph-head">
                 <span>{label}</span>
-                <span class="num">{percent_text(latest)}</span>
+                <span class="num" class:hovering=move || hover.get().is_some()>{readout}</span>
             </div>
             <svg
                 viewBox=format!("0 0 {GRAPH_W} {GRAPH_H}")
                 preserveAspectRatio="none"
                 role="img"
                 aria-label=format!("{label} over the last {}", span.label())
+                on:mousemove=point
+                on:mouseleave=move |_| hover.set(None)
             >
                 <line class="grid" x1="0" y1="50" x2=GRAPH_W.to_string() y2="50"></line>
                 {lines
                     .into_iter()
                     .map(|points| view! { <polyline class="line" points=points></polyline> })
                     .collect_view()}
+                {marker}
             </svg>
             {empty.then(|| view! { <p class="muted small">"No figures for this range."</p> })}
         </div>
     }
 }
 
-/// A host's Metrics page.
+/// A host's Metrics page: what needs attention, summary cards, the
+/// graphs, then the disks and containers (#84).
 #[component]
 pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -409,6 +462,7 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
             })
         })
     };
+    let shown = move || row().and_then(Result::ok).and_then(Result::ok);
     let graphs = move || {
         let s = span.get();
         let now = browser::unix_ms();
@@ -416,16 +470,20 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
             [
                 ("CPU", Figure::Cpu),
                 ("Memory", Figure::Mem),
-                ("Disk", Figure::Disk),
+                ("All disks", Figure::Disk),
             ]
             .into_iter()
-            .map(|(label, f)| graph(label, metrics::buckets(h.points(), f, s, now), s))
+            .map(|(label, f)| graph(label, metrics::buckets(h.points(), f, s, now), s, now))
             .collect_view()
         })
     };
     view! {
         <div class="metrics-head">
             <h2>{name}</h2>
+            {move || shown().map(|r| view! {
+                {badge_view(r.badge, r.stale, r.at_ms)}
+                <span class="muted small">{format!("Checked {}", age_text(browser::unix_ms() - r.at_ms))}</span>
+            })}
             <span class="spacer"></span>
             <button class="secondary" on:click=move |_| ctx.pane.set(Pane::Dashboard)>
                 "Dashboard"
@@ -434,6 +492,10 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
                 ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
             }>"Edit host"</button>
         </div>
+        {move || shown().and_then(|r| {
+            let p = r.sample.probe.as_ref();
+            metrics::system_text(p.and_then(|p| p.os_name.as_deref()), r.os.as_deref())
+        }).map(|t| view! { <p class="muted small metrics-system" id="metrics-system">{t}</p> })}
         {move || match row() {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
@@ -463,73 +525,225 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
             "From the server\u{2019}s checks: one a minute for the last day, then one every \
              15 minutes, kept 30 days."
         </p>
+        {move || shown().map(details)}
     }
 }
 
-/// The figures of the latest sample.
+/// A summary card: a label, a big figure in `tone`, an optional bar and a
+/// line under it.
+fn card(
+    id: &'static str,
+    label: &'static str,
+    value: String,
+    tone: &'static str,
+    bar: Option<u8>,
+    sub: Option<String>,
+) -> impl IntoView {
+    view! {
+        <div class="metric-card" id=id>
+            <span class="muted small">{label}</span>
+            <span class=format!("num {tone}")>{value}</span>
+            {bar.map(|p| view! {
+                <span class="bar">
+                    <span class=format!("fill {tone}") style:width=format!("{p}%")></span>
+                </span>
+            })}
+            {sub.map(|s| view! { <span class="muted small">{s}</span> })}
+        </div>
+    }
+}
+
+/// What needs attention, then the latest figures as cards.
 fn summary(r: Row) -> impl IntoView {
-    let probe = r.sample.probe.clone();
-    let field = |label: &'static str, value: String| {
-        view! {
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-        }
-    };
-    let mem = probe.as_ref().and_then(|p| p.mem).map(|m| {
+    let probe = r.sample.probe.as_ref();
+    let cpu = r.cpu.map(|c| c.floor().clamp(0.0, 100.0) as u8);
+    let cores = probe.and_then(|p| p.cores);
+    let load = r.load.map(|l| {
         format!(
-            "{} of {} ({})",
-            size_text(m.used_kib),
-            size_text(m.total_kib),
-            percent_text(r.mem.map(f64::from))
+            "Load (1 \u{b7} 5 \u{b7} 15 min): {}",
+            metrics::load_text(l, cores)
         )
     });
-    let load = r
-        .load
-        .map(|[a, b, c]| format!("{a:.2} \u{b7} {b:.2} \u{b7} {c:.2}"));
-    let disks: Vec<String> = probe
-        .as_ref()
-        .map(|p| {
-            p.disks
-                .iter()
-                .map(|d| {
-                    let pct =
-                        (d.total_kib > 0).then(|| d.used_kib as f64 / d.total_kib as f64 * 100.0);
-                    format!(
-                        "{}  {} of {} ({})",
-                        d.mount,
-                        size_text(d.used_kib),
-                        size_text(d.total_kib),
-                        percent_text(pct)
-                    )
-                })
-                .collect()
-        })
+    let mem = probe
+        .and_then(|p| p.mem)
+        .map(|m| format!("{} of {}", size_text(m.used_kib), size_text(m.total_kib)));
+    let containers = probe
+        .map(|p| metrics::container_lines(&p.docker))
         .unwrap_or_default();
-    let containers: Vec<String> = match probe.as_ref().map(|p| &p.docker) {
-        Some(DockerState::Containers(cs)) => cs
-            .iter()
-            .map(|c| format!("{}  {}", c.name, container_text(c.state)))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let checked = format!("Checked {}", age_text(browser::unix_ms() - r.at_ms));
+    let problems = containers.iter().filter(|c| c.problem).count();
+    let docker = metrics::docker_summary(&containers).map(|(text, tone)| {
+        let sub = match problems {
+            0 => None,
+            1 => Some("1 needs attention".to_string()),
+            n => Some(format!("{n} need attention")),
+        };
+        (text, tone, sub)
+    });
+    // When the host started, as the graphs say times.
+    let since = r.uptime_secs.map(|u| {
+        let started = r.at_ms - i64::try_from(u).unwrap_or(0).saturating_mul(1000);
+        format!(
+            "since {}",
+            metrics::time_text(
+                started,
+                i32::from(browser::utc_offset_minutes()),
+                Span::Month
+            )
+        )
+    });
     view! {
-        <p class="status-line">
-            {badge_view(r.badge, r.stale, r.at_ms)}
-            <span class="muted small">{checked}</span>
-        </p>
         {(!r.attention.is_empty()).then(|| view! {
-            <p class="err">{format!("Needs attention: {}", r.attention.join(", "))}</p>
+            <div class="banner err metrics-attention" id="metrics-attention" role="status">
+                {format!("Needs attention: {}", r.attention.join(", "))}
+                {r.alert_since_ms.map(|t| view! {
+                    <span class="muted small">{format!(" (since {})", age_text(browser::unix_ms() - t))}</span>
+                })}
+            </div>
         })}
         {r.issue.map(|i| view! { <p class="muted small">{i}</p> })}
-        <dl>
-            {field("CPU", percent_text(r.cpu.map(f64::from)))}
-            {load.map(|l| field("Load", l))}
-            {mem.map(|m| field("Memory", m))}
-            {(!disks.is_empty()).then(|| field("Disks", disks.join("\n")))}
-            {r.uptime_secs.map(|u| field("Uptime", uptime_text(u)))}
-            {r.os.clone().map(|o| field("System", o))}
-            {(!containers.is_empty()).then(|| field("Docker", containers.join("\n")))}
-        </dl>
+        <div class="metric-cards">
+            {card("card-cpu", "CPU", percent_text(r.cpu.map(f64::from)), metrics::percent_tone(cpu), cpu, load)}
+            {card(
+                "card-mem",
+                "Memory",
+                percent_text(r.mem.map(f64::from)),
+                metrics::percent_tone(r.mem),
+                r.mem,
+                mem,
+            )}
+            {card(
+                "card-disk",
+                "Fullest disk",
+                r.fullest.as_ref().map_or_else(|| "\u{2014}".into(), |(_, p)| format!("{p} %")),
+                metrics::percent_tone(r.fullest.as_ref().map(|f| f.1)),
+                r.fullest.as_ref().map(|f| f.1),
+                r.fullest.as_ref().map(|(m, _)| m.clone()),
+            )}
+            {card(
+                "card-uptime",
+                "Uptime",
+                r.uptime_secs.map_or_else(|| "\u{2014}".into(), uptime_text),
+                "",
+                None,
+                since,
+            )}
+            {docker.map(|(text, tone, sub)| card("card-docker", "Docker", text, tone, None, sub))}
+        </div>
+    }
+}
+
+/// The disks and containers, as tables.
+fn details(r: Row) -> impl IntoView {
+    let probe = r.sample.probe.clone();
+    let disks = probe
+        .as_ref()
+        .map(|p| metrics::disk_lines(&p.disks))
+        .unwrap_or_default();
+    let containers = probe
+        .as_ref()
+        .map(|p| metrics::container_lines(&p.docker))
+        .unwrap_or_default();
+    view! {
+        <div class="metrics-details">
+            {(!disks.is_empty()).then(|| disks_table(disks))}
+            {(!containers.is_empty()).then(|| containers_table(containers))}
+        </div>
+    }
+}
+
+fn disks_table(disks: Vec<metrics::DiskLine>) -> impl IntoView {
+    view! {
+        <section class="metrics-part" id="metrics-disks">
+            <h3>{format!("Disks ({})", disks.len())}</h3>
+            <table class="dash-table">
+                <thead>
+                    <tr>
+                        <th>"Mount"</th>
+                        <th>"Used"</th>
+                        <th class="bar-col">"Full"</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {disks
+                        .into_iter()
+                        .map(|d| {
+                            let tone = metrics::percent_tone(d.percent);
+                            view! {
+                                <tr class:system=d.system>
+                                    <td class="mono">{d.mount}</td>
+                                    <td class="metric">
+                                        {format!("{} of {}", size_text(d.used_kib), size_text(d.total_kib))}
+                                    </td>
+                                    <td class="metric bar-col">
+                                        <span class="meter wide">
+                                            <span
+                                                class=format!("fill {tone}")
+                                                style:width=format!("{}%", d.percent.unwrap_or(0))
+                                            ></span>
+                                        </span>
+                                        <span class="num">{percent_text(d.percent.map(f64::from))}</span>
+                                    </td>
+                                </tr>
+                            }
+                        })
+                        .collect_view()}
+                </tbody>
+            </table>
+        </section>
+    }
+}
+
+/// Containers past this many get a filter box.
+const FILTER_FROM: usize = 10;
+
+fn containers_table(containers: Vec<metrics::ContainerLine>) -> impl IntoView {
+    let total = containers.len();
+    let problems = containers.iter().filter(|c| c.problem).count();
+    let filter = RwSignal::new(String::new());
+    let containers = std::sync::Arc::new(containers);
+    let rows = move || {
+        let needle = filter.get().trim().to_lowercase();
+        containers
+            .iter()
+            .filter(|c| needle.is_empty() || c.name.to_lowercase().contains(&needle))
+            .map(|c| {
+                view! {
+                    <tr>
+                        <td>{c.name.clone()}</td>
+                        <td><span class=format!("pill {}", c.tone())>{container_text(c.state)}</span></td>
+                    </tr>
+                }
+            })
+            .collect_view()
+    };
+    let heading = match problems {
+        0 => format!("Docker ({total})"),
+        n => format!("Docker ({total}, {n} need attention)"),
+    };
+    view! {
+        <section class="metrics-part" id="metrics-docker">
+            <details open>
+                <summary><h3>{heading}</h3></summary>
+                {(total > FILTER_FROM).then(|| view! {
+                    <input
+                        type="search"
+                        class="metrics-filter"
+                        placeholder="Filter containers"
+                        aria-label="Filter containers"
+                        prop:value=move || filter.get()
+                        on:input=move |ev| filter.set(event_target_value(&ev))
+                    />
+                })}
+                <table class="dash-table">
+                    <thead>
+                        <tr>
+                            <th>"Name"</th>
+                            <th>"State"</th>
+                        </tr>
+                    </thead>
+                    <tbody>{rows}</tbody>
+                </table>
+            </details>
+        </section>
     }
 }

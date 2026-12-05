@@ -20,6 +20,8 @@ echo '@@cpu'; head -n1 /proc/stat 2>/dev/null; sleep 1; head -n1 /proc/stat 2>/d
 echo '@@mem'; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
 echo '@@df'; $T df -P -k 2>/dev/null
 echo '@@docker'; if command -v docker >/dev/null 2>&1; then $T docker ps -a --format '{{.Names}}|{{.Status}}' 2>&1 | head -n 300; else echo 'absent'; fi
+echo '@@nproc'; nproc 2>/dev/null
+echo '@@osrel'; grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null
 echo '@@end'
 "#;
 
@@ -40,6 +42,14 @@ pub struct ProbeResult {
     pub mem: Option<Mem>,
     pub disks: Vec<Disk>,
     pub docker: DockerState,
+    /// `nproc`: CPU cores, to judge the load against. `None` from older
+    /// probes (and samples stored before it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u32>,
+    /// The distribution, from `/etc/os-release`'s `PRETTY_NAME`, e.g.
+    /// `Ubuntu 24.04.1 LTS`. `None` as for `cores`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_name: Option<String>,
 }
 
 impl ProbeResult {
@@ -130,13 +140,21 @@ pub fn parse_probe(output: &str) -> ProbeResult {
             "mem" => result.mem = parse_mem(&lines),
             "df" => result.disks = parse_df(&lines),
             "docker" => result.docker = parse_docker(&lines),
+            "nproc" => {
+                result.cores = first_line(&lines)
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .filter(|n| *n > 0)
+            }
+            "osrel" => result.os_name = crate::detail::parse_os_release(&lines),
             _ => {}
         }
     }
     result
 }
 
-const SECTIONS: &[&str] = &["os", "uptime", "load", "cpu", "mem", "df", "docker", "end"];
+const SECTIONS: &[&str] = &[
+    "os", "uptime", "load", "cpu", "mem", "df", "docker", "nproc", "osrel", "end",
+];
 
 /// Splits the output at its `@@name` marker lines. Lines before the first marker
 /// (e.g. a login banner) are ignored.

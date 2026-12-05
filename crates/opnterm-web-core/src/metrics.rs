@@ -572,6 +572,178 @@ pub fn lines(values: &[Option<f64>], bridge: usize, width: f64, height: f64) -> 
     out
 }
 
+// --- The Metrics page (#84) ------------------------------------------------
+
+/// The colour of a percentage: `err` from [`opnterm_metrics::attention::HIGH_PERCENT`]
+/// (where the Dashboard says it needs attention), `warn` from 75 %.
+pub fn percent_tone(pct: Option<u8>) -> &'static str {
+    match pct {
+        Some(p) if p >= opnterm_metrics::attention::HIGH_PERCENT => "err",
+        Some(p) if p >= 75 => "warn",
+        _ => "ok",
+    }
+}
+
+/// One filesystem on the Metrics page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskLine {
+    pub mount: String,
+    pub used_kib: u64,
+    pub total_kib: u64,
+    pub percent: Option<u8>,
+    /// A small system mount (`/boot`, `/boot/efi`): shown after the others,
+    /// dimmer.
+    pub system: bool,
+}
+
+/// `/boot`, anything under it, and `/efi`.
+fn system_mount(mount: &str) -> bool {
+    mount == "/boot" || mount.starts_with("/boot/") || mount == "/efi"
+}
+
+/// The probe's filesystems, fullest first, system mounts last.
+pub fn disk_lines(disks: &[opnterm_metrics::Disk]) -> Vec<DiskLine> {
+    let mut out: Vec<DiskLine> = disks
+        .iter()
+        .map(|d| DiskLine {
+            mount: d.mount.clone(),
+            used_kib: d.used_kib,
+            total_kib: d.total_kib,
+            percent: percent(d.used_kib, d.total_kib),
+            system: system_mount(&d.mount),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.system
+            .cmp(&b.system)
+            .then_with(|| b.percent.cmp(&a.percent))
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+    out
+}
+
+/// One container on the Metrics page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerLine {
+    pub name: String,
+    pub state: ContainerState,
+    /// Needs attention (as on the Dashboard): unhealthy, restarting, or
+    /// exited with a non-zero code.
+    pub problem: bool,
+}
+
+impl ContainerLine {
+    /// `ok`, `warn`, `err`, or `muted` for a container that is stopped on
+    /// purpose (exited 0) or not running.
+    pub fn tone(&self) -> &'static str {
+        match self.state {
+            _ if self.problem => "err",
+            ContainerState::Running | ContainerState::Healthy => "ok",
+            ContainerState::Paused => "warn",
+            _ => "muted",
+        }
+    }
+}
+
+fn container_problem(state: ContainerState) -> bool {
+    match state {
+        ContainerState::Unhealthy | ContainerState::Restarting => true,
+        ContainerState::Exited(code) => code != 0,
+        _ => false,
+    }
+}
+
+/// The probe's containers, problems first, then by name.
+pub fn container_lines(docker: &DockerState) -> Vec<ContainerLine> {
+    let DockerState::Containers(cs) = docker else {
+        return Vec::new();
+    };
+    let mut out: Vec<ContainerLine> = cs
+        .iter()
+        .map(|c| ContainerLine {
+            name: c.name.clone(),
+            state: c.state,
+            problem: container_problem(c.state),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.problem
+            .cmp(&a.problem)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    out
+}
+
+/// The Docker card: "15 of 17 up", and its colour (`err` when one needs
+/// attention, `warn` when one is down without needing it).
+pub fn docker_summary(lines: &[ContainerLine]) -> Option<(String, &'static str)> {
+    if lines.is_empty() {
+        return None;
+    }
+    let up = lines
+        .iter()
+        .filter(|c| matches!(c.state, ContainerState::Running | ContainerState::Healthy))
+        .count();
+    let tone = if lines.iter().any(|c| c.problem) {
+        "err"
+    } else if up < lines.len() {
+        "warn"
+    } else {
+        "ok"
+    };
+    Some((format!("{up} of {} up", lines.len()), tone))
+}
+
+/// "0.52 · 0.58 · 0.59", with the cores when known: "… on 8 cores".
+pub fn load_text(load: [f32; 3], cores: Option<u32>) -> String {
+    let [a, b, c] = load;
+    let figures = format!("{a:.2} \u{b7} {b:.2} \u{b7} {c:.2}");
+    match cores {
+        Some(1) => format!("{figures} on 1 core"),
+        Some(n) => format!("{figures} on {n} cores"),
+        None => figures,
+    }
+}
+
+/// "Ubuntu 24.04.1 LTS · Linux 6.8.0-49-generic", or whichever is known.
+pub fn system_text(os_name: Option<&str>, kernel: Option<&str>) -> Option<String> {
+    match (os_name, kernel) {
+        (Some(n), Some(k)) => Some(format!("{n} \u{b7} {k}")),
+        (Some(x), None) | (None, Some(x)) => Some(x.to_string()),
+        (None, None) => None,
+    }
+}
+
+/// Where bucket `i` of a graph of `span` at `now_ms` starts.
+pub fn bucket_start_ms(span: Span, now_ms: i64, i: usize) -> i64 {
+    span.start_ms(now_ms) + span.bucket_ms() * i as i64
+}
+
+/// A graph's time under the pointer, in the browser's time zone
+/// (`offset_minutes` east of UTC): "14:05", or "Mar 3, 14:05" for ranges
+/// longer than a day.
+pub fn time_text(at_ms: i64, offset_minutes: i32, span: Span) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let local = at_ms.div_euclid(1000) + i64::from(offset_minutes) * 60;
+    let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    let clock = format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60);
+    if matches!(span, Span::Hour | Span::SixHours | Span::Day) {
+        return clock;
+    }
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{} {day}, {clock}", MONTHS[(month - 1) as usize])
+}
+
 /// One host's samples for its Metrics page, in memory only: fetched in
 /// full for the range shown, then only what is new.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -856,5 +1028,130 @@ mod tests {
         assert_eq!(h.since(500), 500);
         h.add(500, &[sample(1, 600, HostStatus::Up, Some(probe(3.0)))]);
         assert_eq!(h.points().len(), 1);
+    }
+
+    #[test]
+    fn disks_fullest_first_system_mounts_last() {
+        const G: u64 = 1024 * 1024;
+        let d = |mount: &str, used: u64, total: u64| Disk {
+            mount: mount.into(),
+            used_kib: used * G,
+            total_kib: total * G,
+        };
+        let lines = disk_lines(&[
+            d("/", 78, 100),
+            d("/boot/efi", 0, 1),
+            d("/mnt/media", 67, 100),
+            d("/boot", 30, 100),
+            d("/srv", 95, 100),
+            d("/empty", 0, 0),
+        ]);
+        let order: Vec<(&str, Option<u8>, bool)> = lines
+            .iter()
+            .map(|l| (l.mount.as_str(), l.percent, l.system))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("/srv", Some(95), false),
+                ("/", Some(78), false),
+                ("/mnt/media", Some(67), false),
+                ("/empty", None, false),
+                ("/boot", Some(30), true),
+                ("/boot/efi", Some(0), true),
+            ]
+        );
+        assert_eq!(
+            [
+                percent_tone(Some(95)),
+                percent_tone(Some(78)),
+                percent_tone(Some(74))
+            ],
+            ["err", "warn", "ok"]
+        );
+        assert_eq!(percent_tone(None), "ok");
+    }
+
+    #[test]
+    fn containers_problems_first_then_by_name() {
+        use opnterm_metrics::Container;
+        let c = |name: &str, state| Container {
+            name: name.into(),
+            state,
+        };
+        let lines = container_lines(&DockerState::Containers(vec![
+            c("plex", ContainerState::Running),
+            c("certbot", ContainerState::Exited(0)),
+            c("Postgres", ContainerState::Healthy),
+            c("worker", ContainerState::Exited(137)),
+            c("api", ContainerState::Unhealthy),
+            c("cache", ContainerState::Paused),
+        ]));
+        let order: Vec<(&str, &str)> = lines.iter().map(|l| (l.name.as_str(), l.tone())).collect();
+        assert_eq!(
+            order,
+            [
+                ("api", "err"),
+                ("worker", "err"),
+                ("cache", "warn"),
+                ("certbot", "muted"),
+                ("plex", "ok"),
+                ("Postgres", "ok"),
+            ]
+        );
+        assert_eq!(docker_summary(&lines), Some(("2 of 6 up".into(), "err")));
+        let quiet = container_lines(&DockerState::Containers(vec![
+            c("a", ContainerState::Running),
+            c("b", ContainerState::Exited(0)),
+        ]));
+        assert_eq!(docker_summary(&quiet), Some(("1 of 2 up".into(), "warn")));
+        assert_eq!(docker_summary(&[]), None);
+        assert!(container_lines(&DockerState::Absent).is_empty());
+    }
+
+    #[test]
+    fn load_and_system_texts() {
+        let l = [0.0, 0.03, 0.031];
+        assert_eq!(load_text(l, None), "0.00 \u{b7} 0.03 \u{b7} 0.03");
+        assert_eq!(
+            load_text(l, Some(8)),
+            "0.00 \u{b7} 0.03 \u{b7} 0.03 on 8 cores"
+        );
+        assert_eq!(
+            load_text(l, Some(1)),
+            "0.00 \u{b7} 0.03 \u{b7} 0.03 on 1 core"
+        );
+        assert_eq!(
+            system_text(Some("Ubuntu 24.04.5 LTS"), Some("Linux 6.8.0")).as_deref(),
+            Some("Ubuntu 24.04.5 LTS \u{b7} Linux 6.8.0")
+        );
+        assert_eq!(
+            system_text(None, Some("Linux 6.8.0")).as_deref(),
+            Some("Linux 6.8.0")
+        );
+        assert_eq!(system_text(None, None), None);
+    }
+
+    #[test]
+    fn graph_times() {
+        // 2024-03-03 14:05:30 UTC.
+        let at = 1_709_474_730_000;
+        assert_eq!(time_text(at, 0, Span::Hour), "14:05");
+        assert_eq!(time_text(at, 60, Span::Day), "15:05");
+        assert_eq!(time_text(at, 0, Span::Week), "Mar 3, 14:05");
+        // West of UTC, across midnight and a month.
+        assert_eq!(
+            time_text(1_709_251_200_000, -300, Span::Month),
+            "Feb 29, 19:00"
+        );
+        let now = 10 * Span::Hour.bucket_ms() + 5;
+        assert_eq!(
+            bucket_start_ms(Span::Hour, now, 1) - bucket_start_ms(Span::Hour, now, 0),
+            Span::Hour.bucket_ms()
+        );
+        assert_eq!(
+            bucket_start_ms(Span::Hour, now, 0),
+            Span::Hour.start_ms(now)
+        );
     }
 }

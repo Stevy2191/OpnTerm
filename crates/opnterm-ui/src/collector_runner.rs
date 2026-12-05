@@ -1803,6 +1803,8 @@ mod tests {
             disks: Vec::new(),
             docker: DockerState::default(),
             cpu_counters: None,
+            cores: None,
+            os_name: None,
         }
     }
 
