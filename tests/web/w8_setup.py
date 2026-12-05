@@ -195,7 +195,10 @@ with Browser(1100, 800) as b:
     print("14 a wrong recovery key refused (%s); reset with the right one, a new key shown, signed in"
           % err.split(".")[0])
 
-    # The server has its admin now: its address shows the sign-in.
+    # The server has its admin now: its address shows the sign-in. Sign out
+    # first, or the resume cookie brings back the session, locked.
+    b.settings("Sign out")
+    b.wait(f"{H1} == 'Sign in'", "signed out")
     b.call("Page.navigate", url=f"{URL}/")
     b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
     print("15 set-up is over: the address shows Sign in")
