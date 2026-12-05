@@ -159,9 +159,23 @@ impl Screen {
         }
         pen.reset(&mut out);
         let cursor = grid.cursor.point;
-        out.extend_from_slice(
-            format!("\x1b[{};{}H", cursor.line.0 + 1, cursor.column.0 + 1).as_bytes(),
-        );
+        if mode.contains(TermMode::ALT_SCREEN) {
+            out.extend_from_slice(
+                format!("\x1b[{};{}H", cursor.line.0 + 1, cursor.column.0 + 1).as_bytes(),
+            );
+        } else {
+            // Up from the last line written, not to a row counted from the
+            // top: a viewer whose rows changed since it asked (its font
+            // arrived) shows the lines scrolled by the difference, and an
+            // absolute row would put the cursor that many rows off (#81).
+            let up = rows
+                .saturating_sub(1)
+                .saturating_sub(cursor.line.0.max(0) as usize);
+            if up > 0 {
+                out.extend_from_slice(format!("\x1b[{up}A").as_bytes());
+            }
+            out.extend_from_slice(format!("\r\x1b[{}G", cursor.column.0 + 1).as_bytes());
+        }
         write_modes(&mut out, mode);
         if let Some(t) = self.title() {
             out.extend_from_slice(b"\x1b]2;");
@@ -384,6 +398,48 @@ mod tests {
         assert_eq!(cell.c, 'r');
         assert_eq!(cell.fg, Color::Named(NamedColor::Red));
         assert!(cell.flags.contains(Flags::BOLD));
+    }
+
+    /// The cursor in a viewer of `rows` rows after the snapshot, and the
+    /// text of that viewer's cursor line.
+    fn drawn_on(s: &Screen, rows: u16) -> (usize, String) {
+        let mut viewer = Screen::new(size(s.size().cols, rows), 1000);
+        viewer.advance(&s.snapshot());
+        let g = viewer.term.grid();
+        let p = g.cursor.point;
+        let line = (0..g.columns())
+            .map(|c| g[p.line][Column(c)].c)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+        (p.column.0, line)
+    }
+
+    #[test]
+    fn the_cursor_stays_on_its_line_in_a_viewer_of_another_size() {
+        // A viewer whose rows changed after it asked (its font arrived):
+        // the cursor stays after the prompt, not rows below it (#81).
+        let mut s = Screen::new(size(30, 25), 100);
+        s.advance(b"Last login: today\r\nmotd 1\r\nmotd 2\r\nmotd 3\r\n[me@host ~]$ ");
+        for rows in [21, 25, 30] {
+            assert_eq!(
+                drawn_on(&s, rows),
+                (13, "[me@host ~]$".to_string()),
+                "{rows} rows"
+            );
+        }
+        // At the bottom of a screen with scrollback, too.
+        for i in 0..40 {
+            s.advance(format!("out {i}\r\n").as_bytes());
+        }
+        s.advance(b"[me@host ~]$ ls");
+        for rows in [21, 25, 30] {
+            assert_eq!(
+                drawn_on(&s, rows),
+                (15, "[me@host ~]$ ls".to_string()),
+                "{rows} rows"
+            );
+        }
     }
 
     #[test]

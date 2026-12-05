@@ -176,6 +176,29 @@ with Browser(1400, 900) as b:
     b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '16';"
          " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
     b.wait(size + " == 16", "the interface size")
+    # At the smallest and largest sizes the sidebar's rows keep the name,
+    # type and buttons apart, and its footer shows Credentials whole (#81).
+    fits = """(() => {
+      const over = (a, b) => { const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+        return x.width && y.width && x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom; };
+      const bad = [];
+      for (const r of document.querySelectorAll('.host-row')) {
+        const parts = [...r.querySelectorAll('.name, .tag-server, .proto, .addr, .row-btns')];
+        parts.forEach((a, i) => parts.slice(i + 1).forEach(b => { if (over(a, b)) bad.push(a.className + '/' + b.className); }));
+      }
+      const g = document.querySelector('.side-foot .ghost');
+      if (g.scrollWidth > g.clientWidth) bad.push('Credentials cut');
+      return bad; })()"""
+    for ui in ("10", "20"):
+        b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '%s';"
+             " s.dispatchEvent(new Event('change', {bubbles: true})); })()" % ui)
+        b.wait(size + " == " + ui, "the interface size " + ui)
+        b.js("document.querySelector('.host-row').classList.add('selected')")
+        assert b.js(fits) == [], (ui, b.js(fits))
+        b.js("document.querySelector('.host-row').classList.remove('selected')")
+    b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '16';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    b.wait(size + " == 16", "the interface size")
     b.js("(() => { const s = document.querySelector('#terminal-size'); s.value = '18';"
          " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
     assert b.js("localStorage.getItem('opnterm.terminal-size')") == "18"
