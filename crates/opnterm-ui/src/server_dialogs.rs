@@ -86,6 +86,7 @@ impl Focusable for AddWorkspaceDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match self.flow.step {
             ServerStep::Address => self.url.focus_handle(cx),
+            ServerStep::Account if self.flow.setup_on_web() => self.focus.clone(),
             ServerStep::Account if self.reauth.is_some() => self.password.focus_handle(cx),
             ServerStep::Account => self.email.focus_handle(cx),
             ServerStep::TotpCode { .. } | ServerStep::TotpSetup => self.code.focus_handle(cx),
@@ -230,6 +231,7 @@ impl AddWorkspaceDialog {
                     self.check(addr, cx);
                 }
             }
+            ServerStep::Account if self.flow.setup_on_web() => self.open_web_page(cx),
             ServerStep::Account => match self.flow.tab {
                 AccountTab::SignIn => self.sign_in(cx),
                 AccountTab::CreateAccount => self.create(cx),
@@ -289,6 +291,32 @@ impl AddWorkspaceDialog {
             });
         })
         .detach();
+    }
+
+    /// Opens the server's web page: its first account, or the first
+    /// sign-in of the installer's admin, is made there.
+    fn open_web_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(url) = self.flow.web_page_url() {
+            crate::settings::open_link(&url, cx);
+            self.note = Some(format!(
+                "Opened {} in your browser. Come back here when you\u{2019}re done.",
+                self.host()
+            ));
+        }
+    }
+
+    /// Asks the server again (after its first account was made on its
+    /// web page).
+    fn check_again(&mut self, cx: &mut Context<Self>) {
+        if self.flow.busy {
+            return;
+        }
+        let Some(addr) = self.flow.address.clone() else {
+            return;
+        };
+        self.note = None;
+        self.flow.set_busy(true);
+        self.check(addr, cx);
     }
 
     /// Signs in with `password` (after a reset with the recovery key).
@@ -881,34 +909,42 @@ impl AddWorkspaceDialog {
                     body = body.child(caption("Checking the server\u{2026}", theme));
                 }
             }
-            ServerStep::Account => {
-                let found = self.flow.info.as_ref().map(server_found_text);
+            ServerStep::Account if self.flow.setup_on_web() => {
                 body = body
+                    .child(self.server_line(theme))
+                    .child(div().child(format!(
+                        "{} has no accounts yet. Its admin account is made on the server\u{2019}s \
+                         web page: open it, create the account with the setup link the server \
+                         printed, then come back and sign in here.",
+                        self.host()
+                    )))
+                    .child(caption(
+                        "Other people join with an invite link from the admin.",
+                        theme,
+                    ))
+                    .children(self.note.clone().map(|n| caption(n, theme)))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(caption("Server address", theme))
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font.clone())
-                                    .text_size(px(12.5))
-                                    .child(
-                                        self.flow
-                                            .address
-                                            .as_ref()
-                                            .map(|a| a.base.clone())
-                                            .unwrap_or_default(),
-                                    ),
-                            )
-                            .children(found.map(|found| {
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.success)
-                                    .child(format!("\u{2713} {found}"))
+                            .id("check-again")
+                            .text_size(px(12.0))
+                            .text_color(theme.accent)
+                            .cursor_pointer()
+                            .child(if busy {
+                                "Checking the server\u{2026}"
+                            } else {
+                                "I\u{2019}ve made the account: sign in"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.check_again(cx);
+                                cx.notify();
                             })),
-                    )
+                    );
+            }
+            ServerStep::Account => {
+                let web_setup = self.flow.server_has_web_setup();
+                let sign_in_tab = self.flow.tab == AccountTab::SignIn;
+                body = body
+                    .child(self.server_line(theme))
                     .when(self.reauth.is_none(), |d| {
                         d.child(
                             div()
@@ -936,7 +972,11 @@ impl AddWorkspaceDialog {
                                 .child(
                                     tab(
                                         "tab-create",
-                                        "Create account",
+                                        if web_setup {
+                                            "Join with an invite"
+                                        } else {
+                                            "Create account"
+                                        },
                                         self.flow.tab == AccountTab::CreateAccount,
                                         theme,
                                     )
@@ -949,7 +989,15 @@ impl AddWorkspaceDialog {
                                 ),
                         )
                     })
-                    .child(field("Email", self.email.clone(), theme))
+                    .child(field(
+                        if sign_in_tab {
+                            "Email or user name"
+                        } else {
+                            "Email"
+                        },
+                        self.email.clone(),
+                        theme,
+                    ))
                     .child(
                         field("Master password", self.password.clone(), theme).child(caption(
                             "Unlocks your vault on this device. The server never sees it.",
@@ -959,15 +1007,19 @@ impl AddWorkspaceDialog {
                 if self.flow.tab == AccountTab::CreateAccount {
                     body = body
                         .child(field("Repeat master password", self.confirm.clone(), theme))
-                        .child(
-                            field("Invite or setup link", self.token.clone(), theme).child(
-                                caption(
-                                    "Paste the link from the server\u{2019}s admin (or the \
+                        .child(if web_setup {
+                            field("Invite link", self.token.clone(), theme).child(caption(
+                                "Paste the invite link from the server\u{2019}s admin. Leave it \
+                                 empty if the server lets anyone register.",
+                                theme,
+                            ))
+                        } else {
+                            field("Invite or setup link", self.token.clone(), theme).child(caption(
+                                "Paste the link from the server\u{2019}s admin (or the \
                                      setup link the server printed).",
-                                    theme,
-                                ),
-                            ),
-                        );
+                                theme,
+                            ))
+                        });
                 }
                 if self.flow.tab == AccountTab::SignIn && !busy && self.client.is_some() {
                     body = body.child(
@@ -1101,7 +1153,52 @@ impl AddWorkspaceDialog {
             }
             ServerStep::Done => {}
         }
-        body.children(self.flow.error.clone().map(|e| error_text(e, theme)))
+        body = body.children(self.flow.error.clone().map(|e| error_text(e, theme)));
+        if self.flow.offers_web_page() && !self.flow.setup_on_web() && !busy {
+            body = body
+                .child(
+                    div()
+                        .id("open-web-page")
+                        .text_size(px(12.0))
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .child(format!("Open {} in the browser", self.host()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_web_page(cx);
+                            cx.notify();
+                        })),
+                )
+                .children(self.note.clone().map(|n| caption(n, theme)));
+        }
+        body
+    }
+
+    /// The server's address and what the check found.
+    fn server_line(&self, theme: &Theme) -> gpui::Div {
+        let found = self.flow.info.as_ref().map(server_found_text);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(caption("Server address", theme))
+            .child(
+                div()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(12.5))
+                    .child(
+                        self.flow
+                            .address
+                            .as_ref()
+                            .map(|a| a.base.clone())
+                            .unwrap_or_default(),
+                    ),
+            )
+            .children(found.map(|found| {
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.success)
+                    .child(format!("\u{2713} {found}"))
+            }))
     }
 
     fn copy_save_row(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -1134,8 +1231,14 @@ impl AddWorkspaceDialog {
                 "Sign in again",
                 format!("Sign in to {host} with the account\u{2019}s current master password."),
             ),
+            ServerStep::Account if self.flow.setup_on_web() => {
+                ("Set up the server first", String::new())
+            }
             ServerStep::Account => match self.flow.tab {
                 AccountTab::SignIn => ("Sign in", String::new()),
+                AccountTab::CreateAccount if self.flow.server_has_web_setup() => {
+                    ("Join with an invite", String::new())
+                }
                 AccountTab::CreateAccount => ("Create an account", String::new()),
             },
             ServerStep::Recovery { .. } => ("Your recovery key", String::new()),
@@ -1156,6 +1259,7 @@ impl AddWorkspaceDialog {
             ServerStep::Choose | ServerStep::Address => "Continue",
             ServerStep::ConfirmHttp => "Connect anyway",
             ServerStep::Account if busy => "Working\u{2026}",
+            ServerStep::Account if self.flow.setup_on_web() => "Open the web page",
             ServerStep::Account => match self.flow.tab {
                 AccountTab::SignIn => "Sign in",
                 AccountTab::CreateAccount => "Create account",
@@ -1244,7 +1348,9 @@ impl Render for AddWorkspaceDialog {
             modal_panel(500.0, &theme)
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "enter" && this.flow.shows_one_time_secret() {
+                    if e.keystroke.key == "enter"
+                        && (this.flow.shows_one_time_secret() || this.flow.setup_on_web())
+                    {
                         this.submit(cx);
                     }
                 }))

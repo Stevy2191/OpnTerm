@@ -77,6 +77,9 @@ pub struct WorkspacesPane {
     selected: Option<WorkspaceId>,
     /// "OpnTerm server 0.3.1" or why it is unknown, per server workspace.
     versions: HashMap<WorkspaceId, String>,
+    /// The server has its own admin area on its web page (0.3.1 and later):
+    /// "Manage server\u{2026}" opens it in place of the app's controls.
+    web_admin: HashMap<WorkspaceId, bool>,
     admin: HashMap<WorkspaceId, AdminView>,
     /// The server-sessions status per server workspace (`None`: asking).
     sessions: HashMap<WorkspaceId, Option<Result<opnterm_proto::server_sessions::Status, String>>>,
@@ -157,6 +160,7 @@ impl WorkspacesPane {
             modals,
             selected: None,
             versions: HashMap::new(),
+            web_admin: HashMap::new(),
             admin: HashMap::new(),
             sessions: HashMap::new(),
             running: HashMap::new(),
@@ -215,10 +219,13 @@ impl WorkspacesPane {
                 .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
             let _ = this.update(cx, |this, cx| {
                 let text = match r {
-                    Ok(info) => format!(
-                        "OpnTerm server {}",
-                        server_version_text(&info.server_version)
-                    ),
+                    Ok(info) => {
+                        this.web_admin.insert(ws, info.browser_terminals.is_some());
+                        format!(
+                            "OpnTerm server {}",
+                            server_version_text(&info.server_version)
+                        )
+                    }
                     Err(SyncError::UnsupportedServer { .. }) => {
                         "speaks another protocol version".into()
                     }
@@ -1460,6 +1467,38 @@ impl WorkspacesPane {
         self.show(view, cx);
     }
 
+    /// An admin's link to the server's web page, where its users, invites,
+    /// sign-in rules, features, backups and tunnels are managed.
+    fn manage_server_group(
+        &mut self,
+        ws: WorkspaceId,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let url = self.url(ws, cx).unwrap_or_default();
+        let host = ServerAddress::parse(&url)
+            .map(|a| a.display_host())
+            .unwrap_or_default();
+        let page = format!("{}/", url.trim_end_matches('/'));
+        div().flex().flex_col().pt(px(22.0)).child(row(
+            &format!("{host} server settings"),
+            Some(format!(
+                "You\u{2019}re an admin on {host}. Users, invites, sign-in rules, server \
+                 features, backups and tunnels are managed on the server\u{2019}s web page."
+            )),
+            small(
+                "adm-manage",
+                "Manage server\u{2026}",
+                ButtonKind::Primary,
+                theme,
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                crate::settings::open_link(&page, cx);
+            })),
+            theme,
+        ))
+    }
+
     fn admin_group(
         &mut self,
         ws: WorkspaceId,
@@ -1471,6 +1510,13 @@ impl WorkspacesPane {
         if !me.is_admin {
             return None;
         }
+        match self.web_admin.get(&ws) {
+            Some(true) => return Some(self.manage_server_group(ws, cx, theme)),
+            Some(false) => {}
+            // Not known yet (checking, or the server is not reachable).
+            None => return None,
+        }
+        // An older server: the app's own admin controls.
         // Your two-factor changed since the list was loaded: reload once.
         let a = self.admin.entry(ws).or_default();
         let stale = a.totp_seen.is_some_and(|t| t != me.totp_enabled);

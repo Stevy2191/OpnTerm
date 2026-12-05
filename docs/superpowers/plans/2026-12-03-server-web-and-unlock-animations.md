@@ -48,8 +48,8 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 1b: sign-in page with animation and per-user choice | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1c: admin area on the web page | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
 | Phase 1d: web client always behind sign-in | Done | 2026-12-03 · branch AO_server-web · AbyssalOath (Claude) |
-| Phase 2a: app "Connect to a server" signs in to an existing account | Not started | |
-| Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Not started | |
+| Phase 2a: app "Connect to a server" signs in to an existing account | Done | 2026-12-05 · LordSodomiser (Claude) |
+| Phase 2b: app server-admin replaced by "Manage server…"; older servers still work | Done (older servers keep the app's admin controls, not read-only) | 2026-12-05 · LordSodomiser (Claude) |
 | Phase 3a: shared animation list (names, timings) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 3b: app Unlock animation setting and the five animations | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 3c: the same animations on the server's web page | Not started | |

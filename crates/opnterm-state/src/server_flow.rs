@@ -109,6 +109,9 @@ pub struct AddServerFlow {
     existing: Vec<(String, String)>,
     /// Signing in again to an existing workspace (no tabs, no address).
     reauth: bool,
+    /// The last sign-in used the installer's temporary password: the
+    /// account's first sign-in happens on the server's web page.
+    first_sign_in_on_web: bool,
 }
 
 impl Default for AddServerFlow {
@@ -124,6 +127,7 @@ impl Default for AddServerFlow {
             created: false,
             existing: Vec::new(),
             reauth: false,
+            first_sign_in_on_web: false,
         }
     }
 }
@@ -131,6 +135,11 @@ impl Default for AddServerFlow {
 /// Shown when an account is added a second time.
 pub const ALREADY_ADDED: &str = "This account is already added on this computer. To sign in \
      to it again, use Settings \u{2192} Workspaces.";
+
+/// A setup link pasted for a server that makes its first account on its
+/// web page.
+pub const SETUP_ON_WEB: &str = "Setup links are for the server\u{2019}s web page. Open it in a \
+     browser to create the admin account, then sign in here.";
 
 /// The server workspace of this account (`base`: the server's base URL;
 /// the workspace is named after the account's email).
@@ -289,6 +298,44 @@ impl AddServerFlow {
         self.reauth
     }
 
+    /// The server makes its first account on its own web page (0.3.1 and
+    /// later, which also report `browser_terminals`): the app does not
+    /// create the first account or take a setup link there. Older servers
+    /// keep the app's set-up.
+    pub fn server_has_web_setup(&self) -> bool {
+        self.info
+            .as_ref()
+            .is_some_and(|i| i.browser_terminals.is_some())
+    }
+
+    /// The account step shows "create the admin account on the web page"
+    /// instead of the forms: the server has no accounts yet.
+    pub fn setup_on_web(&self) -> bool {
+        self.step == ServerStep::Account
+            && !self.reauth
+            && self.server_has_web_setup()
+            && self.info.as_ref().is_some_and(|i| i.setup_needed)
+    }
+
+    /// The account step offers to open the server's web page: for its
+    /// first account, or for the first sign-in of the installer's admin.
+    pub fn offers_web_page(&self) -> bool {
+        self.setup_on_web() || (self.step == ServerStep::Account && self.first_sign_in_on_web)
+    }
+
+    /// The server's web page, with the pasted setup link's token while the
+    /// server has no accounts.
+    pub fn web_page_url(&self) -> Option<String> {
+        let a = self.address.as_ref()?;
+        let fragment = match &a.token {
+            Some(t @ JoinToken::Setup(_)) if self.setup_on_web() => {
+                format!("#setup={}", t.token())
+            }
+            _ => String::new(),
+        };
+        Some(format!("{}/{fragment}", a.base))
+    }
+
     fn already_added(&self, email: &str) -> bool {
         let base = self.address.as_ref().map(|a| a.base.as_str());
         self.existing
@@ -321,6 +368,7 @@ impl AddServerFlow {
             self.step = ServerStep::Address;
             self.error = None;
             self.info = None;
+            self.first_sign_in_on_web = false;
         }
     }
 
@@ -383,14 +431,23 @@ impl AddServerFlow {
         self.busy = false;
         match r {
             Ok(info) => {
-                let has_token = self.address.as_ref().is_some_and(|a| a.token.is_some());
-                self.tab = if info.setup_needed || has_token {
+                // A server with its own set-up page makes its first account
+                // there; the app joins it with an invite link.
+                let web_setup = info.browser_terminals.is_some();
+                let token = self.address.as_ref().and_then(|a| a.token.as_ref());
+                let create = match token {
+                    Some(JoinToken::Invite(_)) => true,
+                    Some(JoinToken::Setup(_)) => !web_setup,
+                    None => info.setup_needed && !web_setup,
+                };
+                self.tab = if create {
                     AccountTab::CreateAccount
                 } else {
                     AccountTab::SignIn
                 };
                 self.info = Some(info);
                 self.error = None;
+                self.first_sign_in_on_web = false;
                 self.step = ServerStep::Account;
             }
             Err(e) => {
@@ -404,6 +461,7 @@ impl AddServerFlow {
         if !self.reauth && !self.busy && self.step == ServerStep::Account {
             self.tab = tab;
             self.error = None;
+            self.first_sign_in_on_web = false;
         }
     }
 
@@ -420,7 +478,11 @@ impl AddServerFlow {
     /// Checks the sign-in form. `Some(name)`: sign in now, with the email
     /// or the user name.
     pub fn submit_sign_in(&mut self, email: &str, password: &str) -> Option<String> {
-        if self.busy || self.step != ServerStep::Account || self.tab != AccountTab::SignIn {
+        if self.busy
+            || self.step != ServerStep::Account
+            || self.tab != AccountTab::SignIn
+            || self.setup_on_web()
+        {
             return None;
         }
         let Some(name) = opnterm_proto::LoginName::parse(email) else {
@@ -450,7 +512,11 @@ impl AddServerFlow {
         confirm: &str,
         token_field: &str,
     ) -> Option<(String, Option<JoinToken>)> {
-        if self.busy || self.step != ServerStep::Account || self.tab != AccountTab::CreateAccount {
+        if self.busy
+            || self.step != ServerStep::Account
+            || self.tab != AccountTab::CreateAccount
+            || self.setup_on_web()
+        {
             return None;
         }
         let Some(email) = normalize_email(email) else {
@@ -472,6 +538,10 @@ impl AddServerFlow {
                 return None;
             }
         };
+        if self.server_has_web_setup() && matches!(token, Some(JoinToken::Setup(_))) {
+            self.error = Some(SETUP_ON_WEB.into());
+            return None;
+        }
         let info = self.info.as_ref();
         let needs_token = info.is_some_and(|i| i.setup_needed || !i.registration_open);
         if needs_token && token.is_none() {
@@ -491,6 +561,7 @@ impl AddServerFlow {
     /// The result of `sign_in` or `create_account`.
     pub fn auth_result(&mut self, r: Result<AuthNext, SyncError>) {
         self.busy = false;
+        self.first_sign_in_on_web = matches!(r, Err(SyncError::AccountSetupOnWeb));
         match r {
             Ok(next) if self.created => {
                 self.error = None;

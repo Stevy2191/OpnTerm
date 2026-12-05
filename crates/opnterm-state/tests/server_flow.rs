@@ -212,6 +212,98 @@ fn token_from_the_pasted_server_link_is_used() {
     assert_eq!(token, Some(JoinToken::Setup(TOK.into())));
 }
 
+/// A server from 0.3.1 on: it has its own set-up page.
+fn web_info(setup_needed: bool, registration_open: bool) -> InfoResponse {
+    InfoResponse {
+        browser_terminals: Some(true),
+        ..info(setup_needed, registration_open)
+    }
+}
+
+#[test]
+fn a_new_server_makes_its_first_account_on_its_web_page() {
+    let mut f = at_account(
+        &format!("https://opnterm.example.net/#setup={TOK}"),
+        web_info(true, false),
+    );
+    assert!(f.server_has_web_setup());
+    assert!(f.setup_on_web());
+    assert!(f.offers_web_page());
+    assert_eq!(f.tab, AccountTab::SignIn);
+    // The web page gets the pasted setup link's token.
+    assert_eq!(
+        f.web_page_url().as_deref(),
+        Some(format!("https://opnterm.example.net/#setup={TOK}").as_str())
+    );
+    // Neither form is sent from here.
+    assert_eq!(f.submit_sign_in("me@example.com", PW), None);
+    f.set_tab(AccountTab::CreateAccount);
+    assert_eq!(f.submit_create("me@example.com", PW, PW, ""), None);
+    assert!(!f.busy);
+    // Without a token: the web page itself.
+    let f = at_account("opnterm.example.net", web_info(true, false));
+    assert!(f.setup_on_web());
+    assert_eq!(
+        f.web_page_url().as_deref(),
+        Some("https://opnterm.example.net/")
+    );
+}
+
+#[test]
+fn an_older_server_keeps_the_apps_set_up() {
+    let f = at_account("opnterm.example.net", info(true, false));
+    assert!(!f.server_has_web_setup());
+    assert!(!f.setup_on_web());
+    assert_eq!(f.tab, AccountTab::CreateAccount);
+}
+
+#[test]
+fn a_new_server_joins_with_an_invite_but_not_a_setup_link() {
+    let f = at_account(
+        &format!("https://opnterm.example.net/#invite={TOK}"),
+        web_info(false, false),
+    );
+    assert_eq!(f.tab, AccountTab::CreateAccount);
+    // A stale setup link: sign in.
+    let mut f = at_account(
+        &format!("https://opnterm.example.net/setup/{TOK}"),
+        web_info(false, false),
+    );
+    assert_eq!(f.tab, AccountTab::SignIn);
+    assert!(!f.setup_on_web());
+    assert_eq!(
+        f.web_page_url().as_deref(),
+        Some("https://opnterm.example.net/")
+    );
+    f.set_tab(AccountTab::CreateAccount);
+    assert_eq!(f.submit_create("me@example.com", PW, PW, ""), None);
+    assert_eq!(f.error.as_deref(), Some(SETUP_ON_WEB));
+    let (_, token) = f
+        .submit_create(
+            "me@example.com",
+            PW,
+            PW,
+            &format!("https://opnterm.example.net/#invite={TOK}"),
+        )
+        .unwrap();
+    assert_eq!(token, Some(JoinToken::Invite(TOK.into())));
+}
+
+#[test]
+fn the_installers_temporary_password_offers_the_web_page() {
+    let mut f = at_account("opnterm.example.net", web_info(false, false));
+    assert!(!f.offers_web_page());
+    f.submit_sign_in("admin", PW).unwrap();
+    f.auth_result(Err(SyncError::AccountSetupOnWeb));
+    assert_eq!(f.step, ServerStep::Account);
+    assert!(f.offers_web_page());
+    assert!(f.error.as_deref().unwrap().contains("temporary password"));
+    // Signing in again clears it once the answer is in.
+    f.submit_sign_in("admin", PW).unwrap();
+    f.auth_result(Ok(AuthNext::Done));
+    assert!(!f.offers_web_page());
+}
+
 #[test]
 fn open_registration_needs_no_token() {
     let mut f = at_account("opnterm.example.net", info(false, true));

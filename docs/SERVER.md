@@ -131,11 +131,14 @@ published ports.
 ## Where settings live
 
 Only what Docker or the server needs before anyone can sign in is set in the
-terminal (by `install.sh`, recorded in `.env`). Everything else is set in the
-OpnTerm desktop app, signed in as the admin, under **Settings > Workspaces**, and
-takes effect at once with no restart.
+terminal (by `install.sh`, recorded in `.env`). Everything else is set on the
+server's web page, signed in as the admin, under **Settings** (Users and invites,
+Features, Sessions, Backups, Recovery, Server and updates), and takes effect at once
+with no restart. In the desktop app, **Settings > Workspaces > your server workspace >
+Manage server…** opens that page. A server older than 0.3.1 has no admin area on its
+web page; the app keeps its own admin controls for it.
 
-| In the app (admin, Settings > Workspaces) | In the terminal (`install.sh`, `.env`) |
+| On the web page (admin, Settings) | In the terminal (`install.sh`, `.env`) |
 |---|---|
 | Registration open or by invite, invite links | Install directory, public URL, port |
 | Requiring two-factor | How the server is reached (your own proxy, Caddy, local network), Caddy's domain, trusted proxies |
@@ -262,27 +265,31 @@ use.
 
 ### With the setup link
 
-1. Open OpnTerm. On first launch choose **Connect to a server instead**; otherwise
-   open the workspace menu at the top of the sidebar and choose **Add workspace…** →
-   **Connect to a server**.
-2. Paste the **setup link** the installer printed. It works once, and only while the
-   server has no accounts (opening it in a browser just shows these steps). OpnTerm
-   checks the server and opens **Create account** with the setup token filled in.
-3. Enter your email and a master password, and store the recovery key it shows
-   once. This first account is the server's admin.
-4. Turn on two-factor sign-in: **Settings → Workspaces**, your server workspace,
-   **Two-factor sign-in → Set up…**. Scan the QR code with an authenticator app, enter
-   a code, and store the 10 recovery codes (each works once, instead of a code).
-5. Invite people: in **Settings → Workspaces**, the admin section of your server has
-   **Create invite link**. The link works for one new account, once, for 7 days. The
-   other person pastes it into **Add workspace… → Connect to a server** and creates
-   their own account.
-6. The admin section also has **Allow new users to register** (off by default; then
-   only invite links work) and **Require two-factor for everyone** (people without it
-   set it up at their next sign-in), plus the user list, where you can disable an
+1. Open the **setup link** the installer printed (`https://<your server>/#setup=…`) in
+   a browser. It works once, and only while the server has no accounts.
+2. Create the admin account there: your email, a master password, and the recovery
+   key it shows once. The vault is made in the browser; the server never sees the
+   password.
+3. Turn on two-factor sign-in when the page offers it (or later in **Settings →
+   Account**). Scan the QR code with an authenticator app, enter a code, and store the
+   10 recovery codes (each works once, instead of a code).
+4. Invite people: on the web page, **Settings → Users and invites → Create invite
+   link**. The link works for one new account, once, for 7 days. The other person
+   opens it in a browser, or pastes it into the app's **Add workspace… → Connect to a
+   server**, and creates their own account (**Join with an invite**).
+5. The same section has **Allow new users to register** (off by default; then only
+   invite links work) and **Require two-factor for everyone** (people without it set
+   it up at their next sign-in), plus the user list, where you can disable an
    account.
-7. On your other computers: **Add workspace… → Connect to a server**, the server URL,
-   then **Sign in** with your email (or user name), master password and a code.
+6. In the desktop app: on first launch choose **Connect to a server instead**;
+   otherwise open the workspace menu at the top of the sidebar and choose **Add
+   workspace… → Connect to a server**. Enter the server's address, then **Sign in**
+   with your email (or user name), master password and a code.
+
+From 0.4.4 the app no longer makes a server's first account: pasting the address of
+a server with no accounts offers **Open the web page** instead. A server older than
+0.3.1 has no set-up page, and the app still makes its first account with the setup
+link.
 
 Every account has a **user name**, which signs in like the email. Accounts get one
 from their email (the part before `@`, with a number added when it is taken),
