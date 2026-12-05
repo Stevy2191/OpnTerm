@@ -443,13 +443,15 @@ pub async fn push_items<T: Transport>(
 
 /// The person's own web page settings, with the server's defaults.
 /// In a browser: has the server set the cookie that resumes this session
-/// after a reload ([`crate::resume_from_cookie`]).
+/// after a reload ([`crate::resume_from_cookie`]); with `remember` ("Remember
+/// me"), one that outlives the browser.
 pub async fn remember<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,
+    remember: bool,
 ) -> Result<(), SyncError> {
     let access = fresh_access(client, shared).await?;
-    shared.note(client.remember(access.expose()).await)
+    shared.note(client.remember(access.expose(), remember).await)
 }
 
 pub async fn account_preferences<T: Transport>(

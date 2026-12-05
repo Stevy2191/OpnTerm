@@ -342,6 +342,13 @@ CREATE TABLE discovery_switches (
     result TEXT
 );
 ",
+    // 13: "Remember me" (#78): when a browser session was remembered
+    // (NULL: its cookie ends when the browser closes). The period is the
+    // admin's setting at the time of each resume, so lowering it shortens
+    // browsers already remembered too.
+    "
+ALTER TABLE sessions ADD COLUMN remember_from INTEGER;
+",
 ];
 
 /// The newest schema version this server knows.

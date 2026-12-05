@@ -19,8 +19,8 @@ use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
 use opnterm_web_core::proto::server_sessions::{Level, LogEntry, Policy};
 use opnterm_web_core::proto::{
     AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
-    CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, RelayLogEntry, RelayProtocol, SftpTarget,
-    UpdateStatus,
+    CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
+    RelayLogEntry, RelayProtocol, SftpTarget, UpdateStatus,
 };
 use opnterm_web_core::sync::{self, SharedSession, SyncError};
 use std::future::Future;
@@ -595,6 +595,43 @@ fn SignInRules() -> impl IntoView {
                 <p class="muted small">
                     "Plays after signing in to this page, for everyone who did not choose their \
                      own (Account)."
+                </p>
+            </div>
+            <div class="setting">
+                <label>
+                    "\"Remember me\" lasts at most (days)"
+                    <input
+                        type="text"
+                        inputmode="numeric"
+                        id="remember-days"
+                        class="days"
+                        disabled=move || !loaded()
+                        prop:value=move || {
+                            ad.settings
+                                .get()
+                                .and_then(|s| s.remember_days)
+                                .unwrap_or(REMEMBER_DAYS_DEFAULT)
+                                .to_string()
+                        }
+                        on:change=move |ev| {
+                            match event_target_value(&ev).trim().parse::<u32>() {
+                                Ok(d) => {
+                                    let d = d.min(REMEMBER_DAYS_MAX);
+                                    ad.save(move |s| s.remember_days = Some(d));
+                                }
+                                // Show the saved value again.
+                                Err(_) => ad.settings.update(|_| {}),
+                            }
+                        }
+                    />
+                </label>
+                <p class="muted small">
+                    {format!(
+                        "With \"Remember me\" ticked at sign-in, a browser stays signed in \
+                         after it is closed, without the password or two-factor code; the \
+                         master password still unlocks the vault. 0 turns it off, {REMEMBER_DAYS_MAX} \
+                         is the most. Lowering it shortens browsers already remembered."
+                    )}
                 </p>
             </div>
         </div>
@@ -1758,6 +1795,21 @@ fn ServerInfo() -> impl IntoView {
             <p id="server-version">
                 {move || status.get().map(|s| format!("OpnTerm server {}", s.current))}
             </p>
+            <div class="check-page-admin" id="check-page-admin">
+                <p>
+                    "Check the page this server serves, from your own computer (with the \
+                     OpnTerm source, or just its deploy/check-web.sh):"
+                </p>
+                <p class="mono">{crate::text::check_page_command(&browser::origin())}</p>
+                <p class="muted small">
+                    "It compares every file of this page with the release's signed list. \
+                     Worth doing after an update, or if this server could have been changed \
+                     by someone else: a changed page could take the master password. "
+                    <a href=crate::text::CHECK_PAGE_URL target="_blank" rel="noopener noreferrer">
+                        "How the check works"
+                    </a>
+                </p>
+            </div>
             {switch(
                 "update-check",
                 "Tell me when a newer server is out",

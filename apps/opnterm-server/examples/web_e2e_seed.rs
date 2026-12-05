@@ -117,6 +117,7 @@ async fn main() {
             update_check: None,
             server_sessions_new_accounts: None,
             discovery: None,
+            remember_days: None,
         },
     )
     .await
@@ -139,6 +140,7 @@ async fn main() {
                 update_check: None,
                 server_sessions_new_accounts: None,
                 discovery: None,
+                remember_days: None,
             },
         )
         .await

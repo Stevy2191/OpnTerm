@@ -144,13 +144,14 @@ impl<T: Transport> ServerClient<T> {
     }
 
     /// In a browser: asks the server to set the cookie that resumes this
-    /// session after a reload ([`Self::resume`]).
-    pub async fn remember(&self, access: &str) -> Result<(), SyncError> {
+    /// session after a reload ([`Self::resume`]). `remember`: "Remember me"
+    /// was ticked, so the cookie outlives the browser.
+    pub async fn remember(&self, access: &str, remember: bool) -> Result<(), SyncError> {
         let _: Empty = self
             .call(
                 Method::Post,
                 paths::TOKEN_REMEMBER,
-                Some(to_value(&Empty {})?),
+                Some(to_value(&opnterm_proto::RememberRequest { remember })?),
                 Some(access),
             )
             .await?;

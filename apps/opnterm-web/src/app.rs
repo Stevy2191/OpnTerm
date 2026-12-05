@@ -56,11 +56,22 @@ pub(crate) fn client() -> ServerClient<FetchTransport> {
 
 /// Has the server set this browser's resume cookie (`HttpOnly`, so the
 /// page never sees it), so a reload resumes the session locked instead of
-/// signing out (#77). Without it a reload still works, from sign-in.
-fn remember(shared: opnterm_web_core::sync::SharedSession) {
+/// signing out (#77). Without it a reload still works, from sign-in. With
+/// `keep` ("Remember me", #78) the cookie outlives the browser for the
+/// admin's period.
+fn remember(shared: opnterm_web_core::sync::SharedSession, keep: bool) {
     leptos::task::spawn_local(async move {
-        let _ = opnterm_web_core::sync::remember(&client(), &shared).await;
+        let _ = opnterm_web_core::sync::remember(&client(), &shared, keep).await;
     });
+}
+
+/// How many days "Remember me" lasts on this server; 0 when it is off or
+/// the server predates it (the sign-in page then doesn't offer it).
+fn remember_days(server: &ServerState) -> u32 {
+    match server {
+        ServerState::Ready(info) => info.remember_days.unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// On load: resumes this browser's session from its cookie, if it has one
@@ -146,6 +157,8 @@ pub(crate) struct Ctx {
     pub(crate) note: RwSignal<Option<String>>,
     /// Shown on the sign-in screen (after a password reset).
     pub(crate) signin_note: RwSignal<Option<String>>,
+    /// "Remember me" is ticked on the sign-in screen (#78).
+    pub(crate) remember_me: RwSignal<bool>,
     pub(crate) email: RwSignal<String>,
     /// Bumped whenever the decrypted vault changes.
     pub(crate) rev: RwSignal<u64>,
@@ -256,6 +269,7 @@ impl Ctx {
             editor_tab: StoredValue::new(0),
             note: RwSignal::new(None),
             signin_note: RwSignal::new(None),
+            remember_me: RwSignal::new(false),
             email: RwSignal::new(String::new()),
             rev: RwSignal::new(0),
             workspace: RwSignal::new(None),
@@ -383,7 +397,7 @@ impl Ctx {
         self.account.set_value(Some(a));
         self.screen.set(Screen::Vault);
         self.rev.update(|r| *r += 1);
-        remember(shared.clone());
+        remember(shared.clone(), self.remember_me.get_untracked());
         crate::welcome::after_sign_in(self, shared);
         self.sync().await;
     }
@@ -931,8 +945,31 @@ fn SignIn() -> impl IntoView {
                 </label>
                 <p class="caption">
                     "The master password is checked in this browser; only a key derived from it \
-                     is sent."
+                     is sent. "
+                    <a
+                        id="check-page"
+                        href=crate::text::CHECK_PAGE_URL
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        "Check this page"
+                    </a>
                 </p>
+                <Show when=move || { remember_days(&server.get()) > 0 }>
+                    <label class="check" title="This browser stays signed in, even after it is \
+                                                closed; the master password still unlocks the vault.">
+                        <input
+                            type="checkbox"
+                            id="remember-me"
+                            prop:checked=move || ctx.remember_me.get()
+                            on:change=move |ev| ctx.remember_me.set(event_target_checked(&ev))
+                        />
+                        {move || match remember_days(&server.get()) {
+                            1 => "Remember me for 1 day".to_string(),
+                            n => format!("Remember me for {n} days"),
+                        }}
+                    </label>
+                </Show>
                 <Show when=move || !crate::join::can_create(ctx)>
                     <p class="caption">"New here? Ask this server's admin for an invite link."</p>
                 </Show>

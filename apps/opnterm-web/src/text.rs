@@ -37,6 +37,16 @@ impl ServerState {
 }
 
 /// Why Connect and Files are missing.
+/// How to check, from outside, that a server serves an official build of
+/// this page (`deploy/check-web.sh`). A check the server showed about
+/// itself would prove nothing, so this only points to the script.
+pub const CHECK_PAGE_URL: &str = "https://github.com/Stevy2191/OpnTerm/blob/main/docs/SERVER.md#checking-the-page-your-server-serves";
+
+/// The check, as typed on one's own computer, for the server at `origin`.
+pub fn check_page_command(origin: &str) -> String {
+    format!("deploy/check-web.sh {origin}")
+}
+
 pub const TERMINALS_OFF: &str = "Browser terminals are turned off on this server, so this page \
      can't open sessions or files. You can still see and edit your hosts. An admin can turn \
      them on.";
@@ -340,6 +350,7 @@ mod tests {
             require_2fa: false,
             sessions_key: None,
             browser_terminals: None,
+            remember_days: None,
         };
         assert_eq!(
             status_text(&ServerState::Ready(info)),
@@ -359,6 +370,7 @@ mod tests {
                 require_2fa: false,
                 sessions_key: None,
                 browser_terminals: t,
+                remember_days: None,
             })
         };
         assert!(info(Some(true)).browser_terminals());

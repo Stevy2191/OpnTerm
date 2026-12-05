@@ -447,7 +447,11 @@ finds their way in the other:
   background, followed by the sign-in animation. **Reloading the page** keeps you
   signed in but locked: the master password (or the passkey) opens it again, with no
   email or two-factor code, until the browser closes or you sign out (see
-  [the security model](SECURITY-MODEL.md)).
+  [the security model](SECURITY-MODEL.md)). Tick **Remember me** when signing in to
+  stay signed in after the browser closes too, for as long as the admin allows (30
+  days unless changed in **Settings → Users and invites**; 0 there turns it off, and
+  a shorter period also applies to browsers already remembered). The vault still
+  opens only with the master password or the passkey.
 
 - **Encryption still happens in the browser.** The master password, the vault and the
   SSH keys exist only in the browser tab, and SSH sessions are encrypted from the tab
@@ -560,7 +564,9 @@ finds their way in the other:
 
 Each release lists the web client's files and their SHA-256 hashes in its signed
 `SHA256SUMS` (`opnterm-web-X.Y.Z.tar.gz` and `opnterm-web-X.Y.Z.files.sha256`), and
-the release's server image serves exactly those files. To check what a server is
+the release's server image serves exactly those files. The web page links here
+(**Check this page** on the sign-in screen and in the status bar), and **Settings →
+Server and updates** shows the command for that server. To check what a server is
 actually sending browsers:
 
 ```sh

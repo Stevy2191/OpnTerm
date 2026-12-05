@@ -186,6 +186,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                 update_check: None,
                 server_sessions_new_accounts: None,
                 discovery: None,
+                remember_days: None,
             },
         )
         .await
@@ -319,6 +320,7 @@ async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, store
             update_check: None,
             server_sessions_new_accounts: None,
             discovery: None,
+            remember_days: None,
         },
     )
     .await

@@ -689,7 +689,8 @@ fn admin_endpoints_require_admin() {
                     "server_sessions_new_accounts": false,
                     "signin_animation": "molten_pour", "update_check": false,
                     "discovery": {"enabled": true, "shared_inventory": false,
-                                  "scheduled_scans": false}})
+                                  "scheduled_scans": false},
+                    "remember_days": 30})
         )
     );
     let (st, v) = s.put_auth("/v1/admin/settings", &a, &settings);
@@ -700,6 +701,7 @@ fn admin_endpoints_require_admin() {
     want["server_sessions_new_accounts"] = json!(false);
     want["discovery"] =
         json!({"enabled": true, "shared_inventory": false, "scheduled_scans": false});
+    want["remember_days"] = json!(30);
     assert_eq!((st, &v), (200, &want));
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["registration_open"], true);

@@ -21,8 +21,9 @@ pub mod paths {
     pub const LOGIN: &str = "/v1/login";
     pub const LOGIN_TOTP: &str = "/v1/login/totp";
     pub const TOKEN_REFRESH: &str = "/v1/token/refresh";
-    /// `POST`, signed in (the web page): the server sets an `HttpOnly`
-    /// cookie that resumes this session after a reload.
+    /// `POST`, signed in (the web page), with a [`crate::RememberRequest`]:
+    /// the server sets an `HttpOnly` cookie that resumes this session after
+    /// a reload.
     pub const TOKEN_REMEMBER: &str = "/v1/token/remember";
     /// `POST`, with that cookie: [`crate::Tokens`] for its session, and the
     /// cookie rotated. The cookie is only sent here.
@@ -321,6 +322,12 @@ pub struct InfoResponse {
     /// page was only served while it was on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_terminals: Option<bool>,
+    /// How many days "Remember me" keeps a browser signed in (the admin's
+    /// [`AdminSettings::remember_days`]); 0 when an admin turned it off.
+    /// `None` from a server that predates it: the sign-in page then offers
+    /// no "Remember me".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -523,6 +530,16 @@ pub enum LoginResponse {
     TotpSetupRequired { challenge: String },
 }
 
+/// The body of [`paths::TOKEN_REMEMBER`]. `{}` (a page that predates
+/// "Remember me") is a cookie that ends when the browser closes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RememberRequest {
+    /// "Remember me" was ticked: the cookie outlives the browser, for the
+    /// admin's [`AdminSettings::remember_days`].
+    #[serde(default)]
+    pub remember: bool,
+}
+
 /// The answer of [`paths::TOKEN_RESUME`]. Nothing to resume is not an
 /// error: every page load asks, and most have no cookie.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -672,7 +689,18 @@ pub struct AdminSettings {
     /// Network discovery's switches. `None` as for the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<discovery::Settings>,
+    /// The longest "Remember me" keeps a browser signed in, in days
+    /// (0 to [`REMEMBER_DAYS_MAX`]; 0 turns "Remember me" off). Lowering it
+    /// shortens browsers already remembered too. `None` as for the fields
+    /// above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_days: Option<u32>,
 }
+
+/// "Remember me" on a server where no admin set its period.
+pub const REMEMBER_DAYS_DEFAULT: u32 = 30;
+/// The longest period an admin can set for "Remember me".
+pub const REMEMBER_DAYS_MAX: u32 = 365;
 
 /// The sign-in animation when nobody chose one.
 pub const DEFAULT_SIGNIN_ANIMATION: &str = "molten_pour";

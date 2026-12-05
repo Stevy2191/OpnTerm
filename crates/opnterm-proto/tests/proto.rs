@@ -134,6 +134,7 @@ fn roundtrip_every_type() {
         require_2fa: true,
         sessions_key: Some(b(32)),
         browser_terminals: Some(true),
+        remember_days: None,
     });
     rt(PreloginRequest {
         email: "a@b.c".into(),
@@ -260,6 +261,7 @@ fn roundtrip_every_type() {
         update_check: None,
         server_sessions_new_accounts: None,
         discovery: None,
+        remember_days: None,
     });
     rt(AdminSettings {
         registration_open: true,
@@ -273,6 +275,7 @@ fn roundtrip_every_type() {
         update_check: None,
         server_sessions_new_accounts: None,
         discovery: None,
+        remember_days: None,
     });
     // Older peers neither send nor expect the field.
     let old: AdminSettings =

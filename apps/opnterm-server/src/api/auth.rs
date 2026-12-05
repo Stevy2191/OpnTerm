@@ -11,8 +11,8 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use opnterm_proto::{
     B64, Empty, ErrorCode, KdfParamsWire, LoginRequest, LoginResponse, LogoutRequest,
-    PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest, ResumeResponse, Tokens,
-    UserInfo, normalize_email,
+    PreloginRequest, PreloginResponse, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX, RefreshRequest,
+    RegisterRequest, RememberRequest, ResumeResponse, Tokens, UserInfo, normalize_email,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use zeroize::Zeroizing;
@@ -722,25 +722,62 @@ pub async fn refresh(
 /// its own for the page's session, so a reload does not sign the page out.
 /// `HttpOnly` (the page's scripts never see it), `SameSite=Strict` (another
 /// site's requests don't carry it), sent only to [`paths::TOKEN_RESUME`],
-/// and `Secure` when the server is reached over HTTPS. No `Max-Age`: it ends
-/// when the browser closes.
+/// and `Secure` when the server is reached over HTTPS. No `Max-Age`, so it
+/// ends when the browser closes, unless "Remember me" was ticked (#78).
 const RESUME_COOKIE: &str = "opnterm_resume";
 
-fn resume_cookie(state: &AppState, token: Option<&str>) -> HeaderValue {
+/// The admin's "Remember me" period, in days (text; 0 turns it off).
+pub(crate) const REMEMBER_DAYS_SETTING: &str = "remember_days";
+
+/// How many days "Remember me" keeps a browser signed in: the admin's
+/// setting, [`REMEMBER_DAYS_DEFAULT`] until one is saved.
+pub(crate) fn remember_days(c: &Connection) -> Result<u32, AppError> {
+    Ok(db::get_text_setting(c, REMEMBER_DAYS_SETTING)?
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(REMEMBER_DAYS_DEFAULT)
+        .min(REMEMBER_DAYS_MAX))
+}
+
+/// What the resume cookie should live for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CookieLife {
+    /// Until the browser closes.
+    Browser,
+    /// This many more seconds ("Remember me").
+    Seconds(i64),
+}
+
+/// A remembered session's cookie life at `now`, or `None` once its period
+/// is over. `remember_from` is `None` for a session that was not
+/// remembered; `days` is the admin's period now (0: off, so the cookie ends
+/// with the browser from here on).
+fn remembered_life(remember_from: Option<i64>, days: u32, now: i64) -> Option<CookieLife> {
+    match remember_from {
+        Some(from) if days > 0 => {
+            let left = from + i64::from(days) * 24 * 60 * 60 - now;
+            (left > 0).then_some(CookieLife::Seconds(left))
+        }
+        _ => Some(CookieLife::Browser),
+    }
+}
+
+fn resume_cookie(state: &AppState, token: Option<(&str, CookieLife)>) -> HeaderValue {
     // A token is URL-safe base64, so this is always a valid header value.
     HeaderValue::from_str(&cookie_text(&state.public_url, token)).expect("cookie is ASCII")
 }
 
-/// The `Set-Cookie` value: the token, or `None` to forget the cookie.
-fn cookie_text(public_url: &str, token: Option<&str>) -> String {
+/// The `Set-Cookie` value: the token and how long it lives, or `None` to
+/// forget the cookie.
+fn cookie_text(public_url: &str, token: Option<(&str, CookieLife)>) -> String {
     let secure = if public_url.starts_with("https://") {
         "; Secure"
     } else {
         ""
     };
     let (value, age) = match token {
-        Some(t) => (t, ""),
-        None => ("", "; Max-Age=0"),
+        Some((t, CookieLife::Browser)) => (t, String::new()),
+        Some((t, CookieLife::Seconds(s))) => (t, format!("; Max-Age={s}")),
+        None => ("", "; Max-Age=0".to_string()),
     };
     format!(
         "{RESUME_COOKIE}={value}; Path={}; HttpOnly; SameSite=Strict{secure}{age}",
@@ -760,19 +797,35 @@ fn resume_token(headers: &HeaderMap) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-/// Signed in, in a browser: sets the resume cookie for this session.
-pub async fn remember(S(state): S<State>, user: AuthUser) -> Result<Response, AppError> {
+/// Signed in, in a browser: sets the resume cookie for this session. With
+/// "Remember me" (and the admin allowing it) the cookie outlives the
+/// browser for the admin's period; otherwise it ends with the browser.
+pub async fn remember(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<RememberRequest>,
+) -> Result<Response, AppError> {
     let sid = user.sid;
-    let token = state
+    let (token, life) = state
         .db
-        .call(move |c| issue_refresh(c, &sid, now()))
+        .call(move |c| {
+            let now = now();
+            let days = remember_days(c)?;
+            let from = (req.remember && days > 0).then_some(now);
+            c.execute(
+                "UPDATE sessions SET remember_from = ?2 WHERE id = ?1",
+                params![sid, from],
+            )?;
+            let life = remembered_life(from, days, now).unwrap_or(CookieLife::Browser);
+            Ok((issue_refresh(c, &sid, now)?, life))
+        })
         .await?;
-    let cookie = resume_cookie(&state, Some(&token));
+    let cookie = resume_cookie(&state, Some((&token, life)));
     Ok(([(header::SET_COOKIE, cookie)], Json(Empty {})).into_response())
 }
 
 enum ResumeOutcome {
-    Ok(UserInfo, String, String, String),
+    Ok(UserInfo, String, String, String, CookieLife),
     /// Already rotated: another tab of this browser resumed with it a
     /// moment ago, and the browser now holds the newer one.
     Rotated,
@@ -827,6 +880,18 @@ pub async fn resume(
             if user.disabled {
                 return Ok(ResumeOutcome::Disabled);
             }
+            let from: Option<i64> = tx.query_row(
+                "SELECT remember_from FROM sessions WHERE id = ?1",
+                [&sid],
+                |r| r.get(0),
+            )?;
+            let Some(life) = remembered_life(from, remember_days(&tx)?, now) else {
+                // "Remember me" ran out: the session ends, and the browser
+                // signs in again.
+                revoke_session(&tx, &sid)?;
+                tx.commit()?;
+                return Ok(ResumeOutcome::Unauthorized);
+            };
             tx.execute(
                 "UPDATE refresh_tokens SET used = 1 WHERE token_hash = ?1",
                 [&hash[..]],
@@ -838,13 +903,16 @@ pub async fn resume(
             let refresh = issue_refresh(&tx, &sid, now)?;
             let cookie = issue_refresh(&tx, &sid, now)?;
             tx.commit()?;
-            Ok(ResumeOutcome::Ok(user.info, sid, refresh, cookie))
+            Ok(ResumeOutcome::Ok(user.info, sid, refresh, cookie, life))
         })
         .await?;
     let forget = [(header::SET_COOKIE, resume_cookie(&state, None))];
     Ok(match outcome {
-        ResumeOutcome::Ok(user, sid, refresh, cookie) => (
-            [(header::SET_COOKIE, resume_cookie(&state, Some(&cookie)))],
+        ResumeOutcome::Ok(user, sid, refresh, cookie, life) => (
+            [(
+                header::SET_COOKIE,
+                resume_cookie(&state, Some((&cookie, life))),
+            )],
             Json(ResumeResponse::Resumed(tokens(&state, user, sid, refresh))),
         )
             .into_response(),
@@ -907,17 +975,51 @@ mod tests {
 
     #[test]
     fn resume_cookie_text() {
+        let browser = Some(("abc", CookieLife::Browser));
         assert_eq!(
-            cookie_text("https://opnterm.example.net/", Some("abc")),
+            cookie_text("https://opnterm.example.net/", browser),
             "opnterm_resume=abc; Path=/v1/token/resume; HttpOnly; SameSite=Strict; Secure"
         );
         assert_eq!(
-            cookie_text("http://localhost/", Some("abc")),
+            cookie_text("http://localhost/", browser),
             "opnterm_resume=abc; Path=/v1/token/resume; HttpOnly; SameSite=Strict"
+        );
+        assert_eq!(
+            cookie_text(
+                "https://opnterm.example.net/",
+                Some(("abc", CookieLife::Seconds(3600)))
+            ),
+            "opnterm_resume=abc; Path=/v1/token/resume; HttpOnly; SameSite=Strict; Secure; \
+             Max-Age=3600"
         );
         assert_eq!(
             cookie_text("https://opnterm.example.net/", None),
             "opnterm_resume=; Path=/v1/token/resume; HttpOnly; SameSite=Strict; Secure; Max-Age=0"
+        );
+    }
+
+    #[test]
+    fn remembered_cookie_life() {
+        const DAY: i64 = 24 * 60 * 60;
+        // Not remembered: ends with the browser, whatever the period.
+        assert_eq!(remembered_life(None, 30, 1000), Some(CookieLife::Browser));
+        // Remembered: what is left of the period.
+        assert_eq!(
+            remembered_life(Some(1000), 30, 1000 + DAY),
+            Some(CookieLife::Seconds(29 * DAY))
+        );
+        // A shorter period applies to browsers already remembered.
+        assert_eq!(
+            remembered_life(Some(1000), 7, 1000 + DAY),
+            Some(CookieLife::Seconds(6 * DAY))
+        );
+        // Over: the session ends.
+        assert_eq!(remembered_life(Some(1000), 1, 1000 + DAY), None);
+        assert_eq!(remembered_life(Some(1000), 7, 1000 + 8 * DAY), None);
+        // Turned off: the cookie ends with the browser from now on.
+        assert_eq!(
+            remembered_life(Some(1000), 0, 1000 + 8 * DAY),
+            Some(CookieLife::Browser)
         );
     }
 

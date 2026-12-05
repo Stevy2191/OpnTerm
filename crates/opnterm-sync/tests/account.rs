@@ -374,6 +374,7 @@ async fn admin_calls() {
             update_check: None,
             server_sessions_new_accounts: None,
             discovery: None,
+            remember_days: None,
         }
     );
     let s = admin_set_settings(
@@ -388,6 +389,7 @@ async fn admin_calls() {
             update_check: None,
             server_sessions_new_accounts: None,
             discovery: None,
+            remember_days: None,
         },
     )
     .await

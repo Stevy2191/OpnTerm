@@ -53,6 +53,7 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
             crate::sessions::NEW_ACCOUNTS_SETTING,
         )?),
         discovery: Some(crate::discovery::read_settings(c)?),
+        remember_days: Some(super::auth::remember_days(c)?),
     })
 }
 
@@ -70,6 +71,15 @@ pub async fn put_settings(
         .is_some_and(|a| !opnterm_proto::valid_animation_id(a))
     {
         return Err(AppError::bad_request("unknown sign-in animation"));
+    }
+    if req
+        .remember_days
+        .is_some_and(|d| d > opnterm_proto::REMEMBER_DAYS_MAX)
+    {
+        // REMEMBER_DAYS_MAX.
+        return Err(AppError::bad_request(
+            "Remember me can last at most 365 days",
+        ));
     }
     if req
         .server_sessions
@@ -122,6 +132,9 @@ pub async fn put_settings(
             if let Some(a) = &req.signin_animation {
                 put(ANIMATION_SETTING, a)?;
             }
+            if let Some(d) = req.remember_days {
+                put(super::auth::REMEMBER_DAYS_SETTING, &d.to_string())?;
+            }
             if let Some(d) = &req.discovery {
                 crate::discovery::save_settings(&tx, d)?;
             }
@@ -156,7 +169,8 @@ pub async fn put_settings(
     }
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
-         server_sessions={}/{} new_accounts={} signin_animation={} update_check={}",
+         server_sessions={}/{} new_accounts={} signin_animation={} update_check={} \
+         remember_days={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
@@ -164,7 +178,8 @@ pub async fn put_settings(
         policy.stored,
         s.server_sessions_new_accounts.unwrap_or(false),
         s.signin_animation.as_deref().unwrap_or(""),
-        s.update_check.unwrap_or(false)
+        s.update_check.unwrap_or(false),
+        s.remember_days.unwrap_or(0)
     );
     Ok(Json(s))
 }

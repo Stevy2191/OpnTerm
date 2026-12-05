@@ -1548,6 +1548,17 @@ pub(crate) fn StatusBar() -> impl IntoView {
             <Show when=move || terms.active.get().is_none()>
                 <span class="status-item" title=server>{sync}</span>
             </Show>
+            <a
+                class="status-item status-link check-page"
+                id="check-page"
+                href=crate::text::CHECK_PAGE_URL
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Check from your own computer that this server serves an official build \
+                       of this page"
+            >
+                "Check this page"
+            </a>
         </footer>
     }
 }

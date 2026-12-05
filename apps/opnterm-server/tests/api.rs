@@ -416,11 +416,15 @@ fn cookie_value(set_cookie: &str) -> String {
 }
 
 fn remember(s: &Server, access: Option<&str>) -> reqwest::blocking::Response {
+    remember_with(s, access, &json!({}))
+}
+
+fn remember_with(s: &Server, access: Option<&str>, body: &Value) -> reqwest::blocking::Response {
     let mut r = s
         .client
         .post(format!("{}/v1/token/remember", s.base))
         .header("OpnTerm-Api", "1")
-        .json(&json!({}));
+        .json(body);
     if let Some(a) = access {
         r = r.bearer_auth(a);
     }
@@ -526,6 +530,106 @@ fn a_browser_session_resumes_from_its_cookie() {
     assert_eq!(r.status(), 200);
     assert!(set_resume_cookie(&r).unwrap().contains("Max-Age=0"));
     assert_eq!(status(resume(&s, Some(&c3))), "nothing");
+}
+
+/// The `Max-Age` a resume cookie was set with, if any.
+fn max_age(set_cookie: &str) -> Option<i64> {
+    set_cookie
+        .split(';')
+        .find_map(|p| p.trim().strip_prefix("Max-Age="))
+        .map(|v| v.parse().unwrap())
+}
+
+/// "Remember me" (#78): the cookie outlives the browser for the admin's
+/// period, a shorter period applies to browsers already remembered, 0
+/// turns it off, and once the period is over the session ends.
+#[test]
+fn remember_me_keeps_a_browser_signed_in_for_the_admins_period() {
+    const DAY: i64 = 24 * 60 * 60;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, reg) = with_admin(dir.path());
+    let admin_access = reg["access_token"].as_str().unwrap().to_string();
+    let settings = |days: u32| {
+        s.put_auth(
+            "/v1/admin/settings",
+            &admin_access,
+            &json!({"registration_open": false, "require_2fa": false, "remember_days": days}),
+        )
+    };
+
+    // The sign-in page learns the period from the server's info: 30 days
+    // until an admin sets one.
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["remember_days"], 30);
+    let (_, v) = s.get_auth("/v1/admin/settings", &admin_access);
+    assert_eq!(v["remember_days"], 30);
+
+    // Not ticked: ends with the browser, as before.
+    let (_, v) = s.post("/v1/login", &admin.login_body());
+    let r = remember_with(
+        &s,
+        Some(v["access_token"].as_str().unwrap()),
+        &json!({"remember": false}),
+    );
+    assert_eq!(max_age(&set_resume_cookie(&r).unwrap()), None);
+
+    // Ticked: the whole period, and again after each resume.
+    let (_, v) = s.post("/v1/login", &admin.login_body());
+    let r = remember_with(
+        &s,
+        Some(v["access_token"].as_str().unwrap()),
+        &json!({"remember": true}),
+    );
+    let set = set_resume_cookie(&r).unwrap();
+    let age = max_age(&set).expect("a cookie that outlives the browser");
+    assert!((30 * DAY - 5..=30 * DAY).contains(&age), "{set}");
+    let r = resume(&s, Some(&cookie_value(&set)));
+    let set = set_resume_cookie(&r).unwrap();
+    assert!(max_age(&set).unwrap() > 29 * DAY, "{set}");
+    assert_eq!(status(r), "resumed");
+
+    // The admin shortens the period: browsers already remembered follow.
+    let (st, v) = settings(7);
+    assert_eq!((st, &v["remember_days"]), (200, &json!(7)));
+    assert_eq!(s.get("/v1/info").1["remember_days"], 7);
+    let r = resume(&s, Some(&cookie_value(&set)));
+    let set = set_resume_cookie(&r).unwrap();
+    assert!(max_age(&set).unwrap() <= 7 * DAY, "{set}");
+
+    // The period is over (remembered 8 days ago): the session ends.
+    let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+    c.execute(
+        "UPDATE sessions SET remember_from = remember_from - ?1 WHERE remember_from IS NOT NULL",
+        [8 * DAY],
+    )
+    .unwrap();
+    let r = resume(&s, Some(&cookie_value(&set)));
+    assert!(set_resume_cookie(&r).unwrap().contains("Max-Age=0"));
+    assert_eq!(status(r), "nothing");
+    let left: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE remember_from IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "the expired session is revoked");
+
+    // Turned off: the page offers nothing, and a tick changes nothing.
+    assert_eq!(settings(0).0, 200);
+    assert_eq!(s.get("/v1/info").1["remember_days"], 0);
+    let (_, v) = s.post("/v1/login", &admin.login_body());
+    let r = remember_with(
+        &s,
+        Some(v["access_token"].as_str().unwrap()),
+        &json!({"remember": true}),
+    );
+    assert_eq!(max_age(&set_resume_cookie(&r).unwrap()), None);
+
+    // At most a year.
+    let (st, v) = settings(366);
+    assert_eq!((st, code(&v)), (400, "bad_request"));
+    assert_eq!(settings(365).0, 200);
 }
 
 #[test]

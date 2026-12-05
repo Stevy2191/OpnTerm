@@ -170,7 +170,13 @@ apps, with the limits of a page served by the server:
   browser a cookie holding a refresh token of its own for that session: `HttpOnly`
   (the page's scripts can't read it), `SameSite=Strict` (requests from other sites
   don't carry it), sent only to the one address that resumes the session, `Secure`
-  when the server's address is `https://`, and gone when the browser closes. A reload
+  when the server's address is `https://`, and gone when the browser closes, unless
+  **Remember me** was ticked: then it lasts for the admin's period (30 days unless
+  changed, at most 365, 0 turns it off), the server checks that period again at each
+  reload, so lowering it shortens browsers already remembered, and once it is over
+  the server ends the session. A remembered browser is one anyone using that
+  computer's account can bring back to the lock screen, so leave it unticked on
+  shared computers. A reload
   trades it for new tokens and a new cookie, then asks for the master password (or
   the passkey) to unlock: it skips the email, the password check and two-factor, but
   the cookie opens nothing in the vault. Anyone who can use your unlocked computer's

@@ -1524,6 +1524,7 @@ impl WorkspacesPane {
                                     update_check: None,
                                     server_sessions_new_accounts: None,
                                     discovery: None,
+                                    remember_days: None,
                                 },
                                 cx,
                             )
@@ -1551,6 +1552,7 @@ impl WorkspacesPane {
                                     update_check: None,
                                     server_sessions_new_accounts: None,
                                     discovery: None,
+                                    remember_days: None,
                                 },
                                 cx,
                             )
@@ -1583,6 +1585,7 @@ impl WorkspacesPane {
                                     update_check: None,
                                     server_sessions_new_accounts: None,
                                     discovery: None,
+                                    remember_days: None,
                                 },
                                 cx,
                             )
@@ -1602,6 +1605,7 @@ impl WorkspacesPane {
                     update_check: None,
                     server_sessions_new_accounts: None,
                     discovery: None,
+                    remember_days: None,
                 };
                 g = g
                     .child(row(
