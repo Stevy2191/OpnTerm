@@ -80,7 +80,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   and each physical disk's model, SSD/HDD, size, busy %, read/write and latency),
   network interfaces (address, up/down, receive and send rates), uptime, system
   information (hostname, OS, kernel, architecture, CPU model, virtualization) and the
-  recent SSH logins, newest first, with who is still logged in. Missing values show "—";
+  recent SSH logins, newest first, with who is still logged in. On a host with Docker,
+  its containers: how many are up, then each with its state, the ones that need
+  attention (unhealthy, restarting, exited with an error) first. Missing values show "—";
   a source the host does not let a normal user read says so.
 - While the tab is in front, the figures refresh every 5 seconds over the same SSH
   connection the Dashboard keeps (no extra sign-in, nothing installed, no sudo).

@@ -43,7 +43,8 @@ use gpui::{
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::ResolvedCredential;
 use opnterm_core::metrics_history::HistoryReader;
-use opnterm_metrics::{HistoryPoint, HostDetail, ProbeError};
+use opnterm_metrics::containers::{container_lines, container_text, docker_summary};
+use opnterm_metrics::{DockerState, HistoryPoint, HostDetail, ProbeError};
 use opnterm_state::dashboard::{Badge, uptime_text};
 use opnterm_state::metrics_page::rate_text;
 use opnterm_state::metrics_page::{
@@ -72,12 +73,13 @@ const GRAPH_H: f32 = 84.0;
 const MINI_GRAPH_H: f32 = 26.0;
 
 /// Every panel's element id (each keeps its scroll position).
-const PANEL_IDS: [&str; 7] = [
+const PANEL_IDS: [&str; 8] = [
     "mx-cpu",
     "mx-mem",
     "mx-disk",
     "mx-net",
     "mx-logins",
+    "mx-docker",
     "mx-uptime",
     "mx-system",
 ];
@@ -1451,6 +1453,81 @@ impl MetricsView {
         body
     }
 
+    /// The containers (#84): how many are up, then each with its state,
+    /// problems first. As the web page's Metrics shows them.
+    fn docker_body(&self, d: Option<&HostDetail>, theme: &Theme) -> gpui::Div {
+        let Some(d) = d else {
+            return div().child(caption(DASH, theme));
+        };
+        let lines = match &d.docker {
+            DockerState::Absent => return div().child(caption(DASH, theme)),
+            DockerState::NoPermission => {
+                return div().child(caption(
+                    "Docker is installed, but the account OpnTerm signs in with may not use \
+                     it (it needs to be in the docker group).",
+                    theme,
+                ));
+            }
+            DockerState::Containers(_) => container_lines(&d.docker),
+        };
+        let Some((summary, tone)) = docker_summary(&lines) else {
+            return div().child(caption("No containers.", theme));
+        };
+        let color = |tone: &str| match tone {
+            "ok" => theme.success,
+            "warn" => theme.warning,
+            "err" => theme.danger,
+            _ => theme.text_muted,
+        };
+        let problems = lines.iter().filter(|c| c.problem).count();
+        let mut head = div().flex().flex_row().items_baseline().gap(px(8.0)).child(
+            div()
+                .text_size(px(18.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(if tone == "ok" {
+                    theme.text
+                } else {
+                    color(tone)
+                })
+                .child(summary),
+        );
+        if problems > 0 {
+            head = head.child(caption(
+                match problems {
+                    1 => "1 needs attention".to_string(),
+                    n => format!("{n} need attention"),
+                },
+                theme,
+            ));
+        }
+        let mut body = div().child(head);
+        for c in &lines {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(12.0))
+                    .py(px(3.0))
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.4))
+                    .text_size(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(c.name.clone()),
+                    )
+                    .child(pill(container_text(c.state), color(c.tone()), theme)),
+            );
+        }
+        body
+    }
+
     /// The badge and its colour.
     fn status(&self, now: i64, theme: &Theme) -> (String, Hsla) {
         if self.info.unlock.is_none() {
@@ -1716,6 +1793,21 @@ impl Render for MetricsView {
             &theme,
             cx,
         );
+        // Docker beside the logins, on hosts that have it.
+        let docker = d
+            .filter(|d| !matches!(d.docker, DockerState::Absent))
+            .map(|_| {
+                self.panel(
+                    "mx-docker",
+                    "Docker",
+                    None,
+                    LOGINS_H,
+                    self.docker_body(d, &theme),
+                    &theme,
+                    cx,
+                )
+            });
+        let has_docker = docker.is_some();
         // Uptime above system information, as tall as its row.
         let stack = |height: f32, this: &Self, cx: &mut Context<Self>| {
             div()
@@ -1752,7 +1844,8 @@ impl Render for MetricsView {
                     .child(sized(disk, 1))
                     .child(sized(net, 2))
                     .child(sized(side, 1))
-                    .child(sized(logins, 3))
+                    .child(sized(logins, if has_docker { 2 } else { 3 }))
+                    .children(docker.map(|p| sized(p, 1)))
             }
             2 => {
                 let side = stack(BIG_H, self, cx);
@@ -1762,6 +1855,7 @@ impl Render for MetricsView {
                     .child(sized(side, 1))
                     .child(sized(net, 2))
                     .child(sized(logins, 2))
+                    .children(docker.map(|p| sized(p, 2)))
             }
             _ => {
                 let side = stack(UPTIME_H + GAP + 220.0, self, cx);
@@ -1771,6 +1865,7 @@ impl Render for MetricsView {
                     .child(sized(side, 1))
                     .child(sized(net, 1))
                     .child(sized(logins, 1))
+                    .children(docker.map(|p| sized(p, 1)))
             }
         };
         root = root.child(grid);

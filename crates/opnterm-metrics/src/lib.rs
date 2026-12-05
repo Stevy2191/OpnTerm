@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod attention;
+pub mod containers;
 pub mod detail;
 pub mod probe;
 pub mod sample;
