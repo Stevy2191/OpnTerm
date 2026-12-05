@@ -25,7 +25,8 @@ inventory and topology pages. The web page keeps the app's layout from 0.4.1.
 **Not in this release:** sign-in passkeys from any passkey manager (#70), the
 installer's admin account and sign-in by username (server-web plan 5b to 5d),
 the app's "Connect to a server" and "Manage server…" (2a, 2b), and part 7's
-browser-only lifecycle test and screenshots. Those are 0.4.3.
+browser-only lifecycle test and screenshots. Those were planned for 0.4.3
+and are now 0.4.4.
 Of Panopticon, only discovery, inventory and topology: no network access
 control, RADIUS, enforcement, captive portal, rogue DHCP detection or switch
 traffic graphs.
@@ -50,7 +51,7 @@ traffic graphs.
 | 4: discovery on the server: the scan, its settings and limits | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 5: discovery in the web page: the Discovery tab and the inventory | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 | 6: topology: switches, LLDP and CDP neighbours, where each device is plugged in | Done | 2026-12-04 · see the commit · LordSodomiser (Claude) |
-| 7: the browser-only lifecycle test, docs and screenshots | Docs done; the test and screenshots moved to 0.4.3 | 2026-12-04 · see the commit · LordSodomiser (Claude) |
+| 7: the browser-only lifecycle test, docs and screenshots | Docs done; the test and screenshots moved to 0.4.4 | 2026-12-04 · see the commit · LordSodomiser (Claude) |
 
 ## Decisions (2026-12-04, with the owner)
 
@@ -289,7 +290,7 @@ Panopticon's Topology page, for networks with managed switches.
 
 ## Part 7: the browser-only lifecycle test, docs and screenshots
 
-**Moved to 0.4.3, except the docs** (the owner, 2026-12-04): see "Changes to
+**Moved to 0.4.4, except the docs** (the owner, 2026-12-04; first to 0.4.3): see "Changes to
 the plan".
 
 - **`tests/web`: a test that never uses an app or seeding.** From a fresh
@@ -483,3 +484,9 @@ the plan".
   6. `docs/FEATURES.md` lists the apps' features and is unchanged. Also for
   the release: `capture_is_off_without_net_raw` now expects the helper's
   "Linux only" outside Linux, where it failed on macOS CI.
+- 2026-12-04, the owner: 0.4.3 is a small release of fixes (the w8_setup
+  test after the resume cookie, a terminal resize while connecting reaching
+  the host (#81), Kept on the server folded to one line (#82)). Part 7's
+  lifecycle test and screenshots move to 0.4.4, with the rest that was
+  planned for 0.4.3 (#70, the installer's admin account and sign-in by
+  username, the app's Connect to a server).
