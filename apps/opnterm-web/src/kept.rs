@@ -26,6 +26,12 @@ type Call = Box<dyn FnOnce(Net) -> std::pin::Pin<Box<dyn Future<Output = Result<
 
 /// How often it refreshes while shown.
 const REFRESH_MS: u64 = 30_000;
+/// Whether "Kept on the server" is open in the sidebar ("1" or "0").
+const OPEN_KEY: &str = "opnterm.kept-open";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
 
 fn net(ctx: Ctx) -> Option<Net> {
     let shared = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared()))?;
@@ -505,21 +511,59 @@ pub fn KeptOnServer() -> impl IntoView {
             ..Draft::default()
         }));
     };
+    // One line with a count until opened (#82); remembered in this browser.
+    let open = RwSignal::new(
+        storage()
+            .and_then(|s| s.get_item(OPEN_KEY).ok().flatten())
+            .as_deref()
+            == Some("1"),
+    );
+    let toggle = move |_| {
+        let now = !open.get_untracked();
+        open.set(now);
+        if let Some(s) = storage() {
+            let _ = s.set_item(OPEN_KEY, if now { "1" } else { "0" });
+        }
+    };
+    let heading = move || {
+        let (hosts, schedules) = kept.with(|k| {
+            k.as_ref().map_or((0, 0), |k| {
+                (k.stored.credentials.len(), k.schedules.schedules.len())
+            })
+        });
+        match schedules {
+            0 => format!("Kept on the server ({hosts})"),
+            1 => format!("Kept on the server ({hosts}, 1 schedule)"),
+            n => format!("Kept on the server ({hosts}, {n} schedules)"),
+        }
+    };
     view! {
         <Show when=shown>
             <section class="running-list kept-list" aria-label="Kept on the server">
-                <h3>"Kept on the server"</h3>
-                <p class="muted small">
-                    "Hosts set to \u{201c}Kept\u{201d}: the server keeps their credential, sealed \
-                     with its key, and runs their tunnels and scheduled snippets with no device on."
-                </p>
-                <ul class="rows">{hosts}</ul>
-                <h3>"Scheduled snippets"</h3>
-                <ul class="rows">{schedules}</ul>
-                <Show when=move || draft.with(Option::is_none) && !ssh_hosts().is_empty()>
-                    <button class="secondary" on:click=new_schedule>"New scheduled snippet"</button>
+                <h3>
+                    <button
+                        type="button"
+                        class="list-toggle"
+                        id="kept-toggle"
+                        aria-expanded=move || open.get().to_string()
+                        title="Hosts set to \u{201c}Kept\u{201d}: the server keeps their credential, \
+                               sealed with its key, and runs their tunnels and scheduled snippets \
+                               with no device on."
+                        on:click=toggle
+                    >
+                        <span class="chevron" aria-hidden="true">{move || if open.get() { "\u{25be}" } else { "\u{25b8}" }}</span>
+                        {heading}
+                    </button>
+                </h3>
+                <Show when=move || open.get()>
+                    <ul class="rows">{hosts}</ul>
+                    <h3>"Scheduled snippets"</h3>
+                    <ul class="rows">{schedules}</ul>
+                    <Show when=move || draft.with(Option::is_none) && !ssh_hosts().is_empty()>
+                        <button class="secondary" on:click=new_schedule>"New scheduled snippet"</button>
+                    </Show>
+                    {form}
                 </Show>
-                {form}
                 <Show when=move || error.get().is_some()>
                     <p class="err small" role="alert">{move || error.get()}</p>
                 </Show>

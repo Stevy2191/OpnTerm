@@ -210,6 +210,21 @@ with Browser(1300, 900) as b:
     closed(b, "the editor closed")
     print("6 the Forwarding tab: a tunnel on the server added and removed")
 
+    # The sidebar's Kept on the server: one line with a count until opened
+    # (#82), and the choice kept in this browser.
+    b.wait("document.querySelector('#kept-toggle')?.innerText.includes('Kept on the server (1)')",
+           "the kept line", 45)
+    assert b.js("document.querySelector('#kept-toggle').getAttribute('aria-expanded')") == "false"
+    assert not b.js("!!document.querySelector('.kept-list .rows')"), "open before it was asked"
+    b.shot("w17-6-kept.png")
+    b.js("document.querySelector('#kept-toggle').click()")
+    b.wait("document.querySelector('.kept-list .rows')?.innerText.includes('cred-gone')", "the kept host")
+    assert b.js("localStorage.getItem('opnterm.kept-open')") == "1"
+    b.js("document.querySelector('#kept-toggle').click()")
+    b.wait("!document.querySelector('.kept-list .rows')", "closed again")
+    assert b.js("localStorage.getItem('opnterm.kept-open')") == "0"
+    print("6b Kept on the server: one line with a count, opens and closes, remembered")
+
     b.sync_now()
     b.assert_clean("7")
 print("w17_dead_ends passed")

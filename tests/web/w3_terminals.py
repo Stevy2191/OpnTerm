@@ -36,8 +36,20 @@ with Browser(1300, 800) as b:
     d = b.wait("document.querySelector('.dialog')?.innerText", "the host key question")
     if FINGERPRINT:
         assert FINGERPRINT in d, "the fingerprint the browser saw is not the host's"
+    # Resized while connecting: the session starts with the new size (#81).
+    b.call("Emulation.setDeviceMetricsOverride", width=900, height=560, deviceScaleFactor=1, mobile=False)
+    time.sleep(0.8)
     b.click(".dialog button", "Trust and connect")
     wait_screen("$", "the shell prompt")
+    b.type("stty size")
+    time.sleep(1.0)
+    pty = [l for l in b.screen().split("\n") if l.strip()][-2].split()
+    shown = b.js("[...document.querySelectorAll('.status-bar *, footer *')].map(e => e.innerText)"
+                 ".find(t => /^\\d+×\\d+$/.test(t))")
+    assert shown and shown.split("×") == [pty[1], pty[0]], (pty, shown)
+    print("1 resized while connecting: the PTY is", "x".join(pty))
+    b.call("Emulation.setDeviceMetricsOverride", width=1300, height=800, deviceScaleFactor=1, mobile=False)
+    time.sleep(0.8)
     b.type("echo hello-$((6*7)); stty size")
     wait_screen("hello-42", "command output")
     lines = [l for l in b.screen().split("\n") if l.strip()]

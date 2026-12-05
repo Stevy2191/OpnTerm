@@ -732,6 +732,14 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                     .try_update_value(|l| match l.get_mut(&id) {
                         Some(l) => {
                             l.session = Some(s.clone());
+                            // Resized while connecting (a text size, the
+                            // font arriving, a hidden tab shown): the
+                            // session started with the old size, and
+                            // resizes before now had no session to go to.
+                            let now = l.term.size();
+                            if (now.cols, now.rows) != (size.cols, size.rows) {
+                                s.resize(now);
+                            }
                             true
                         }
                         None => false,
