@@ -11,6 +11,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{Attention, HostSample};
+use opnterm_core::ids::HostId;
 
 /// How long the server keeps samples.
 pub const HISTORY_SECS: i64 = 30 * 24 * 60 * 60;
@@ -25,10 +26,38 @@ pub struct HostMetrics {
     pub alert_since_ms: Option<i64>,
 }
 
-/// `GET /v1/metrics`.
+/// Why the server checks none of an account's hosts (#73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotChecking {
+    /// The server has no sessions key (`OPNTERM_SESSIONS_KEY`).
+    NoSessionsKey,
+    /// The admin has not turned on credentials kept on the server.
+    KeptOff,
+    /// The admin has not allowed this account server sessions.
+    NotAllowed,
+}
+
+/// A host the server is to check (its credential is kept, with Collect
+/// metrics on) that has no sample yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub host: HostId,
+    /// Why the server won't connect to it (its network rules refuse the
+    /// address, say); `None`: the first check has not run yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+/// `GET /v1/metrics`. The fields after `hosts` are new in 0.4.3; an older
+/// server leaves them out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerMetrics {
     pub hosts: Vec<HostMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_checking: Option<NotChecking>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
 }
 
 /// `GET /v1/metrics/{host}?since=`, oldest first.

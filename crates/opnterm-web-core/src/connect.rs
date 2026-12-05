@@ -310,6 +310,13 @@ pub fn wants_kept(ws: &WorkspaceView, host: HostId) -> bool {
         .is_some_and(|h| settings(ws, h).server_sessions.value == ServerSessions::Stored)
 }
 
+/// Whether `host` is set up for the server's monitoring: its credential
+/// kept on the server and Collect metrics on, directly or inherited.
+pub fn wants_monitoring(ws: &WorkspaceView, host: &Host) -> bool {
+    let eff = settings(ws, host);
+    eff.server_sessions.value == ServerSessions::Stored && eff.metrics.value
+}
+
 /// The trusted keys for one hop.
 fn keys_for(known: &[KnownHostEntry], hop: &Hop) -> Vec<ss::KnownKey> {
     let mine: Vec<KnownHostEntry> = known

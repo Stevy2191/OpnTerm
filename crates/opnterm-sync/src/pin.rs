@@ -51,7 +51,8 @@ impl KeyProblem {
                  for you. Ask its admin."
                 .into(),
             Self::NotPinned => "This device has not seen the server\u{2019}s sessions key yet. \
-                 Check it in Settings first."
+                 Open the workspace\u{2019}s settings (Settings \u{203a} Workspace in the web \
+                 page) to check it."
                 .into(),
             Self::Changed { pinned, served } => format!(
                 "The server\u{2019}s sessions key changed, so nothing was handed to it. It was \

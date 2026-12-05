@@ -21,6 +21,12 @@ pub mod paths {
     pub const LOGIN: &str = "/v1/login";
     pub const LOGIN_TOTP: &str = "/v1/login/totp";
     pub const TOKEN_REFRESH: &str = "/v1/token/refresh";
+    /// `POST`, signed in (the web page): the server sets an `HttpOnly`
+    /// cookie that resumes this session after a reload.
+    pub const TOKEN_REMEMBER: &str = "/v1/token/remember";
+    /// `POST`, with that cookie: [`crate::Tokens`] for its session, and the
+    /// cookie rotated. The cookie is only sent here.
+    pub const TOKEN_RESUME: &str = "/v1/token/resume";
     pub const LOGOUT: &str = "/v1/logout";
     pub const ACCOUNT_VAULT: &str = "/v1/account/vault";
     pub const ACCOUNT_PASSWORD: &str = "/v1/account/password";
@@ -515,6 +521,17 @@ pub enum LoginResponse {
     Ok(Tokens),
     TotpRequired { challenge: String },
     TotpSetupRequired { challenge: String },
+}
+
+/// The answer of [`paths::TOKEN_RESUME`]. Nothing to resume is not an
+/// error: every page load asks, and most have no cookie.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ResumeResponse {
+    /// The cookie's session, with new tokens for the page.
+    Resumed(Tokens),
+    /// No cookie, or one the server no longer accepts.
+    Nothing,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -141,6 +141,27 @@ pub async fn finish_sign_in<T: Transport>(
     Ok(Box::new(WebAccount::new(client, s, server_url)))
 }
 
+/// After a reload: the account of this browser's resume cookie, signed in
+/// but locked (the page asks for the master password or a passkey).
+/// `None`: nothing to resume, so the page shows sign-in. `client` asks the
+/// server; the account gets its own.
+pub async fn resume<T: Transport>(
+    client: &ServerClient<T>,
+    account_client: impl FnOnce() -> ServerClient<T>,
+    server_url: &str,
+) -> Result<Option<Box<WebAccount<T>>>, SyncError> {
+    Ok(opnterm_sync::resume_from_cookie(client)
+        .await?
+        .map(|(session, header)| {
+            Box::new(WebAccount::locked(
+                account_client(),
+                session,
+                header,
+                server_url,
+            ))
+        }))
+}
+
 pub struct WebAccount<T> {
     client: ServerClient<T>,
     shared: SharedSession,
@@ -161,6 +182,25 @@ impl<T: Transport> WebAccount<T> {
             shared: SharedSession::new(s.session),
             header: s.header,
             vault: Some(s.vault),
+            cache: ItemCache::new(user),
+            view: Arc::default(),
+            server_url: server_url.to_string(),
+        }
+    }
+
+    /// Signed in, vault locked: a resumed session ([`resume`]).
+    fn locked(
+        client: ServerClient<T>,
+        session: opnterm_sync::Session,
+        header: VaultHeader,
+        server_url: &str,
+    ) -> Self {
+        let user = session.user.id;
+        WebAccount {
+            client,
+            shared: SharedSession::new(session),
+            header,
+            vault: None,
             cache: ItemCache::new(user),
             view: Arc::default(),
             server_url: server_url.to_string(),

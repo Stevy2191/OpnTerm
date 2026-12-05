@@ -29,6 +29,33 @@ const MINE: [(Section, &str); 4] = [
     (Section::Workspace, "Workspace"),
 ];
 
+/// Changes a section of Settings has not saved yet (the workspace's
+/// defaults). Leaving the section (Done, Esc, another section) saves them
+/// first, so nothing is dropped without a word (#80).
+#[derive(Clone, Copy)]
+pub(crate) struct Unsaved(StoredValue<Option<Box<dyn Fn() -> bool>>, LocalStorage>);
+
+impl Unsaved {
+    fn new() -> Self {
+        Self(StoredValue::new_local(None))
+    }
+
+    /// The section's saver: saves its changes, if any, and is true when it
+    /// may be left; false when they can't be saved (it shows why).
+    pub(crate) fn register(self, save: impl Fn() -> bool + 'static) {
+        self.0.set_value(Some(Box::new(save)));
+    }
+
+    pub(crate) fn clear(self) {
+        let _ = self.0.try_set_value(None);
+    }
+
+    /// Saves what is unsaved; true when the section may be left.
+    fn save(self) -> bool {
+        self.0.with_value(|s| s.as_ref().is_none_or(|s| s()))
+    }
+}
+
 impl Ctx {
     /// Opens Settings on `at`.
     pub(crate) fn settings(&self, at: Section) {
@@ -67,7 +94,13 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
             let _ = p.focus();
         }
     });
-    let close = move || ctx.close(Dialog::Settings);
+    let unsaved = Unsaved::new();
+    provide_context(unsaved);
+    let close = move || {
+        if unsaved.save() {
+            ctx.close(Dialog::Settings);
+        }
+    };
     let is_admin = move || {
         ctx.rev.track();
         ctx.account
@@ -85,7 +118,11 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
                 class="settings-item"
                 class:current=move || shown.get() == s
                 aria-current=move || (shown.get() == s).then_some("page")
-                on:click=move |_| ctx.settings_at.set(s)
+                on:click=move |_| {
+                    if shown.get_untracked() != s && unsaved.save() {
+                        ctx.settings_at.set(s);
+                    }
+                }
             >
                 {label}
             </button>

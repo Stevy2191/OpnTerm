@@ -612,6 +612,23 @@ pub async fn resume_session<T: Transport>(
     }
 }
 
+/// In a browser, after a reload: the session of the resume cookie and the
+/// account's vault header, so the page asks only for the master password
+/// (or a passkey) to unlock, not a sign-in and two-factor again.
+/// `Ok(None)`: no cookie, or the server no longer knows it.
+pub async fn resume_from_cookie<T: Transport>(
+    client: &ServerClient<T>,
+) -> Result<Option<(Session, VaultHeader)>, SyncError> {
+    let session = match client.resume().await? {
+        opnterm_proto::ResumeResponse::Resumed(tokens) => Session::from_tokens(tokens, unix_now()),
+        opnterm_proto::ResumeResponse::Nothing => return Ok(None),
+    };
+    let v = client.vault(session.access_token.expose()).await?;
+    let header = parse_header(&v)?;
+    client.check_kdf(&header.kdf)?;
+    Ok(Some((session, header)))
+}
+
 /// Signs this device out (revokes its session on the server).
 pub async fn logout<T: Transport>(
     client: &ServerClient<T>,

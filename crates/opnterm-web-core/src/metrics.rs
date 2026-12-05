@@ -11,8 +11,9 @@
 use std::collections::HashMap;
 
 use opnterm_core::ids::HostId;
+use opnterm_core::model::Host;
 pub use opnterm_metrics::DockerState;
-pub use opnterm_metrics::api::ServerMetrics;
+pub use opnterm_metrics::api::{NotChecking, ServerMetrics};
 use opnterm_metrics::{
     Attention, ContainerState, HistoryPoint, HostSample, HostStatus, MetricsIssue,
 };
@@ -125,9 +126,9 @@ pub struct Dashboard {
     pub attention: usize,
     /// Hosts of the workspace the server does not check.
     pub not_checked: usize,
-    /// Those hosts with their names, by name (to set them up from the
-    /// Dashboard).
-    pub unchecked: Vec<(HostId, String)>,
+    /// Those hosts with their names and why each is not checked, by name
+    /// (to set them up from the Dashboard).
+    pub unchecked: Vec<(HostId, String, Unchecked)>,
     /// The newest sample shown.
     pub last_ms: Option<i64>,
 }
@@ -145,7 +146,8 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
     for h in &ws.hosts {
         let Some(hm) = by_host.get(&h.id) else {
             d.not_checked += 1;
-            d.unchecked.push((h.id, h.name.clone()));
+            d.unchecked
+                .push((h.id, h.name.clone(), why_unchecked(ws, m, h)));
             continue;
         };
         let address = match h.port {
@@ -174,7 +176,7 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
             .cmp(&b.badge.rank(!b.attention.is_empty()))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    d.unchecked.sort_by_key(|(_, name)| name.to_lowercase());
+    d.unchecked.sort_by_key(|(_, name, _)| name.to_lowercase());
     d
 }
 
@@ -303,10 +305,73 @@ pub fn container_text(state: ContainerState) -> String {
     }
 }
 
-/// What the page says when the server has no figures for a host.
+/// What the page says when the server has no figures for a host that is
+/// not set up for monitoring.
 pub const NOT_CHECKED_TEXT: &str = "The server does not check this host. Edit the host (or its \
     folder), set Run sessions on the server to Credential kept on the server and Collect \
     metrics to On, and its status and metrics show here.";
+
+/// Why the server has no figures for a host (#73, #79).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unchecked {
+    /// The host is not set to keep its credential on the server with
+    /// Collect metrics on.
+    Settings,
+    /// Set up, but the server checks none of this account's hosts.
+    Server(NotChecking),
+    /// The server's network rules refuse the host's address.
+    Refused(String),
+    /// The credential is on the server; the first check is due.
+    FirstCheck,
+    /// Set up, but the server has no credential for the host yet: it is
+    /// handed over when the host is opened through the server.
+    NoCredential,
+}
+
+impl Unchecked {
+    /// The reason, for the Dashboard and the host's Metrics page.
+    pub fn text(&self) -> String {
+        match self {
+            Unchecked::Settings => NOT_CHECKED_TEXT.into(),
+            Unchecked::Server(NotChecking::NoSessionsKey) => "The server has no sessions key, so \
+                it cannot keep credentials or check hosts. Ask the server's admin to set one up."
+                .into(),
+            Unchecked::Server(NotChecking::KeptOff) => "Keeping credentials on the server is off \
+                for this server, so it does not check hosts. Ask the server's admin to allow it."
+                .into(),
+            Unchecked::Server(NotChecking::NotAllowed) => "Your account is not allowed to keep \
+                credentials on the server, so it does not check your hosts. Ask the server's \
+                admin to allow it."
+                .into(),
+            Unchecked::Refused(why) => {
+                format!("The server's network rules do not allow this host: {why}")
+            }
+            Unchecked::FirstCheck => {
+                "Waiting for the server's first check (within a minute).".into()
+            }
+            Unchecked::NoCredential => "The server does not have this host's credential yet. \
+                Connect to the host once (through the server) to hand it over, and checks start."
+                .into(),
+        }
+    }
+}
+
+/// Why the server has no figures for `host`, from what it says in `m`.
+pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unchecked {
+    if !crate::connect::wants_monitoring(ws, host) {
+        return Unchecked::Settings;
+    }
+    if let Some(n) = m.not_checking {
+        return Unchecked::Server(n);
+    }
+    match m.waiting.iter().find(|w| w.host == host.id) {
+        Some(w) => match &w.refused {
+            Some(why) => Unchecked::Refused(why.clone()),
+            None => Unchecked::FirstCheck,
+        },
+        None => Unchecked::NoCredential,
+    }
+}
 
 /// "just now", "3 min ago", "2 h ago", "yesterday", "5 days ago".
 pub fn age_text(ms: i64) -> String {
@@ -658,6 +723,7 @@ mod tests {
                     alert_since_ms: None,
                 },
             ],
+            ..ServerMetrics::default()
         };
         let d = dashboard(&w, &m, "", now);
         let names: Vec<&str> = d.rows.iter().map(|r| r.name.as_str()).collect();
@@ -672,6 +738,62 @@ mod tests {
         assert_eq!(db.address, "db.lan");
         // The filter matches names and addresses.
         assert_eq!(dashboard(&w, &m, "WEB.l", now).rows.len(), 1);
+    }
+
+    #[test]
+    fn why_a_host_is_not_checked() {
+        use opnterm_core::model::{Inheritable, ServerSessions};
+        use opnterm_metrics::api::Waiting;
+        let watched = |n, name| {
+            let mut h = host(n, name);
+            h.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
+            h.settings.metrics = Inheritable::Value(true);
+            h
+        };
+        let w = ws(vec![
+            host(1, "plain"),
+            watched(2, "new"),
+            watched(3, "blocked"),
+            watched(4, "handed"),
+        ]);
+        let mut m = ServerMetrics {
+            waiting: vec![
+                Waiting {
+                    host: HostId(Uuid::from_u128(3)),
+                    refused: Some("10.0.0.0/8 is not allowed".into()),
+                },
+                Waiting {
+                    host: HostId(Uuid::from_u128(4)),
+                    refused: None,
+                },
+            ],
+            ..ServerMetrics::default()
+        };
+        let why = |m: &ServerMetrics| -> Vec<(String, Unchecked)> {
+            dashboard(&w, m, "", 0)
+                .unchecked
+                .into_iter()
+                .map(|(_, n, u)| (n, u))
+                .collect()
+        };
+        assert_eq!(
+            why(&m),
+            [
+                (
+                    "blocked".into(),
+                    Unchecked::Refused("10.0.0.0/8 is not allowed".into())
+                ),
+                ("handed".into(), Unchecked::FirstCheck),
+                ("new".into(), Unchecked::NoCredential),
+                ("plain".into(), Unchecked::Settings),
+            ]
+        );
+        // A reason for the whole server comes before each host's own.
+        m.not_checking = Some(NotChecking::NotAllowed);
+        let all = why(&m);
+        assert_eq!(all[0].1, Unchecked::Server(NotChecking::NotAllowed));
+        assert_eq!(all[3].1, Unchecked::Settings);
+        assert!(all[0].1.text().contains("admin"));
     }
 
     #[test]

@@ -179,12 +179,20 @@ with Browser(1300, 900) as a:
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults")
     a.js("window.__tab('Terminal')")
     a.js("window.__seg('Start in tmux (SSH)', 'Off')")
-    a.click(".ws-defaults button", "Save defaults")
+    a.click(".ws-defaults button", "Save")
     a.wait("!!document.querySelector('.ws-defaults .ok')", "the defaults saved")
     a.close_settings()
     section(a, "Workspace")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults again")
     assert a.js("window.__segval('Start in tmux (SSH)')") == "Off", a.js("window.__segval('Start in tmux (SSH)')")
+    # Done saves a change not saved yet, instead of dropping it (#80).
+    a.js("window.__tab('Terminal')")
+    a.js("window.__seg('Start in tmux (SSH)', 'On')")
+    a.close_settings()
+    section(a, "Workspace")
+    a.wait("!!document.querySelector('.ws-defaults')", "the defaults once more")
+    a.js("window.__tab('Terminal')")
+    assert a.js("window.__segval('Start in tmux (SSH)')") == "On", a.js("window.__segval('Start in tmux (SSH)')")
     a.open_settings("General")
     a.wait("document.querySelector('.modal.settings')?.innerText.includes('Everything is synced.')", "synced", 15)
     a.close_settings()
@@ -287,11 +295,18 @@ with Browser(1300, 900) as a:
     a.js("document.querySelector('.page-tab').click()")
     a.wait("!!document.querySelector('.dashboard-page')", "the dashboard")
     a.wait("!!document.querySelector('.unchecked-row')", "the hosts not checked", 20)
-    a.js("document.querySelector('.unchecked-row button').click()")
+    # Each says why (#73, #79): one set up for monitoring is not told to
+    # set it up.
+    why = a.js("[...document.querySelectorAll('.unchecked-row')]"
+               ".find(r => r.querySelector('.name').innerText == 'inline-made')"
+               "?.querySelector('.why')?.innerText")
+    assert why and "Edit the host" not in why, why
+    a.js("[...document.querySelectorAll('.unchecked-row button')]"
+         ".find(x => x.innerText == 'Set up…').click()")
     a.wait("!!document.querySelector('.host-editor')", "the host editor from the Dashboard")
     a.cancel()
     closed(a, "the editor closed")
-    print("12 the Dashboard; unchecked hosts open their editor")
+    print("12 the Dashboard; unchecked hosts say why and open their editor:", why)
 
     a.assert_clean("13 first tab:")
     b.assert_clean("14 second tab:")

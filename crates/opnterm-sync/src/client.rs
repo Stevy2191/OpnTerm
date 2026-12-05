@@ -143,6 +143,32 @@ impl<T: Transport> ServerClient<T> {
             .await
     }
 
+    /// In a browser: asks the server to set the cookie that resumes this
+    /// session after a reload ([`Self::resume`]).
+    pub async fn remember(&self, access: &str) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(
+                Method::Post,
+                paths::TOKEN_REMEMBER,
+                Some(to_value(&Empty {})?),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// In a browser: tokens for the session of the cookie
+    /// [`Self::remember`] set, which the browser sends by itself.
+    pub async fn resume(&self) -> Result<opnterm_proto::ResumeResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::TOKEN_RESUME,
+            Some(to_value(&Empty {})?),
+            None,
+        )
+        .await
+    }
+
     pub async fn logout(&self, refresh_token: &str) -> Result<(), SyncError> {
         let body = to_value(&LogoutRequest {
             refresh_token: refresh_token.to_string(),

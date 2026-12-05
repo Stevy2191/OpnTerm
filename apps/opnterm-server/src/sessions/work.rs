@@ -51,7 +51,7 @@ impl WorkError {
     }
 }
 
-fn refused(e: AppError) -> WorkError {
+pub(crate) fn refused(e: AppError) -> WorkError {
     WorkError::Refused(match e {
         AppError::Api(_, m) => m.to_string(),
         AppError::Told(_, m) => m,

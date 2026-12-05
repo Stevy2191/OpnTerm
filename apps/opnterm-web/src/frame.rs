@@ -152,7 +152,7 @@ pub(crate) fn leave_drawer(ctx: Ctx) {
     }
 }
 
-fn open_terminal(ctx: Ctx, ws: WorkspaceId, host: HostId) {
+pub(crate) fn open_terminal(ctx: Ctx, ws: WorkspaceId, host: HostId) {
     ctx.workspace.set(Some(ws));
     ctx.selected.set(Some(Sel::Host(host)));
     open_host(ctx, ctx.terms, ws, host, Place::Here);
@@ -1043,54 +1043,56 @@ fn host_row(
                 <span class="proto">{protocol}</span>
                 {dot}
             </div>
-            <div class="addr">{address}</div>
-            <div class="row-btns">
-                {connectable.then(|| view! {
-                    <button
-                        type="button"
-                        class="rb term-btn"
-                        tabindex="-1"
-                        title="Open a terminal"
-                        aria-label="Open a terminal"
-                        on:click=move |ev| {
-                            ev.stop_propagation();
-                            open_terminal(ctx, ws, id);
-                        }
-                    >
-                        ">_"
-                    </button>
-                })}
-                {files.then(|| view! {
-                    <button
-                        type="button"
-                        class="rb files-btn"
-                        tabindex="-1"
-                        title="Open files (SFTP)"
-                        aria-label="Open files"
-                        on:click=move |ev| {
-                            ev.stop_propagation();
-                            open_files(ctx, ws, id);
-                        }
-                    >
-                        <span class="glyph-folder"></span>
-                    </button>
-                })}
-                <Show when=monitored>
-                    <button
-                        type="button"
-                        class="rb metrics-btn"
-                        tabindex="-1"
-                        title="Open metrics"
-                        aria-label="Open metrics"
-                        on:click=move |ev| {
-                            ev.stop_propagation();
-                            ctx.workspace.set(Some(ws));
-                            show_page(ctx, Pane::Metrics(id));
-                        }
-                    >
-                        <span class="glyph-metrics"></span>
-                    </button>
-                </Show>
+            <div class="line sub">
+                <div class="addr">{address}</div>
+                <div class="row-btns">
+                    {connectable.then(|| view! {
+                        <button
+                            type="button"
+                            class="rb term-btn"
+                            tabindex="-1"
+                            title="Open a terminal"
+                            aria-label="Open a terminal"
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                open_terminal(ctx, ws, id);
+                            }
+                        >
+                            ">_"
+                        </button>
+                    })}
+                    {files.then(|| view! {
+                        <button
+                            type="button"
+                            class="rb files-btn"
+                            tabindex="-1"
+                            title="Open files (SFTP)"
+                            aria-label="Open files"
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                open_files(ctx, ws, id);
+                            }
+                        >
+                            <span class="glyph-folder"></span>
+                        </button>
+                    })}
+                    <Show when=monitored>
+                        <button
+                            type="button"
+                            class="rb metrics-btn"
+                            tabindex="-1"
+                            title="Open metrics"
+                            aria-label="Open metrics"
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                ctx.workspace.set(Some(ws));
+                                show_page(ctx, Pane::Metrics(id));
+                            }
+                        >
+                            <span class="glyph-metrics"></span>
+                        </button>
+                    </Show>
+                </div>
             </div>
         </li>
     }

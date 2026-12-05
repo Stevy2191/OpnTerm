@@ -104,7 +104,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 
 /* The sidebar. */
 .sidebar {
-  width: 260px; flex: none; display: flex; flex-direction: column; min-height: 0;
+  width: min(calc(260px * var(--z)), 45vw); flex: none; display: flex; flex-direction: column; min-height: 0;
   background: var(--sidebar); border-right: 1px solid var(--border);
 }
 .side-title {
@@ -145,23 +145,31 @@ button:disabled { opacity: 0.6; cursor: default; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sort { font-size: calc(11px * var(--z)); color: var(--muted); }
+/* Sizes follow the interface text size (--z), so a larger size keeps the
+   name, address and type readable (#81). */
 .host-row {
-  position: relative; height: 42px; display: flex; flex-direction: column;
+  position: relative; min-height: calc(42px * var(--z)); display: flex; flex-direction: column;
   justify-content: center; padding-right: 8px;
 }
 .host-row .line { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .host-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-row .proto { width: 40px; flex: none; text-align: right; font-size: calc(11px * var(--z)); color: var(--muted); }
+.host-row .proto {
+  min-width: calc(40px * var(--z)); flex: none; text-align: right; font-size: calc(11px * var(--z));
+  color: var(--muted);
+}
+/* The address line holds the row's buttons, in the flow: they never cover
+   the name, the badge or the type; the address shortens instead (the row's
+   tooltip has it whole). Its height is kept for them, so showing them does
+   not move the rows. */
+.host-row .sub { gap: 6px; min-height: calc(22px * var(--z)); }
 .host-row .addr {
+  flex: 1; min-width: 0;
   font-size: calc(11px * var(--z)); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.row-btns {
-  position: absolute; top: 4px; bottom: 4px; right: 4px; display: none;
-  align-items: center; gap: 4px; padding: 0 4px 0 6px; border-radius: 6px;
-  background: var(--sidebar);
-}
+.row-btns { display: none; flex: none; align-items: center; gap: 2px; }
 .row-btns:empty { display: none !important; }
 .host-row:hover .row-btns, .host-row.selected .row-btns, .host-row:focus-within .row-btns { display: flex; }
+.host-row .rb { width: calc(22px * var(--z)); height: calc(22px * var(--z)); }
 .rb {
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: transparent;
   color: var(--muted); font-family: var(--mono); font-size: calc(10.5px * var(--z));
@@ -334,6 +342,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .row.folder { flex-direction: row; gap: 6px; font-weight: 600; }
 .chev { width: 1em; color: var(--muted); }
 .row .name { font-weight: 500; }
+.unchecked-row { gap: 4px; }
 .row.d0 { padding-left: 8px; } .row.d1 { padding-left: 24px; } .row.d2 { padding-left: 40px; }
 .row.d3 { padding-left: 56px; } .row.d4 { padding-left: 72px; } .row.d5 { padding-left: 88px; }
 .row.d6 { padding-left: 104px; } .row.d7 { padding-left: 120px; } .row.d8 { padding-left: 136px; }

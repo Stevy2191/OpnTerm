@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::HostId;
 use opnterm_web_core::metrics::{
-    self, Badge, Dashboard, Figure, History, NOT_CHECKED_TEXT, Row, Span, age_text, container_text,
+    self, Badge, Dashboard, Figure, History, Row, Span, Unchecked, age_text, container_text,
     percent_text, size_text, uptime_text,
 };
 use opnterm_web_core::metrics::{DockerState, ServerMetrics};
@@ -192,8 +192,7 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                 {move || {
                     let n = dash().map_or(0, |d| d.not_checked);
                     format!(
-                        "{n} {} not checked by the server. Set one up, then connect to it \
-                         once, to see its status and metrics here:",
+                        "{n} {} not checked by the server:",
                         if n == 1 { "host is" } else { "hosts are" }
                     )
                 }}
@@ -204,10 +203,9 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                         .map(|d| d.unchecked)
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|(id, name)| {
-                            view! {
-                                <li class="row host unchecked-row">
-                                    <span class="name">{name}</span>
+                        .map(|(id, name, why)| {
+                            let button = match why {
+                                Unchecked::Settings | Unchecked::Refused(_) => Some(view! {
                                     <button
                                         type="button"
                                         class="secondary small"
@@ -216,8 +214,30 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                                             ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
                                         }
                                     >
-                                        "Set up\u{2026}"
+                                        {if why == Unchecked::Settings { "Set up\u{2026}" } else { "Edit\u{2026}" }}
                                     </button>
+                                }.into_any()),
+                                Unchecked::NoCredential => Some(view! {
+                                    <button
+                                        type="button"
+                                        class="secondary small"
+                                        title="Open a terminal, which hands the credential to the server"
+                                        on:click=move |_| {
+                                            if let Some(ws) = ctx.workspace_id() {
+                                                crate::frame::open_terminal(ctx, ws, id);
+                                            }
+                                        }
+                                    >
+                                        "Connect"
+                                    </button>
+                                }.into_any()),
+                                Unchecked::Server(_) | Unchecked::FirstCheck => None,
+                            };
+                            view! {
+                                <li class="row host unchecked-row">
+                                    <span class="name">{name}</span>
+                                    <span class="why muted small">{why.text()}</span>
+                                    {button}
                                 </li>
                             }
                         })
@@ -376,8 +396,18 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
             .flatten()
             .unwrap_or_else(|| "This host".into())
     };
-    let row = move || -> Option<Result<Option<Row>, String>> {
-        model(ctx, monitor, "").map(|r| r.map(|d| d.rows.into_iter().find(|r| r.host == id)))
+    // The host's row, or why the server does not check it.
+    let row = move || -> Option<Result<Result<Row, String>, String>> {
+        model(ctx, monitor, "").map(|r| {
+            r.map(|d| match d.rows.into_iter().find(|r| r.host == id) {
+                Some(r) => Ok(r),
+                None => Err(d
+                    .unchecked
+                    .into_iter()
+                    .find(|u| u.0 == id)
+                    .map_or_else(|| Unchecked::Settings.text(), |u| u.2.text())),
+            })
+        })
     };
     let graphs = move || {
         let s = span.get();
@@ -407,8 +437,8 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
         {move || match row() {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
-            Some(Ok(None)) => view! { <p class="muted">{NOT_CHECKED_TEXT}</p> }.into_any(),
-            Some(Ok(Some(r))) => summary(r).into_any(),
+            Some(Ok(Err(why))) => view! { <p class="muted">{why}</p> }.into_any(),
+            Some(Ok(Ok(r))) => summary(r).into_any(),
         }}
         <div class="seg-row" role="group" aria-label="Range">
             {Span::ALL

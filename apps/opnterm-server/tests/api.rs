@@ -401,6 +401,133 @@ fn logout_revokes() {
     assert_eq!(st, 200);
 }
 
+/// The resume cookie a response sets, as sent (`opnterm_resume=...; ...`).
+fn set_resume_cookie(r: &reqwest::blocking::Response) -> Option<String> {
+    r.headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .find(|c| c.starts_with("opnterm_resume="))
+}
+
+fn cookie_value(set_cookie: &str) -> String {
+    let first = set_cookie.split(';').next().unwrap();
+    first.trim_start_matches("opnterm_resume=").to_string()
+}
+
+fn remember(s: &Server, access: Option<&str>) -> reqwest::blocking::Response {
+    let mut r = s
+        .client
+        .post(format!("{}/v1/token/remember", s.base))
+        .header("OpnTerm-Api", "1")
+        .json(&json!({}));
+    if let Some(a) = access {
+        r = r.bearer_auth(a);
+    }
+    r.send().unwrap()
+}
+
+/// What a resume answered: `resumed` or `nothing`.
+fn status(r: reqwest::blocking::Response) -> String {
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().unwrap();
+    v["status"].as_str().unwrap().to_string()
+}
+
+fn resume(s: &Server, cookie: Option<&str>) -> reqwest::blocking::Response {
+    let mut r = s
+        .client
+        .post(format!("{}/v1/token/resume", s.base))
+        .header("OpnTerm-Api", "1")
+        .json(&json!({}));
+    if let Some(c) = cookie {
+        r = r.header("Cookie", format!("opnterm_resume={c}"));
+    }
+    r.send().unwrap()
+}
+
+#[test]
+fn a_browser_session_resumes_from_its_cookie() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, _) = with_admin(dir.path());
+    let (_, v) = s.post("/v1/login", &admin.login_body());
+    let access = v["access_token"].as_str().unwrap().to_string();
+    let page_refresh = v["refresh_token"].as_str().unwrap().to_string();
+
+    // Remember takes a signed-in page.
+    let r = remember(&s, None);
+    assert_eq!(r.status(), 401);
+    assert!(set_resume_cookie(&r).is_none());
+    let r = remember(&s, Some(&access));
+    assert_eq!(r.status(), 200);
+    let set = set_resume_cookie(&r).expect("the resume cookie");
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/v1/token/resume"] {
+        assert!(set.contains(part), "{set}");
+    }
+    // Plain HTTP (the test server's public URL): not Secure. Ends with the
+    // browser: no Max-Age.
+    assert!(!set.contains("Secure") && !set.contains("Max-Age"), "{set}");
+    let c1 = cookie_value(&set);
+
+    // A reload: new tokens for the page, and the cookie rotated.
+    let r = resume(&s, Some(&c1));
+    assert_eq!(r.status(), 200);
+    let c2 = cookie_value(&set_resume_cookie(&r).expect("a new cookie"));
+    assert_ne!(c1, c2);
+    let t: Value = r.json().unwrap();
+    assert_eq!(t["status"], "resumed");
+    assert_eq!(t["user"]["email"], "admin@example.com");
+    let a2 = t["access_token"].as_str().unwrap();
+    assert_eq!(s.get_auth("/v1/account/vault", a2).0, 200);
+    let (st, _) = s.post(
+        "/v1/token/refresh",
+        &json!({"refresh_token": t["refresh_token"]}),
+    );
+    assert_eq!(st, 200);
+
+    // The page that set the cookie keeps its own refresh token (another tab
+    // resuming does not sign it out).
+    let (st, t) = s.post("/v1/token/refresh", &json!({"refresh_token": page_refresh}));
+    assert_eq!(st, 200, "{t}");
+    let page_refresh = t["refresh_token"].as_str().unwrap().to_string();
+
+    // The old cookie again (two tabs restored at once): refused, without
+    // revoking the session or clearing the browser's newer cookie.
+    let r = resume(&s, Some(&c1));
+    assert!(set_resume_cookie(&r).is_none());
+    assert_eq!(status(r), "nothing");
+    let r = resume(&s, Some(&c2));
+    assert_eq!(r.status(), 200);
+    let c3 = cookie_value(&set_resume_cookie(&r).unwrap());
+
+    // No cookie (most page loads: not an error), or one the server doesn't
+    // know (cleared).
+    let r = resume(&s, None);
+    assert!(set_resume_cookie(&r).is_none());
+    assert_eq!(status(r), "nothing");
+    let r = resume(&s, Some("nope"));
+    assert!(set_resume_cookie(&r).unwrap().contains("Max-Age=0"));
+    assert_eq!(status(r), "nothing");
+
+    // Only JSON: a form on another site can't post here (CSRF).
+    let r = s
+        .client
+        .post(format!("{}/v1/token/resume", s.base))
+        .header("OpnTerm-Api", "1")
+        .header("Content-Type", "text/plain")
+        .header("Cookie", format!("opnterm_resume={c3}"))
+        .body("{}")
+        .send()
+        .unwrap();
+    assert_ne!(r.status(), 200);
+
+    // Signing out ends the session and clears the cookie.
+    let r = s.post_raw("/v1/logout", &json!({"refresh_token": page_refresh}));
+    assert_eq!(r.status(), 200);
+    assert!(set_resume_cookie(&r).unwrap().contains("Max-Age=0"));
+    assert_eq!(status(resume(&s, Some(&c3))), "nothing");
+}
+
 #[test]
 fn access_token_rejected_after_logout() {
     let dir = tempfile::tempdir().unwrap();

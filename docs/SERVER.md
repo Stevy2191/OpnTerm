@@ -436,14 +436,18 @@ finds their way in the other:
   (lock after inactivity, Sync now, passkey, Plain wording, Backup), **Appearance** (skin,
   interface and terminal size), **Account**, **Workspace**, and for an admin the
   server's: **Users and invites**, **Features**, **Sessions**, **Backups**,
-  **Recovery**, **Server and updates**.
+  **Recovery**, **Server and updates**. A change not yet saved (the Workspace
+  defaults) is saved when you go to another section or click **Done**.
 - **Shortcuts** are the app's, with Ctrl+Shift (Cmd+Shift on a Mac): K searches the
   hosts, D and E split right and down, [ and ] go to the previous and next tab, 0
   shows the Dashboard, comma opens Settings, B hides the sidebar, L locks;
   Ctrl+Alt+S shows the snippets. The browser keeps Ctrl+W and Ctrl+Shift+W, so a
   tab's x or its menu closes it.
 - **Signing in and unlocking** use the app's unlock dialog, on the skin's
-  background, followed by the sign-in animation.
+  background, followed by the sign-in animation. **Reloading the page** keeps you
+  signed in but locked: the master password (or the passkey) opens it again, with no
+  email or two-factor code, until the browser closes or you sign out (see
+  [the security model](SECURITY-MODEL.md)).
 
 - **Encryption still happens in the browser.** The master password, the vault and the
   SSH keys exist only in the browser tab, and SSH sessions are encrypted from the tab
@@ -625,7 +629,8 @@ project's own.
 - **The key.** The installer adds `OPNTERM_SESSIONS_KEY` to `.env` (32 random
   bytes). Apps seal a host's credential to the matching public key, which the server
   publishes, so only this server can open it. Apps remember the key the first time
-  and refuse to hand anything over if it changes, like an SSH host key. Instead of
+  and refuse to hand anything over if it changes, like an SSH host key; the web
+  page remembers it when you sign in or unlock. Instead of
   the line, `OPNTERM_SESSIONS_KEY_FILE` can name a file holding it (a Docker
   secret). It must differ from `OPNTERM_SECRET_KEY`, and it is never in the database
   or in backups (see [Back up](#upgrade-back-up-and-restore)).
@@ -707,8 +712,12 @@ project's own.
   checked the host themselves in the last 3 minutes. A host's Metrics page fills
   the holes in its own history (time the app was closed) with the server's
   samples, for CPU, memory and disk. What needs attention is
-  shown in the apps as before. Alerts by webhook or email are planned for a later
-  release.
+  shown in the apps as before. The web page's Dashboard lists the hosts the
+  server does not check, each with the reason: not set up (**Set up…**), the
+  server or the account not allowed to keep credentials (ask the admin), refused by
+  the relay's rules, waiting for the first check, or waiting for the credential,
+  which is handed over the first time the host is opened through the server
+  (**Connect**). Alerts by webhook or email are planned for a later release.
 - **Scheduled snippets.** Up to 20 per account, each on a kept SSH host, every so
   many minutes (at least 5, at most a week) or daily at a time. Each run is one
   command without a terminal, stopped after 5 minutes. The commands and each

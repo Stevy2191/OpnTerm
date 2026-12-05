@@ -21,7 +21,9 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path, Query, State as S};
 use opnterm_core::ids::HostId;
-use opnterm_metrics::api::{HISTORY_SECS, HostMetrics, MetricsHistory, ServerMetrics};
+use opnterm_metrics::api::{
+    HISTORY_SECS, HostMetrics, MetricsHistory, NotChecking, ServerMetrics, Waiting,
+};
 use opnterm_metrics::{
     CHECK_TIMEOUT, HostSample, HostStatus, PROBE_COMMAND, SampleSource, attention, parse_probe,
     tcp_check_addrs,
@@ -73,6 +75,9 @@ struct HostState {
     busy: bool,
     /// Since when it has needed attention.
     alert_since: Option<i64>,
+    /// Why the last check didn't connect (the relay's rules refuse the
+    /// address, say), until a check records a sample again.
+    refused: Option<String>,
 }
 
 /// What the monitor holds in memory.
@@ -101,6 +106,18 @@ impl Monitor {
 
     pub fn forget_all(&self) {
         lock(&self.hosts).clear();
+    }
+
+    fn refused(&self, uid: &str, host: Uuid) -> Option<String> {
+        lock(&self.hosts)
+            .get(&(uid.to_string(), host))
+            .and_then(|h| h.refused.clone())
+    }
+
+    fn set_refused(&self, key: &(String, Uuid), why: Option<String>) {
+        if let Some(h) = lock(&self.hosts).get_mut(key) {
+            h.refused = why;
+        }
     }
 
     fn alert_since(&self, uid: &str, host: Uuid) -> Option<i64> {
@@ -161,9 +178,12 @@ pub async fn round(state: &State) {
         }
         let state = state.clone();
         tokio::spawn(async move {
-            let sample = check(&state, &k).await;
-            if let Some(s) = sample {
-                let _ = save(&state, &k, &s).await;
+            match check(&state, &k).await {
+                Ok(s) => {
+                    state.monitor.set_refused(&key, None);
+                    let _ = save(&state, &k, &s).await;
+                }
+                Err(why) => state.monitor.set_refused(&key, why),
             }
             if let Some(h) = lock(&state.monitor.hosts).get_mut(&key) {
                 h.busy = false;
@@ -185,22 +205,29 @@ fn sample(host: Uuid, status: HostStatus) -> HostSample {
     }
 }
 
-/// Checks one host; `None` when the server won't (nothing is recorded).
-async fn check(state: &State, k: &Kept) -> Option<HostSample> {
+/// Checks one host. `Err`: the server won't, and nothing is recorded;
+/// with why when it refused (shown on the Dashboard), `None` when it is
+/// shutting down.
+async fn check(state: &State, k: &Kept) -> Result<HostSample, Option<String>> {
+    let refused = |e: WorkError| Some(e.text());
     if k.protocol == Protocol::Telnet {
-        let target = stored::open(state, &k.user, k.host).await.ok()?;
+        let target = stored::open(state, &k.user, k.host)
+            .await
+            .map_err(|e| refused(work::refused(e)))?;
         let addrs = super::live::route(state, &k.user, k.host, Level::Stored, &target)
             .await
-            .ok()?;
+            .map_err(|e| refused(work::refused(e)))?;
         drop(target);
         let mut s = sample(k.host, HostStatus::Down);
         if let Ok(rtt) = tcp_check_addrs(&addrs, CHECK_TIMEOUT).await {
             s.status = HostStatus::Up;
             s.rtt_ms = Some(rtt.as_millis().min(u32::MAX as u128) as u32);
         }
-        return Some(s);
+        return Ok(s);
     }
-    let _permit = state.monitor.probes.clone().acquire_owned().await.ok()?;
+    let Ok(_permit) = state.monitor.probes.clone().acquire_owned().await else {
+        return Err(None);
+    };
     let key = (k.user.clone(), k.host);
     let kept = lock(&state.monitor.hosts)
         .get(&key)
@@ -215,9 +242,9 @@ async fn check(state: &State, k: &Kept) -> Option<HostSample> {
                 }
                 c
             }
-            Err(WorkError::Refused(_)) => return None,
+            Err(e @ WorkError::Refused(_)) => return Err(refused(e)),
             Err(WorkError::Host(f)) => {
-                return Some(sample(
+                return Ok(sample(
                     k.host,
                     match f {
                         Failure::HostKeyUnknown { .. } | Failure::SignIn(_) => {
@@ -247,7 +274,7 @@ async fn check(state: &State, k: &Kept) -> Option<HostSample> {
             s.status = HostStatus::Down;
         }
     }
-    Some(s)
+    Ok(s)
 }
 
 /// Stores a sample and updates the host's alert.
@@ -320,12 +347,47 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
         .await
 }
 
+/// Why the server checks none of `uid`'s hosts, if it doesn't: the same
+/// conditions as [`super::permitted`] at level 2, said apart.
+async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, AppError> {
+    if state.sessions_key.is_none() {
+        return Ok(Some(NotChecking::NoSessionsKey));
+    }
+    let uid = uid.to_string();
+    let (kept_on, allowed) = state
+        .db
+        .call(move |c| {
+            let allowed: bool = c
+                .query_row(
+                    "SELECT server_sessions FROM users WHERE id = ?1 AND disabled = 0",
+                    [&uid],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            Ok((super::read_policy(c)?.stored, allowed))
+        })
+        .await?;
+    Ok(if !kept_on {
+        Some(NotChecking::KeptOff)
+    } else if !allowed {
+        Some(NotChecking::NotAllowed)
+    } else {
+        None
+    })
+}
+
+/// A host's latest sample and the ones before it within the attention
+/// window.
+type Found = (HostSample, Vec<HostSample>);
+
 /// `GET /v1/metrics`: the latest sample of each host this account's
-/// server monitors, and what needs attention.
+/// server monitors, and what needs attention; for hosts it is to check
+/// with no sample yet, and when it checks none, why (#73).
 pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMetrics>, AppError> {
     let uid = user.uid.clone();
     let now = now_ms();
-    let rows: Vec<(Uuid, HostSample, Vec<HostSample>)> = state
+    let not_checking = not_checking(&state, &user.uid).await?;
+    let rows: Vec<(Uuid, Option<Found>)> = state
         .db
         .call(move |c| {
             let mut st = c.prepare(
@@ -344,8 +406,12 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
                         |r| r.get(0),
                     )
                     .ok();
+                let Ok(id) = Uuid::parse_str(&h) else {
+                    continue;
+                };
                 let Some(latest) = last.and_then(|j| serde_json::from_str::<HostSample>(&j).ok())
                 else {
+                    out.push((id, None));
                     continue;
                 };
                 let history = recent(
@@ -355,29 +421,37 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
                     latest.at_ms - ATTENTION_WINDOW_MS,
                     latest.at_ms,
                 )?;
-                if let Ok(id) = Uuid::parse_str(&h) {
-                    out.push((id, latest, history));
-                }
+                out.push((id, Some((latest, history))));
             }
             Ok(out)
         })
         .await?;
-    let hosts = rows
-        .into_iter()
-        .map(|(id, latest, history)| {
-            let attention = attention(&latest, &history, now);
-            HostMetrics {
-                alert_since_ms: if attention.is_empty() {
-                    None
-                } else {
-                    state.monitor.alert_since(&user.uid, id)
-                },
-                attention,
-                latest,
-            }
-        })
-        .collect();
-    Ok(Json(ServerMetrics { hosts }))
+    let mut hosts = Vec::new();
+    let mut waiting = Vec::new();
+    for (id, found) in rows {
+        let Some((latest, history)) = found else {
+            waiting.push(Waiting {
+                host: HostId(id),
+                refused: state.monitor.refused(&user.uid, id),
+            });
+            continue;
+        };
+        let attention = attention(&latest, &history, now);
+        hosts.push(HostMetrics {
+            alert_since_ms: if attention.is_empty() {
+                None
+            } else {
+                state.monitor.alert_since(&user.uid, id)
+            },
+            attention,
+            latest,
+        });
+    }
+    Ok(Json(ServerMetrics {
+        hosts,
+        not_checking,
+        waiting,
+    }))
 }
 
 #[derive(Deserialize)]

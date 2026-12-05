@@ -12,7 +12,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cdp import PASSWORD, URL, Browser  # noqa: E402
+from cdp import PASSWORD, READY, URL, Browser  # noqa: E402
 
 H1 = "document.querySelector('h1')?.innerText"
 USER = "invited@example.com"
@@ -153,7 +153,7 @@ with Browser(1200, 900) as b:
 
     # Saved on the server: a fresh page shows them.
     b.call("Page.reload")
-    b.wait("document.querySelector('#server-status')?.innerText.includes('Connected')", "the page again")
+    b.wait(READY, "the page again")
     b.sign_in()
     tab(b, "Sign-in")
     b.wait("document.querySelector('#default-animation')?.value == 'torn_open'", "the default kept")
@@ -188,7 +188,7 @@ with Browser(1200, 900) as b:
     b.shot("w10-7-terminals-off.png")
     # Another browser (a fresh page) sees it too.
     b.call("Page.reload")
-    b.wait("document.querySelector('#server-status')?.innerText.includes('Connected')", "the page again")
+    b.wait(READY, "the page again")
     b.sign_in()
     b.js(PICK)
     b.wait("!!document.querySelector('.terminals-off')", "the note after signing in again")

@@ -60,6 +60,7 @@ fn play_chosen(ctx: Ctx) {
 /// If they can't be fetched, the server's usual default plays.
 pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
     crate::app::recheck_server(ctx);
+    pin_sessions_key(shared.clone());
     leptos::task::spawn_local(async move {
         if let Ok(p) = account_preferences(&client(), &shared).await {
             ctx.prefs.set(Some(p));
@@ -72,13 +73,34 @@ pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
     });
 }
 
+/// Resumed after a reload, still locked (#77): the account's settings
+/// first, so unlocking plays the chosen animation as a sign-in does.
+pub(crate) async fn after_resume(ctx: Ctx, shared: SharedSession) {
+    crate::app::recheck_server(ctx);
+    pin_sessions_key(shared.clone());
+    if let Ok(p) = account_preferences(&client(), &shared).await {
+        ctx.prefs.set(Some(p));
+    }
+}
+
 /// Unlocked: the settings are known from signing in.
 pub(crate) fn after_unlock(ctx: Ctx) {
     crate::app::recheck_server(ctx);
     play_chosen(ctx);
     if let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) {
+        pin_sessions_key(shared.clone());
         leptos::task::spawn_local(crate::recover::check_admin_notice(ctx, shared));
     }
+}
+
+/// Pins the server's sessions key in this browser the first time it is
+/// seen, as the apps do at sign-in, so hosts set to run on the server do
+/// not fall back until someone opens Settings › Workspace (#75). A key that
+/// changed is not pinned: Settings asks about it.
+fn pin_sessions_key(shared: SharedSession) {
+    leptos::task::spawn_local(async move {
+        let _ = opnterm_web_core::account::check_sessions_key(&client(), &shared).await;
+    });
 }
 
 /// Forgets the settings (signed out).

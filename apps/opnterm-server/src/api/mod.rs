@@ -38,6 +38,8 @@ pub fn router(state: State) -> Router {
         .route(paths::LOGIN, post(auth::login))
         .route(paths::LOGIN_TOTP, post(totp::login_totp))
         .route(paths::TOKEN_REFRESH, post(auth::refresh))
+        .route(paths::TOKEN_REMEMBER, post(auth::remember))
+        .route(paths::TOKEN_RESUME, post(auth::resume))
         .route(paths::LOGOUT, post(auth::logout))
         .route(paths::ACCOUNT_VAULT, get(account::vault))
         .route(paths::ACCOUNT_PASSWORD, post(account::change_password))

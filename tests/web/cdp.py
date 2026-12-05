@@ -23,6 +23,10 @@ import tempfile
 import time
 import urllib.request
 
+# A page ready to use: sign-in with the server reached, or (with a session
+# resumed from this browser's cookie, #77) the lock screen.
+READY = ("document.querySelector('#server-status')?.innerText.includes('Connected')"
+         " || document.querySelector('h1')?.innerText == 'Locked'")
 URL = os.environ.get("OPNTERM_URL", "http://127.0.0.1:18742")
 PASSWORD = os.environ.get("OPNTERM_PASSWORD", "web test master password")
 KEY = os.environ.get("OPNTERM_KEY", "")
@@ -211,8 +215,7 @@ class Page:
 
     def open(self, path="/app/"):
         self.call("Page.navigate", url=URL + path)
-        self.wait("document.querySelector('#server-status')?.innerText.includes('Connected')",
-                  "the server status")
+        self.wait(READY, "the server status")
 
     def menu(self, sel, item):
         """Right-clicks the first match of `sel` and picks `item`."""
@@ -288,15 +291,29 @@ class Page:
         self.close_settings()
 
     def sign_in(self, password=PASSWORD, wait=True):
+        """Signs in; after a reload the page resumes its session locked
+        (#77), so this unlocks it instead."""
+        screen = self.wait(
+            "document.querySelector('h1')?.innerText == 'Locked' ? 'locked'"
+            " : document.querySelector('input[type=email]')"
+            " && !document.querySelector('form button[type=submit]')?.disabled ? 'sign-in' : ''",
+            "the sign-in or lock screen", 30)
+        if screen == "locked":
+            self.js("document.querySelector('input[type=password]').value = %s;"
+                    "document.querySelector('form button[type=submit]').click()" % json.dumps(password))
+        else:
+            self._sign_in_form(password)
+        if wait:
+            self.wait("document.querySelectorAll('.host-row').length >= 6", "the host list", 60)
+            # The sign-in animation (welcome.rs) plays over the page for a moment.
+            self.wait("!document.querySelector('.signin-anim')", "the sign-in animation to end")
+
+    def _sign_in_form(self, password):
         self.js("""(() => { const e = document.querySelector('input[type=email]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
             document.querySelector('input[type=password]').value = %s;
             document.querySelector('form button[type=submit]').click(); })()"""
                 % (json.dumps(EMAIL), json.dumps(password)))
-        if wait:
-            self.wait("document.querySelectorAll('.host-row').length >= 6", "the host list", 60)
-            # The sign-in animation (welcome.rs) plays over the page for a moment.
-            self.wait("!document.querySelector('.signin-anim')", "the sign-in animation to end")
 
     def type(self, text, enter=True, term=0):
         """Types into visible terminal `term` as the keyboard would."""

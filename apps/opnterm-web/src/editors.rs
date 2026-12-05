@@ -2357,17 +2357,21 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
     let tab = RwSignal::new(0);
     let inh = inheritance(ctx, Signal::derive(|| Layer::Workspace));
     let kind = Kind::Workspace;
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        if saving.get_untracked() {
-            return;
+    // Saves the form; `always`: even when nothing changed (the Save
+    // button). False when the form can't be saved (the error shows).
+    let commit = move |always: bool| -> bool {
+        let d = match defaults.with_value(|old| settings.build(old, ws)) {
+            Ok(d) => d,
+            Err(e) => {
+                error.set(Some(e));
+                return false;
+            }
+        };
+        if !always && defaults.with_value(|old| *old == d) {
+            return true;
         }
         error.set(None);
         saved.set(false);
-        let d = match defaults.with_value(|old| settings.build(old, ws)) {
-            Ok(d) => d,
-            Err(e) => return error.set(Some(e)),
-        };
         saving.set(true);
         let kept = d.clone();
         ctx.change(Change::Defaults(ws, Box::new(d)), move |r| {
@@ -2378,11 +2382,27 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
                     let _ = saved.try_set(true);
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(format!("Not saved: {e}.")));
+                    let msg = format!("The workspace settings were not saved: {e}.");
+                    // Settings may be closed by now: say it in the window.
+                    if let Some(msg) = error.try_set(Some(msg)) {
+                        ctx.error.set(msg);
+                    }
                 }
             }
         });
+        true
     };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if !saving.get_untracked() {
+            commit(true);
+        }
+    };
+    // Done, Esc or another section save what was changed here (#80).
+    if let Some(unsaved) = use_context::<crate::settings::Unsaved>() {
+        unsaved.register(move || commit(false));
+        on_cleanup(move || unsaved.clear());
+    }
     let notices = move || {
         ctx.with_vault(|v| {
             v.notices
@@ -2435,7 +2455,7 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
             </Show>
             <div class="actions">
                 <button type="submit" class="primary" disabled=move || saving.get()>
-                    {move || if saving.get() { "Saving\u{2026}" } else { "Save defaults" }}
+                    {move || if saving.get() { "Saving\u{2026}" } else { "Save" }}
                 </button>
                 <Show when=move || saved.get()>
                     <span class="ok" role="status">"Saved."</span>

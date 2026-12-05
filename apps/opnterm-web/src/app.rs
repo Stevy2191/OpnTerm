@@ -54,6 +54,31 @@ pub(crate) fn client() -> ServerClient<FetchTransport> {
     ServerClient::new(FetchTransport::same_origin())
 }
 
+/// Has the server set this browser's resume cookie (`HttpOnly`, so the
+/// page never sees it), so a reload resumes the session locked instead of
+/// signing out (#77). Without it a reload still works, from sign-in.
+fn remember(shared: opnterm_web_core::sync::SharedSession) {
+    leptos::task::spawn_local(async move {
+        let _ = opnterm_web_core::sync::remember(&client(), &shared).await;
+    });
+}
+
+/// On load: resumes this browser's session from its cookie, if it has one
+/// and the page was not opened from an invitation.
+async fn resume(ctx: Ctx) {
+    if ctx.join.get_untracked().is_some() {
+        return;
+    }
+    // Sign-in waits ("Signing in…") until this is known, so nobody types
+    // into a form the lock screen is about to replace.
+    ctx.busy.set(true);
+    let res = opnterm_web_core::account::resume(&client(), client, &browser::origin()).await;
+    if let Ok(Some(a)) = res {
+        ctx.resumed(a).await;
+    }
+    ctx.busy.set(false);
+}
+
 fn cache_key(user: uuid::Uuid) -> String {
     format!("items:{user}")
 }
@@ -358,8 +383,31 @@ impl Ctx {
         self.account.set_value(Some(a));
         self.screen.set(Screen::Vault);
         self.rev.update(|r| *r += 1);
+        remember(shared.clone());
         crate::welcome::after_sign_in(self, shared);
         self.sync().await;
+    }
+
+    /// After a reload: this browser's session, resumed from its cookie,
+    /// with the vault locked (#77). The stored items show once unlocked.
+    async fn resumed(self, mut a: Account) {
+        if let Some(c) = browser::load(&cache_key(a.user().id))
+            .await
+            .and_then(|j| ItemCache::from_json(&j, a.user().id))
+        {
+            a.use_cache(c);
+        }
+        crate::welcome::after_resume(self, a.shared()).await;
+        // Someone started signing in meanwhile: theirs wins.
+        if self.screen.get_untracked() != Screen::SignIn || self.account.with_value(Option::is_some)
+        {
+            return;
+        }
+        self.error.set(None);
+        self.reset_view();
+        self.account.set_value(Some(a));
+        self.screen.set(Screen::Locked);
+        self.rev.update(|r| *r += 1);
     }
 
     /// After unlocking: the vault again, and a sync.
@@ -687,6 +735,7 @@ pub fn App() -> impl IntoView {
     watch_shortcuts(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
+    leptos::task::spawn_local(resume(ctx));
     crate::join::watch_server(ctx);
     recheck_server(ctx);
     // On a phone the sidebar is a drawer, closed until asked for.

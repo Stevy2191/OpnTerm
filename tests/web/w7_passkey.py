@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Passkey unlock (phase W7), with the browser's virtual authenticators: an
 authenticator without PRF refused, a wrong master password refused, set up,
-unlock after locking, sign-in after a reload with no password, a passkey that
-is not there refused, turning it off, and signing out removing it.
+unlock after locking and after a reload (#77), sign-in with no password when
+the browser lost its session cookie, a passkey that is not there refused,
+turning it off, and signing out removing it.
 
 WebAuthn needs a secure origin: run.sh points this test at localhost, not
 127.0.0.1."""
@@ -78,13 +79,23 @@ with Browser(1300, 900) as b:
     assert b.call("WebAuthn.getCredentials", authenticatorId=auth)["credentials"][0]["signCount"] > signs
     print("5 locked, then unlocked with the passkey")
 
+    # A reload keeps the session, locked (#77): the passkey unlocks it.
+    b.open()
+    b.wait("document.querySelector('h1')?.innerText == 'Locked'"
+           " && !!document.querySelector('button.passkey-unlock')", "locked after a reload")
+    b.js("document.querySelector('button.passkey-unlock').click()")
+    b.wait(HOSTS, "unlocked with the passkey after a reload", 30)
+    print("6 after a reload, locked; unlocked with the passkey")
+
+    # The browser restarted (no session cookie): the passkey signs in.
+    b.call("Network.clearBrowserCookies")
     b.open()
     b.wait("!!document.querySelector('.passkey-signin')", "passkey sign-in offered")
     assert "admin@example.com" in b.js("document.querySelector('.passkey-signin').innerText")
     t0 = time.time()
     b.js("document.querySelector('.passkey-signin button').click()")
     b.wait(HOSTS, "signed in with the passkey", 60)
-    print("6 after a reload, signed in with the passkey in %.1fs" % (time.time() - t0))
+    print("6 without the cookie, signed in with the passkey in %.1fs" % (time.time() - t0))
 
     remove(auth)
     other = authenticator(True)
@@ -106,6 +117,7 @@ with Browser(1300, 900) as b:
     b.open()
     time.sleep(0.5)
     assert not offered(), "still offered after turning it off"
+    assert not b.js("!!document.querySelector('button.passkey-unlock')"), "unlock still offered"
     print("8 turned off: not offered after a reload")
 
     b.sign_in()

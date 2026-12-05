@@ -9,7 +9,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cdp import PASSWORD, Browser  # noqa: E402
+from cdp import PASSWORD, READY, Browser  # noqa: E402
 
 ANIM = "document.querySelector('.signin-anim')?.dataset.anim || ''"
 
@@ -61,7 +61,7 @@ with Browser(1100, 700) as b:
 
     # Kept on the account: a new sign-in (after a reload) plays it too.
     b.call("Page.reload")
-    b.wait("document.querySelector('#server-status')?.innerText.includes('Connected')", "the page again")
+    b.wait(READY, "the page again")
     b.sign_in(wait=False)
     got = b.wait(ANIM, "the animation after signing in again", 30)
     assert got == "torn_open", got

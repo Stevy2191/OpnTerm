@@ -166,6 +166,17 @@ apps, with the limits of a page served by the server:
   out removes it.
 - **Locking** forgets the keys and hides the terminals; open sessions stay connected
   until the tab closes or you sign out. Closing the tab ends every session.
+- **Reloading** keeps you signed in, locked. After signing in, the server gives the
+  browser a cookie holding a refresh token of its own for that session: `HttpOnly`
+  (the page's scripts can't read it), `SameSite=Strict` (requests from other sites
+  don't carry it), sent only to the one address that resumes the session, `Secure`
+  when the server's address is `https://`, and gone when the browser closes. A reload
+  trades it for new tokens and a new cookie, then asks for the master password (or
+  the passkey) to unlock: it skips the email, the password check and two-factor, but
+  the cookie opens nothing in the vault. Anyone who can use your unlocked computer's
+  browser before it closes can reach the lock screen, not the vault. Signing out ends
+  the session and clears the cookie; a password change made elsewhere, or an admin
+  turning the account off, makes the cookie useless.
 - **Not yet reviewed by an outside party.** The web client is a preview until it has
   had an external security review.
 

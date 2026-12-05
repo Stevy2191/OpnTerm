@@ -2,8 +2,8 @@
 """Reading the vault (phase W2): a wrong password refused, the host list in
 the sidebar and a host's menu and editor with no secret on the page, copying
 a password (and the clipboard cleared on lock), search, nothing readable in
-the browser's cache, locking and unlocking, signing out, and a reload asking
-to sign in again."""
+the browser's cache, locking and unlocking, signing out, a reload keeping the
+session but locked (#77), and after signing out a reload asking to sign in."""
 import json
 import os
 import sys
@@ -84,7 +84,24 @@ with Browser(1100, 700) as b:
     print("11 signed out; the cache is empty")
 
     b.sign_in()
+    # A reload keeps the session (#77): locked, the master password opens
+    # it again, with no email and no two-factor code.
     b.call("Page.reload")
-    b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "the sign-in after a reload")
-    print("12 a reload asks to sign in again")
-    b.assert_clean("13", expected=["401 (Unauthorized)"])
+    b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the lock screen after a reload", 30)
+    assert "modern-key" not in b.js("document.body.innerText")
+    assert not b.js("!!document.querySelector('input[type=email]')")
+    b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
+         % json.dumps(PASSWORD))
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking")
+    print("12 a reload keeps the session: locked, then unlocked with the master password")
+
+    # Signed out, a reload asks to sign in (the cookie went with the session).
+    b.settings("Sign out")
+    b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
+    b.call("Page.reload")
+    b.wait("document.querySelector('h1')?.innerText == 'Sign in'"
+           " && !document.querySelector('form button[type=submit]').disabled", "the sign-in after a reload")
+    time.sleep(1)
+    assert b.js("document.querySelector('h1')?.innerText") == "Sign in"
+    print("13 signed out, a reload asks to sign in again")
+    b.assert_clean("14", expected=["401 (Unauthorized)"])

@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Prelogin, register, login, token refresh and logout.
 
-use super::{ApiJson, ClientIp, State, settle};
+use super::{ApiJson, AuthUser, ClientIp, State, settle};
 use crate::crypto::{ACCESS_TTL, AccessClaims, hash_token, new_token};
 use crate::limit::{self, Key};
 use crate::{AppState, db, error::AppError, now};
 use axum::Json;
 use axum::extract::State as S;
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::response::{IntoResponse, Response};
 use opnterm_proto::{
     B64, Empty, ErrorCode, KdfParamsWire, LoginRequest, LoginResponse, LogoutRequest,
-    PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest, Tokens, UserInfo,
-    normalize_email,
+    PreloginRequest, PreloginResponse, RefreshRequest, RegisterRequest, ResumeResponse, Tokens,
+    UserInfo, normalize_email,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use zeroize::Zeroizing;
@@ -716,11 +718,151 @@ pub async fn refresh(
     }
 }
 
-/// Revokes the device session of the refresh token. Idempotent.
+/// The cookie a browser keeps its resume token in (#77): a refresh token of
+/// its own for the page's session, so a reload does not sign the page out.
+/// `HttpOnly` (the page's scripts never see it), `SameSite=Strict` (another
+/// site's requests don't carry it), sent only to [`paths::TOKEN_RESUME`],
+/// and `Secure` when the server is reached over HTTPS. No `Max-Age`: it ends
+/// when the browser closes.
+const RESUME_COOKIE: &str = "opnterm_resume";
+
+fn resume_cookie(state: &AppState, token: Option<&str>) -> HeaderValue {
+    // A token is URL-safe base64, so this is always a valid header value.
+    HeaderValue::from_str(&cookie_text(&state.public_url, token)).expect("cookie is ASCII")
+}
+
+/// The `Set-Cookie` value: the token, or `None` to forget the cookie.
+fn cookie_text(public_url: &str, token: Option<&str>) -> String {
+    let secure = if public_url.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let (value, age) = match token {
+        Some(t) => (t, ""),
+        None => ("", "; Max-Age=0"),
+    };
+    format!(
+        "{RESUME_COOKIE}={value}; Path={}; HttpOnly; SameSite=Strict{secure}{age}",
+        opnterm_proto::paths::TOKEN_RESUME
+    )
+}
+
+/// The resume token the browser sent, if any.
+fn resume_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, v)| *k == RESUME_COOKIE && !v.is_empty())
+        .map(|(_, v)| v.to_string())
+}
+
+/// Signed in, in a browser: sets the resume cookie for this session.
+pub async fn remember(S(state): S<State>, user: AuthUser) -> Result<Response, AppError> {
+    let sid = user.sid;
+    let token = state
+        .db
+        .call(move |c| issue_refresh(c, &sid, now()))
+        .await?;
+    let cookie = resume_cookie(&state, Some(&token));
+    Ok(([(header::SET_COOKIE, cookie)], Json(Empty {})).into_response())
+}
+
+enum ResumeOutcome {
+    Ok(UserInfo, String, String, String),
+    /// Already rotated: another tab of this browser resumed with it a
+    /// moment ago, and the browser now holds the newer one.
+    Rotated,
+    Disabled,
+    Unauthorized,
+}
+
+/// Resumes the session of the resume cookie (after a reload): new tokens
+/// for the page, and the cookie rotated. Unlike a refresh token, a cookie
+/// used twice does not revoke the session: tabs restored together send the
+/// same cookie at once, and the cookie can't be read by a script anyway.
+pub async fn resume(
+    S(state): S<State>,
+    headers: HeaderMap,
+    ApiJson(_): ApiJson<Empty>,
+) -> Result<Response, AppError> {
+    let Some(token) = resume_token(&headers) else {
+        return Ok(Json(ResumeResponse::Nothing).into_response());
+    };
+    let hash = hash_token(&token);
+    let outcome = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let found = tx
+                .query_row(
+                    "SELECT session_id, used FROM refresh_tokens WHERE token_hash = ?1",
+                    [&hash[..]],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+                )
+                .optional()?;
+            let Some((sid, used)) = found else {
+                return Ok(ResumeOutcome::Unauthorized);
+            };
+            if used {
+                return Ok(ResumeOutcome::Rotated);
+            }
+            let user = tx
+                .query_row(
+                    &format!(
+                        "SELECT {USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id
+                         WHERE s.id = ?1"
+                    ),
+                    [&sid],
+                    user_from_row,
+                )
+                .optional()?;
+            let Some(user) = user else {
+                return Ok(ResumeOutcome::Unauthorized);
+            };
+            if user.disabled {
+                return Ok(ResumeOutcome::Disabled);
+            }
+            tx.execute(
+                "UPDATE refresh_tokens SET used = 1 WHERE token_hash = ?1",
+                [&hash[..]],
+            )?;
+            tx.execute(
+                "UPDATE sessions SET last_used = ?2 WHERE id = ?1",
+                params![sid, now],
+            )?;
+            let refresh = issue_refresh(&tx, &sid, now)?;
+            let cookie = issue_refresh(&tx, &sid, now)?;
+            tx.commit()?;
+            Ok(ResumeOutcome::Ok(user.info, sid, refresh, cookie))
+        })
+        .await?;
+    let forget = [(header::SET_COOKIE, resume_cookie(&state, None))];
+    Ok(match outcome {
+        ResumeOutcome::Ok(user, sid, refresh, cookie) => (
+            [(header::SET_COOKIE, resume_cookie(&state, Some(&cookie)))],
+            Json(ResumeResponse::Resumed(tokens(&state, user, sid, refresh))),
+        )
+            .into_response(),
+        // The browser's cookie is newer than this one: leave it.
+        ResumeOutcome::Rotated => Json(ResumeResponse::Nothing).into_response(),
+        // Signing in says why.
+        ResumeOutcome::Disabled | ResumeOutcome::Unauthorized => {
+            (forget, Json(ResumeResponse::Nothing)).into_response()
+        }
+    })
+}
+
+/// Revokes the device session of the refresh token. Idempotent. Forgets
+/// the browser's resume cookie too.
 pub async fn logout(
     S(state): S<State>,
     ApiJson(req): ApiJson<LogoutRequest>,
-) -> Result<Json<Empty>, AppError> {
+) -> Result<Response, AppError> {
     let hash = hash_token(&req.refresh_token);
     state
         .db
@@ -740,7 +882,8 @@ pub async fn logout(
             Ok(())
         })
         .await?;
-    Ok(Json(Empty {}))
+    let forget = [(header::SET_COOKIE, resume_cookie(&state, None))];
+    Ok((forget, Json(Empty {})).into_response())
 }
 
 #[cfg(test)]
@@ -760,6 +903,22 @@ mod tests {
         assert!(!kdf_is_sane(&k(64, 21, 1)));
         assert!(!kdf_is_sane(&k(64, 1, 0)));
         assert!(!kdf_is_sane(&k(1024, 1, 17)));
+    }
+
+    #[test]
+    fn resume_cookie_text() {
+        assert_eq!(
+            cookie_text("https://opnterm.example.net/", Some("abc")),
+            "opnterm_resume=abc; Path=/v1/token/resume; HttpOnly; SameSite=Strict; Secure"
+        );
+        assert_eq!(
+            cookie_text("http://localhost/", Some("abc")),
+            "opnterm_resume=abc; Path=/v1/token/resume; HttpOnly; SameSite=Strict"
+        );
+        assert_eq!(
+            cookie_text("https://opnterm.example.net/", None),
+            "opnterm_resume=; Path=/v1/token/resume; HttpOnly; SameSite=Strict; Secure; Max-Age=0"
+        );
     }
 
     #[test]

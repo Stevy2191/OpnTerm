@@ -68,6 +68,18 @@ async fn pinned(net: &Net) -> Option<[u8; 32]> {
         .and_then(|s| crate::account::decode_pin(&s))
 }
 
+/// The pinned key, pinning the one the server shows when this browser has
+/// none yet (trust on first use, as at sign-in). A key that changed is never
+/// pinned here: that still takes "Trust the new key" in Settings.
+async fn pinned_or_pin(net: &Net) -> Option<[u8; 32]> {
+    if let Some(key) = pinned(net).await {
+        return Some(key);
+    }
+    // Errors only mean nothing was pinned; the start then says why.
+    let _ = crate::account::check_sessions_key(net.client.as_ref(), &net.shared).await;
+    pinned(net).await
+}
+
 /// Hands `plan`'s host to the server and starts a session of `kind` there.
 /// A host key the server saw for the first time is asked about here, as
 /// when connecting from the tab, and the start tried once more with it.
@@ -78,7 +90,7 @@ pub async fn start(
     size: Option<TermSize>,
     ask: &Rc<dyn Ask>,
 ) -> Result<StartOutcome, String> {
-    let pinned = pinned(net).await;
+    let pinned = pinned_or_pin(net).await;
     let mut plan = plan.clone();
     let mut asked = false;
     loop {

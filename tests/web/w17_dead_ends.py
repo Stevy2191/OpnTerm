@@ -186,13 +186,12 @@ with Browser(1300, 900) as b:
     b.js("window.__pick('Run sessions on the server', 'Credential kept on the server')")
     b.save()
     closed(b, "kept on the server")
-    # The server's sessions key, seen first in Settings (as in the apps).
-    b.menu(".ws-head", "Workspace settings\u2026")
-    b.wait("document.querySelector('.modal.settings')?.innerText.includes('Remembered on this computer')",
-           "the sessions key", 30)
-    b.close_settings()
+    # The server's sessions key was pinned at sign-in (#75): the session runs
+    # on the server without opening Settings first, and does not fall back.
     connect(b, "cred-gone")
     wait_screen(b, "$", "the prompt on the server")
+    assert "run this session" not in b.js(ACTIVE + ".querySelector('.xterm-rows').innerText"), \
+        "the session fell back to this browser"
     edit(b, "cred-gone", "Forwarding")
     b.wait("!!document.querySelector('#new-tunnel')", "New tunnel", 30)
     b.js("(() => { const i = document.querySelector('#new-tunnel'); i.value = 'not an address';"

@@ -651,3 +651,35 @@ fn the_server_monitors_kept_hosts() {
     assert_eq!(st, 200, "{v}");
     assert!(!v["samples"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn the_metrics_say_why_a_host_is_not_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    // The relay rules do not allow loopback, where the host is.
+    let (s, a, me) = server_with(dir.path(), &[("OPNTERM_RELAY_ALLOW", "10.0.0.0/8")]);
+    let host = Uuid::new_v4();
+    let (st, v) = keep(&s, &a, me, host, &target(Protocol::Ssh, 2222, vec![]), true);
+    assert_eq!(st, 200, "{v}");
+    let mut v = Value::Null;
+    wait_for("the refusal", 30, || {
+        v = s.get_auth("/v1/metrics", &a).1;
+        v["waiting"][0]["refused"].is_string()
+    });
+    assert_eq!(v["hosts"], json!([]), "{v}");
+    assert_eq!(v["waiting"][0]["host"], host.to_string());
+    assert!(v.get("not_checking").is_none(), "{v}");
+    // With the account not allowed, the server says so.
+    let (st, v) = s.put_auth(
+        &format!("/v1/admin/users/{me}/server-sessions"),
+        &a,
+        &json!({"allowed": false}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = s.get_auth("/v1/metrics", &a);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["not_checking"], "not_allowed", "{v}");
+    // And with level 2 off for the server.
+    set_level2(&s, &a, false);
+    let v = s.get_auth("/v1/metrics", &a).1;
+    assert_eq!(v["not_checking"], "kept_off", "{v}");
+}
