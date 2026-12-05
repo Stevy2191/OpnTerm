@@ -490,3 +490,6 @@ the plan".
   lifecycle test and screenshots move to 0.4.4, with the rest that was
   planned for 0.4.3 (#70, the installer's admin account and sign-in by
   username, the app's Connect to a server).
+- 2026-12-05: 0.4.4's scope, with #84, the web check link and #78 added, and
+  0.4.5 (everyday ease) are in
+  [0.4.4 and 0.4.5](2026-12-05-0.4.4-and-0.4.5.md).
