@@ -349,6 +349,16 @@ CREATE TABLE discovery_switches (
     "
 ALTER TABLE sessions ADD COLUMN remember_from INTEGER;
 ",
+    // 14: user names (sign in with the user name or the email; accounts
+    // from before get one from their email when the server opens the
+    // database, `fill_usernames`), and accounts the installer made that
+    // wait for their first sign-in (`pending_until`: when the temporary
+    // password stops working; NULL for every other account).
+    "
+ALTER TABLE users ADD COLUMN username TEXT;
+ALTER TABLE users ADD COLUMN pending_until INTEGER;
+CREATE UNIQUE INDEX users_username ON users(username);
+",
 ];
 
 /// The newest schema version this server knows.
@@ -434,7 +444,54 @@ pub fn open(data_dir: &Path, path: &Path) -> Result<Connection, DbError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     migrate(&mut conn)?;
+    fill_usernames(&conn)?;
     Ok(conn)
+}
+
+/// Gives every account without a user name one, from its email
+/// ([`opnterm_proto::username_from_email`]), made unique with a number.
+fn fill_usernames(conn: &Connection) -> Result<(), DbError> {
+    let mut st =
+        conn.prepare("SELECT id, email FROM users WHERE username IS NULL ORDER BY created")?;
+    let missing: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, email) in missing {
+        let name = free_username(conn, &opnterm_proto::username_from_email(&email))?;
+        conn.execute(
+            "UPDATE users SET username = ?2 WHERE id = ?1",
+            rusqlite::params![id, name],
+        )?;
+    }
+    Ok(())
+}
+
+/// `base` if no account has it, else `base2`, `base3`, ... (cut so it
+/// stays within [`opnterm_proto::USERNAME_MAX`]).
+pub fn free_username(conn: &Connection, base: &str) -> Result<String, rusqlite::Error> {
+    let taken = |name: &str| -> Result<bool, rusqlite::Error> {
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM users WHERE username = ?1",
+                [name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    };
+    if !taken(base)? {
+        return Ok(base.to_string());
+    }
+    for n in 2u32.. {
+        let suffix = n.to_string();
+        let keep = opnterm_proto::USERNAME_MAX - suffix.len();
+        let head: String = base.chars().take(keep).collect();
+        let name = format!("{head}{suffix}");
+        if !taken(&name)? {
+            return Ok(name);
+        }
+    }
+    unreachable!("u32 user names run out")
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), DbError> {

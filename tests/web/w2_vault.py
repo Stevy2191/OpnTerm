@@ -89,7 +89,7 @@ with Browser(1100, 700) as b:
     b.call("Page.reload")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the lock screen after a reload", 30)
     assert "modern-key" not in b.js("document.body.innerText")
-    assert not b.js("!!document.querySelector('input[type=email]')")
+    assert not b.js("!!document.querySelector('input[autocomplete=username]')")
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking")

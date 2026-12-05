@@ -45,6 +45,8 @@ OPT_RECONFIGURE=0
 OPT_TRUSTED=""
 OPT_DISCOVERY=""
 OPT_CAPTURE=""
+OPT_ADMIN_USER=""
+OPT_ADMIN_EMAIL=""
 
 # The ports the server's tunnels listen on inside the container when
 # OPNTERM_TUNNELS_PORTS is not set (never published on this host).
@@ -92,6 +94,12 @@ Asked on a first install unless given (nothing is written before you confirm):
                 with host networking: also listen for ARP and DHCP to notice
                 devices between scans. Its small capture helper needs the
                 NET_RAW right (the server itself never gets it). Default no
+  --admin-user NAME, --admin-email ADDRESS
+                the admin account, made once the server runs: you sign in on
+                its web page with the user name (letters, digits, . _ -) or
+                the email and a temporary password shown at the end, then
+                choose your master password. Without them (and with --yes)
+                the installer prints a one-time setup link instead
 
 Defaults, asked only with --advanced:
   --trusted-proxies LIST|docker|private
@@ -155,7 +163,7 @@ die() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies | --discovery-network | --capture)
+            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies | --discovery-network | --capture | --admin-user | --admin-email)
                 [[ $# -ge 2 && -n $2 ]] || die 2 "$1 needs a value (see --help)"
                 case $1 in
                     --dir) OPT_DIR=$2 ;;
@@ -170,10 +178,12 @@ parse_args() {
                     --trusted-proxies) OPT_TRUSTED=$2 ;;
                     --discovery-network) OPT_DISCOVERY=$2 ;;
                     --capture) OPT_CAPTURE=$2 ;;
+                    --admin-user) OPT_ADMIN_USER=$2 ;;
+                    --admin-email) OPT_ADMIN_EMAIL=$2 ;;
                 esac
                 shift 2
                 ;;
-            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=* | --discovery-network=* | --capture=*)
+            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=* | --discovery-network=* | --capture=* | --admin-user=* | --admin-email=*)
                 local name=${1%%=*} value=${1#*=}
                 [[ -n $value ]] || die 2 "$name needs a value (see --help)"
                 parse_args "$name" "$value"
@@ -1068,6 +1078,9 @@ Usage: opnterm-server COMMAND
                      stop publishing these ports, then restart the server
   ports              list the published ports
   status             show the server's state, address and ports
+  reset-admin-password
+                     a new temporary password for the admin account the
+                     installer made, while it waits for its first sign-in
   upgrade [OPTIONS]  upgrade the server: runs the installer again with --yes
                      (OPTIONS go to it, e.g. --reconfigure without --yes)
   apply-update       carry out an update an admin asked for on the web page
@@ -1546,7 +1559,7 @@ main() {
             cmd_upgrade "$@"
             return
             ;;
-        publish | unpublish | ports | status | apply-update | rollback) ;;
+        publish | unpublish | ports | status | apply-update | rollback | reset-admin-password) ;;
         *) die 2 "unknown command: $cmd (run 'opnterm-server help')" ;;
     esac
     [[ -f $ENV && -f $YML ]] || die "no OpnTerm server is installed in $DIR"
@@ -1564,6 +1577,12 @@ main() {
             need_access r "$cmd" "$@"
             setup_docker
             cmd_status
+            ;;
+        reset-admin-password)
+            need_access r "$cmd" "$@"
+            setup_docker
+            # Printed here only: the server never logs it.
+            compose exec -T "$SERVICE" /usr/local/bin/opnterm-server reset-admin-password
             ;;
         apply-update | rollback)
             # data/ belongs to the server's uid: usually root only.
@@ -1771,6 +1790,65 @@ setup_needed() {
     else
         echo unknown
     fi
+}
+
+# valid_username NAME: what the server takes as a user name (it lowercases it).
+valid_username() { [[ ${#1} -le 32 && $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
+
+valid_email() { [[ ${#1} -le 254 && $1 =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; }
+
+# ask_admin: "USER EMAIL" for the admin account, from --admin-user and
+# --admin-email or asked; nothing with --yes (or no terminal) and no
+# options, and then the setup link is shown instead.
+ask_admin() {
+    local user=$OPT_ADMIN_USER email=$OPT_ADMIN_EMAIL
+    if [[ -n $user || -n $email ]]; then
+        valid_username "$user" || die 2 "--admin-user must be 1 to 32 letters, digits, dots, dashes or underscores, starting with a letter or a digit, got '$user'"
+        valid_email "$email" || die 2 "--admin-email must be an email address, got '$email'"
+        printf '%s %s\n' "$user" "$email"
+        return 0
+    fi
+    ((OPT_YES)) && return 0
+    have_tty || return 0
+    say ""
+    say "Now the admin account. You sign in on the web page with its user name or email and"
+    say "a temporary password shown next, then choose your master password there."
+    user=$(ask "Admin user name" "admin") || return 0
+    until valid_username "$user"; do
+        say "A user name is 1 to 32 letters, digits, dots, dashes or underscores, starting with a letter or a digit."
+        user=$(ask "Admin user name" "admin") || return 0
+    done
+    email=$(ask "Admin email" "") || return 0
+    until valid_email "$email"; do
+        say "That is not an email address."
+        email=$(ask "Admin email" "") || return 0
+    done
+    printf '%s %s\n' "$user" "$email"
+}
+
+# admin_command DIR ARGS...: runs opnterm-server ARGS in the server's
+# container and prints what it printed; fails unless that has a temporary
+# password. The password is never logged.
+admin_command() {
+    local dir=$1 printed
+    shift
+    printed=$(compose "$dir" exec -T "$SERVICE" /usr/local/bin/opnterm-server "$@") || return 1
+    grep -q '^temporary password: ' <<<"$printed" || return 1
+    printf '%s\n' "$printed"
+}
+
+# show_admin URL HELPER LINES: how to sign in with the temporary password.
+show_admin() {
+    local url=$1 helper=$2 printed=$3 account password until
+    account=$(sed -n 's/^admin account: //p' <<<"$printed")
+    password=$(sed -n 's/^temporary password: //p' <<<"$printed")
+    until=$(sed -n 's/^good until: //p' <<<"$printed")
+    echo "  Sign in at $url as $account with this temporary password:"
+    echo
+    echo "      $password"
+    echo
+    echo "  It works until $until; you choose your master password at that first sign-in."
+    echo "  A new one, until then: $helper reset-admin-password"
 }
 
 setup_link() {
@@ -2258,18 +2336,32 @@ main() {
             echo "  (http://localhost:$port when the proxy runs on this machine outside Docker)."
             ;;
     esac
+    local admin="" made=""
     case $(setup_needed "$port") in
         yes)
-            link=$(setup_link "$dir")
-            if [[ -n $link ]]; then
-                echo "  Open this one-time link to create the admin account:"
-                echo "  setup link: $link"
+            admin=$(ask_admin)
+            if [[ -n $admin ]] && made=$(admin_command "$dir" create-admin --username "${admin%% *}" --email "${admin#* }"); then
+                show_admin "$url" "$helper" "$made"
             else
-                echo "  Find the one-time admin setup link with: ${COMPOSE[*]} --project-directory $dir logs $SERVICE | grep 'setup link'"
+                [[ -z $admin ]] || warn "could not create the admin account; use the setup link instead."
+                link=$(setup_link "$dir")
+                if [[ -n $link ]]; then
+                    echo "  Open this one-time link to create the admin account:"
+                    echo "  setup link: $link"
+                else
+                    echo "  Find the one-time admin setup link with: ${COMPOSE[*]} --project-directory $dir logs $SERVICE | grep 'setup link'"
+                fi
             fi
             ;;
         no)
-            echo "  Server updated — open OpnTerm and sign in."
+            # An admin account the installer made that is not set up yet
+            # gets a new temporary password.
+            if made=$(admin_command "$dir" reset-admin-password 2>/dev/null); then
+                echo "  The admin account still waits for its first sign-in."
+                show_admin "$url" "$helper" "$made"
+            else
+                echo "  Server updated — open OpnTerm and sign in."
+            fi
             ;;
         *)
             link=$(setup_link "$dir")

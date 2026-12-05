@@ -10,9 +10,9 @@
 
 use opnterm_core::secret::Secret;
 use opnterm_proto::{
-    API_VERSION, B64, InfoResponse, KdfParamsWire, LoginRequest, LoginResponse, RegisterRequest,
-    Tokens, TotpConfirmRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse, UserInfo,
-    VaultResponse, normalize_email,
+    API_VERSION, AccountSetupRequest, B64, InfoResponse, KdfParamsWire, LoginName, LoginRequest,
+    LoginResponse, RegisterRequest, Tokens, TotpConfirmRequest, TotpLoginRequest, TotpSetupRequest,
+    TotpSetupResponse, UserInfo, VaultResponse, normalize_email,
 };
 use opnterm_vault::{
     AuthKey, KdfParams, RecoveryKey, ServerKeys, UnlockedVault, VaultHeader, auth_key_for,
@@ -109,6 +109,9 @@ impl std::fmt::Debug for PendingSignIn {
     }
 }
 
+// Made once per sign-in and moved a few times: the size of `SignedIn`
+// does not matter here.
+#[allow(clippy::large_enum_variant)]
 pub enum SignInOutcome {
     SignedIn(SignedIn),
     /// Enter a code from the authenticator app (or a recovery code):
@@ -117,6 +120,21 @@ pub enum SignInOutcome {
     /// The server requires two-factor and the account has none yet:
     /// [`start_totp_setup`], then [`confirm_totp_setup`].
     TotpSetupRequired(PendingSignIn),
+    /// The temporary password of an account the installer made: choose
+    /// the master password with [`complete_account_setup`].
+    AccountSetupRequired(PendingAccountSetup),
+}
+
+/// A first sign-in with a temporary password, waiting for the master
+/// password. `Debug` shows nothing secret.
+pub struct PendingAccountSetup {
+    challenge: Secret,
+}
+
+impl std::fmt::Debug for PendingAccountSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingAccountSetup(<redacted>)")
+    }
 }
 
 impl std::fmt::Debug for SignInOutcome {
@@ -125,6 +143,7 @@ impl std::fmt::Debug for SignInOutcome {
             Self::SignedIn(s) => write!(f, "SignedIn({s:?})"),
             Self::TotpRequired(_) => f.write_str("TotpRequired"),
             Self::TotpSetupRequired(_) => f.write_str("TotpSetupRequired"),
+            Self::AccountSetupRequired(_) => f.write_str("AccountSetupRequired"),
         }
     }
 }
@@ -241,7 +260,18 @@ pub async fn create_account_with<T: Transport>(
         }),
     };
     let res = client.register(&req).await?;
-    let next = match res {
+    let next = new_vault_outcome(res, vault, header)?;
+    Ok(CreateOutcome { recovery, next })
+}
+
+/// After a new vault was registered (an account made, or set up after its
+/// temporary password): signed in, or two-factor set-up first.
+fn new_vault_outcome(
+    res: LoginResponse,
+    vault: UnlockedVault,
+    header: VaultHeader,
+) -> Result<SignInOutcome, SyncError> {
+    Ok(match res {
         LoginResponse::Ok(tokens) => SignInOutcome::SignedIn(SignedIn {
             vault,
             header,
@@ -253,25 +283,70 @@ pub async fn create_account_with<T: Transport>(
                 unlock: Box::new(Unlock::Ready { vault, header }),
             })
         }
-        LoginResponse::TotpRequired { .. } => {
+        LoginResponse::TotpRequired { .. } | LoginResponse::AccountSetupRequired { .. } => {
             return Err(SyncError::Protocol(
-                "a new account cannot have two-factor yet".into(),
+                "a new vault cannot need a code or a set-up".into(),
             ));
         }
+    })
+}
+
+/// The first sign-in of an account the installer made: makes the vault
+/// with the chosen master password (default KDF) and hands it to the
+/// server, which drops the temporary password. Show `recovery` once.
+pub async fn complete_account_setup<T: Transport>(
+    client: &ServerClient<T>,
+    pending: PendingAccountSetup,
+    password: &str,
+    device_name: &str,
+) -> Result<CreateOutcome, SyncError> {
+    complete_account_setup_with(client, pending, password, device_name, KdfParams::default()).await
+}
+
+/// [`complete_account_setup`] with given KDF parameters (tests).
+pub async fn complete_account_setup_with<T: Transport>(
+    client: &ServerClient<T>,
+    pending: PendingAccountSetup,
+    password: &str,
+    device_name: &str,
+    kdf: KdfParams,
+) -> Result<CreateOutcome, SyncError> {
+    client.check_kdf(&kdf)?;
+    let pw = Zeroizing::new(password.to_string());
+    let (vault, header, recovery, auth) = blocking(move || create_server_vault(&pw, kdf)).await??;
+    let header_bytes =
+        serde_json::to_vec(&header).map_err(|e| SyncError::Protocol(e.to_string()))?;
+    let req = AccountSetupRequest {
+        challenge: pending.challenge.expose().to_string(),
+        auth_key: auth_b64(&auth),
+        salt: B64(header.salt.to_vec()),
+        kdf: wire(&header.kdf),
+        vault_header: B64(header_bytes),
+        device_name: device_name.to_string(),
+        recovery: Some(opnterm_proto::RecoveryEnrollRequest {
+            recovery_auth: B64(vault.recovery_auth().as_bytes().to_vec()),
+            sealed: B64(header.by_recovery.clone()),
+        }),
     };
+    let res = client.account_setup(&req).await?;
+    let next = new_vault_outcome(res, vault, header)?;
     Ok(CreateOutcome { recovery, next })
 }
 
-/// Signs in with email and master password: prelogin, one Argon2 run for
-/// both keys, login with the auth key, then (once signed in) fetches the
-/// vault header and unlocks it with the vault key from the same run.
+/// Signs in with the email (or the user name) and master password:
+/// prelogin, one Argon2 run for both keys, login with the auth key, then
+/// (once signed in) fetches the vault header and unlocks it with the vault
+/// key from the same run.
 pub async fn sign_in<T: Transport>(
     client: &ServerClient<T>,
     email: &str,
     password: &str,
     device_name: &str,
 ) -> Result<SignInOutcome, SyncError> {
-    let email = normalize_email(email).ok_or(SyncError::BadEmail)?;
+    let email = LoginName::parse(email)
+        .ok_or(SyncError::BadLoginName)?
+        .as_str()
+        .to_string();
     let pre = client.prelogin(&email).await?;
     let salt = salt16(&pre.salt)?;
     let kdf = from_wire(&pre.kdf);
@@ -309,7 +384,10 @@ pub async fn sign_in_with_keys<T: Transport>(
     kdf: KdfParams,
     device_name: &str,
 ) -> Result<SignInOutcome, SyncError> {
-    let email = normalize_email(email).ok_or(SyncError::BadEmail)?;
+    let email = LoginName::parse(email)
+        .ok_or(SyncError::BadLoginName)?
+        .as_str()
+        .to_string();
     let pre = client.prelogin(&email).await?;
     if salt16(&pre.salt)? != salt || from_wire(&pre.kdf) != kdf {
         return Err(SyncError::PasswordChangedElsewhere);
@@ -352,6 +430,12 @@ async fn login_outcome<T: Transport>(
             Ok(SignInOutcome::TotpSetupRequired(PendingSignIn {
                 challenge: Secret::from(challenge),
                 unlock: Box::new(unlock),
+            }))
+        }
+        // The keys came from the temporary password: no vault to unlock.
+        LoginResponse::AccountSetupRequired { challenge } => {
+            Ok(SignInOutcome::AccountSetupRequired(PendingAccountSetup {
+                challenge: Secret::from(challenge),
             }))
         }
     }

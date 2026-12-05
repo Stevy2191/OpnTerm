@@ -15,9 +15,9 @@ use opnterm_core::ids::WorkspaceId;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_proto::UserInfo;
 use opnterm_sync::{
-    NetRequest, NetResponse, PendingSignIn, Round, RoundReport, ServerClient, SharedSession,
-    SignInOutcome, SignedIn, SyncError, Transport, complete_totp, pull_items, push_items, sign_in,
-    sign_in_with_keys, sign_out,
+    NetRequest, NetResponse, PendingAccountSetup, PendingSignIn, Round, RoundReport, ServerClient,
+    SharedSession, SignInOutcome, SignedIn, SyncError, Transport, complete_totp, pull_items,
+    push_items, sign_in, sign_in_with_keys, sign_out,
 };
 use opnterm_vault::{ServerKeys, UnlockedVault, VaultHeader};
 use std::sync::Arc;
@@ -86,9 +86,12 @@ pub enum SignInStep<T> {
     /// The server requires two-factor and the account has none yet: set it
     /// up now ([`crate::join::start_required_two_factor`]).
     NeedsTwoFactorSetup(PendingSignIn),
+    /// The temporary password of an account the installer made: choose the
+    /// master password ([`crate::join::finish_account_setup`]).
+    NeedsMasterPassword(PendingAccountSetup),
 }
 
-/// Signs in with email and master password (prelogin, one Argon2 run,
+/// Signs in with the email or user name and master password (prelogin, one Argon2 run,
 /// login, vault header). `client` is for the steps before the account
 /// exists; the account gets its own.
 pub async fn start_sign_in<T: Transport>(
@@ -104,6 +107,7 @@ pub async fn start_sign_in<T: Transport>(
         }
         SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
         SignInOutcome::TotpSetupRequired(p) => SignInStep::NeedsTwoFactorSetup(p),
+        SignInOutcome::AccountSetupRequired(p) => SignInStep::NeedsMasterPassword(p),
     })
 }
 
@@ -126,6 +130,7 @@ pub async fn start_sign_in_with_keys<T: Transport>(
         }
         SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
         SignInOutcome::TotpSetupRequired(p) => SignInStep::NeedsTwoFactorSetup(p),
+        SignInOutcome::AccountSetupRequired(p) => SignInStep::NeedsMasterPassword(p),
     })
 }
 

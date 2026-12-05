@@ -20,6 +20,13 @@ pub mod paths {
     pub const REGISTER: &str = "/v1/register";
     pub const LOGIN: &str = "/v1/login";
     pub const LOGIN_TOTP: &str = "/v1/login/totp";
+    /// `POST`, with a [`crate::AccountSetupRequest`]: the first sign-in of
+    /// an account the installer made, with its temporary password, sets
+    /// the master password and makes the vault.
+    pub const LOGIN_ACCOUNT_SETUP: &str = "/v1/login/account-setup";
+    /// `PUT`, signed in, with a [`crate::UsernameRequest`]: changes the
+    /// account's user name.
+    pub const ACCOUNT_USERNAME: &str = "/v1/account/username";
     pub const TOKEN_REFRESH: &str = "/v1/token/refresh";
     /// `POST`, signed in (the web page), with a [`crate::RememberRequest`]:
     /// the server sets an `HttpOnly` cookie that resumes this session after
@@ -332,6 +339,7 @@ pub struct InfoResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PreloginRequest {
+    /// The email address or the user name ([`LoginName`]).
     pub email: String,
 }
 
@@ -517,6 +525,7 @@ pub struct RecoveryResetRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoginRequest {
+    /// The email address or the user name ([`LoginName`]).
     pub email: String,
     pub auth_key: B64,
     pub device_name: String,
@@ -526,8 +535,39 @@ pub struct LoginRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum LoginResponse {
     Ok(Tokens),
-    TotpRequired { challenge: String },
-    TotpSetupRequired { challenge: String },
+    TotpRequired {
+        challenge: String,
+    },
+    TotpSetupRequired {
+        challenge: String,
+    },
+    /// The temporary password of an account the installer made: the
+    /// master password is chosen next ([`paths::LOGIN_ACCOUNT_SETUP`]).
+    /// Servers before 0.4.4 never send it.
+    AccountSetupRequired {
+        challenge: String,
+    },
+}
+
+/// The body of [`paths::LOGIN_ACCOUNT_SETUP`]: the vault made on the
+/// device with the new master password, as at registration. Answered like
+/// a sign-in (two-factor set-up next when the server requires it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountSetupRequest {
+    pub challenge: String,
+    pub auth_key: B64,
+    pub salt: B64,
+    pub kdf: KdfParamsWire,
+    pub vault_header: B64,
+    pub device_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryEnrollRequest>,
+}
+
+/// The body of [`paths::ACCOUNT_USERNAME`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsernameRequest {
+    pub username: String,
 }
 
 /// The body of [`paths::TOKEN_REMEMBER`]. `{}` (a page that predates
@@ -589,6 +629,10 @@ pub struct UserInfo {
     /// from servers before 0.4.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_enrolled: Option<bool>,
+    /// The account's user name, which signs in like the email. `None` from
+    /// servers before 0.4.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -987,6 +1031,8 @@ pub enum ErrorCode {
     /// The account (or the server) has as many server sessions running as
     /// the server allows.
     ServerSessionsBusy,
+    /// Another account has this user name.
+    UsernameTaken,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -1017,6 +1063,7 @@ impl ErrorCode {
             Self::ServerSessionsOff => 403,
             Self::SessionsKeyChanged => 409,
             Self::ServerSessionsBusy => 429,
+            Self::UsernameTaken => 409,
             Self::Unknown => 500,
         }
     }
@@ -1266,6 +1313,68 @@ pub struct RelayLogEntry {
 pub struct RelayLogResponse {
     /// Newest first.
     pub entries: Vec<RelayLogEntry>,
+}
+
+/// The longest user name.
+pub const USERNAME_MAX: usize = 32;
+
+/// Trim, lowercase and validate a user name: 1 to [`USERNAME_MAX`] of
+/// `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or a digit.
+pub fn normalize_username(s: &str) -> Option<String> {
+    let u = s.trim().to_lowercase();
+    let ok = !u.is_empty()
+        && u.len() <= USERNAME_MAX
+        && u.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    ok.then_some(u)
+}
+
+/// A user name made from an email address's part before the `@`: what is
+/// not allowed becomes `-`, cut to [`USERNAME_MAX`]; `user` if nothing is
+/// left. The server adds a number when it is taken.
+pub fn username_from_email(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or_default().to_lowercase();
+    let mapped: String = local
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = mapped.trim_start_matches(['.', '_', '-']);
+    let cut: String = trimmed.chars().take(USERNAME_MAX).collect();
+    normalize_username(&cut).unwrap_or_else(|| "user".into())
+}
+
+/// What a person signs in with: an email address (it has an `@`) or a
+/// user name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginName {
+    Email(String),
+    Username(String),
+}
+
+impl LoginName {
+    /// Normalized, or `None` when it is neither a valid email nor a valid
+    /// user name.
+    pub fn parse(s: &str) -> Option<LoginName> {
+        if s.contains('@') {
+            normalize_email(s).map(LoginName::Email)
+        } else {
+            normalize_username(s).map(LoginName::Username)
+        }
+    }
+
+    /// As sent to the server (normalized).
+    pub fn as_str(&self) -> &str {
+        match self {
+            LoginName::Email(s) | LoginName::Username(s) => s,
+        }
+    }
 }
 
 /// Trim, lowercase and validate an email address; `None` if it is not acceptable.

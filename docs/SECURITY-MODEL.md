@@ -121,8 +121,21 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   while the workspace is unlocked. Changing the master password signs out your other
   computers; **Sign out** in Settings ends this one.
 - Sign-in attempts are rate-limited per address and per account, and at sign-in
-  unknown email addresses get the same answers as real ones, so signing in doesn't
-  reveal who has an account.
+  unknown email addresses and user names get the same answers as real ones, so
+  signing in doesn't reveal who has an account. A user name and its email count
+  toward the same account limit.
+- **The installer's admin account (from 0.4.4).** `opnterm-server create-admin`, run
+  by the installer on the server's machine, makes the first admin with a user name,
+  an email and a temporary password (20 characters from a set without look-alikes,
+  about 115 bits), printed once to the terminal and never logged. The server derives
+  the auth key from it as the apps do and keeps only the slow hash; there is no vault
+  and no key yet. Signing in with it gives no session, only a one-time step to choose
+  the master password: the browser makes the vault and the recovery key, and the
+  temporary password stops working. It expires after 24 hours; `opnterm-server
+  reset-admin-password` (or re-running the installer) replaces it while the account
+  waits, and is refused once the account is in use. Anyone who can run commands in
+  the server's container could already replace its database, so this gives them
+  nothing new.
 - Use the server over `https://`. OpnTerm warns before using plain `http://` on a
   local network and refuses it for public addresses.
 

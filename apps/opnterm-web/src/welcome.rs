@@ -13,7 +13,9 @@ use opnterm_web_core::anim::{self, ANIMATIONS, Animation, OFF};
 use opnterm_web_core::browser;
 use opnterm_web_core::join::password_problem;
 use opnterm_web_core::proto::AccountPreferences;
-use opnterm_web_core::sync::{SharedSession, account_preferences, set_account_preferences};
+use opnterm_web_core::sync::{
+    SharedSession, account_preferences, set_account_preferences, set_username,
+};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::Closure;
@@ -151,6 +153,7 @@ pub(crate) fn SignInAnimation() -> impl IntoView {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     None,
+    Username,
     Password,
     TwoFactorOff,
 }
@@ -233,6 +236,37 @@ pub(crate) fn AccountSection() -> impl IntoView {
             i.set_value("");
             v
         })
+    };
+    let new_name = RwSignal::new(String::new());
+    let open_username = move |_| {
+        new_name.set(user().and_then(|u| u.username).unwrap_or_default());
+        open_form(Form::Username);
+    };
+    let change_username = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let name = new_name.get_untracked();
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(a) = ctx.take_when_free().await else {
+                working.set(false);
+                return;
+            };
+            let shared = a.shared();
+            ctx.put_back(a);
+            let res = set_username(&client(), &shared, &name).await;
+            working.set(false);
+            match res {
+                Ok(_) => {
+                    form.set(Form::None);
+                    done.set(Some(
+                        "User name changed. Sign in with it or with your email.",
+                    ));
+                    ctx.rev.update(|r| *r += 1);
+                }
+                Err(e) => problem.set(Some(e.user_message())),
+            }
+        });
     };
     let change_password = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -319,6 +353,54 @@ pub(crate) fn AccountSection() -> impl IntoView {
             None,
             view! { <span class="account-email">{move || user().map(|u| u.email).unwrap_or_default()}</span> },
         )}
+        <Show when=move || user().is_some_and(|u| u.username.is_some())>
+            {row(
+                "User name",
+                Some("Signs in like the email.".to_string()),
+                view! {
+                    <span class="account-username mono">
+                        {move || user().and_then(|u| u.username).unwrap_or_default()}
+                    </span>
+                    <button
+                        type="button"
+                        class="secondary"
+                        id="change-username"
+                        disabled=move || form.get() == Form::Username
+                        on:click=open_username
+                    >
+                        "Change\u{2026}"
+                    </button>
+                },
+            )}
+        </Show>
+        <Show when=move || form.get() == Form::Username>
+            <form class="setting-more account-form" id="username-form" on:submit=change_username>
+                <label>
+                    "New user name"
+                    <input
+                        type="text"
+                        autocomplete="username"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        required
+                        maxlength=opnterm_web_core::proto::USERNAME_MAX
+                        prop:value=move || new_name.get()
+                        on:input=move |ev| new_name.set(event_target_value(&ev))
+                    />
+                </label>
+                <p class="caption">
+                    "Letters, digits, dots, dashes and underscores, starting with a letter or a digit."
+                </p>
+                <div class="actions">
+                    <button type="submit" class="primary" disabled=move || working.get()>
+                        {move || if working.get() { "Saving\u{2026}" } else { "Save" }}
+                    </button>
+                    <button type="button" class="secondary" on:click=move |_| open_form(Form::None)>
+                        "Cancel"
+                    </button>
+                </div>
+            </form>
+        </Show>
         {row(
             "Master password",
             Some(
@@ -330,6 +412,7 @@ pub(crate) fn AccountSection() -> impl IntoView {
                 <button
                     type="button"
                     class="secondary"
+                    id="change-password"
                     disabled=move || form.get() == Form::Password
                     on:click=move |_| open_form(Form::Password)
                 >

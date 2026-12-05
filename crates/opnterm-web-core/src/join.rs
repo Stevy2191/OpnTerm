@@ -64,16 +64,40 @@ pub async fn create_account<T: Transport>(
     server_url: &str,
 ) -> Result<Created<T>, SyncError> {
     let out = opnterm_sync::create_account(client, email, password, DEVICE_NAME, token).await?;
+    Ok(created(out, account_client, server_url))
+}
+
+fn created<T: Transport>(
+    out: opnterm_sync::CreateOutcome,
+    account_client: impl FnOnce() -> ServerClient<T>,
+    server_url: &str,
+) -> Created<T> {
     let recovery = Zeroizing::new(out.recovery.to_display());
     let next = match out.next {
         SignInOutcome::SignedIn(s) => {
             SignInStep::Done(Box::new(WebAccount::new(account_client(), s, server_url)))
         }
         SignInOutcome::TotpSetupRequired(p) => SignInStep::NeedsTwoFactorSetup(p),
-        // `create_account` refuses this itself; kept for completeness.
+        // `create_account` refuses these itself; kept for completeness.
         SignInOutcome::TotpRequired(p) => SignInStep::NeedsCode(p),
+        SignInOutcome::AccountSetupRequired(p) => SignInStep::NeedsMasterPassword(p),
     };
-    Ok(Created { recovery, next })
+    Created { recovery, next }
+}
+
+/// The first sign-in of an account the installer made: the vault is made
+/// in this tab with the chosen master password (one Argon2 run) and the
+/// temporary password stops working. Like a new account, it has a
+/// recovery key to show once.
+pub async fn finish_account_setup<T: Transport>(
+    client: &ServerClient<T>,
+    account_client: impl FnOnce() -> ServerClient<T>,
+    pending: opnterm_sync::PendingAccountSetup,
+    password: &str,
+    server_url: &str,
+) -> Result<Created<T>, SyncError> {
+    let out = opnterm_sync::complete_account_setup(client, pending, password, DEVICE_NAME).await?;
+    Ok(created(out, account_client, server_url))
 }
 
 /// Starts the two-factor set-up the server requires before the first

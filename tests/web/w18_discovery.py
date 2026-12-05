@@ -192,10 +192,10 @@ with Browser(1400, 950) as b:
     web = b.wait("document.querySelector('#invite-web')?.value", "the invite link")
     b.close_settings()
     b.settings("Sign out")
-    b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
+    b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.call("Page.navigate", url=web)
     b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
-    fill(b, "input[type=email]", MEMBER)
+    fill(b, "input[autocomplete=username]", MEMBER)
     fill(b, "input[type=password]", MEMBER_PASSWORD, 0)
     fill(b, "input[type=password]", MEMBER_PASSWORD, 1)
     b.js("document.querySelector('form button[type=submit]').click()")
@@ -215,7 +215,7 @@ with Browser(1400, 950) as b:
 
     # The admin allows them: Discovery in Users.
     b.settings("Sign out")
-    b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
+    b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.open()
     b.sign_in()
     b.admin("Users")

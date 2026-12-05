@@ -9,10 +9,47 @@ use crate::{error::AppError, now};
 use axum::Json;
 use axum::extract::State as S;
 use opnterm_proto::{
-    AccountPreferences, B64, ChangePasswordRequest, Empty, ErrorCode, KdfParamsWire, VaultResponse,
-    valid_animation_id,
+    AccountPreferences, B64, ChangePasswordRequest, Empty, ErrorCode, KdfParamsWire,
+    UsernameRequest, VaultResponse, normalize_username, valid_animation_id,
 };
+use rusqlite::OptionalExtension;
 use rusqlite::{TransactionBehavior, params};
+
+/// `PUT /v1/account/username`: a new user name for this account (signing
+/// in with the email still works). One another account has is refused.
+pub async fn set_username(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<UsernameRequest>,
+) -> Result<Json<Empty>, AppError> {
+    let name = normalize_username(&req.username).ok_or(AppError::bad_request(
+        "a user name is 1 to 32 letters, digits, dots, dashes or underscores, starting with a letter or a digit",
+    ))?;
+    let uid = user.uid;
+    state
+        .db
+        .call(move |c| {
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let other = tx
+                .query_row(
+                    "SELECT 1 FROM users WHERE username = ?1 AND id != ?2",
+                    params![name, uid],
+                    |_| Ok(()),
+                )
+                .optional()?;
+            if other.is_some() {
+                return Err(AppError::code(ErrorCode::UsernameTaken));
+            }
+            tx.execute(
+                "UPDATE users SET username = ?2 WHERE id = ?1",
+                params![uid, name],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(Empty {}))
+}
 
 pub async fn vault(S(state): S<State>, user: AuthUser) -> Result<Json<VaultResponse>, AppError> {
     let uid = user.uid;

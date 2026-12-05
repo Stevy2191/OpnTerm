@@ -37,12 +37,14 @@ pub fn router(state: State) -> Router {
         .route(paths::REGISTER, post(auth::register))
         .route(paths::LOGIN, post(auth::login))
         .route(paths::LOGIN_TOTP, post(totp::login_totp))
+        .route(paths::LOGIN_ACCOUNT_SETUP, post(auth::account_setup))
         .route(paths::TOKEN_REFRESH, post(auth::refresh))
         .route(paths::TOKEN_REMEMBER, post(auth::remember))
         .route(paths::TOKEN_RESUME, post(auth::resume))
         .route(paths::LOGOUT, post(auth::logout))
         .route(paths::ACCOUNT_VAULT, get(account::vault))
         .route(paths::ACCOUNT_PASSWORD, post(account::change_password))
+        .route(paths::ACCOUNT_USERNAME, put(account::set_username))
         .route(
             paths::ACCOUNT_RECOVERY,
             axum::routing::put(recovery::enroll),

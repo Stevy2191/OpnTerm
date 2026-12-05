@@ -260,6 +260,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                 is_admin: false,
                 totp_enabled: false,
                 recovery_enrolled: None,
+                username: None,
             },
             access_token: "x".into(),
             access_expires_at: u64::MAX,

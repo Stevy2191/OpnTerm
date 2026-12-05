@@ -20,6 +20,13 @@ pub enum SyncError {
     BadToken,
     /// Not an acceptable email address.
     BadEmail,
+    /// Neither an acceptable email address nor an acceptable user name.
+    BadLoginName,
+    /// Not an acceptable user name.
+    BadUsername,
+    /// The temporary password of an account the installer made, in a
+    /// client that cannot choose the master password itself.
+    AccountSetupOnWeb,
     /// The server (or the account's vault header) asked for weaker
     /// password hashing than this client allows. Nothing was derived or sent.
     WeakKdf,
@@ -125,6 +132,16 @@ impl SyncError {
                 "That is not a valid setup or invite link. Paste the whole link.".into()
             }
             Self::BadEmail => "Enter a valid email address.".into(),
+            Self::BadLoginName => "Enter your email address or user name.".into(),
+            Self::BadUsername => format!(
+                "A user name is 1 to {} letters, digits, dots, dashes or underscores, starting \
+                 with a letter or a digit.",
+                opnterm_proto::USERNAME_MAX
+            ),
+            Self::AccountSetupOnWeb => "This is the temporary password from the installer. Open \
+                 the server\u{2019}s address in a browser and sign in there once to choose your \
+                 master password, then sign in here with it."
+                .into(),
             Self::WeakKdf => "This server asked for weaker password protection than OpnTerm \
                  allows, so nothing was sent. Ask the server\u{2019}s admin, or update OpnTerm."
                 .into(),
@@ -191,7 +208,7 @@ pub fn server_text(s: &str) -> String {
 
 fn api_text(e: &ApiError) -> String {
     match e.code {
-        ErrorCode::InvalidCredentials => "Wrong email or master password.".into(),
+        ErrorCode::InvalidCredentials => "Wrong email, user name or master password.".into(),
         ErrorCode::TotpInvalid => "That code is not valid. Check your authenticator app and \
              try again."
             .into(),
@@ -209,6 +226,7 @@ fn api_text(e: &ApiError) -> String {
         ErrorCode::EmailTaken => {
             "An account with this email already exists. Sign in instead.".into()
         }
+        ErrorCode::UsernameTaken => "Another account has this user name. Choose another.".into(),
         ErrorCode::AccountDisabled => {
             "This account is disabled. Ask the server\u{2019}s admin.".into()
         }

@@ -24,6 +24,7 @@ fn user() -> UserInfo {
         is_admin: true,
         totp_enabled: false,
         recovery_enrolled: None,
+        username: None,
     }
 }
 fn tokens() -> Tokens {
@@ -422,4 +423,30 @@ fn animation_ids_and_preferences() {
     let s: AdminSettings =
         serde_json::from_value(json!({"registration_open": true, "require_2fa": false})).unwrap();
     assert_eq!((s.signin_animation, s.update_check), (None, None));
+}
+
+#[test]
+fn user_names() {
+    use opnterm_proto::{LoginName, normalize_username, username_from_email};
+    assert_eq!(normalize_username(" Sam.Ops "), Some("sam.ops".into()));
+    assert_eq!(normalize_username("a_b-c9"), Some("a_b-c9".into()));
+    for bad in ["", "-x", ".x", "a b", "é", "a@b", &"x".repeat(33)] {
+        assert_eq!(normalize_username(bad), None, "{bad}");
+    }
+    assert_eq!(username_from_email("J.Doe+ops@example.com"), "j.doe-ops");
+    assert_eq!(username_from_email("+++@example.com"), "user");
+    assert_eq!(
+        username_from_email(&format!("{}@x.io", "a".repeat(60))).len(),
+        32
+    );
+    assert_eq!(
+        LoginName::parse(" Me@Example.com "),
+        Some(LoginName::Email("me@example.com".into()))
+    );
+    assert_eq!(
+        LoginName::parse("Admin"),
+        Some(LoginName::Username("admin".into()))
+    );
+    assert_eq!(LoginName::parse("bad@"), None);
+    assert_eq!(LoginName::parse("no spaces"), None);
 }

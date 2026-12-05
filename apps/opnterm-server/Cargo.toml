@@ -45,6 +45,9 @@ russh-sftp = "=3.0.1"
 # terminal emulator that keeps each session's screen and scrollback.
 opnterm-core = { path = "../../crates/opnterm-core", default-features = false }
 opnterm-metrics = { path = "../../crates/opnterm-metrics" }
+# The installer's admin account: its temporary password's auth key, made
+# the way the apps make it.
+opnterm-vault = { path = "../../crates/opnterm-vault" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh", default-features = false, features = ["client", "ring"] }
 opnterm-telnet = { path = "../../crates/opnterm-telnet" }
 # Network discovery: the app's scanner, type guess and inventory.

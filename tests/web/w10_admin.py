@@ -72,10 +72,10 @@ with Browser(1200, 900) as b:
 
     # The invited person, on the page (signed out first).
     b.settings("Sign out")
-    b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
+    b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.call("Page.navigate", url=web)
     b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
-    fill(b, "input[type=email]", USER)
+    fill(b, "input[autocomplete=username]", USER)
     fill(b, "input[type=password]", USER_PASSWORD, 0)
     fill(b, "input[type=password]", USER_PASSWORD, 1)
     b.js("document.querySelector('form button[type=submit]').click()")
@@ -92,7 +92,7 @@ with Browser(1200, 900) as b:
     print("3 the invite made an account; its Settings have no server sections")
 
     b.settings("Sign out")
-    b.wait("!!document.querySelector('input[type=email]')", "the sign-in screen")
+    b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.open()
     b.sign_in()
     tab(b, "Users")

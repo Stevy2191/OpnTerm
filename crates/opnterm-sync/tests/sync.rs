@@ -202,6 +202,7 @@ fn session() -> SharedSession {
             is_admin: false,
             totp_enabled: false,
             recovery_enrolled: None,
+            username: None,
         },
         access_token: Secret::from(ACCESS),
         access_expires_at: u64::MAX / 2,

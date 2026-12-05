@@ -24,7 +24,9 @@ use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
-use opnterm_web_core::sync::{JoinToken, PendingSignIn, ServerClient, SyncError, check_server};
+use opnterm_web_core::sync::{
+    JoinToken, PendingAccountSetup, PendingSignIn, ServerClient, SyncError, check_server,
+};
 use opnterm_web_core::view::{self, CopyWhat, WorkspaceView};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -127,6 +129,9 @@ pub(crate) enum Screen {
     Code,
     /// Two-factor the server requires before the first session.
     TwoFactorSetup,
+    /// The first sign-in of the admin account the installer made: the
+    /// master password is chosen now.
+    ChooseMasterPassword,
     Locked,
     Vault,
 }
@@ -139,6 +144,8 @@ pub(crate) struct Ctx {
     /// and sign-out).
     shown: StoredValue<Option<Arc<view::VaultView>>, LocalStorage>,
     pub(crate) pending: StoredValue<Option<PendingSignIn>, LocalStorage>,
+    /// A temporary password was accepted: the master password is next.
+    pub(crate) account_setup: StoredValue<Option<PendingAccountSetup>, LocalStorage>,
     pub(crate) autolock: StoredValue<AutoLock>,
     /// Lock as soon as the account is back (it was busy syncing).
     lock_when_back: StoredValue<bool>,
@@ -255,6 +262,7 @@ impl Ctx {
             account: StoredValue::new_local(None),
             shown: StoredValue::new_local(None),
             pending: StoredValue::new_local(None),
+            account_setup: StoredValue::new_local(None),
             autolock: StoredValue::new({
                 let mut l = AutoLock::new(browser::now_ms());
                 l.idle_ms = f64::from(crate::look::lock_minutes()) * 60_000.0;
@@ -818,6 +826,9 @@ pub fn App() -> impl IntoView {
                         Screen::Recovery => view! { <crate::join::RecoveryKey /> }.into_any(),
                         Screen::Code => view! { <Code /> }.into_any(),
                         Screen::TwoFactorSetup => view! { <crate::join::RequiredTwoFactor /> }.into_any(),
+                        Screen::ChooseMasterPassword => {
+                            view! { <crate::join::ChooseMasterPassword /> }.into_any()
+                        }
                         Screen::Locked => view! { <Locked /> }.into_any(),
                         Screen::Vault => ().into_any(),
                     }}
@@ -909,6 +920,10 @@ fn SignIn() -> impl IntoView {
                     ctx.pending.set_value(Some(p));
                     ctx.screen.set(Screen::TwoFactorSetup);
                 }
+                Ok(SignInStep::NeedsMasterPassword(p)) => {
+                    ctx.account_setup.set_value(Some(p));
+                    ctx.screen.set(Screen::ChooseMasterPassword);
+                }
                 Err(e) => ctx.fail(&e),
             }
         });
@@ -930,10 +945,13 @@ fn SignIn() -> impl IntoView {
             </p>
             <form on:submit=submit>
                 <label>
-                    "Email"
+                    "Email or user name"
                     <input
-                        type="email"
+                        type="text"
+                        id="signin-name"
                         autocomplete="username"
+                        autocapitalize="none"
+                        spellcheck="false"
                         required
                         prop:value=move || ctx.email.get()
                         on:input=move |ev| ctx.email.set(event_target_value(&ev))
@@ -943,6 +961,9 @@ fn SignIn() -> impl IntoView {
                     "Master password"
                     <input type="password" autocomplete="current-password" required node_ref=pw />
                 </label>
+                <p class="muted small">
+                    "First sign-in after installing? Use the temporary password the installer                      printed; you choose your master password next."
+                </p>
                 <p class="caption">
                     "The master password is checked in this browser; only a key derived from it \
                      is sent. "

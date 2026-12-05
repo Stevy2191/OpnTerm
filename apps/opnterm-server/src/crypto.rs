@@ -279,6 +279,13 @@ impl Drop for WaitGuard<'_> {
     }
 }
 
+/// [`AuthHasher::hash`] outside the server (the admin commands): the same
+/// parameters, on this thread.
+pub fn hash_auth_key(key: &[u8]) -> Result<String, AppError> {
+    let params = Params::new(AUTH_M_KIB, AUTH_T, AUTH_P, Some(32)).expect("valid params");
+    hash_blocking(&params, key)
+}
+
 fn hash_blocking(params: &Params, key: &[u8]) -> Result<String, AppError> {
     let salt = random_bytes::<16>();
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params.clone())

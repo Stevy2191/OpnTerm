@@ -10,9 +10,10 @@ use axum::extract::State as S;
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use opnterm_proto::{
-    B64, Empty, ErrorCode, KdfParamsWire, LoginRequest, LoginResponse, LogoutRequest,
-    PreloginRequest, PreloginResponse, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX, RefreshRequest,
-    RegisterRequest, RememberRequest, ResumeResponse, Tokens, UserInfo, normalize_email,
+    AccountSetupRequest, B64, Empty, ErrorCode, KdfParamsWire, LoginName, LoginRequest,
+    LoginResponse, LogoutRequest, PreloginRequest, PreloginResponse, REMEMBER_DAYS_DEFAULT,
+    REMEMBER_DAYS_MAX, RefreshRequest, RegisterRequest, RememberRequest, ResumeResponse, Tokens,
+    UserInfo, normalize_email,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use zeroize::Zeroizing;
@@ -30,6 +31,9 @@ const MAX_DEVICE_NAME: usize = 64;
 pub(super) const CHALLENGE_TOTP: &str = "totp";
 /// Challenge to set up TOTP before the first session, when the server requires it.
 pub(super) const CHALLENGE_TOTP_SETUP: &str = "totp_setup";
+/// Challenge to choose the master password, after the temporary password
+/// of an account the installer made.
+pub(super) const CHALLENGE_ACCOUNT_SETUP: &str = "account_setup";
 const CHALLENGE_TOTP_TTL: i64 = 5 * 60;
 const CHALLENGE_SETUP_TTL: i64 = 15 * 60;
 /// Wrong codes after which a login challenge is used up.
@@ -105,14 +109,31 @@ pub(super) fn auth_key(b: &B64) -> Result<Zeroizing<Vec<u8>>, AppError> {
     Ok(Zeroizing::new(b.as_bytes().to_vec()))
 }
 
+/// The column and value to find an account by what it signs in with.
+pub(super) fn name_column(name: &LoginName) -> (&'static str, &str) {
+    match name {
+        LoginName::Email(e) => ("email", e),
+        LoginName::Username(u) => ("username", u),
+    }
+}
+
+/// What an unknown name's decoy salt is made from: the email as before,
+/// and user names apart from emails.
+fn fake_salt_key(name: &LoginName) -> String {
+    match name {
+        LoginName::Email(e) => e.clone(),
+        LoginName::Username(u) => format!("user:{u}"),
+    }
+}
+
 /// Every request counts toward the per-address prelogin limit.
 pub async fn prelogin(
     S(state): S<State>,
     ClientIp(ip): ClientIp,
     ApiJson(req): ApiJson<PreloginRequest>,
 ) -> Result<Json<PreloginResponse>, AppError> {
-    let email = normalize_email(&req.email);
-    let lookup = email.clone();
+    let name = LoginName::parse(&req.email);
+    let lookup = name.clone();
     let known = state
         .db
         .call(move |c| {
@@ -120,9 +141,10 @@ pub async fn prelogin(
             let Some(lookup) = lookup else {
                 return Ok(None);
             };
+            let (column, value) = name_column(&lookup);
             Ok(c.query_row(
-                "SELECT kdf_salt, kdf_m, kdf_t, kdf_p FROM users WHERE email = ?1",
-                [&lookup],
+                &format!("SELECT kdf_salt, kdf_m, kdf_t, kdf_p FROM users WHERE {column} = ?1"),
+                [value],
                 |r| {
                     Ok((
                         r.get::<_, Vec<u8>>(0)?,
@@ -137,10 +159,13 @@ pub async fn prelogin(
             .optional()?)
         })
         .await?;
-    let email = email.ok_or(AppError::bad_request("invalid email"))?;
+    let name = name.ok_or(AppError::bad_request("invalid email or user name"))?;
     let (salt, kdf) = match known {
         Some((salt, kdf)) => (salt, kdf),
-        None => (state.keys.fake_salt(&email).to_vec(), DEFAULT_KDF),
+        None => (
+            state.keys.fake_salt(&fake_salt_key(&name)).to_vec(),
+            DEFAULT_KDF,
+        ),
     };
     Ok(Json(PreloginResponse {
         salt: B64(salt),
@@ -323,11 +348,12 @@ fn create_user(
     let id = uuid::Uuid::new_v4();
     let uid = id.to_string();
     let (recovery_hash, recovery_sealed) = recovery.clone().unzip();
+    let username = db::free_username(&tx, &opnterm_proto::username_from_email(&new.email))?;
     tx.execute(
         "INSERT INTO users (id, email, auth_hash, kdf_salt, kdf_m, kdf_t, kdf_p, vault_header,
                             totp_enabled, is_admin, created, disabled, server_sessions,
-                            recovery_hash, recovery_sealed)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11, ?12, ?13)",
+                            recovery_hash, recovery_sealed, username)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11, ?12, ?13, ?14)",
         params![
             uid,
             new.email,
@@ -341,7 +367,8 @@ fn create_user(
             now,
             server_sessions,
             recovery_hash,
-            recovery_sealed
+            recovery_sealed,
+            username
         ],
     )?;
     let started = if db::get_setting(&tx, "require_2fa")? {
@@ -363,6 +390,7 @@ fn create_user(
         is_admin,
         totp_enabled: false,
         recovery_enrolled: Some(recovery.is_some()),
+        username: Some(username),
     };
     Ok((user, started))
 }
@@ -373,7 +401,7 @@ fn create_user(
 /// still opts in to keeping its credential here). Only settings never
 /// written are set, and this runs once: a server set up before keeps what
 /// it has.
-fn new_server_defaults(c: &Connection, sessions_key: bool) -> Result<(), AppError> {
+pub(crate) fn new_server_defaults(c: &Connection, sessions_key: bool) -> Result<(), AppError> {
     let mut on = vec!["web_client"];
     if sessions_key {
         on.extend([
@@ -527,6 +555,8 @@ pub(super) struct UserRow {
     pub info: UserInfo,
     pub auth_hash: String,
     pub disabled: bool,
+    /// Made by the installer and waiting for its first sign-in until then.
+    pub pending_until: Option<i64>,
 }
 
 pub(super) fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
@@ -540,15 +570,17 @@ pub(super) fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> 
             is_admin: r.get(2)?,
             totp_enabled: r.get(3)?,
             recovery_enrolled: Some(r.get(6)?),
+            username: r.get(7)?,
         },
         auth_hash: r.get(4)?,
         disabled: r.get(5)?,
+        pending_until: r.get(8)?,
     })
 }
 
 pub(super) const USER_COLUMNS: &str =
     "u.id, u.email, u.is_admin, u.totp_enabled, u.auth_hash, u.disabled,
-     u.recovery_hash IS NOT NULL";
+     u.recovery_hash IS NOT NULL, u.username, u.pending_until";
 
 pub(super) fn user_by_id(c: &Connection, uid: &str) -> Result<Option<UserRow>, AppError> {
     Ok(c.query_row(
@@ -570,28 +602,32 @@ pub async fn login(
     ApiJson(req): ApiJson<LoginRequest>,
 ) -> Result<Json<LoginResponse>, AppError> {
     let key = auth_key(&req.auth_key)?;
-    // An invalid email can't have an account: same path as an unknown one.
-    let email = normalize_email(&req.email);
-    let mut keys = vec![Key::Ip(ip)];
-    if let Some(e) = &email {
-        keys.push(Key::Account(e.clone()));
-    }
-    let lookup = email.clone();
+    // An invalid name can't have an account: same path as an unknown one.
+    let lookup = LoginName::parse(&req.email);
     // Limits are checked (and this attempt reserved) before any Argon2 work.
+    // The account's limit is by its email, whichever name was typed.
     let (row, reserved) = state
         .db
         .call(move |c| {
-            let reserved = limit::reserve(c, &keys, now())?;
-            let row = match lookup {
-                Some(email) => c
-                    .query_row(
-                        &format!("SELECT {USER_COLUMNS} FROM users u WHERE u.email = ?1"),
-                        [&email],
+            let row = match &lookup {
+                Some(name) => {
+                    let (column, value) = name_column(name);
+                    c.query_row(
+                        &format!("SELECT {USER_COLUMNS} FROM users u WHERE u.{column} = ?1"),
+                        [value],
                         user_from_row,
                     )
-                    .optional()?,
+                    .optional()?
+                }
                 None => None,
             };
+            let mut keys = vec![Key::Ip(ip)];
+            match (&row, &lookup) {
+                (Some(r), _) => keys.push(Key::Account(r.info.email.clone())),
+                (None, Some(name)) => keys.push(Key::Account(fake_salt_key(name))),
+                (None, None) => {}
+            }
+            let reserved = limit::reserve(c, &keys, now())?;
             Ok((row, reserved))
         })
         .await?;
@@ -624,6 +660,20 @@ pub async fn login(
                 return Err(AppError::code(ErrorCode::AccountDisabled));
             }
             let uid = user.info.id.to_string();
+            // An account the installer made: its temporary password is good
+            // only until it expires, and only to choose the master password.
+            if let Some(until) = user.pending_until {
+                if until <= now {
+                    tx.commit()?;
+                    return Err(AppError::code(ErrorCode::InvalidCredentials));
+                }
+                limit::clear_account(&tx, &user.info.email)?;
+                let challenge = new_challenge(&tx, &uid, CHALLENGE_ACCOUNT_SETUP, &device, now)?;
+                tx.commit()?;
+                return Ok(LoginOutcome::Challenge(
+                    LoginResponse::AccountSetupRequired { challenge },
+                ));
+            }
             let outcome = if user.info.totp_enabled {
                 let challenge = new_challenge(&tx, &uid, CHALLENGE_TOTP, &device, now)?;
                 LoginOutcome::Challenge(LoginResponse::TotpRequired { challenge })
@@ -645,6 +695,91 @@ pub async fn login(
             LoginResponse::Ok(tokens(&state, user, sid, refresh))
         }
         LoginOutcome::Challenge(r) => r,
+    }))
+}
+
+/// The first sign-in of an account the installer made, after its temporary
+/// password: the master password's vault replaces the temporary password,
+/// the account becomes a normal one, and the sign-in goes on as after
+/// registration (a session, or two-factor set-up when the server requires
+/// it). The challenge is used up whatever happens next.
+pub async fn account_setup(
+    S(state): S<State>,
+    ApiJson(req): ApiJson<AccountSetupRequest>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let key = auth_key(&req.auth_key)?;
+    validate_vault_fields(&req.salt, &req.kdf, &req.vault_header)?;
+    let recovery = req.recovery.as_ref().map(recovery_row).transpose()?;
+    let challenge = req.challenge.clone();
+    let found = state
+        .db
+        .call(move |c| find_challenge(c, &challenge, CHALLENGE_ACCOUNT_SETUP, now()))
+        .await?
+        .ok_or_else(AppError::unauthorized)?;
+    let auth_hash = state.hasher.hash(key).await?;
+    let sessions_key = state.sessions_key.is_some();
+    let (salt, kdf, header) = (req.salt.0, req.kdf, req.vault_header.0);
+    let (user, started) = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            consume_challenge(&tx, &found.hash)?;
+            let user = user_by_id(&tx, &found.uid)?.ok_or_else(AppError::unauthorized)?;
+            if user.disabled {
+                tx.commit()?;
+                return Err(AppError::code(ErrorCode::AccountDisabled));
+            }
+            match user.pending_until {
+                Some(until) if until > now => {}
+                _ => {
+                    tx.commit()?;
+                    return Err(AppError::unauthorized());
+                }
+            }
+            let (recovery_hash, recovery_sealed) = recovery.clone().unzip();
+            tx.execute(
+                "UPDATE users SET auth_hash = ?2, kdf_salt = ?3, kdf_m = ?4, kdf_t = ?5,
+                    kdf_p = ?6, vault_header = ?7, recovery_hash = ?8, recovery_sealed = ?9,
+                    pending_until = NULL
+                 WHERE id = ?1",
+                params![
+                    found.uid,
+                    auth_hash,
+                    salt,
+                    kdf.m_kib,
+                    kdf.t,
+                    kdf.p,
+                    header,
+                    recovery_hash,
+                    recovery_sealed
+                ],
+            )?;
+            if user.info.is_admin {
+                new_server_defaults(&tx, sessions_key)?;
+            }
+            let started = if db::get_setting(&tx, "require_2fa")? {
+                Started::TotpSetup(new_challenge(
+                    &tx,
+                    &found.uid,
+                    CHALLENGE_TOTP_SETUP,
+                    &found.device_name,
+                    now,
+                )?)
+            } else {
+                let (sid, refresh) = start_session(&tx, &found.uid, &found.device_name, now)?;
+                Started::Session(sid, refresh)
+            };
+            tx.commit()?;
+            let mut info = user.info;
+            info.recovery_enrolled = Some(recovery.is_some());
+            Ok((info, started))
+        })
+        .await?;
+    tracing::info!("account set up after its temporary password");
+    Ok(Json(match started {
+        Started::Session(sid, refresh) => LoginResponse::Ok(tokens(&state, user, sid, refresh)),
+        Started::TotpSetup(challenge) => LoginResponse::TotpSetupRequired { challenge },
     }))
 }
 

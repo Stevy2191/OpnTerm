@@ -349,7 +349,7 @@ impl AddWorkspaceDialog {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
             let _ = this.update(cx, |this, cx| {
                 this.clear_passwords(cx);
-                let next = r.map(|o| this.take_outcome(o, cx));
+                let next = r.and_then(|o| this.take_outcome(o, cx));
                 this.flow.auth_result(next);
                 this.after_step(cx);
                 cx.notify();
@@ -383,7 +383,7 @@ impl AddWorkspaceDialog {
                 rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
             let _ = this.update(cx, |this, cx| {
                 this.clear_passwords(cx);
-                let next = r.map(|o| {
+                let next = r.and_then(|o| {
                     this.recovery = Some(Secret::from(o.recovery.to_display()));
                     this.take_outcome(o.next, cx)
                 });
@@ -395,9 +395,15 @@ impl AddWorkspaceDialog {
         .detach();
     }
 
-    /// Saves a signed-in account, or keeps the pending sign-in.
-    fn take_outcome(&mut self, o: SignInOutcome, cx: &mut Context<Self>) -> AuthNext {
-        match o {
+    /// Saves a signed-in account, or keeps the pending sign-in. An account
+    /// the installer made chooses its master password on the server's web
+    /// page first.
+    fn take_outcome(
+        &mut self,
+        o: SignInOutcome,
+        cx: &mut Context<Self>,
+    ) -> Result<AuthNext, SyncError> {
+        Ok(match o {
             SignInOutcome::SignedIn(s) => {
                 self.save(s, cx);
                 AuthNext::Done
@@ -410,7 +416,10 @@ impl AddWorkspaceDialog {
                 self.pending = Some(p);
                 AuthNext::TotpSetup
             }
-        }
+            SignInOutcome::AccountSetupRequired(_) => {
+                return Err(SyncError::AccountSetupOnWeb);
+            }
+        })
     }
 
     /// Stores the workspace (cached header, session record) unlocked.
@@ -418,6 +427,8 @@ impl AddWorkspaceDialog {
         let (Some(addr), Some(client)) = (self.flow.address.clone(), self.client.clone()) else {
             return;
         };
+        // Signed in with the user name: the account is named by its email.
+        self.account_email = s.session.user.email.clone();
         let record = ServerSessionRecord {
             email: self.account_email.clone(),
             user_id: s.session.user.id,

@@ -295,7 +295,7 @@ class Page:
         (#77), so this unlocks it instead."""
         screen = self.wait(
             "document.querySelector('h1')?.innerText == 'Locked' ? 'locked'"
-            " : document.querySelector('input[type=email]')"
+            " : document.querySelector('input[autocomplete=username]')"
             " && !document.querySelector('form button[type=submit]')?.disabled ? 'sign-in' : ''",
             "the sign-in or lock screen", 30)
         if screen == "locked":
@@ -309,7 +309,7 @@ class Page:
             self.wait("!document.querySelector('.signin-anim')", "the sign-in animation to end")
 
     def _sign_in_form(self, password):
-        self.js("""(() => { const e = document.querySelector('input[type=email]');
+        self.js("""(() => { const e = document.querySelector('input[autocomplete=username]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
             document.querySelector('input[type=password]').value = %s;
             document.querySelector('form button[type=submit]').click(); })()"""

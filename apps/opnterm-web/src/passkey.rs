@@ -129,6 +129,12 @@ async fn sign_in(ctx: Ctx, rec: PasskeyRecord) {
             ctx.pending.set_value(Some(p));
             ctx.screen.set(Screen::TwoFactorSetup);
         }
+        // Passkeys are added from a vault, so an account waiting for its
+        // master password has none; kept for completeness.
+        Ok(SignInStep::NeedsMasterPassword(p)) => {
+            ctx.account_setup.set_value(Some(p));
+            ctx.screen.set(Screen::ChooseMasterPassword);
+        }
         Err(SyncError::PasswordChangedElsewhere) => {
             forget(ctx).await;
             ctx.error.set(Some(STALE.into()));

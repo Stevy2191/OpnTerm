@@ -12,8 +12,13 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         healthcheck();
     }
-    if std::env::args().nth(1).as_deref() == Some("restore") {
-        restore();
+    match std::env::args().nth(1).as_deref() {
+        Some("restore") => restore(),
+        Some("create-admin") => admin_command(opnterm_server::admin_cli::create_admin),
+        Some("reset-admin-password") => {
+            admin_command(opnterm_server::admin_cli::reset_admin_password)
+        }
+        _ => {}
     }
     let config = match Config::from_env() {
         Ok(c) => c,
@@ -73,6 +78,30 @@ fn restore() -> ! {
         },
     };
     match opnterm_server::restore(&args, &key) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+            std::process::exit(0);
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `create-admin ...` and `reset-admin-password`: see
+/// `opnterm_server::admin_cli`. The temporary password goes to stdout only.
+fn admin_command(run: fn(&[String]) -> Result<Vec<String>, String>) -> ! {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        let usage = if std::env::args().nth(1).as_deref() == Some("create-admin") {
+            opnterm_server::admin_cli::CREATE_USAGE
+        } else {
+            opnterm_server::admin_cli::RESET_USAGE
+        };
+        println!("{usage}");
+        std::process::exit(0);
+    }
+    match run(&args) {
         Ok(lines) => {
             for l in lines {
                 println!("{l}");

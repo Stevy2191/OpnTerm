@@ -50,7 +50,7 @@ with Browser(1100, 800) as b:
     print("1 set-up screen; the token left the address bar:", href)
     b.shot("w8-1-create.png")
 
-    fill(b, "input[type=email]", EMAIL)
+    fill(b, "input[autocomplete=username]", EMAIL)
     fill(b, "input[type=password]", "short", 0)
     fill(b, "input[type=password]", "short", 1)
     b.js("document.querySelector('form button[type=submit]').click()")
@@ -99,7 +99,7 @@ with Browser(1100, 800) as b:
 
     b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
-    b.js("""(() => { const e = document.querySelector('input[type=email]');
+    b.js("""(() => { const e = document.querySelector('input[autocomplete=username]');
         e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
         document.querySelector('input[type=password]').value = %s;
         document.querySelector('form button[type=submit]').click(); })()"""
@@ -113,7 +113,7 @@ with Browser(1100, 800) as b:
     # Changing the master password in the browser.
     NEW = "changed test master password"
     b.open_settings("Account")
-    b.click(".modal.settings button", "Change\u2026")
+    b.js("document.querySelector('#change-password').click()")
     b.wait("!!document.querySelector('.account-form')", "the password form")
     for i, v in enumerate([PASSWORD, NEW, NEW + " typo"]):
         fill(b, ".account-form input[type=password]", v, i)
@@ -152,7 +152,7 @@ with Browser(1100, 800) as b:
     b.wait(f"{H1} == 'Sign in'", "signed out")
 
     def sign_in(pw):
-        b.js("""(() => { const e = document.querySelector('input[type=email]');
+        b.js("""(() => { const e = document.querySelector('input[autocomplete=username]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
             document.querySelector('input[type=password]').value = %s;
             document.querySelector('form button[type=submit]').click(); })()"""
@@ -170,7 +170,7 @@ with Browser(1100, 800) as b:
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
-    fill(b, "input[type=email]", EMAIL)
+    fill(b, "input[autocomplete=username]", EMAIL)
     fill(b, "input[type=password]", "AAAA-" + key[5:], 0)
     fill(b, "input[type=password]", THIRD, 1)
     fill(b, "input[type=password]", THIRD, 2)
@@ -208,7 +208,7 @@ with Browser(1100, 800) as b:
     # fingerprint, before taking part; they forget everything and ask; the
     # admin approves and gets a one-time code; the code sets a new password.
     def sign_in_as(email, pw):
-        b.js("""(() => { const e = document.querySelector('input[type=email]');
+        b.js("""(() => { const e = document.querySelector('input[autocomplete=username]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
             document.querySelector('input[type=password]').value = %s;
             document.querySelector('form button[type=submit]').click(); })()"""
@@ -246,7 +246,7 @@ with Browser(1100, 800) as b:
     PERSON_PW = "the invited person's password"
     b.call("Page.navigate", url=invite)
     b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
-    fill(b, "input[type=email]", PERSON)
+    fill(b, "input[autocomplete=username]", PERSON)
     fill(b, "input[type=password]", PERSON_PW, 0)
     fill(b, "input[type=password]", PERSON_PW, 1)
     b.js("document.querySelector('form button[type=submit]').click()")
@@ -267,7 +267,7 @@ with Browser(1100, 800) as b:
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
-    fill(b, "input[type=email]", PERSON)
+    fill(b, "input[autocomplete=username]", PERSON)
     b.js("document.querySelector('#ask-admin').click()")
     asked = b.wait("document.querySelector('#ask-admin-note')?.innerText", "the request sent")
     print("18 asked an admin:", asked.split(".")[0])
@@ -293,7 +293,7 @@ with Browser(1100, 800) as b:
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
     RESTORED = "the person's password after recovery"
-    fill(b, "input[type=email]", PERSON)
+    fill(b, "input[autocomplete=username]", PERSON)
     fill(b, "input[type=password]", code, 0)
     fill(b, "input[type=password]", RESTORED, 1)
     fill(b, "input[type=password]", RESTORED, 2)

@@ -129,8 +129,14 @@ fn tab_defaults() {
 #[test]
 fn sign_in_form_checks() {
     let mut f = at_account("opnterm.example.net", info(false, false));
-    assert_eq!(f.submit_sign_in("nope", PW), None);
-    assert_eq!(f.error.as_deref(), Some("Enter a valid email address."));
+    assert_eq!(f.submit_sign_in("no pe", PW), None);
+    assert_eq!(
+        f.error.as_deref(),
+        Some("Enter your email address or user name.")
+    );
+    // A user name signs in like the email.
+    assert_eq!(f.submit_sign_in(" Sam.Ops ", PW), Some("sam.ops".into()));
+    f.busy = false;
     assert_eq!(f.submit_sign_in("me@example.com", ""), None);
     assert_eq!(
         f.submit_sign_in(" Me@Example.com ", PW),
@@ -142,7 +148,10 @@ fn sign_in_form_checks() {
         message: String::new(),
         retry_after: None,
     })));
-    assert_eq!(f.error.as_deref(), Some("Wrong email or master password."));
+    assert_eq!(
+        f.error.as_deref(),
+        Some("Wrong email, user name or master password.")
+    );
     assert_eq!(f.step, ServerStep::Account);
     f.submit_sign_in("me@example.com", PW).unwrap();
     f.auth_result(Ok(AuthNext::Done));

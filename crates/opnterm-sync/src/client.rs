@@ -2,14 +2,14 @@
 //! One method per server API endpoint.
 
 use opnterm_proto::{
-    AdminSettings, AdminUsersResponse, ApiError, BackupProbeRequest, BackupProbeResponse,
-    BackupStatus, ChangePasswordRequest, CreateInviteResponse, DisableUserRequest, Empty,
-    InfoResponse, LoginRequest, LoginResponse, LogoutRequest, NewBackupKeyRequest,
-    NewBackupKeyResponse, PreloginRequest, PreloginResponse, PullResponse, PushRequest,
-    PushResponse, RefreshRequest, RegisterRequest, RelayLogResponse, RelayTicketRequest,
-    RelayTicketResponse, SetBackupRequest, Tokens, TotpConfirmRequest, TotpConfirmResponse,
-    TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse, VaultResponse,
-    paths, server_sessions as ss,
+    AccountSetupRequest, AdminSettings, AdminUsersResponse, ApiError, BackupProbeRequest,
+    BackupProbeResponse, BackupStatus, ChangePasswordRequest, CreateInviteResponse,
+    DisableUserRequest, Empty, InfoResponse, LoginRequest, LoginResponse, LogoutRequest,
+    NewBackupKeyRequest, NewBackupKeyResponse, PreloginRequest, PreloginResponse, PullResponse,
+    PushRequest, PushResponse, RefreshRequest, RegisterRequest, RelayLogResponse,
+    RelayTicketRequest, RelayTicketResponse, SetBackupRequest, Tokens, TotpConfirmRequest,
+    TotpConfirmResponse, TotpDisableRequest, TotpLoginRequest, TotpSetupRequest, TotpSetupResponse,
+    UsernameRequest, VaultResponse, paths, server_sessions as ss,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -128,6 +128,36 @@ impl<T: Transport> ServerClient<T> {
     pub async fn login(&self, req: &LoginRequest) -> Result<LoginResponse, SyncError> {
         self.call(Method::Post, paths::LOGIN, Some(to_value(req)?), None)
             .await
+    }
+
+    /// The first sign-in of an account the installer made: the new vault.
+    pub async fn account_setup(
+        &self,
+        req: &AccountSetupRequest,
+    ) -> Result<LoginResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::LOGIN_ACCOUNT_SETUP,
+            Some(to_value(req)?),
+            None,
+        )
+        .await
+    }
+
+    /// A new user name for the signed-in account.
+    pub async fn set_username(&self, access: &str, username: &str) -> Result<(), SyncError> {
+        let body = to_value(&UsernameRequest {
+            username: username.to_string(),
+        })?;
+        let _: Empty = self
+            .call(
+                Method::Put,
+                paths::ACCOUNT_USERNAME,
+                Some(body),
+                Some(access),
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn login_totp(&self, req: &TotpLoginRequest) -> Result<LoginResponse, SyncError> {

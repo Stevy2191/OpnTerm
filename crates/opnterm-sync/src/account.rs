@@ -127,6 +127,11 @@ impl SharedSession {
         self.lock().user.totp_enabled = on;
     }
 
+    async fn set_username(&self, name: String) {
+        let _guard = self.0.refresh.lock().await;
+        self.lock().user.username = Some(name);
+    }
+
     async fn set_recovery_enrolled(&self) {
         let _guard = self.0.refresh.lock().await;
         self.lock().user.recovery_enrolled = Some(true);
@@ -460,6 +465,20 @@ pub async fn account_preferences<T: Transport>(
 ) -> Result<opnterm_proto::AccountPreferences, SyncError> {
     let access = fresh_access(client, shared).await?;
     shared.note(client.account_preferences(access.expose()).await)
+}
+
+/// A new user name for the account (it signs in like the email). Returns
+/// it as the server keeps it (lowercase); a malformed one is refused here.
+pub async fn set_username<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    name: &str,
+) -> Result<String, SyncError> {
+    let name = opnterm_proto::normalize_username(name).ok_or(SyncError::BadUsername)?;
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.set_username(access.expose(), &name).await)?;
+    shared.set_username(name.clone()).await;
+    Ok(name)
 }
 
 pub async fn set_account_preferences<T: Transport>(

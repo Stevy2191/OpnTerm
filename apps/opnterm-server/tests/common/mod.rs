@@ -58,6 +58,21 @@ fn command_with(dir: &Path, secret: &str, extra: &[(&str, &str)]) -> Command {
     c
 }
 
+/// Runs `opnterm-server ARGS...` on `dir` (a command, not the server);
+/// returns the exit status, stdout and stderr.
+pub fn run_args(dir: &Path, secret: &str, args: &[&str]) -> (ExitStatus, String, String) {
+    let out = command(dir, secret)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run opnterm-server");
+    (
+        out.status,
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
 impl Server {
     pub fn start(dir: &Path, secret: &str) -> Server {
         Self::start_with(dir, secret, &[])

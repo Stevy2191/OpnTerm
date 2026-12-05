@@ -36,7 +36,8 @@ pub use account::{
     admin_update_status, admin_users, change_password, confirm_two_factor, disable_two_factor,
     end_server_session, enroll_recovery_key, fresh_access, hand_off, pull_items, push_items,
     relay_ticket, remember, running_server_sessions, server_session_ticket, server_sessions,
-    set_account_preferences, sign_out, start_server_session, start_two_factor, withdraw_handoff,
+    set_account_preferences, set_username, sign_out, start_server_session, start_two_factor,
+    withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use admin_recovery::{
@@ -54,10 +55,11 @@ pub use engine::{
 pub use envelope::Envelope;
 pub use error::{SyncError, server_text};
 pub use flows::{
-    CreateOutcome, PendingSignIn, RefreshOutcome, Session, SignInOutcome, SignedIn, check_server,
-    complete_totp, confirm_totp_setup, confirm_totp_setup_signed_in, create_account,
-    create_account_with, logout, refresh_if_needed, resume_from_cookie, resume_session, sign_in,
-    sign_in_with_keys, start_totp_setup, start_totp_setup_signed_in,
+    CreateOutcome, PendingAccountSetup, PendingSignIn, RefreshOutcome, Session, SignInOutcome,
+    SignedIn, check_server, complete_account_setup, complete_account_setup_with, complete_totp,
+    confirm_totp_setup, confirm_totp_setup_signed_in, create_account, create_account_with, logout,
+    refresh_if_needed, resume_from_cookie, resume_session, sign_in, sign_in_with_keys,
+    start_totp_setup, start_totp_setup_signed_in,
 };
 pub use level2::store_credential;
 pub use merge::{Merged, merge};

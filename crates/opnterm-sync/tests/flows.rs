@@ -193,16 +193,20 @@ async fn wrong_password_is_refused_by_the_server() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some(ErrorCode::InvalidCredentials));
-    assert_eq!(e.user_message(), "Wrong email or master password.");
+    assert_eq!(
+        e.user_message(),
+        "Wrong email, user name or master password."
+    );
 }
 
 #[tokio::test]
 async fn bad_email_never_reaches_the_server() {
     let c = client();
-    let e = sign_in(&c, "not-an-email", PASSWORD, "Laptop")
-        .await
-        .unwrap_err();
-    assert_eq!(e, SyncError::BadEmail);
+    // Neither an email nor a user name.
+    for name in ["not an email", "bad@", "-dash-first"] {
+        let e = sign_in(&c, name, PASSWORD, "Laptop").await.unwrap_err();
+        assert_eq!(e, SyncError::BadLoginName, "{name}");
+    }
     assert!(c.transport().requests().is_empty());
 }
 

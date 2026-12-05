@@ -16,7 +16,7 @@ use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::WorkspaceId;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::join::{
-    create_account, finish_required_two_factor, password_problem, qr_svg,
+    create_account, finish_account_setup, finish_required_two_factor, password_problem, qr_svg,
     start_required_two_factor, token_in_field, token_in_link,
 };
 use opnterm_web_core::sync::JoinToken;
@@ -262,6 +262,104 @@ pub(crate) fn CreateAccount() -> impl IntoView {
     }
 }
 
+/// The first sign-in of the admin account the installer made, after its
+/// temporary password: the master password is chosen here and the vault
+/// made in this tab. The recovery key comes next, then two-factor (when the
+/// server requires it) and the vault.
+#[component]
+pub(crate) fn ChooseMasterPassword() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let again: NodeRef<leptos::html::Input> = NodeRef::new();
+    let start_over = move || {
+        ctx.account_setup.set_value(None);
+        ctx.screen.set(Screen::SignIn);
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let (Some(pw_in), Some(again_in)) = (pw.get(), again.get()) else {
+            return;
+        };
+        let password = Zeroizing::new(pw_in.value());
+        let confirm = Zeroizing::new(again_in.value());
+        if let Some(p) = password_problem(&password, &confirm) {
+            ctx.error.set(Some(p));
+            return;
+        }
+        drop(confirm);
+        let Some(pending) = ctx.account_setup.try_update_value(Option::take).flatten() else {
+            start_over();
+            return;
+        };
+        pw_in.set_value("");
+        again_in.set_value("");
+        ctx.busy.set(true);
+        ctx.error.set(None);
+        leptos::task::spawn_local(async move {
+            browser::sleep_ms(30).await;
+            let res =
+                finish_account_setup(&client(), client, pending, &password, &browser::origin())
+                    .await;
+            drop(password);
+            ctx.busy.set(false);
+            match res {
+                Ok(c) => {
+                    ctx.new_account.set_value(true);
+                    ctx.recovery.set_value(Some(c.recovery));
+                    ctx.created.set_value(Some(c.next));
+                    ctx.screen.set(Screen::Recovery);
+                }
+                // The set-up is used up whatever the answer: sign in again
+                // with the temporary password.
+                Err(e) => {
+                    ctx.fail(&e);
+                    ctx.screen.set(Screen::SignIn);
+                }
+            }
+        });
+    };
+    view! {
+        <section class="screen-panel" id="choose-master-password">
+            <h1>"Choose your master password"</h1>
+            <p class="caption">
+                "The temporary password from the installer worked. Now choose the master                  password you will sign in and unlock with; the temporary one stops working."
+            </p>
+            <form on:submit=submit>
+                <label>
+                    "Master password"
+                    <input type="password" autocomplete="new-password" required node_ref=pw />
+                </label>
+                <label>
+                    "Master password again"
+                    <input type="password" autocomplete="new-password" required node_ref=again />
+                </label>
+                <p class="caption">
+                    {format!(
+                        "Use at least {} characters. It is used in this browser only and cannot                          be reset: if you forget it, only the recovery key shown next gets you                          back in.",
+                        opnterm_web_core::join::MIN_PASSWORD_CHARS,
+                    )}
+                </p>
+                <div class="screen-foot">
+                    <span class="spacer"></span>
+                    <button
+                        type="button"
+                        class="secondary"
+                        on:click=move |_| {
+                            ctx.error.set(None);
+                            start_over();
+                        }
+                    >
+                        "Back to sign in"
+                    </button>
+                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>
+                        {move || if ctx.busy.get() { "Setting up\u{2026}" } else { "Set master password" }}
+                    </button>
+                </div>
+            </form>
+        </section>
+    }
+}
+
 /// The recovery key, shown once, before anything else happens.
 #[component]
 pub(crate) fn RecoveryKey() -> impl IntoView {
@@ -297,7 +395,8 @@ pub(crate) fn RecoveryKey() -> impl IntoView {
                 ctx.pending.set_value(Some(p));
                 ctx.screen.set(Screen::Code);
             }
-            None => ctx.screen.set(Screen::SignIn),
+            // A new vault never needs another set-up.
+            Some(SignInStep::NeedsMasterPassword(_)) | None => ctx.screen.set(Screen::SignIn),
         }
     };
     // After "Forgot master password" (no new account waiting): the new key.

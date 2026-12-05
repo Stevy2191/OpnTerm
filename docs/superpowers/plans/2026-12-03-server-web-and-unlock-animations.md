@@ -56,9 +56,9 @@ Not used: "2 · Oxidise" and "5 · Cursed: bleeds through".
 | Phase 4a: new skin variants (circuit, pad, connector, component, silkscreen) | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 4b: Copper renamed Copper Circuit, using the new variants | Done | 2026-12-03 · 22e8440 · Stevy2191 (Claude) |
 | Phase 5a: installer asks by how the server is reached (own proxy, Caddy, local only), summary before writing, no tunnel ports | Done | 2026-12-03 · 3c6fff3 · Stevy2191 (Claude) |
-| Phase 5b: admin account at install (username + email, temporary password) | Not started | |
-| Phase 5c: sign-in by username or email | Not started | |
-| Phase 5d: first sign-in with the temporary password sets the master password, recovery key, optional two-factor | Not started | |
+| Phase 5b: admin account at install (username + email, temporary password) | Done | 2026-12-05 · LordSodomiser (Claude) |
+| Phase 5c: sign-in by username or email | Done | 2026-12-05 · LordSodomiser (Claude) |
+| Phase 5d: first sign-in with the temporary password sets the master password, recovery key, optional two-factor | Done (web page; the apps send you to the web page for it) | 2026-12-05 · LordSodomiser (Claude) |
 | Phase 5e: publishing a tunnel on a host port: the web page shows the command; installer no longer asks | Installer side done (`opnterm-server publish`); web page part not started | 2026-12-03 · 3c6fff3 · Stevy2191 (Claude) (installer side) |
 | Docs updated (FEATURES, SERVER, CUSTOMIZING, design doc) | Not started | |
 

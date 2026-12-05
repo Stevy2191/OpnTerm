@@ -512,11 +512,14 @@ fn migration_3_from_a_3_1_database() {
     assert_eq!(st, 200);
     assert_eq!(s.stop().code(), Some(0));
     // Turn it back into exactly the 3.1 (schema 2) database (dropping what
-    // migrations 3 to 13 added).
+    // migrations 3 to 14 added).
     {
         let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
         c.execute_batch(
-            "ALTER TABLE sessions DROP COLUMN remember_from;
+            "DROP INDEX users_username;
+             ALTER TABLE users DROP COLUMN pending_until;
+             ALTER TABLE users DROP COLUMN username;
+             ALTER TABLE sessions DROP COLUMN remember_from;
              DROP TABLE discovery_switches;
              DROP TABLE discovery_log;
              DROP TABLE discovery_schedules;
@@ -550,6 +553,10 @@ fn migration_3_from_a_3_1_database() {
     let s = Server::start(dir.path(), &secret);
     let (st, v) = app_login(&s, &admin.email, PASSWORD);
     assert_eq!(st, 200, "{v}");
+    // The admin got a user name from the email, and signs in with it.
+    assert_eq!(v["user"]["username"], "admin", "{v}");
+    let (st, v) = app_login(&s, "admin", PASSWORD);
+    assert_eq!(st, 200, "{v}");
     let at = access(&v);
     assert_eq!(pull(&s, &at, 0)["server_revision"], 0);
     let v = push(&s, &at, vec![item(1, 0, 1, b"after upgrade")]);
@@ -558,7 +565,7 @@ fn migration_3_from_a_3_1_database() {
     let ver: u32 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 13);
+    assert_eq!(ver, 14);
 }
 
 #[test]

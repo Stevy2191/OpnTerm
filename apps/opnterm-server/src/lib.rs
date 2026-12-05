@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 //! OpnTerm self-hosted server: accounts, sign-in, sessions and encrypted item sync.
 
+pub mod admin_cli;
 mod api;
 mod backup;
 pub mod capture;

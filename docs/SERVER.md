@@ -64,7 +64,9 @@ It writes `.env` in the install folder (mode 0600, with a newly generated
 [Server sessions](#server-sessions)), `compose.yml`, the
 [`opnterm-server` command](#the-opnterm-server-command) and the data directory
 `data/`, starts the container, waits until it is healthy and prints the
-URL and a one-time **setup link**. The examples below use `/opt/opnterm`, the folder
+URL. On a first install it then asks for the **admin account's user name and email**,
+makes the account and prints its **temporary password** (see [First run](#first-run));
+with `--yes` and no `--admin-user`, it prints a one-time **setup link** instead. The examples below use `/opt/opnterm`, the folder
 `--yes` installs to when no `--dir` is given; use your own folder instead. It uses
 `sudo` only where it must (creating the install folder when your user can't, giving
 `data/` to the server's user, linking `/usr/local/bin/opnterm-server`, and running
@@ -80,6 +82,7 @@ Options, for scripts or a second run:
 | `--dir PATH` | Install folder (asked on a first install, offering `opnterm/` in the current folder; `/opt/opnterm` with `--yes`) |
 | `--port N` | Port on this machine (asked on a first install; default 8740, or the next free one) |
 | `--discovery-network host\|bridge` | Asked on a first install: "Let discovery see this network fully?" `host` runs the server (and the bundled Caddy) with host networking (Linux), so [network discovery](#network-discovery) finds MAC addresses, manufacturers and Bonjour names; `bridge` (the default) keeps Docker's own network. Kept on a re-run |
+| `--admin-user NAME`, `--admin-email ADDRESS` | The admin account, made once the server runs (asked on a first install). The user name is 1 to 32 letters, digits, `.`, `_` or `-`, starting with a letter or a digit. Without them and with `--yes`, the installer prints the setup link |
 | `--capture yes\|no` | With host networking, asked next: "Listen for devices passively?" `yes` lets the capture helper hear ARP and DHCP between scans; it needs the `NET_RAW` right (default `no`) |
 | `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
 | `--advanced` | Also ask which proxy addresses to trust (and the port on an upgrade or with Caddy) |
@@ -109,6 +112,7 @@ The installer puts a small command next to `compose.yml`
 | `opnterm-server unpublish PORT`, `A-B` or `all` | Stops publishing them, then restarts the server |
 | `opnterm-server ports` | Lists the published ports |
 | `opnterm-server status` | The server's address, ports and container state |
+| `opnterm-server reset-admin-password` | A new temporary password for the admin account the installer made, while it still waits for its first sign-in (good for 24 hours again). Printed here only, never logged |
 | `opnterm-server upgrade` | Runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
 | `opnterm-server apply-update` | Carries out an update an admin asked for on the web page (the `opnterm-update` systemd unit runs it; see [Upgrade](#upgrade-back-up-and-restore)) |
 | `opnterm-server rollback [FILE] [--yes]` | Goes back to the state before the last update (or `FILE`, an `opnterm-pre-update-*.tar.gz`) |
@@ -230,6 +234,34 @@ The server pings every 30 seconds, so any idle timeout above a minute is enough.
 
 ## First run
 
+### With the installer's admin account
+
+The installer asked for the admin's user name and email and printed a temporary
+password (20 characters, good for 24 hours):
+
+1. Open the server's address in a browser and sign in with the user name (or the
+   email) and the temporary password.
+2. Choose your **master password**. The vault is made in the browser; the server
+   never sees the password. The temporary password stops working now.
+3. Store the **recovery key** shown once. If the server requires two-factor, set it
+   up next; otherwise it is offered once the vault opens.
+4. Go on from step 4 below. The apps sign in with the user name or the email.
+
+The server keeps only a slow hash of the temporary password, never the password, and
+never logs it. Lost or expired before the first sign-in: run
+`opnterm-server reset-admin-password` on the server's machine (re-running the
+installer does the same). Once the master password is chosen there is nothing to
+reset: a forgotten master password takes the recovery key. The desktop apps don't
+take the temporary password; they ask you to finish in a browser first.
+
+Without a terminal (`--yes`), give `--admin-user` and `--admin-email`, or use the
+setup link below. In the container the commands are
+`opnterm-server create-admin --username NAME --email ADDRESS` and
+`opnterm-server reset-admin-password`; `create-admin` is refused once an account is in
+use.
+
+### With the setup link
+
 1. Open OpnTerm. On first launch choose **Connect to a server instead**; otherwise
    open the workspace menu at the top of the sidebar and choose **Add workspace…** →
    **Connect to a server**.
@@ -250,7 +282,12 @@ The server pings every 30 seconds, so any idle timeout above a minute is enough.
    set it up at their next sign-in), plus the user list, where you can disable an
    account.
 7. On your other computers: **Add workspace… → Connect to a server**, the server URL,
-   then **Sign in** with your email, master password and a code.
+   then **Sign in** with your email (or user name), master password and a code.
+
+Every account has a **user name**, which signs in like the email. Accounts get one
+from their email (the part before `@`, with a number added when it is taken),
+including accounts made before 0.4.4. Change it on the web page in **Settings →
+Account → User name**.
 
 ## Upgrade, back up and restore
 

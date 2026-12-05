@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -90,6 +90,11 @@ for t in "${TESTS[@]}"; do
   # w8_setup creates the first account on the page itself.
   if [ "$t" = w8_setup ]; then
     export OPNTERM_SETUP_TOKEN="$token"
+  elif [ "$t" = w22_installer_admin ]; then
+    # The installer's admin account instead of the setup link.
+    OPNTERM_TEMP_PASSWORD="$(OPNTERM_DATA="$data" OPNTERM_SECRET_KEY="$secret" "$SERVER" create-admin --username Admin --email admin@example.com |
+      sed -n 's/^temporary password: //p')"
+    export OPNTERM_TEMP_PASSWORD
   elif [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ]; then
     # Tunnels and monitoring need server sessions, off in the other tests.
     OPNTERM_SEED_SERVER_SESSIONS=1 "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"

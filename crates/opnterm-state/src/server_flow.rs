@@ -417,15 +417,17 @@ impl AddServerFlow {
         }
     }
 
-    /// Checks the sign-in form. `Some(email)`: sign in now.
+    /// Checks the sign-in form. `Some(name)`: sign in now, with the email
+    /// or the user name.
     pub fn submit_sign_in(&mut self, email: &str, password: &str) -> Option<String> {
         if self.busy || self.step != ServerStep::Account || self.tab != AccountTab::SignIn {
             return None;
         }
-        let Some(email) = normalize_email(email) else {
-            self.error = Some(SyncError::BadEmail.user_message());
+        let Some(name) = opnterm_proto::LoginName::parse(email) else {
+            self.error = Some(SyncError::BadLoginName.user_message());
             return None;
         };
+        let email = name.as_str().to_string();
         if password.is_empty() {
             self.error = Some("Enter your master password.".into());
             return None;

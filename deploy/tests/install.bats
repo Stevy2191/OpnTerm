@@ -215,6 +215,18 @@ stub_docker_ok() {
       *" version"*) echo "Docker Compose version v2.30.0" ;;
       *" ps "*) echo cid123 ;;
       *" logs "*) echo "opnterm  | 2026-11-30 INFO starting"; echo "setup link: https://term.example.net/setup/TOKEN123" ;;
+      *" exec "*" create-admin "*)
+        echo "admin account: ${ADMIN_ACCOUNT:-admin (admin@example.net)}"
+        echo "temporary password: TEMPpassword234ABCDE"
+        echo "good until: 2026-12-06 10:00 UTC" ;;
+      *" exec "*" reset-admin-password"*)
+        if [[ -n ${PENDING:-} ]]; then
+          echo "admin account: admin (admin@example.net)"
+          echo "temporary password: NEWpassword234ABCDEF"
+          echo "good until: 2026-12-07 10:00 UTC"
+        else
+          echo "Error: no admin account waits" >&2; exit 1
+        fi ;;
     esac ;;
 esac
 exit 0'
@@ -251,6 +263,74 @@ esac'
     grep -q "compose --project-directory $dir -f $dir/compose.yml pull opnterm-server" "$STUB_LOG"
     grep -q "compose --project-directory $dir -f $dir/compose.yml up -d" "$STUB_LOG"
     grep -q "as_root chown 10001:10001 $dir/data" "$STUB_LOG"
+}
+
+@test "first install with --admin-user and --admin-email makes the admin and shows its temporary password" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --port 8740 --dir "$dir" \
+        --admin-user Admin --admin-email admin@example.net
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"Sign in at https://term.example.net as admin (admin@example.net) with this temporary password:"* ]]
+    [[ $output == *"      TEMPpassword234ABCDE"* ]]
+    [[ $output == *"It works until 2026-12-06 10:00 UTC"* ]]
+    [[ $output == *"reset-admin-password"* ]]
+    [[ $output != *"setup link:"* ]]
+    grep -q "exec -T opnterm-server /usr/local/bin/opnterm-server create-admin --username Admin --email admin@example.net" "$STUB_LOG"
+    # Never written to a file.
+    run grep -r TEMPpassword234ABCDE "$dir"
+    [ "$status" -eq 1 ]
+}
+
+@test "--admin-user and --admin-email are checked" {
+    OPT_ADMIN_USER="-bad"
+    OPT_ADMIN_EMAIL=admin@example.net
+    run ask_admin
+    [ "$status" -eq 2 ]
+    [[ $output == *"--admin-user must be"* ]]
+    OPT_ADMIN_USER=ok
+    OPT_ADMIN_EMAIL=not-an-email
+    run ask_admin
+    [ "$status" -eq 2 ]
+    [[ $output == *"--admin-email must be"* ]]
+    OPT_ADMIN_EMAIL=ok@example.net
+    [ "$(ask_admin)" = "ok ok@example.net" ]
+    # With --yes and no options: nothing (the setup link is shown).
+    OPT_ADMIN_USER="" OPT_ADMIN_EMAIL="" OPT_YES=1
+    [ -z "$(ask_admin)" ]
+}
+
+@test "with --yes and no admin options the setup link is shown, and a failed create-admin falls back to it" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --port 8740 --dir "$dir"
+    [ "$status" -eq 0 ]
+    [[ $output == *"setup link: https://term.example.net/setup/TOKEN123"* ]]
+    run grep -q " create-admin " "$STUB_LOG"
+    [ "$status" -eq 1 ]
+}
+
+@test "an upgrade while the admin waits for its first sign-in gives a new temporary password" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/inst
+    run main --yes --url https://term.example.net --port 8740 --dir "$dir" \
+        --admin-user admin --admin-email admin@example.net
+    [ "$status" -eq 0 ]
+    export SETUP_NEEDED=false PENDING=1
+    run main --yes --dir "$dir" --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"The admin account still waits for its first sign-in."* ]]
+    [[ $output == *"      NEWpassword234ABCDEF"* ]]
+    unset PENDING
+    run main --yes --dir "$dir" --no-pull
+    [ "$status" -eq 0 ]
+    [[ $output == *"Server updated"* ]]
+    [[ $output != *"temporary password"* ]]
 }
 
 @test "re-run keeps the secret and extra settings, takes new flags, and says 'updated'" {
@@ -657,6 +737,11 @@ answers() {
     : >"$ASKED"
     have_tty() { return 0; }
     ask() {
+        # The admin account's questions come last: a test that gives no
+        # answers for them gets the setup link, as with --yes.
+        if [[ ! -s $ANSWERS && $1 == Admin* ]]; then
+            return 1
+        fi
         printf '%s\n' "$1" >>"$ASKED"
         if [[ ! -s $ANSWERS ]]; then
             echo "ran out of answers at: $1" >&2
@@ -795,6 +880,24 @@ exit 0'
     run grep -q OPNTERM_TRUSTED_PROXIES "$dir/.env"
     [ "$status" -eq 1 ]
     [ ! -e "$DEFAULT_DIR" ]
+}
+
+@test "interactive: asks the admin's user name and email last, again when not valid" {
+    stub_docker_ok
+    as_root() { :; }
+    DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
+    local dir=$BATS_TEST_TMPDIR/inst
+    answers "$dir" 1 "" https://term.example.net "" "" "bad name" "" nope admin@example.net
+    run run_main
+    echo "$output"
+    cat "$ASKED"
+    [ "$status" -eq 0 ]
+    [ "$(tail -n 4 "$ASKED" | tr '\n' '|')" = "Admin user name|Admin user name|Admin email|Admin email|" ]
+    [[ $output == *"A user name is 1 to 32 letters"* ]]
+    [[ $output == *"That is not an email address."* ]]
+    grep -q "create-admin --username admin --email admin@example.net" "$STUB_LOG"
+    [[ $output == *"      TEMPpassword234ABCDE"* ]]
+    [[ $output != *"setup link:"* ]]
 }
 
 @test "interactive, own proxy with --advanced: also asks the proxy's IP" {

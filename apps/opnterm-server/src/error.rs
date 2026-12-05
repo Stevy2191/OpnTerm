@@ -35,12 +35,13 @@ impl AppError {
 
     pub fn code(code: ErrorCode) -> Self {
         let msg = match code {
-            ErrorCode::InvalidCredentials => "wrong email or password",
+            ErrorCode::InvalidCredentials => "wrong email, user name or password",
             ErrorCode::AccountDisabled => "this account is disabled",
             ErrorCode::RegistrationClosed => "registration is closed; ask an admin for an invite",
             ErrorCode::InviteInvalid => "the invite is not valid or has expired",
             ErrorCode::SetupTokenInvalid => "the setup link is not valid",
             ErrorCode::EmailTaken => "an account with this email already exists",
+            ErrorCode::UsernameTaken => "another account has this user name",
             ErrorCode::UnsupportedApiVersion => "unsupported API version; update the app",
             ErrorCode::NotFound => "not found",
             ErrorCode::Unauthorized => "sign in again",

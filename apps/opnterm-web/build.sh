@@ -10,11 +10,12 @@
 # binaryen) is used when installed.
 #
 # Fails when the gzipped module is bigger than WEB_SIZE_BUDGET_KB (default
-# 2048, raised from 1536 for the server sessions screens, from 1664 for the
+# 2112, raised from 1536 for the server sessions screens, from 1664 for the
 # Dashboard and host metrics pages, from 1728 for the SSH config reader and
 # workspace import and export, from 1792 for the host editor's
 # algorithm sets, terminal settings and tunnels, from 1856 for the
-# Discovery tab, then from 1984 for its map of the switches), so size
+# Discovery tab, from 1984 for its map of the switches, then from 2048 for
+# the installer's admin account and sign-in by user name), so size
 # creep shows up in CI. CI measures it without
 # wasm-opt; the server image runs wasm-opt.
 set -euo pipefail
@@ -22,7 +23,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 OUT="${1:-$ROOT/dist/web}"
-BUDGET_KB="${WEB_SIZE_BUDGET_KB:-2048}"
+BUDGET_KB="${WEB_SIZE_BUDGET_KB:-2112}"
 
 cd "$ROOT"
 WANT="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
