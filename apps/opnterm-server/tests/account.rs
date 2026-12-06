@@ -253,6 +253,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
             server_sessions_new_accounts: None,
             discovery: None,
             remember_days: None,
+            monitoring: None,
         },
     )
     .await
@@ -297,6 +298,7 @@ async fn admin_with(s: &Server) {
             server_sessions_new_accounts: None,
             discovery: None,
             remember_days: None,
+            monitoring: None,
         };
         // The server always says where server sessions stand (off here).
         let got = admin_set_settings(&c, &shared, &want).await.unwrap();
@@ -314,6 +316,8 @@ async fn admin_with(s: &Server) {
                 discovery: Some(Default::default()),
                 // And how long "Remember me" lasts (the default).
                 remember_days: Some(opnterm_proto::REMEMBER_DAYS_DEFAULT),
+                // And monitoring (on unless an admin turned it off).
+                monitoring: Some(true),
                 ..want
             }
         );

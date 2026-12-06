@@ -742,9 +742,21 @@ fn Features() -> impl IntoView {
                     move |on| ad.save(move |s| s.server_sessions_new_accounts = Some(on)),
                 )}
             </Show>
-            <p class="muted small">
-                "Monitoring has no switch of its own: it is part of server sessions."
-            </p>
+            // None: a server that predates the switch (#83).
+            <Show when=move || ad.settings.get().is_some_and(|s| s.monitoring.is_some())>
+                {switch(
+                    "monitoring",
+                    "Monitoring",
+                    "The server checks, every minute, the hosts whose credential it keeps with \
+                     Collect metrics on, for the Dashboard and Metrics. Needs credentials kept \
+                     on the server. Off: no host is checked; tunnels and scheduled snippets \
+                     still work."
+                        .into(),
+                    move || policy().stored && ad.settings.get().is_some_and(|s| s.monitoring.unwrap_or(true)),
+                    move || loaded() && policy().stored,
+                    move |on| ad.save(move |s| s.monitoring = Some(on)),
+                )}
+            </Show>
             <Show when=move || ad.settings.get().is_some_and(|s| s.discovery.is_some())>
                 {switch(
                     "discovery-enabled",
@@ -1710,10 +1722,85 @@ fn Recovery() -> impl IntoView {
     }
 }
 
+/// How often the version beside the OpnTerm name asks again (the server
+/// asks GitHub at most once an hour anyway).
+const UPDATE_EVERY_MS: u32 = 60 * 60_000;
+
+/// The server's version beside the OpnTerm name. For an admin whose server
+/// checks for updates, `v0.4.4 \u{2192} v0.4.5` when a newer one is out:
+/// a button to Settings, Server and updates (View release, Update now).
+#[component]
+pub(crate) fn VersionBadge() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let is_admin = move || {
+        ctx.rev.track();
+        ctx.account
+            .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
+    };
+    // An admin's page asks the server now and every hour while it is open.
+    let alive = StoredValue::new(true);
+    on_cleanup(move || alive.set_value(false));
+    leptos::task::spawn_local(async move {
+        while alive.get_value() {
+            let shared = ctx
+                .account
+                .with_value(|a| a.as_ref().filter(|a| a.user().is_admin).map(|a| a.shared()));
+            if let Some(sh) = shared
+                && let Ok(s) = sync::admin_update_status(&client(), &sh, false).await
+            {
+                let _ = ctx.update.try_set(Some(s));
+            }
+            browser::sleep_ms(UPDATE_EVERY_MS).await;
+        }
+    });
+    let current = move || match ctx.server.get() {
+        crate::text::ServerState::Ready(info) => Some(info.server_version),
+        _ => ctx.update.get().map(|s| s.current),
+    };
+    let newer = move || {
+        ctx.update
+            .get()
+            .filter(|s| is_admin() && s.check && s.newer)
+            .and_then(|s| s.latest)
+    };
+    move || {
+        let cur = current()?;
+        Some(match newer() {
+            Some(latest) => {
+                let text = crate::text::version_badge(&cur, Some(&latest));
+                view! {
+                    <button
+                        type="button"
+                        class="version-badge newer"
+                        id="version-badge"
+                        title="A newer OpnTerm server is out: open Server and updates"
+                        on:click=move |_| ctx.settings(crate::settings::Section::Server(Server::Info))
+                    >
+                        {text}
+                    </button>
+                }
+                .into_any()
+            }
+            None => view! {
+                <span class="version-badge" id="version-badge" title="OpnTerm server version">
+                    {crate::text::version_badge(&cur, None)}
+                </span>
+            }
+            .into_any(),
+        })
+    }
+}
+
 #[component]
 fn ServerInfo() -> impl IntoView {
     let ad = expect_context::<Admin>();
     let status: RwSignal<Option<UpdateStatus>> = RwSignal::new(None);
+    // The version beside the OpnTerm name follows what this page finds.
+    Effect::new(move || {
+        if let Some(s) = status.get() {
+            ad.ctx.update.set(Some(s));
+        }
+    });
     let load = move |refresh: bool| {
         ad.act(
             move |sh| async move { sync::admin_update_status(&client(), &sh, refresh).await },
@@ -1821,8 +1908,8 @@ fn ServerInfo() -> impl IntoView {
                 "update-check",
                 "Tell me when a newer server is out",
                 "The server then asks GitHub for the newest release, at most once an hour and \
-                 only when an admin opens this page (or presses Check now). Off: the server \
-                 never asks."
+                 only while an admin has the web page open (or presses Check now); the version \
+                 beside the OpnTerm name then shows when one is out. Off: the server never asks."
                     .into(),
                 move || ad.settings.get().and_then(|s| s.update_check).unwrap_or(false),
                 loaded,

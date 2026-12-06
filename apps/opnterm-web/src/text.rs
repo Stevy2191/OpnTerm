@@ -295,8 +295,28 @@ pub fn delete_text(what: &str, name: &str) -> String {
     format!("Delete the {what} \u{201c}{name}\u{201d} on every device?")
 }
 
+/// The server's version beside the OpnTerm name: `v0.4.4`, or
+/// `v0.4.4 \u{2192} v0.4.5` when `newer` is out.
+pub fn version_badge(current: &str, newer: Option<&str>) -> String {
+    let v = |s: &str| format!("v{}", s.trim().trim_start_matches('v'));
+    match newer {
+        Some(n) => format!("{} \u{2192} {}", v(current), v(n)),
+        None => v(current),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_badge_shows_the_update() {
+        assert_eq!(super::version_badge("0.4.4", None), "v0.4.4");
+        assert_eq!(super::version_badge("v0.4.4", None), "v0.4.4");
+        assert_eq!(
+            super::version_badge("0.4.4", Some("v0.4.5")),
+            "v0.4.4 \u{2192} v0.4.5"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -351,6 +371,7 @@ mod tests {
             sessions_key: None,
             browser_terminals: None,
             remember_days: None,
+            monitoring: None,
         };
         assert_eq!(
             status_text(&ServerState::Ready(info)),
@@ -371,6 +392,7 @@ mod tests {
                 sessions_key: None,
                 browser_terminals: t,
                 remember_days: None,
+                monitoring: None,
             })
         };
         assert!(info(Some(true)).browser_terminals());

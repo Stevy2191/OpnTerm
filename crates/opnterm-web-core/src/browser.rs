@@ -155,6 +155,17 @@ pub fn local_date() -> String {
     )
 }
 
+/// The time here now, as `18:22:39` (the line a reconnect writes).
+pub fn clock() -> String {
+    let d = js_sys::Date::new_0();
+    format!(
+        "{:02}:{:02}:{:02}",
+        d.get_hours(),
+        d.get_minutes(),
+        d.get_seconds()
+    )
+}
+
 /// "14:05" (or the browser's way of writing a time) for `ms` since the
 /// epoch, in local time.
 pub fn local_time(ms: i64) -> String {

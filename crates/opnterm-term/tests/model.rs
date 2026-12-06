@@ -153,3 +153,32 @@ fn backspace_at_column_zero_without_a_wrap_stays_put() {
     m.feed(b"first\r\nx\x08\x08");
     assert_eq!(m.cursor(), (1, 0));
 }
+
+#[test]
+fn a_reconnect_undoes_a_full_screen_programs_modes() {
+    use opnterm_term::TermMode;
+    let mut m = TerminalModel::new(size(60, 6), 100);
+    m.feed(b"$ htop\r\n");
+    // htop: alternate screen, mouse, app cursor, bracketed paste, hidden cursor.
+    m.feed(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1h\x1b[?2004h\x1b[?25l\x1b[2;4r");
+    let on = m.mode();
+    assert!(on.contains(TermMode::ALT_SCREEN) && on.contains(TermMode::APP_CURSOR));
+    let line = opnterm_term::reconnect::separator("Connection lost", "18:20:31", "18:22:39", 60);
+    m.feed(&opnterm_term::reconnect::reconnect_bytes(Some(&line)));
+    let off = m.mode();
+    for mode in [
+        TermMode::ALT_SCREEN,
+        TermMode::MOUSE_REPORT_CLICK,
+        TermMode::SGR_MOUSE,
+        TermMode::APP_CURSOR,
+        TermMode::BRACKETED_PASTE,
+    ] {
+        assert!(!off.contains(mode), "{mode:?} still on");
+    }
+    assert!(off.contains(TermMode::SHOW_CURSOR));
+    // The old output and the line are on the main screen.
+    let text: Vec<String> = m.rows().iter().map(|r| r.text()).collect();
+    assert_eq!(text[0], "$ htop");
+    assert!(text[2].contains("Reconnected 18:22:39"), "{text:?}");
+    assert_eq!(m.cursor(), (3, 0), "the new session starts below the line");
+}

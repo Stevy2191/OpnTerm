@@ -348,6 +348,11 @@ pub struct InfoResponse {
     /// no "Remember me".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_days: Option<u32>,
+    /// Monitoring is on (the admin's [`AdminSettings::monitoring`]), so the
+    /// host editor can say when Collect metrics does nothing. `None` from a
+    /// server that predates the switch (monitoring was always on there).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitoring: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -823,6 +828,12 @@ pub struct AdminSettings {
     /// above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_days: Option<u32>,
+    /// Monitoring (#83): the server checks hosts whose credential it keeps
+    /// with Collect metrics on. Only works while credentials kept on the
+    /// server are allowed. On unless an admin turned it off. `None` as for
+    /// the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitoring: Option<bool>,
 }
 
 /// "Remember me" on a server where no admin set its period.

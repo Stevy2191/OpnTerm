@@ -143,7 +143,7 @@ web page; the app keeps its own admin controls for it.
 | Registration open or by invite, invite links | Install directory, public URL, port |
 | Requiring two-factor | How the server is reached (your own proxy, Caddy, local network), Caddy's domain, trusted proxies |
 | The web client on or off | Secret key and sessions key (generated once; never shown in the app) |
-| Server sessions (level 1) and kept credentials (level 2) | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
+| Server sessions (level 1), kept credentials (level 2) and monitoring | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
 | Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
 | Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
 | Network discovery on or off, Shared inventory, Scheduled scans, who may scan | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
@@ -306,8 +306,10 @@ Account → User name**.
   `latest`).
 - **Update from the web page:** with **Tell me when a newer server is out** on
   (the web page's Settings > Server and updates), the server asks GitHub at most once an hour, or at once with
-  **Check now**. When a newer release is out, **Update to X.Y.Z** asks the host to
-  update. The server itself never touches Docker: it only writes
+  **Check now**. The server's version shows beside the OpnTerm name at the top of
+  the sidebar; for an admin it reads `v0.4.4 -> v0.4.5` when a newer release is out,
+  and clicking it opens Server and updates. There **Update to X.Y.Z** asks the host
+  to update. The server itself never touches Docker: it only writes
   `data/update/request`. The installer sets up a systemd path unit
   (`opnterm-update.path`) that sees it and runs `opnterm-server apply-update` as
   root, which:
@@ -774,9 +776,12 @@ project's own.
   checked the host themselves in the last 3 minutes. A host's Metrics page fills
   the holes in its own history (time the app was closed) with the server's
   samples, for CPU, memory and disk. What needs attention is
-  shown in the apps as before. The web page's Dashboard lists the hosts the
+  shown in the apps as before. An admin can turn monitoring off on its own
+  (Settings, Features, **Monitoring**; on by default) and keep kept credentials
+  for tunnels and scheduled snippets. The web page's Dashboard lists the hosts the
   server does not check, each with the reason: not set up (**Set up…**), the
-  server or the account not allowed to keep credentials (ask the admin), refused by
+  server or the account not allowed to keep credentials (ask the admin), monitoring
+  turned off by the admin, refused by
   the relay's rules, waiting for the first check, or waiting for the credential,
   which is handed over the first time the host is opened through the server
   (**Connect**). Alerts by webhook or email are planned for a later release.

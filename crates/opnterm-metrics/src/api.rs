@@ -58,6 +58,11 @@ pub struct ServerMetrics {
     pub not_checking: Option<NotChecking>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<Waiting>,
+    /// An admin turned monitoring off on this server (#83; new in 0.4.5).
+    /// A field of its own rather than a [`NotChecking`] reason, so older
+    /// apps still read the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub monitoring_off: bool,
 }
 
 /// `GET /v1/metrics/{host}?since=`, oldest first.

@@ -134,6 +134,12 @@ pub struct TerminalView {
     pub(crate) search: Option<SearchState>,
     pending_paste: Option<String>,
     closed: Option<String>,
+    /// Why and when the last session ended, for the line a reconnect
+    /// writes into the scrollback (#62); the first reason, not a failed
+    /// retry's.
+    closed_at: Option<(String, chrono::DateTime<chrono::Local>)>,
+    /// A session has been attached (so a reconnect gets that line).
+    had_session: bool,
     /// How the session ended, for the banner (`None` while connected).
     ended: Option<Ended>,
     /// A lost connection is tried again by itself (host tabs).
@@ -300,6 +306,8 @@ impl TerminalView {
             search: None,
             pending_paste: None,
             closed: None,
+            closed_at: None,
+            had_session: false,
             ended: None,
             auto_reconnect: false,
             _retry_timer: Task::ready(()),
@@ -793,9 +801,24 @@ impl TerminalView {
         self.ended = None;
         self._retry_timer = Task::ready(());
         if self.closed.take().is_some() {
-            // Start the new session's output on a fresh line.
-            self.model.feed(b"\r\n");
+            // The old session's modes undone, and where it ended marked in
+            // the scrollback (#62); the new output starts on a fresh line.
+            let line = self
+                .closed_at
+                .take()
+                .filter(|_| self.had_session)
+                .map(|(why, at)| {
+                    opnterm_term::reconnect::separator(
+                        &why,
+                        &at.format("%H:%M:%S").to_string(),
+                        &chrono::Local::now().format("%H:%M:%S").to_string(),
+                        self.size.cols,
+                    )
+                });
+            self.model
+                .feed(&opnterm_term::reconnect::reconnect_bytes(line.as_deref()));
         }
+        self.had_session = true;
         self.send_size();
         cx.emit(TerminalEvent::Connected);
         cx.notify();
@@ -938,6 +961,7 @@ impl TerminalView {
         }
         if let Some(reason) = batch.closed {
             let text = close_reason_text(&reason);
+            self.closed_at = Some((text.clone(), chrono::Local::now()));
             self.closed = Some(text.clone());
             self.outbox = None;
             self.selecting = false;

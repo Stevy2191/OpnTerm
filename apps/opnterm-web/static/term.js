@@ -202,11 +202,12 @@ globalThis.opntermTerm = {
   // theme: the skin's colours (or null).
   open(el, onData, onResize, theme) {
     const term = new Terminal({
-      cursorBlink: true,
+      cursorBlink: !theme || theme.cursorBlink !== false,
+      cursorStyle: (theme && theme.cursorStyle) || 'block',
       fontFamily: FALLBACK_FONTS,
       fontSize: (theme && theme.fontSize) || 13,
       lineHeight: 1.65,
-      scrollback: 5000,
+      scrollback: (theme && theme.scrollback) || 5000,
       theme: xtermTheme(theme),
       // Decorations (highlighting) are proposed API.
       allowProposedApi: true,
@@ -235,6 +236,12 @@ globalThis.opntermTerm = {
       name = name || 'JetBrains Mono';
       if (name === font) { return; }
       font = name;
+      // "system": the browser's own monospace, nothing to load.
+      if (name === 'system') {
+        term.options.fontFamily = FALLBACK_FONTS;
+        if (el.offsetParent !== null) { fit.fit(); }
+        return;
+      }
       document.fonts.load('13px "' + name + '"').then(() => {
         if (font !== name) { return; }
         term.options.fontFamily = '"' + name + '", ' + FALLBACK_FONTS;
@@ -252,6 +259,15 @@ globalThis.opntermTerm = {
         if (t && t.fontSize && t.fontSize !== term.options.fontSize) {
           term.options.fontSize = t.fontSize;
           if (el.offsetParent !== null) { fit.fit(); }
+        }
+        if (t && t.scrollback && t.scrollback !== term.options.scrollback) {
+          term.options.scrollback = t.scrollback;
+        }
+        if (t && t.cursorStyle && t.cursorStyle !== term.options.cursorStyle) {
+          term.options.cursorStyle = t.cursorStyle;
+        }
+        if (t && typeof t.cursorBlink === 'boolean' && t.cursorBlink !== term.options.cursorBlink) {
+          term.options.cursorBlink = t.cursorBlink;
         }
       },
       // fn(row, text) -> Float64Array of [start, end, fg, bg] (bytes, colours or -1).

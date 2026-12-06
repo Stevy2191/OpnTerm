@@ -706,9 +706,12 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
     let events: Rc<dyn Fn(Event)> = Rc::new(move |e| match e {
         Event::Data(d) => terms.with_term(id, |t| t.print(&d)),
         Event::Closed(why) => {
+            // The modes a full-screen program left on are undone, so the
+            // reason shows on the main screen (#62).
             terms.with_term(id, |t| {
+                t.print(opnterm_web_core::core::reconnect::RESET_MODES);
                 t.print(b"\r\n");
-                t.say(&why);
+                t.say(&format!("{why} {}", browser::clock()));
             });
             terms.live.update_value(|l| {
                 if let Some(l) = l.get_mut(&id) {
@@ -897,7 +900,16 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
             if p.tmux_session.is_some() && !mine.is_empty() {
                 p.tmux_session = mine.into_iter().next();
             }
-            terms.with_term(id, |t| t.print(b"\r\n"));
+            // Where the new session begins, in the scrollback (#62).
+            terms.with_term(id, |t| {
+                let line = opnterm_web_core::core::reconnect::rule(
+                    &format!("Reconnected {}", browser::clock()),
+                    t.cols(),
+                );
+                t.print(&opnterm_web_core::core::reconnect::reconnect_bytes(Some(
+                    &line,
+                )));
+            });
             connect(ctx, terms, id, p);
         }
         Some(Err(e)) => terms.with_term(id, |t| t.warn(&e.to_string())),

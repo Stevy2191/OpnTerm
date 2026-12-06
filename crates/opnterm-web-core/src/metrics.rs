@@ -309,6 +309,8 @@ pub enum Unchecked {
     Settings,
     /// Set up, but the server checks none of this account's hosts.
     Server(NotChecking),
+    /// An admin turned monitoring off on this server (#83).
+    MonitoringOff,
     /// The server's network rules refuse the host's address.
     Refused(String),
     /// The credential is on the server; the first check is due.
@@ -333,6 +335,9 @@ impl Unchecked {
                 credentials on the server, so it does not check your hosts. Ask the server's \
                 admin to allow it."
                 .into(),
+            Unchecked::MonitoringOff => "Monitoring is off on this server, so it does not \
+                check hosts. Ask the server's admin to turn it on (Settings, Features)."
+                .into(),
             Unchecked::Refused(why) => {
                 format!("The server's network rules do not allow this host: {why}")
             }
@@ -353,6 +358,9 @@ pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unch
     }
     if let Some(n) = m.not_checking {
         return Unchecked::Server(n);
+    }
+    if m.monitoring_off {
+        return Unchecked::MonitoringOff;
     }
     match m.waiting.iter().find(|w| w.host == host.id) {
         Some(w) => match &w.refused {
@@ -884,6 +892,13 @@ mod tests {
         assert_eq!(all[0].1, Unchecked::Server(NotChecking::NotAllowed));
         assert_eq!(all[3].1, Unchecked::Settings);
         assert!(all[0].1.text().contains("admin"));
+        // Monitoring turned off (#83), with credentials kept allowed.
+        m.not_checking = None;
+        m.monitoring_off = true;
+        let all = why(&m);
+        assert_eq!(all[0].1, Unchecked::MonitoringOff);
+        assert_eq!(all[3].1, Unchecked::Settings);
+        assert!(all[0].1.text().contains("Monitoring is off"));
     }
 
     #[test]

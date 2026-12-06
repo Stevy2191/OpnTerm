@@ -8,7 +8,7 @@ use axum::extract::State as S;
 use opnterm_proto::{API_VERSION, B64, InfoResponse};
 
 pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
-    let (registration_open, require_2fa, users, terminals, remember) = state
+    let (registration_open, require_2fa, users, terminals, remember, monitoring) = state
         .db
         .call(|c| {
             Ok((
@@ -17,6 +17,7 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
                 db::user_count(c)?,
                 db::get_setting(c, "web_client")?,
                 super::auth::remember_days(c)?,
+                crate::sessions::monitoring_on(c)?,
             ))
         })
         .await?;
@@ -29,5 +30,6 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
         sessions_key: state.sessions_key.as_ref().map(|k| B64(k.public.to_vec())),
         browser_terminals: Some(terminals && state.web_dir.is_some()),
         remember_days: Some(remember),
+        monitoring: Some(monitoring),
     }))
 }

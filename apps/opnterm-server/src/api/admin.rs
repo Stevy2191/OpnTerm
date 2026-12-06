@@ -54,6 +54,7 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
         )?),
         discovery: Some(crate::discovery::read_settings(c)?),
         remember_days: Some(super::auth::remember_days(c)?),
+        monitoring: Some(crate::sessions::monitoring_on(c)?),
     })
 }
 
@@ -119,6 +120,9 @@ pub async fn put_settings(
             if let Some(n) = req.server_sessions_new_accounts {
                 changes.push((crate::sessions::NEW_ACCOUNTS_SETTING, n));
             }
+            if let Some(m) = req.monitoring {
+                changes.push((crate::sessions::MONITORING_SETTING, m));
+            }
             let put = |k: &str, v: &str| {
                 tx.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -170,7 +174,7 @@ pub async fn put_settings(
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
          server_sessions={}/{} new_accounts={} signin_animation={} update_check={} \
-         remember_days={}",
+         remember_days={} monitoring={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
@@ -179,7 +183,8 @@ pub async fn put_settings(
         s.server_sessions_new_accounts.unwrap_or(false),
         s.signin_animation.as_deref().unwrap_or(""),
         s.update_check.unwrap_or(false),
-        s.remember_days.unwrap_or(0)
+        s.remember_days.unwrap_or(0),
+        s.monitoring.unwrap_or(true)
     );
     Ok(Json(s))
 }

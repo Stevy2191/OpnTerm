@@ -2319,6 +2319,7 @@ impl Shell {
                         if let Some(ht) = shell.host_tabs.get_mut(&tab) {
                             ht.server = server;
                         }
+                        shell.update(cx, |w| w.set_on_server(tab, server.is_some()));
                         shell.remote_ready(tab, plan, result, trusted, cx)
                     });
                 },

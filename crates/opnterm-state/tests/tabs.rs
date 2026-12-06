@@ -262,3 +262,14 @@ fn one_metrics_tab_per_host_per_window() {
     assert!(w.open_metrics(h1, "web".into()).1);
     assert!(w.tab(l).is_some());
 }
+
+#[test]
+fn a_tab_on_the_server_is_marked() {
+    let mut w = Workbench::new();
+    let t = w.open(TabKind::Host(HostId::new()), "web".into());
+    assert!(!w.tab(t).unwrap().on_server);
+    w.set_on_server(t, true);
+    assert!(w.tab(t).unwrap().on_server);
+    w.set_on_server(t, false);
+    assert!(!w.tab(t).unwrap().on_server);
+}

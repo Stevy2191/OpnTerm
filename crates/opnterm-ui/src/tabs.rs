@@ -194,6 +194,25 @@ fn tab_element(
                 .child(badge),
         );
     }
+    // Runs on the OpnTerm server (#87), as the web page's "Server" tag.
+    if tab.on_server {
+        el = el.child(
+            div()
+                .id(("tab-server", id.0))
+                .flex_shrink_0()
+                .px(px(5.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(ink(theme.accent))
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink(theme.accent))
+                .child("SERVER")
+                .tooltip(crate::widgets::tooltip(
+                    "Runs on the server: closing this tab leaves it running",
+                )),
+        );
+    }
 
     let close = {
         let workbench = workbench.clone();

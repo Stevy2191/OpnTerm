@@ -220,6 +220,9 @@ pub(crate) struct Ctx {
     /// Admin recovery is on and this account is not enrolled: tell the
     /// person (then enroll).
     pub(crate) admin_notice: RwSignal<Option<opnterm_web_core::sync::AdminRecoveryNotice>>,
+    /// The server's update check, as an admin last saw it (the version
+    /// beside the OpnTerm name, and Settings, Server and updates).
+    pub(crate) update: RwSignal<Option<opnterm_web_core::proto::UpdateStatus>>,
 }
 
 impl Ctx {
@@ -307,6 +310,7 @@ impl Ctx {
             metrics_tabs: RwSignal::new(Vec::new()),
             disc: crate::discovery::Disc::new(),
             admin_notice: RwSignal::new(None),
+            update: RwSignal::new(None),
         }
     }
 

@@ -10,6 +10,7 @@ pub mod mouse;
 pub mod paste;
 pub mod pty;
 pub mod pump;
+pub use opnterm_core::reconnect;
 pub mod search;
 pub mod selection;
 pub mod sudo;

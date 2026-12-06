@@ -59,6 +59,9 @@ pub struct Tab {
     pub title: String,
     pub status: TabStatus,
     pub forwards: ForwardMark,
+    /// The session runs on the OpnTerm server (server sessions): closing
+    /// the tab leaves it running there.
+    pub on_server: bool,
 }
 /// Title of the Dashboard tab.
 pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
@@ -223,6 +226,7 @@ impl Workbench {
                 title,
                 status: TabStatus::Connecting,
                 forwards: ForwardMark::None,
+                on_server: false,
             },
         );
         id
@@ -509,6 +513,13 @@ impl Workbench {
     pub fn set_forwards(&mut self, id: TabId, mark: ForwardMark) {
         if let Some(t) = self.tabs.get_mut(&id) {
             t.forwards = mark;
+        }
+    }
+
+    /// Marks a tab whose session runs on the OpnTerm server.
+    pub fn set_on_server(&mut self, id: TabId, on: bool) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.on_server = on;
         }
     }
 

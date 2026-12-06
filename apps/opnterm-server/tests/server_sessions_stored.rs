@@ -668,6 +668,33 @@ fn the_metrics_say_why_a_host_is_not_checked() {
     assert_eq!(v["hosts"], json!([]), "{v}");
     assert_eq!(v["waiting"][0]["host"], host.to_string());
     assert!(v.get("not_checking").is_none(), "{v}");
+    assert!(v.get("monitoring_off").is_none(), "{v}");
+    // Monitoring turned off by an admin (#83): said apart, and in the
+    // server's info; the other settings stay as they were.
+    let (st, v) = s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": true, "require_2fa": false, "monitoring": false}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["monitoring"], false, "{v}");
+    assert_eq!(v["server_sessions"]["stored"], true, "{v}");
+    let v = s.get_auth("/v1/metrics", &a).1;
+    assert_eq!(v["monitoring_off"], true, "{v}");
+    assert!(v.get("not_checking").is_none(), "{v}");
+    assert_eq!(s.get("/v1/info").1["monitoring"], false);
+    let (st, v) = s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": true, "require_2fa": false, "monitoring": true}),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert!(
+        s.get_auth("/v1/metrics", &a)
+            .1
+            .get("monitoring_off")
+            .is_none()
+    );
     // With the account not allowed, the server says so.
     let (st, v) = s.put_auth(
         &format!("/v1/admin/users/{me}/server-sessions"),

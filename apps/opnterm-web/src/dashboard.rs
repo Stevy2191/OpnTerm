@@ -231,7 +231,9 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                                         "Connect"
                                     </button>
                                 }.into_any()),
-                                Unchecked::Server(_) | Unchecked::FirstCheck => None,
+                                Unchecked::Server(_)
+                                | Unchecked::MonitoringOff
+                                | Unchecked::FirstCheck => None,
                             };
                             view! {
                                 <li class="row host unchecked-row">
@@ -288,6 +290,21 @@ pub(crate) fn DashboardTable() -> impl IntoView {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
             Some(Ok(d)) if d.rows.is_empty() => {
+                // A workspace with no hosts at all: where to start.
+                let filtered = !monitor.filter.get_untracked().trim().is_empty();
+                let no_hosts = ctx.with_ws_tracked(|w| (w.id(), w.hosts.is_empty()));
+                if let Some((ws, true)) = no_hosts.filter(|_| !filtered) {
+                    return view! {
+                        <div class="dash-empty">
+                            <p class="muted">
+                                "No hosts in this workspace yet. Add one, bring them in from \
+                                 an SSH config, or let the server find them on its network."
+                            </p>
+                            {crate::frame::getting_started(ctx, ws)}
+                        </div>
+                    }
+                    .into_any();
+                }
                 let text = if monitor.filter.get_untracked().trim().is_empty() {
                     "The server checks none of this workspace\u{2019}s hosts yet."
                 } else {

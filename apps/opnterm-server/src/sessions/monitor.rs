@@ -157,6 +157,16 @@ pub async fn round(state: &State) {
     if state.sessions_key.is_none() {
         return;
     }
+    // Monitoring off (#83): no checks, and no connections kept open.
+    if !state
+        .db
+        .call(|c| super::monitoring_on(c))
+        .await
+        .unwrap_or(true)
+    {
+        lock(&state.monitor.hosts).clear();
+        return;
+    }
     let Ok(kept) = stored::all(state).await else {
         return;
     };
@@ -387,6 +397,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
     let uid = user.uid.clone();
     let now = now_ms();
     let not_checking = not_checking(&state, &user.uid).await?;
+    let monitoring_off = !state.db.call(|c| super::monitoring_on(c)).await?;
     let rows: Vec<(Uuid, Option<Found>)> = state
         .db
         .call(move |c| {
@@ -451,6 +462,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
         hosts,
         not_checking,
         waiting,
+        monitoring_off,
     }))
 }
 

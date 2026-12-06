@@ -27,6 +27,7 @@ pub mod model;
 pub mod network;
 pub mod order;
 pub mod proxy;
+pub mod reconnect;
 pub mod repo;
 pub mod secret;
 pub mod server_session;

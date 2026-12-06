@@ -125,6 +125,42 @@ fn select_target(ctx: Ctx, target: Target) {
 }
 
 /// Opens dialog `d` for workspace `ws`, closing the sidebar on a phone.
+/// A starting point when a workspace has no hosts: New host, Import SSH
+/// config and, when this account may scan, Discover on the server.
+pub(crate) fn getting_started(ctx: Ctx, ws: WorkspaceId) -> impl IntoView {
+    view! {
+        <div class="getting-started">
+            <button
+                type="button"
+                id="start-new-host"
+                on:click=move |_| {
+                    open_in(ctx, ws, Dialog::Host { id: None, folder: None })
+                }
+            >
+                {word_now("new_host")}
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                id="start-import-ssh"
+                on:click=move |_| open_in(ctx, ws, Dialog::ImportSsh(None))
+            >
+                "Import SSH config\u{2026}"
+            </button>
+            {ctx.disc.allowed().then(|| view! {
+                <button
+                    type="button"
+                    class="secondary"
+                    id="start-discover"
+                    on:click=move |_| crate::discovery::open(ctx, ws, None)
+                >
+                    "Discover on the server\u{2026}"
+                </button>
+            })}
+        </div>
+    }
+}
+
 pub(crate) fn open_in(ctx: Ctx, ws: WorkspaceId, d: Dialog) {
     ctx.workspace.set(Some(ws));
     ctx.open(d);
@@ -714,6 +750,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
         <aside class="sidebar" class:hidden=move || !ctx.side_open.get() aria-label="Hosts">
             <div class="side-title">
                 <span class="brand">"OpnTerm"</span>
+                <crate::admin::VersionBadge />
                 <span class="spacer"></span>
                 <button
                     type="button"
@@ -752,17 +789,23 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         .collect_view()
                 }}
                 <Show when=move || sections().iter().all(|(_, _, r)| r.is_empty())>
-                    <p class="side-empty">
-                        {move || {
-                            if ctx.busy.get() {
-                                "Loading\u{2026}"
-                            } else if ctx.filter.get().trim().is_empty() {
-                                "No hosts yet. Add one with New host."
-                            } else {
-                                "No hosts match."
+                    {move || {
+                        if ctx.busy.get() {
+                            view! { <p class="side-empty">"Loading\u{2026}"</p> }.into_any()
+                        } else if !ctx.filter.get().trim().is_empty() {
+                            view! { <p class="side-empty">"No hosts match."</p> }.into_any()
+                        } else if let Some(ws) = sections().first().map(|(ws, ..)| *ws) {
+                            view! {
+                                <div class="side-empty">
+                                    <p>"No hosts yet."</p>
+                                    {getting_started(ctx, ws)}
+                                </div>
                             }
-                        }}
-                    </p>
+                            .into_any()
+                        } else {
+                            view! { <p class="side-empty">"No hosts yet."</p> }.into_any()
+                        }
+                    }}
                 </Show>
                 <crate::running::RunningOnServer />
                 <crate::kept::KeptOnServer />

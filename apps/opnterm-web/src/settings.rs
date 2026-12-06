@@ -348,5 +348,101 @@ fn Appearance() -> impl IntoView {
                 look.set_term_size(v)
             }),
         )}
+        {row(
+            "Terminal font",
+            Some("The skin\u{2019}s font unless you pick one.".to_string()),
+            view! {
+                <select
+                    id="terminal-font"
+                    aria-label="Terminal font"
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        look.set_term(|t| t.font = (!v.is_empty()).then_some(v));
+                    }
+                >
+                    <option value="" selected=move || look.term.get().font.is_none()>
+                        "The skin\u{2019}s font"
+                    </option>
+                    {look::TERM_FONTS
+                        .iter()
+                        .map(|&(v, l)| view! {
+                            <option value=v selected=move || look.term.get().font.as_deref() == Some(v)>{l}</option>
+                        })
+                        .collect_view()}
+                </select>
+            },
+        )}
+        {row(
+            "Scrollback",
+            Some("Lines each terminal keeps.".to_string()),
+            view! {
+                <select
+                    id="terminal-scrollback"
+                    aria-label="Scrollback"
+                    on:change=move |ev| {
+                        if let Ok(n) = event_target_value(&ev).parse::<u32>() {
+                            look.set_term(|t| t.scrollback = n);
+                        }
+                    }
+                >
+                    {look::SCROLLBACKS
+                        .iter()
+                        .map(|&n| {
+                            let label = if n == look::SCROLLBACK_DEFAULT {
+                                format!("{n} lines (default)")
+                            } else {
+                                format!("{n} lines")
+                            };
+                            view! {
+                                <option value=n.to_string() selected=move || look.term.get().scrollback == n>{label}</option>
+                            }
+                        })
+                        .collect_view()}
+                </select>
+            },
+        )}
+        {row(
+            "Cursor",
+            None,
+            view! {
+                <div class="segments" role="radiogroup" aria-label="Cursor">
+                    {look::CURSORS
+                        .iter()
+                        .map(|&(v, l)| {
+                            let on = move || look.term.get().cursor == v;
+                            view! {
+                                <button
+                                    type="button"
+                                    class="segment"
+                                    id=format!("cursor-{v}")
+                                    class:current=on
+                                    role="radio"
+                                    aria-checked=move || on().to_string()
+                                    on:click=move |_| look.set_term(|t| t.cursor = v)
+                                >
+                                    {l}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            },
+        )}
+        {row(
+            "Blinking cursor",
+            None,
+            view! {
+                <input
+                    type="checkbox"
+                    id="cursor-blink"
+                    aria-label="Blinking cursor"
+                    prop:checked=move || look.term.get().blink
+                    on:change=move |ev| {
+                        let on = event_target_checked(&ev);
+                        look.set_term(|t| t.blink = on);
+                    }
+                />
+            },
+        )}
     }
 }

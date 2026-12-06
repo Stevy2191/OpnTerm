@@ -645,10 +645,10 @@ fn terminal_fields(s: Settings, inh: Memo<Option<Inherited>>, kind: Kind) -> imp
         </p>
         {segments("Fill the sudo password", s.sudo, tri_options(inh, kind, |i| i.sudo_autofill.clone()), &[], None, None)}
         <p class="caption">
-            "The apps use all of these. This page\u{2019}s terminal keeps 5000 lines and the \
-             skin\u{2019}s font size, and does not write logs or fill sudo passwords: a web page \
-             can\u{2019}t save a log file as you type, and sudo filling reads the screen in the \
-             app."
+            "The apps use all of these. This page\u{2019}s terminal takes its font, size, \
+             scrollback and cursor from Settings, Appearance (kept in this browser), and does \
+             not write logs or fill sudo passwords: a web page can\u{2019}t save a log file as \
+             you type, and sudo filling reads the screen in the app."
         </p>
     }
 }
@@ -706,9 +706,16 @@ fn advanced_fields(
         Inheritable::Value(on) => on,
         Inheritable::Inherit => inh.get_untracked().is_some_and(|i| i.metrics_value),
     };
+    // An admin turned monitoring off on this server (#83).
+    let monitoring_off = move || matches!(ctx.server.get(), crate::text::ServerState::Ready(i) if i.monitoring == Some(false));
     let metrics_note = move || {
         let on = metrics_on(&s.metrics.get());
         let kept = effective(&s.server.get()) == ServerSessions::Stored;
+        if on && monitoring_off() {
+            return "Monitoring is off on this server, so it does not check hosts. Ask the \
+                    server's admin to turn it on (Settings, Features)."
+                .to_string();
+        }
         match (on, kept) {
             (true, true) => "The server checks this host and shows its status, CPU, memory, \
                              disk and Docker on the Dashboard. It gets the credential when you \

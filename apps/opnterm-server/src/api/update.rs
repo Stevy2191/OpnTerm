@@ -3,7 +3,8 @@
 //! turned the update check on, the newest release on GitHub. The server asks
 //! at most once an hour (after a failed check, every 15 minutes; with
 //! `?refresh=1`, "Check now", at most every 30 seconds), and only when an
-//! admin opens the admin area: it never calls out on its own. It sends
+//! admin's web page asks (the version beside the OpnTerm name, hourly, and
+//! the admin area): it never calls out on its own. It sends
 //! nothing about the server but a generic User-Agent.
 //!
 //! `POST /v1/admin/update/run`: updating from the web page. The server runs

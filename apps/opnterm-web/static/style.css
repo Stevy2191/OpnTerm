@@ -1276,3 +1276,21 @@ button.secondary.current { background: var(--selected); }
   .disc-head { flex-direction: column; align-items: stretch; }
   .disc-switch { flex-wrap: wrap; }
 }
+
+/* The server's version beside the OpnTerm name; an update makes it a button. */
+.version-badge {
+  margin-left: 8px; font-size: calc(11px * var(--z)); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+}
+button.version-badge.newer {
+  padding: 1px 8px; border-radius: 999px; border: 1px solid var(--accent);
+  background: transparent; color: var(--accent); font-weight: 600; cursor: pointer;
+}
+button.version-badge.newer:hover { background: var(--accent); color: var(--accent-text); }
+
+/* A starting point when a workspace has no hosts. */
+.getting-started { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.getting-started button { width: 100%; }
+.dash-empty .getting-started { flex-direction: row; flex-wrap: wrap; max-width: 640px; }
+.dash-empty .getting-started button { width: auto; }
+.side-empty p { margin: 0; }

@@ -19,6 +19,10 @@ const UI_SIZE: &str = "opnterm.ui-size";
 const TERM_SIZE: &str = "opnterm.terminal-size";
 const LOCK: &str = "opnterm.lock-minutes";
 const PLAIN: &str = "opnterm.plain-wording";
+const TERM_FONT: &str = "opnterm.terminal-font";
+const SCROLLBACK: &str = "opnterm.terminal-scrollback";
+const CURSOR: &str = "opnterm.terminal-cursor";
+const BLINK: &str = "opnterm.terminal-cursor-blink";
 
 /// The size the page's CSS is written at, in px (`--z` scales from it);
 /// a skin's own size is the default in Settings.
@@ -30,11 +34,80 @@ pub const SIZES: [u32; 9] = [10, 11, 12, 13, 14, 15, 16, 18, 20];
 /// is more often shared.
 pub const LOCK_MINUTES: [u32; 8] = [1, 5, 10, 15, 30, 60, 120, 240];
 pub const LOCK_DEFAULT: u32 = 15;
+/// The terminal fonts to pick from: (stored value, label). None in
+/// Settings is the skin's own font; `system` is the browser's monospace.
+pub const TERM_FONTS: [(&str, &str); 3] = [
+    ("JetBrains Mono", "JetBrains Mono"),
+    ("Courier Prime", "Courier Prime"),
+    ("system", "This computer\u{2019}s monospace"),
+];
+/// Lines each terminal keeps.
+pub const SCROLLBACKS: [u32; 4] = [1_000, 5_000, 10_000, 50_000];
+pub const SCROLLBACK_DEFAULT: u32 = 5_000;
+/// Cursor shapes, as xterm.js names them, with their labels.
+pub const CURSORS: [(&str, &str); 3] = [
+    ("block", "Block"),
+    ("bar", "Bar"),
+    ("underline", "Underline"),
+];
+pub const CURSOR_DEFAULT: &str = "block";
+
+/// The terminal settings kept in this browser, besides the size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermPrefs {
+    /// None: the skin's font.
+    pub font: Option<String>,
+    pub scrollback: u32,
+    pub cursor: &'static str,
+    pub blink: bool,
+}
+
+impl Default for TermPrefs {
+    fn default() -> Self {
+        TermPrefs {
+            font: None,
+            scrollback: SCROLLBACK_DEFAULT,
+            cursor: CURSOR_DEFAULT,
+            blink: true,
+        }
+    }
+}
+
+impl TermPrefs {
+    fn stored() -> TermPrefs {
+        let get = |k: &str| storage().and_then(|s| s.get_item(k).ok().flatten());
+        TermPrefs {
+            font: get(TERM_FONT).filter(|f| TERM_FONTS.iter().any(|(v, _)| v == f)),
+            scrollback: get(SCROLLBACK)
+                .and_then(|v| v.parse().ok())
+                .filter(|v| SCROLLBACKS.contains(v))
+                .unwrap_or(SCROLLBACK_DEFAULT),
+            cursor: get(CURSOR)
+                .and_then(|c| CURSORS.iter().find(|(v, _)| *v == c).map(|(v, _)| *v))
+                .unwrap_or(CURSOR_DEFAULT),
+            blink: get(BLINK).is_none_or(|v| v != "0"),
+        }
+    }
+
+    fn keep(&self) {
+        keep(TERM_FONT, self.font.clone());
+        keep(
+            SCROLLBACK,
+            (self.scrollback != SCROLLBACK_DEFAULT).then(|| self.scrollback.to_string()),
+        );
+        keep(
+            CURSOR,
+            (self.cursor != CURSOR_DEFAULT).then(|| self.cursor.to_string()),
+        );
+        keep(BLINK, (!self.blink).then(|| "0".to_string()));
+    }
+}
 
 thread_local! {
     static CURRENT: RefCell<Option<Palette>> = const { RefCell::new(None) };
     static TERM_PX: std::cell::Cell<u32> = const { std::cell::Cell::new(TERM_DEFAULT) };
     static PLAIN_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TERM_PREFS: RefCell<TermPrefs> = RefCell::new(TermPrefs::default());
 }
 
 /// "15 minutes", "1 hour".
@@ -108,7 +181,11 @@ pub fn term_theme(p: &Palette) -> JsValue {
     let _ = js_sys::Reflect::set(&o, &"ansi".into(), &ansi);
     let px = TERM_PX.with(|t| t.get());
     let _ = js_sys::Reflect::set(&o, &"fontSize".into(), &px.into());
-    set("font", p.mono_font);
+    let prefs = TERM_PREFS.with(|t| t.borrow().clone());
+    set("font", prefs.font.as_deref().unwrap_or(p.mono_font));
+    let _ = js_sys::Reflect::set(&o, &"scrollback".into(), &prefs.scrollback.into());
+    set("cursorStyle", prefs.cursor);
+    let _ = js_sys::Reflect::set(&o, &"cursorBlink".into(), &prefs.blink.into());
     o.into()
 }
 
@@ -130,6 +207,8 @@ pub struct Look {
     /// Interface and terminal text size; None is the default.
     pub ui_size: RwSignal<Option<u32>>,
     pub term_size: RwSignal<Option<u32>>,
+    /// The terminal's font, scrollback and cursor.
+    pub term: RwSignal<TermPrefs>,
     /// The apps' English labels instead of the skin's ("Plain wording").
     pub plain: RwSignal<bool>,
 }
@@ -146,6 +225,7 @@ impl Look {
             changed: RwSignal::new(0),
             ui_size: RwSignal::new(stored_size(UI_SIZE)),
             term_size: RwSignal::new(stored_size(TERM_SIZE)),
+            term: RwSignal::new(TermPrefs::stored()),
             plain: RwSignal::new(
                 storage()
                     .and_then(|s| s.get_item(PLAIN).ok().flatten())
@@ -189,6 +269,16 @@ impl Look {
         self.apply();
     }
 
+    /// Changes the terminal's font, scrollback or cursor; open terminals
+    /// follow.
+    pub fn set_term(&self, change: impl FnOnce(&mut TermPrefs)) {
+        let mut t = self.term.get_untracked();
+        change(&mut t);
+        t.keep();
+        self.term.set(t);
+        self.apply();
+    }
+
     pub fn set_plain(&self, plain: bool) {
         keep(PLAIN, plain.then(|| "1".to_string()));
         PLAIN_ON.with(|p| p.set(plain));
@@ -211,6 +301,7 @@ impl Look {
 
     fn apply(&self) {
         TERM_PX.with(|t| t.set(self.term_size.get_untracked().unwrap_or(TERM_DEFAULT)));
+        TERM_PREFS.with(|t| *t.borrow_mut() = self.term.get_untracked());
         let p = look::palette(look::resolve(&self.key.get_untracked(), prefers_dark()));
         let ui = self.ui_size.get_untracked().map_or(p.ui_size, |s| s as f32);
         let doc = web_sys::window().and_then(|w| w.document());

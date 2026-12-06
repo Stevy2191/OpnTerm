@@ -250,6 +250,7 @@ async fn two_factor_setup_and_sign_in_with(s: &Server) {
             server_sessions_new_accounts: None,
             discovery: None,
             remember_days: None,
+            monitoring: None,
         },
     )
     .await

@@ -234,6 +234,14 @@ pub fn spawn_sweeper(state: State) {
 }
 
 /// The two levels as an admin set them.
+/// Monitoring's switch (#83): on unless an admin turned it off.
+pub const MONITORING_SETTING: &str = "monitoring";
+
+/// Whether monitoring is on (it also needs credentials kept on the server).
+pub fn monitoring_on(c: &rusqlite::Connection) -> Result<bool, AppError> {
+    db::get_setting_or(c, MONITORING_SETTING, true)
+}
+
 pub fn read_policy(c: &rusqlite::Connection) -> Result<Policy, AppError> {
     Ok(Policy {
         per_session: db::get_setting(c, PER_SESSION_SETTING)?,
