@@ -12,7 +12,7 @@ use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::Store;
 use opnterm_state::{
     AppData, RemoteWorkspace, Row, ServerStatus, SettingsFile, SidebarScope, build_rows,
-    scope_choices, scope_views,
+    hidden_matches, scope_choices, scope_views,
 };
 use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, create_server_vault, create_vault};
 use uuid::Uuid;
@@ -351,6 +351,17 @@ fn scope_filters_sidebar_only() {
     // Search follows the scope.
     assert!(hosts(SidebarScope::Account(home), "jira").is_empty());
     assert_eq!(hosts(SidebarScope::All, "jira"), ["jira"]);
+    // ...and says what it leaves out (#90).
+    assert_eq!(
+        hidden_matches(&d.views(), SidebarScope::Account(home), "jira"),
+        1
+    );
+    assert_eq!(
+        hidden_matches(&d.views(), SidebarScope::Account(home), "nas"),
+        0
+    );
+    assert_eq!(hidden_matches(&d.views(), SidebarScope::All, "jira"), 0);
+    assert_eq!(hidden_matches(&d.views(), SidebarScope::Local, ""), 0);
 
     // Switching scope touched nothing else.
     assert!(d.is_unlocked(home_ws) && d.is_unlocked(work_ws) && d.is_unlocked(local));
@@ -378,6 +389,10 @@ fn scope_filters_sidebar_only() {
     let choices = scope_choices(&labels[..1]);
     assert_eq!(choices.first().unwrap().0, SidebarScope::All);
     assert_eq!(choices.last().unwrap().0, SidebarScope::Local);
+    assert_eq!(
+        choices.last().unwrap().1,
+        opnterm_core::words::THIS_COMPUTER_TITLE
+    );
     for scope in [
         SidebarScope::All,
         SidebarScope::Local,

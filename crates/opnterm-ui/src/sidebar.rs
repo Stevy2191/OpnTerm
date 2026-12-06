@@ -19,8 +19,9 @@ use opnterm_core::order::NodeRef;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
     AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, SidebarScope, TabKind,
-    TabStatus, Workbench, build_rows, drop_place, export_file_name, export_selection, new_folder,
-    plan_move, scope_choices, scope_views, sort_label, subtree, toggled_sort,
+    TabStatus, Workbench, build_rows, drop_place, export_file_name, export_selection,
+    hidden_matches, new_folder, plan_move, scope_choices, scope_views, sort_label, subtree,
+    toggled_sort,
 };
 
 use crate::credentials::CredentialsView;
@@ -1593,9 +1594,9 @@ impl SidebarView {
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.bg_input))
                 .tooltip(tooltip(if cfg!(target_os = "macos") {
-                    "Show all, one account, or Local (\u{21e7}\u{2318}A)"
+                    "Show all, one account, or this Mac (\u{21e7}\u{2318}A)"
                 } else {
-                    "Show all, one account, or Local (Ctrl+Shift+A)"
+                    "Show all, one account, or this computer (Ctrl+Shift+A)"
                 }))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .child(div().text_color(theme.text_muted).child("\u{25be}"))
@@ -1930,6 +1931,30 @@ impl Render for SidebarView {
                     .py(px(6.0))
                     .text_color(theme.text_muted)
                     .child("No hosts match."),
+            );
+        }
+        // The search leaves out hosts the switch hides (#90): say so, with
+        // a way to show them.
+        let hidden = hidden_matches(
+            &self.data.read(cx).views(),
+            self.scope(cx),
+            &self.filter(cx),
+        );
+        if hidden > 0 {
+            list = list.child(
+                div()
+                    .id("hidden-matches")
+                    .mx(px(8.0))
+                    .my(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
+                    .child(format!("{hidden} more in other workspaces \u{b7} Show all"))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_scope(SidebarScope::All, cx))),
             );
         }
 

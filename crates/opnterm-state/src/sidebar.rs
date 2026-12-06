@@ -82,8 +82,25 @@ pub fn scope_choices(accounts: &[AccountLabel]) -> Vec<(SidebarScope, String)> {
             format!("{} \u{b7} {}", a.email, a.host),
         ));
     }
-    out.push((SidebarScope::Local, "Local".to_string()));
+    out.push((
+        SidebarScope::Local,
+        opnterm_core::words::THIS_COMPUTER_TITLE.to_string(),
+    ));
     out
+}
+
+/// How many hosts match `filter` in the workspaces `scope` hides (#90):
+/// the sidebar offers "Show all" when its search leaves them out. None
+/// without a search, or when everything shows.
+pub fn hidden_matches(views: &[WorkspaceView], scope: SidebarScope, filter: &str) -> usize {
+    if scope == SidebarScope::All || filter.trim().is_empty() {
+        return 0;
+    }
+    let hidden: Vec<WorkspaceView> = views.iter().filter(|v| !scope.shows(v)).cloned().collect();
+    build_rows(&hidden, filter, &HashSet::new())
+        .iter()
+        .filter(|r| matches!(r, Row::Host { .. }))
+        .count()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
