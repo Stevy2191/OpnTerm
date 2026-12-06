@@ -643,7 +643,8 @@ fn terminal_fields(s: Settings, inh: Memo<Option<Inherited>>, kind: Kind) -> imp
         <p class="caption">
             "Each tab attaches to its own tmux session, or makes one, so programs keep running \
              after a disconnect and Reconnect brings you back. Without tmux on the server you get \
-             the normal shell."
+             the normal shell. GNU screen is not \
+             supported."
         </p>
         {segments("Fill the sudo password", s.sudo, tri_options(inh, kind, |i| i.sudo_autofill.clone()), &[], None, None)}
         <p class="caption">

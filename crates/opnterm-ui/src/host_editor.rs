@@ -1107,7 +1107,7 @@ impl HostEditor {
                     .child(caption("Start in tmux (SSH)", theme))
                     .child(tmux_seg)
                     .child(caption(
-                        "Each tab attaches to its own tmux session, or makes one, so programs keep running after a disconnect and Reconnect brings you back. Without tmux on the server you get the normal shell.",
+                        "Each tab attaches to its own tmux session, or makes one, so programs keep running after a disconnect and Reconnect brings you back. Without tmux on the server you get the normal shell. GNU screen is not supported.",
                         theme,
                     ))
                     .child(div().h(px(10.0)))
