@@ -40,6 +40,16 @@ pub mod paths {
     /// `POST` `{}`, signed in: a [`crate::PasskeyCreateOptions`] for a new
     /// sign-in passkey. Removing one is `DELETE /v1/account/passkeys/{id}`.
     pub const ACCOUNT_PASSKEYS_START: &str = "/v1/account/passkeys/start";
+    /// `POST` `{}`, signed in: a [`crate::PasskeyLoginOptions`] for a
+    /// sign-in passkey's answer that sets up or uses this device's passkey
+    /// unlock (#91). Servers before 0.4.6 answer 404.
+    pub const DEVICE_UNLOCK_START: &str = "/v1/account/device-unlocks/start";
+    /// `POST`, signed in, with a [`crate::DeviceUnlockEnrollRequest`]: sets
+    /// up passkey unlock on this device ([`crate::DeviceUnlockSecret`]).
+    /// `POST /v1/account/device-unlocks/{id}/open` with a
+    /// [`crate::DeviceUnlockOpenRequest`] gives the server's part again;
+    /// `DELETE /v1/account/device-unlocks/{id}` removes it.
+    pub const DEVICE_UNLOCKS: &str = "/v1/account/device-unlocks";
     pub const TOKEN_REFRESH: &str = "/v1/token/refresh";
     /// `POST`, signed in (the web page), with a [`crate::RememberRequest`]:
     /// the server sets an `HttpOnly` cookie that resumes this session after
@@ -353,6 +363,11 @@ pub struct InfoResponse {
     /// server that predates the switch (monitoring was always on there).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitoring: Option<bool>,
+    /// Sign-in passkeys may unlock the vault on a device set up for it
+    /// (#91; the admin's [`AdminSettings::device_unlock`]). `None` from a
+    /// server that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_unlock: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -603,6 +618,55 @@ pub struct PasskeyLoginRequest {
     pub authenticator_data: B64,
     pub signature: B64,
     pub device_name: String,
+    /// This device's passkey unlock (#91), if it has one: when it was set
+    /// up with this passkey, the [`Tokens`] carry the server's part of its
+    /// key. Servers before 0.4.6 ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_unlock: Option<Uuid>,
+}
+
+/// A sign-in passkey's answer (`navigator.credentials.get`), as the
+/// browser gave it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeyAnswer {
+    pub credential_id: B64,
+    pub client_data_json: B64,
+    pub authenticator_data: B64,
+    pub signature: B64,
+}
+
+/// The body of `POST` [`paths::DEVICE_UNLOCKS`]: the master password's
+/// auth key (setting up a way into the vault needs the password) and a
+/// sign-in passkey's answer to a [`paths::DEVICE_UNLOCK_START`] challenge:
+/// the passkey that will release the server's part.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceUnlockEnrollRequest {
+    pub current_auth_key: B64,
+    pub answer: PasskeyAnswer,
+}
+
+/// The body of `POST /v1/account/device-unlocks/{id}/open`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceUnlockOpenRequest {
+    pub answer: PasskeyAnswer,
+}
+
+/// A device's passkey unlock: its id, and the server's part of its key
+/// (32 random bytes). On its own it opens nothing: the device keeps the
+/// other part.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceUnlockSecret {
+    pub id: Uuid,
+    pub secret: B64,
+}
+
+impl std::fmt::Debug for DeviceUnlockSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceUnlockSecret")
+            .field("id", &self.id)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
 }
 
 /// What the browser needs to make a sign-in passkey
@@ -695,6 +759,10 @@ pub struct Tokens {
     pub access_expires_in: u64,
     pub refresh_token: String,
     pub user: UserInfo,
+    /// After a passkey sign-in that named this device's passkey unlock
+    /// (#91): the server's part of its key. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_unlock_secret: Option<B64>,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -704,6 +772,10 @@ impl std::fmt::Debug for Tokens {
             .field("access_expires_in", &self.access_expires_in)
             .field("refresh_token", &"<redacted>")
             .field("user", &self.user)
+            .field(
+                "device_unlock_secret",
+                &self.device_unlock_secret.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -834,6 +906,13 @@ pub struct AdminSettings {
     /// the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitoring: Option<bool>,
+    /// Passkey unlock on a device (#91): a sign-in passkey releases the
+    /// server's part of a key that, with the part the device keeps, opens
+    /// the vault there without the master password. Each person still
+    /// turns it on for a device. On unless an admin turned it off; turning
+    /// it off removes every device's. `None` as for the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_unlock: Option<bool>,
 }
 
 /// "Remember me" on a server where no admin set its period.

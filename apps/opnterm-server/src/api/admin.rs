@@ -55,6 +55,7 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
         discovery: Some(crate::discovery::read_settings(c)?),
         remember_days: Some(super::auth::remember_days(c)?),
         monitoring: Some(crate::sessions::monitoring_on(c)?),
+        device_unlock: Some(super::passkey::device_unlock_on(c)?),
     })
 }
 
@@ -123,6 +124,13 @@ pub async fn put_settings(
             if let Some(m) = req.monitoring {
                 changes.push((crate::sessions::MONITORING_SETTING, m));
             }
+            if let Some(d) = req.device_unlock {
+                changes.push((super::passkey::DEVICE_UNLOCK_SETTING, d));
+                // Off: every device's server part goes, so none opens again.
+                if !d {
+                    tx.execute("DELETE FROM device_unlocks", [])?;
+                }
+            }
             let put = |k: &str, v: &str| {
                 tx.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -174,7 +182,7 @@ pub async fn put_settings(
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
          server_sessions={}/{} new_accounts={} signin_animation={} update_check={} \
-         remember_days={} monitoring={}",
+         remember_days={} monitoring={} device_unlock={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
@@ -184,7 +192,8 @@ pub async fn put_settings(
         s.signin_animation.as_deref().unwrap_or(""),
         s.update_check.unwrap_or(false),
         s.remember_days.unwrap_or(0),
-        s.monitoring.unwrap_or(true)
+        s.monitoring.unwrap_or(true),
+        s.device_unlock.unwrap_or(true)
     );
     Ok(Json(s))
 }

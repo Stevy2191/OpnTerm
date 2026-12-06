@@ -76,6 +76,38 @@ with Browser(1300, 900) as b:
     b.sign_in()
     print("5 signed in with the passkey, locked; the master password unlocked it")
 
+    # Passkey unlock in this browser (#91): the master password once, then
+    # the passkey's answer.
+    b.open_settings("Account")
+    b.wait("!!document.querySelector('.device-unlock-set-up') && !document.querySelector('.device-unlock-set-up').disabled",
+           "the passkey unlock row")
+    b.js("document.querySelector('.device-unlock-set-up').click()")
+    b.wait("!!document.querySelector('#device-unlock-form')", "its form")
+    b.js("""(() => { const f = document.querySelector('#device-unlock-form');
+        f.querySelector('input[type=password]').value = %s; f.requestSubmit(); })()""" % json.dumps(PASSWORD))
+    b.wait("!!document.querySelector('.device-unlock-off')", "passkey unlock on", 30)
+    stored = b.js("""new Promise(ok => { const r = indexedDB.open('opnterm-device');
+        r.onsuccess = () => r.result.transaction('keys').objectStore('keys').get('unlock').onsuccess =
+            e => ok(e.target.result && e.target.result.extractable === false) })""", await_promise=True)
+    assert stored is True, "this browser's own key is kept, not extractable"
+    b.close_settings()
+    print("6 passkey unlock turned on with the master password and the passkey (no PRF)")
+
+    b.settings("Lock")
+    b.wait("!!document.querySelector('.device-unlock')", "the lock screen's passkey button")
+    b.js("document.querySelector('.device-unlock').click()")
+    b.wait(HOSTS, "unlocked with the passkey", 30)
+    print("7 the lock screen unlocked with the sign-in passkey, no master password")
+
+    b.call("Network.clearBrowserCookies")
+    b.open()
+    b.wait("!!document.querySelector('#passkey-sign-in') && !document.querySelector('#passkey-sign-in').disabled",
+           "the passkey button")
+    assert "unlocks the vault in this browser too" in b.js("document.querySelector('.passkey-any').innerText")
+    b.js("document.querySelector('#passkey-sign-in').click()")
+    b.wait(HOSTS, "signed in and unlocked with the passkey", 30)
+    print("8 a passkey sign-in opened the vault too: no email, no password, no code")
+
     b.open_settings("Account")
     b.wait(DIALOG + "?.querySelector('.passkey-list')?.innerText.includes('last used')", "last used shown")
     b.js("[...document.querySelectorAll('.passkey-list button')].find(x => x.innerText.trim() == 'Remove').click()")
@@ -89,6 +121,17 @@ with Browser(1300, 900) as b:
     b.wait("(document.querySelector('.banner.err')?.innerText || '').includes('not one this server knows')",
            "the removed passkey refused", 30)
     assert b.js(H1) == "Sign in"
-    print("6 a removed passkey is refused:", b.js("document.querySelector('.banner.err').innerText")[:60])
-    b.assert_clean("7", expected=("401", "invalid_credentials"))
+    print("9 a removed passkey is refused:", b.js("document.querySelector('.banner.err').innerText")[:60])
+
+    # Removing the passkey removed passkey unlock's server part: after the
+    # password sign-in, the lock screen's button says so and turns it off.
+    b.sign_in()
+    b.settings("Lock")
+    b.wait("!!document.querySelector('.device-unlock')", "the lock screen's passkey button")
+    b.js("document.querySelector('.device-unlock').click()")
+    b.wait("(document.querySelector('.banner.err, .err')?.innerText || '').includes('no longer works')",
+           "passkey unlock gone", 30)
+    assert not b.js("!!document.querySelector('.device-unlock')")
+    print("10 with the passkey removed, passkey unlock is gone and says so")
+    b.assert_clean("11", expected=("400", "401", "404", "invalid_credentials", "not one of this account"))
     assert EMAIL

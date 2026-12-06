@@ -254,6 +254,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         },
     )
     .await
@@ -299,6 +300,7 @@ async fn admin_with(s: &Server) {
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         };
         // The server always says where server sessions stand (off here).
         let got = admin_set_settings(&c, &shared, &want).await.unwrap();
@@ -318,6 +320,8 @@ async fn admin_with(s: &Server) {
                 remember_days: Some(opnterm_proto::REMEMBER_DAYS_DEFAULT),
                 // And monitoring (on unless an admin turned it off).
                 monitoring: Some(true),
+                // And passkey unlock (on unless an admin turned it off).
+                device_unlock: Some(true),
                 ..want
             }
         );

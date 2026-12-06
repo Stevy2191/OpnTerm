@@ -8,19 +8,21 @@ use axum::extract::State as S;
 use opnterm_proto::{API_VERSION, B64, InfoResponse};
 
 pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
-    let (registration_open, require_2fa, users, terminals, remember, monitoring) = state
-        .db
-        .call(|c| {
-            Ok((
-                db::get_setting(c, "registration_open")?,
-                db::get_setting(c, "require_2fa")?,
-                db::user_count(c)?,
-                db::get_setting(c, "web_client")?,
-                super::auth::remember_days(c)?,
-                crate::sessions::monitoring_on(c)?,
-            ))
-        })
-        .await?;
+    let (registration_open, require_2fa, users, terminals, remember, monitoring, device_unlock) =
+        state
+            .db
+            .call(|c| {
+                Ok((
+                    db::get_setting(c, "registration_open")?,
+                    db::get_setting(c, "require_2fa")?,
+                    db::user_count(c)?,
+                    db::get_setting(c, "web_client")?,
+                    super::auth::remember_days(c)?,
+                    crate::sessions::monitoring_on(c)?,
+                    super::passkey::device_unlock_on(c)?,
+                ))
+            })
+            .await?;
     Ok(Json(InfoResponse {
         server_version: env!("CARGO_PKG_VERSION").into(),
         api_version: API_VERSION,
@@ -31,5 +33,6 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
         browser_terminals: Some(terminals && state.web_dir.is_some()),
         remember_days: Some(remember),
         monitoring: Some(monitoring),
+        device_unlock: Some(device_unlock),
     }))
 }

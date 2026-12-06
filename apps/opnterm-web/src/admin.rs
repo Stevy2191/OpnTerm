@@ -575,6 +575,21 @@ fn SignInRules() -> impl IntoView {
                 loaded,
                 move |on| ad.save(move |s| s.require_2fa = on),
             )}
+            // None: a server that predates it (#91).
+            <Show when=move || ad.settings.get().is_some_and(|s| s.device_unlock.is_some())>
+                {switch(
+                    "device-unlock",
+                    "Sign-in passkeys can unlock the vault",
+                    "Each person can turn it on for a browser (Account): then a passkey from any \
+                     passkey manager opens the vault there, without the master password. The \
+                     server keeps half of the key and never sees the vault keys. Off: removed \
+                     from every browser."
+                        .into(),
+                    move || ad.settings.get().is_some_and(|s| s.device_unlock.unwrap_or(true)),
+                    loaded,
+                    move |on| ad.save(move |s| s.device_unlock = Some(on)),
+                )}
+            </Show>
             <div class="setting">
                 <label>
                     "Sign-in animation"

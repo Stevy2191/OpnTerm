@@ -376,6 +376,7 @@ async fn admin_calls() {
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         }
     );
     let s = admin_set_settings(
@@ -392,6 +393,7 @@ async fn admin_calls() {
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         },
     )
     .await

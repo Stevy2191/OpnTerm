@@ -233,6 +233,56 @@ impl<T: Transport> ServerClient<T> {
         self.call(Method::Delete, &path, None, Some(access)).await
     }
 
+    /// A challenge for a sign-in passkey's answer that sets up or uses
+    /// this device's passkey unlock (#91).
+    pub async fn device_unlock_start(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::PasskeyLoginOptions, SyncError> {
+        self.call(
+            Method::Post,
+            paths::DEVICE_UNLOCK_START,
+            Some(to_value(&Empty {})?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn device_unlock_enroll(
+        &self,
+        access: &str,
+        req: &opnterm_proto::DeviceUnlockEnrollRequest,
+    ) -> Result<opnterm_proto::DeviceUnlockSecret, SyncError> {
+        self.call(
+            Method::Post,
+            paths::DEVICE_UNLOCKS,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn device_unlock_open(
+        &self,
+        access: &str,
+        id: uuid::Uuid,
+        req: &opnterm_proto::DeviceUnlockOpenRequest,
+    ) -> Result<opnterm_proto::DeviceUnlockSecret, SyncError> {
+        let path = format!("{}/{id}/open", paths::DEVICE_UNLOCKS);
+        self.call(Method::Post, &path, Some(to_value(req)?), Some(access))
+            .await
+    }
+
+    pub async fn device_unlock_remove(
+        &self,
+        access: &str,
+        id: uuid::Uuid,
+    ) -> Result<(), SyncError> {
+        let path = format!("{}/{id}", paths::DEVICE_UNLOCKS);
+        let _: Empty = self.call(Method::Delete, &path, None, Some(access)).await?;
+        Ok(())
+    }
+
     pub async fn login_totp(&self, req: &TotpLoginRequest) -> Result<LoginResponse, SyncError> {
         self.call(Method::Post, paths::LOGIN_TOTP, Some(to_value(req)?), None)
             .await

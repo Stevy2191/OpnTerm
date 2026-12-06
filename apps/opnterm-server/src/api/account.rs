@@ -134,6 +134,8 @@ pub async fn change_password(
                 return Err(AppError::code(ErrorCode::InvalidCredentials));
             }
             revoke_sessions(&tx, &uid, Some(&sid))?;
+            // Passkey unlock kept the keys of the old password.
+            tx.execute("DELETE FROM device_unlocks WHERE user_id = ?1", [&uid])?;
             // Challenges handed out under the old password (TOTP sign-in or
             // setup) must not outlive it.
             tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&uid])?;

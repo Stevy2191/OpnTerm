@@ -6,7 +6,10 @@
 //   the challenges are random and the signatures are not checked.
 // - Sign-in passkeys (#70): any passkey manager, no PRF. The server makes
 //   the challenge and checks the signature (apps/opnterm-server's webauthn
-//   module); the vault still needs the master password.
+//   module); the vault still needs the master password, unless this
+//   browser has passkey unlock (#91): the vault keys, sealed under a part
+//   the server hands out only with that passkey's answer, then sealed
+//   again here under a key this browser keeps and can't export (below).
 
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -38,6 +41,38 @@ async function ask(id, salt) {
     fail('noprf');
   }
   return new Uint8Array(first);
+}
+
+// This browser's own key for passkey unlock (#91): AES-GCM, made here and
+// kept in IndexedDB as a key that can't be exported, so a copy of the
+// page's storage doesn't hold its bytes.
+const DEVICE_DB = 'opnterm-device';
+const DEVICE_STORE = 'keys';
+const DEVICE_KEY = 'unlock';
+const DEVICE_AAD = new TextEncoder().encode('OpnTerm device unlock v1');
+
+function deviceStore(mode, f) {
+  return new Promise((ok, no) => {
+    const open = indexedDB.open(DEVICE_DB, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(DEVICE_STORE);
+    open.onerror = () => no(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction(DEVICE_STORE, mode);
+      const req = f(tx.objectStore(DEVICE_STORE));
+      tx.oncomplete = () => { db.close(); ok(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); no(tx.error); };
+    };
+  });
+}
+
+async function deviceKey(make) {
+  let key = await deviceStore('readonly', (s) => s.get(DEVICE_KEY));
+  if (!key && make) {
+    key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    await deviceStore('readwrite', (s) => s.put(key, DEVICE_KEY));
+  }
+  return key || null;
 }
 
 globalThis.opntermPasskey = {
@@ -101,6 +136,42 @@ globalThis.opntermPasskey = {
   // The PRF output of the passkey with this id.
   get(id, salt) {
     return ask(id, salt);
+  },
+
+  // Seals bytes under this browser's own key (made the first time).
+  async deviceSeal(bytes) {
+    const key = await deviceKey(true);
+    const iv = random(12);
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: DEVICE_AAD }, key, bytes);
+    const out = new Uint8Array(12 + ct.byteLength);
+    out.set(iv);
+    out.set(new Uint8Array(ct), 12);
+    return out;
+  },
+
+  // Opens what deviceSeal made: 'nodevicekey' when this browser's key is
+  // gone (site data cleared), 'tampered' when it does not open.
+  async deviceOpen(bytes) {
+    const key = await deviceKey(false);
+    if (!key) {
+      throw 'nodevicekey';
+    }
+    try {
+      const pt = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: DEVICE_AAD }, key, bytes.slice(12));
+      return new Uint8Array(pt);
+    } catch (e) {
+      throw 'tampered';
+    }
+  },
+
+  // Forgets this browser's own key.
+  async deviceForget() {
+    try {
+      await deviceStore('readwrite', (s) => s.delete(DEVICE_KEY));
+    } catch (e) {
+      // Nothing kept, or no IndexedDB: nothing to forget.
+    }
   },
 
   // Sign-in passkeys (#70). A new one, with the server's options:

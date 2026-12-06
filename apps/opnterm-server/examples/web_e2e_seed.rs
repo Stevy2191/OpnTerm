@@ -119,6 +119,7 @@ async fn main() {
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         },
     )
     .await
@@ -143,6 +144,7 @@ async fn main() {
                 discovery: None,
                 remember_days: None,
                 monitoring: None,
+                device_unlock: None,
             },
         )
         .await

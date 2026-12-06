@@ -193,6 +193,37 @@ apps, with the limits of a page served by the server:
   server's address to be `https://` (or `localhost`); losing them all locks nobody
   out, as the master password still signs in. The desktop and Android apps don't use
   them: an app can't offer passkeys for a self-hosted address it doesn't know.
+- **Passkey unlock with a sign-in passkey** (optional, from 0.4.6, #91) is for passkey
+  managers without PRF, such as Bitwarden, which can't turn a passkey into a key.
+  Turned on per browser in Settings, Account, with the master password and one of
+  the account's sign-in passkeys. The browser seals the vault keys (the two the
+  master password stands for) under a random 32-byte part that the server makes and
+  keeps for that browser, then seals the result again under an AES-GCM key that the
+  browser makes and keeps as non-extractable (WebCrypto, in IndexedDB). The server
+  hands its part out only with a valid answer from that same passkey (fingerprint,
+  face or PIN checked, as for a sign-in): at a passkey sign-in that names the
+  browser, or on the lock screen to a session already signed in. So:
+  - **The server alone opens nothing.** It never sees the sealed keys, only its own
+    random part. A copy of the server's database holds no vault keys.
+  - **The browser alone opens nothing.** Its storage holds the doubly sealed keys
+    and a key it can't export, never the server's part. A copy of that storage
+    without a live session and the passkey is no use.
+  - **What it trusts.** Unlike PRF unlock, it trusts the server not to hand its part
+    out without the passkey, and the browser not to give up its key. A hacked server
+    together with the browser's own key (malware on that computer, or someone using
+    it) could open the vault; a hacked server can already read a master password
+    typed into a page it serves, so the page's own trust doesn't change. Anyone who
+    can use the passkey in that browser can open the vault there, so turn it on
+    only in a browser you trust.
+  - **Removed** when it is turned off, when signing out of that browser, when the
+    passkey it was set up with is removed, when the master password changes
+    (changed or reset with the recovery key), and for every browser when an admin
+    turns it off (Users, Sign-in). Removing it deletes the server's part, so
+    the browser's copy can't be opened again.
+- **In the desktop app** there is no passkey sign-in (see above), so the master
+  password unlocks it each time it starts or locks. Unlocking with the system's
+  keychain (Touch ID, Windows Hello) needs a signed app and comes with the first
+  signed release; until then, set the auto-lock to how often you want to type it.
 - **Locking** forgets the keys and hides the terminals; open sessions stay connected
   until the tab closes or you sign out. Closing the tab ends every session.
 - **Reloading** keeps you signed in, locked. After signing in, the server gives the

@@ -19,6 +19,7 @@ fn info(setup_needed: bool, registration_open: bool) -> InfoResponse {
         browser_terminals: None,
         remember_days: None,
         monitoring: None,
+        device_unlock: None,
     }
 }
 

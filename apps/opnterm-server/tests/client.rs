@@ -251,6 +251,7 @@ async fn two_factor_setup_and_sign_in_with(s: &Server) {
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         },
     )
     .await

@@ -332,7 +332,10 @@ fn the_web_engine_adds_a_passkey_and_signs_in_locked() {
             authenticator_data: unb64(&got["authenticator_data"]),
             signature: unb64(&got["signature"]),
         };
-        let mut b = passkey_sign_in(&c, connect, answer, ORIGIN).await.unwrap();
+        let (mut b, part) = passkey_sign_in(&c, connect, answer, None, ORIGIN)
+            .await
+            .unwrap();
+        assert!(part.is_none());
         assert!(b.is_locked());
         assert_eq!(b.user().email, "admin@example.com");
         assert!(b.unlock("wrong password").is_err());
@@ -341,5 +344,154 @@ fn the_web_engine_adds_a_passkey_and_signs_in_locked() {
         let id = list[0].id;
         assert!(b.remove_passkey(id).await.unwrap().is_empty());
     });
+    s.stop();
+}
+
+/// A passkey's answer to `opts`, without the sign-in's device name.
+fn answer(pk: &mut Passkey, opts: &Value) -> Value {
+    let mut a = pk.get(opts);
+    a.as_object_mut().unwrap().remove("device_name");
+    a
+}
+
+fn unlock_start(s: &Server, access: &str) -> Value {
+    let (st, opts) = s.post_auth("/v1/account/device-unlocks/start", access, &json!({}));
+    assert_eq!(st, 200, "{opts}");
+    opts
+}
+
+#[test]
+fn passkey_unlock_on_a_device_is_released_only_to_its_passkey() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, v) = with_admin(dir.path());
+    let token = access(&v);
+    let mut pk = Passkey::new();
+    let mut other = Passkey::new();
+    add_passkey(&s, &token, &admin, &pk, "Bitwarden");
+    add_passkey(&s, &token, &admin, &other, "Phone");
+
+    // Setting up takes the master password and a fresh answer.
+    let opts = unlock_start(&s, &token);
+    let body = json!({"current_auth_key": b64(&[9u8; 32]), "answer": answer(&mut pk, &opts)});
+    let (st, e) = s.post_auth("/v1/account/device-unlocks", &token, &body);
+    assert_eq!(st, 401, "{e}");
+    let opts = unlock_start(&s, &token);
+    let body = json!({"current_auth_key": b64(&admin.auth_key), "answer": answer(&mut pk, &opts)});
+    let (st, made) = s.post_auth("/v1/account/device-unlocks", &token, &body);
+    assert_eq!(st, 200, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let part = unb64(&made["secret"]);
+    assert_eq!(part.len(), 32);
+    // The same challenge works once.
+    let (st, _) = s.post_auth("/v1/account/device-unlocks", &token, &body);
+    assert_eq!(st, 400);
+
+    // A sign-in with that passkey, naming the device, gets the part.
+    let opts = start(&s);
+    let mut req = pk.get(&opts);
+    req["device_unlock"] = json!(id);
+    let (st, v) = s.post("/v1/login/passkey", &req);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(unb64(&v["device_unlock_secret"]), part);
+    let token = access(&v);
+    // Without naming it, or with the other passkey: nothing.
+    let (_, v) = s.post("/v1/login/passkey", &pk.get(&start(&s)));
+    assert!(v.get("device_unlock_secret").is_none(), "{v}");
+    let mut req = other.get(&start(&s));
+    req["device_unlock"] = json!(id);
+    let (_, v) = s.post("/v1/login/passkey", &req);
+    assert_eq!(v["status"], "ok");
+    assert!(v.get("device_unlock_secret").is_none(), "{v}");
+
+    // On the lock screen: the passkey's answer opens it, another refuses.
+    let open = format!("/v1/account/device-unlocks/{id}/open");
+    let opts = unlock_start(&s, &token);
+    let (st, e) = s.post_auth(&open, &token, &json!({"answer": answer(&mut other, &opts)}));
+    assert_eq!(st, 400, "{e}");
+    let opts = unlock_start(&s, &token);
+    let (st, got) = s.post_auth(&open, &token, &json!({"answer": answer(&mut pk, &opts)}));
+    assert_eq!(st, 200, "{got}");
+    assert_eq!(unb64(&got["secret"]), part);
+    // A sign-in challenge is not an unlock challenge.
+    let opts = start(&s);
+    let (st, _) = s.post_auth(&open, &token, &json!({"answer": answer(&mut pk, &opts)}));
+    assert_eq!(st, 400);
+
+    // Removing the passkey removes the device's part.
+    let (_, list) = s.get_auth("/v1/account/passkeys", &token);
+    let pk_id = list["passkeys"][0]["id"].as_str().unwrap().to_string();
+    let (st, _) = s.delete_auth(&format!("/v1/account/passkeys/{pk_id}"), &token);
+    assert_eq!(st, 200);
+    let opts = unlock_start(&s, &token);
+    let (st, _) = s.post_auth(&open, &token, &json!({"answer": answer(&mut other, &opts)}));
+    assert_eq!(st, 404);
+
+    // Set up again with the other passkey, then turned off by the admin:
+    // gone, and no new one.
+    let opts = unlock_start(&s, &token);
+    let body =
+        json!({"current_auth_key": b64(&admin.auth_key), "answer": answer(&mut other, &opts)});
+    let (st, made) = s.post_auth("/v1/account/device-unlocks", &token, &body);
+    assert_eq!(st, 200, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let (_, settings) = s.get_auth("/v1/admin/settings", &token);
+    assert_eq!(settings["device_unlock"], true);
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["device_unlock"], true);
+    let mut off = settings.clone();
+    off["device_unlock"] = json!(false);
+    let (st, saved) = s.put_auth("/v1/admin/settings", &token, &off);
+    assert_eq!(st, 200, "{saved}");
+    assert_eq!(saved["device_unlock"], false);
+    let (st, _) = s.post_auth("/v1/account/device-unlocks/start", &token, &json!({}));
+    assert_eq!(st, 400);
+    let mut req = other.get(&start(&s));
+    req["device_unlock"] = json!(id);
+    let (_, v) = s.post("/v1/login/passkey", &req);
+    assert!(v.get("device_unlock_secret").is_none(), "{v}");
+    off["device_unlock"] = json!(true);
+    s.put_auth("/v1/admin/settings", &token, &off);
+    let mut req = other.get(&start(&s));
+    req["device_unlock"] = json!(id);
+    let (_, v) = s.post("/v1/login/passkey", &req);
+    assert!(
+        v.get("device_unlock_secret").is_none(),
+        "removed, not only hidden: {v}"
+    );
+    s.stop();
+}
+
+#[test]
+fn a_new_master_password_removes_passkey_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, v) = with_admin(dir.path());
+    let token = access(&v);
+    let mut pk = Passkey::new();
+    add_passkey(&s, &token, &admin, &pk, "Bitwarden");
+    let opts = unlock_start(&s, &token);
+    let body = json!({"current_auth_key": b64(&admin.auth_key), "answer": answer(&mut pk, &opts)});
+    let (st, made) = s.post_auth("/v1/account/device-unlocks", &token, &body);
+    assert_eq!(st, 200, "{made}");
+    let id = made["id"].as_str().unwrap().to_string();
+    let (_vault, header, _rec, auth) =
+        opnterm_vault::create_server_vault("a brand new master password", client_kdf()).unwrap();
+    let body = json!({
+        "current_auth_key": b64(&admin.auth_key),
+        "new_auth_key": b64(auth.as_bytes()),
+        "new_salt": b64(&header.salt),
+        "new_kdf": {"m_kib": header.kdf.m_kib, "t": header.kdf.t, "p": header.kdf.p},
+        "new_vault_header": b64(&serde_json::to_vec(&header).unwrap()),
+    });
+    let (st, v) = s.post_auth("/v1/account/password", &token, &body);
+    assert_eq!(st, 200, "{v}");
+    let mut req = pk.get(&start(&s));
+    req["device_unlock"] = json!(id);
+    let (_, v) = s.post("/v1/login/passkey", &req);
+    assert_eq!(v["status"], "ok", "{v}");
+    assert!(v.get("device_unlock_secret").is_none(), "{v}");
+    // Removing an unknown one is no error (signing out twice).
+    let t = access(&v);
+    let (st, _) = s.delete_auth(&format!("/v1/account/device-unlocks/{id}"), &t);
+    assert_eq!(st, 200);
     s.stop();
 }

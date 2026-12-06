@@ -188,6 +188,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                 discovery: None,
                 remember_days: None,
                 monitoring: None,
+                device_unlock: None,
             },
         )
         .await
@@ -324,6 +325,7 @@ async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, store
             discovery: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         },
     )
     .await

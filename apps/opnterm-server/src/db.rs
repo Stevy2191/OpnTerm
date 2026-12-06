@@ -382,6 +382,22 @@ CREATE TABLE webauthn_challenges (
     expires INTEGER NOT NULL
 );
 ",
+    // 16: passkey unlock on a device (#91). `secret` is the server's part
+    // of a key whose other part only that device keeps; a sign-in with
+    // `passkey_id` (or that passkey's answer to a challenge, when locked)
+    // releases it. Removing the passkey removes it.
+    "
+CREATE TABLE device_unlocks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    passkey_id TEXT NOT NULL REFERENCES passkeys(id) ON DELETE CASCADE,
+    secret BLOB NOT NULL,
+    created INTEGER NOT NULL,
+    last_used INTEGER
+);
+CREATE INDEX device_unlocks_user ON device_unlocks(user_id);
+CREATE INDEX device_unlocks_passkey ON device_unlocks(passkey_id);
+",
 ];
 
 /// The newest schema version this server knows.

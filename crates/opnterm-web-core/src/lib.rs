@@ -19,6 +19,8 @@
 //! - [`discovery`]: the Discovery tab, from the server's network
 //!   discovery; [`topology`]: its map of the switches.
 //! - [`passkey`]: unlocking and signing in with a passkey, in this browser.
+//! - [`device_unlock`]: a sign-in passkey (any passkey manager) unlocking
+//!   the vault in this browser, with a part the server keeps.
 //! - [`look`]: skins and output highlighting.
 //! - [`panes`]: where split panes go on the page.
 //! - [`keys`]: the extra-keys row under a terminal on a phone.
@@ -40,6 +42,7 @@ pub mod backup;
 pub mod browser;
 pub mod cache;
 pub mod connect;
+pub mod device_unlock;
 pub mod discovery;
 pub mod edit;
 pub mod editing;

@@ -57,6 +57,16 @@ pub fn router(state: State) -> Router {
             "/v1/account/passkeys/{id}",
             axum::routing::delete(passkey::remove),
         )
+        .route(paths::DEVICE_UNLOCK_START, post(passkey::unlock_start))
+        .route(paths::DEVICE_UNLOCKS, post(passkey::unlock_enroll))
+        .route(
+            "/v1/account/device-unlocks/{id}/open",
+            post(passkey::unlock_open),
+        )
+        .route(
+            "/v1/account/device-unlocks/{id}",
+            axum::routing::delete(passkey::unlock_remove),
+        )
         .route(
             paths::ACCOUNT_RECOVERY,
             axum::routing::put(recovery::enroll),

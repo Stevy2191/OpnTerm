@@ -372,6 +372,7 @@ mod tests {
             browser_terminals: None,
             remember_days: None,
             monitoring: None,
+            device_unlock: None,
         };
         assert_eq!(
             status_text(&ServerState::Ready(info)),
@@ -393,6 +394,7 @@ mod tests {
                 browser_terminals: t,
                 remember_days: None,
                 monitoring: None,
+                device_unlock: None,
             })
         };
         assert!(info(Some(true)).browser_terminals());

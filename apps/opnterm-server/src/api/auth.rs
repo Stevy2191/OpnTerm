@@ -548,6 +548,7 @@ pub(super) fn tokens(
         access_expires_in: ACCESS_TTL,
         refresh_token,
         user,
+        device_unlock_secret: None,
     }
 }
 

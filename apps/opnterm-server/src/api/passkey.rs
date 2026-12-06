@@ -7,6 +7,15 @@
 //! verification (fingerprint, face, PIN) and refuses an answer without it.
 //! Adding a passkey takes the master password, so a browser left signed in
 //! can't add a lasting way into the account.
+//!
+//! Passkey unlock on a device (#91), for passkey managers without PRF
+//! (Bitwarden): the device seals the vault keys under a key made of two
+//! parts, one only it keeps and one the server keeps here
+//! (`device_unlocks`), handed out only with a valid answer from the
+//! passkey it was set up with: at a passkey sign-in naming the device, or
+//! on the lock screen. Neither part alone opens anything. Setting it up
+//! takes the master password; changing the password, removing the passkey
+//! or an admin turning it off removes it.
 
 use super::auth::{device_name, start_session, tokens, user_by_id};
 use super::backup::reauth;
@@ -17,8 +26,9 @@ use crate::{error::AppError, now};
 use axum::Json;
 use axum::extract::{Path, State as S};
 use opnterm_proto::{
-    B64, Empty, ErrorCode, LoginResponse, PASSKEY_NAME_MAX, PasskeyAddRequest,
-    PasskeyCreateOptions, PasskeyInfo, PasskeyLoginOptions, PasskeyLoginRequest, PasskeysResponse,
+    B64, DeviceUnlockEnrollRequest, DeviceUnlockOpenRequest, DeviceUnlockSecret, Empty, ErrorCode,
+    LoginResponse, PASSKEY_NAME_MAX, PasskeyAddRequest, PasskeyAnswer, PasskeyCreateOptions,
+    PasskeyInfo, PasskeyLoginOptions, PasskeyLoginRequest, PasskeysResponse,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -33,6 +43,16 @@ const MAX_PASSKEYS: i64 = 20;
 
 const KIND_LOGIN: &str = "login";
 const KIND_ADD: &str = "add";
+const KIND_UNLOCK: &str = "unlock";
+
+/// The admin's switch for passkey unlock on devices (on unless turned off).
+pub(crate) const DEVICE_UNLOCK_SETTING: &str = "device_unlock";
+/// Devices set up for passkey unlock per account (the oldest goes first).
+const MAX_DEVICE_UNLOCKS: i64 = 20;
+
+pub(crate) fn device_unlock_on(c: &Connection) -> Result<bool, AppError> {
+    crate::db::get_setting_or(c, DEVICE_UNLOCK_SETTING, true)
+}
 
 fn site(state: &State) -> Result<Site, AppError> {
     Site::from_public_url(&state.public_url).ok_or(AppError::bad_request(
@@ -156,35 +176,17 @@ pub async fn login(
             }
             tx.commit()?;
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let stored = tx
-                .query_row(
-                    "SELECT id, user_id, public_key, sign_count FROM passkeys
-                     WHERE credential_id = ?1",
-                    [&req.credential_id.0],
-                    |r| {
-                        Ok(Stored {
-                            id: r.get(0)?,
-                            uid: r.get(1)?,
-                            public_key: r.get(2)?,
-                            sign_count: r.get(3)?,
-                        })
-                    },
-                )
-                .optional()?
-                .ok_or(AppError::code(ErrorCode::InvalidCredentials))?;
-            let data = webauthn::auth_data(&req.authenticator_data.0, &site).map_err(refused)?;
-            let key = webauthn::public_key(&stored.public_key).map_err(refused)?;
-            webauthn::verify(
-                &key,
-                &req.authenticator_data.0,
-                &req.client_data_json.0,
-                &req.signature.0,
-            )
-            .map_err(refused)?;
-            if !webauthn::counter_ok(stored.sign_count, data.sign_count) {
-                tracing::warn!("a passkey's signature counter went back: refused (copied key?)");
-                return Err(AppError::code(ErrorCode::InvalidCredentials));
-            }
+            let stored = check_answer(
+                &tx,
+                &site,
+                &PasskeyAnswer {
+                    credential_id: req.credential_id,
+                    client_data_json: req.client_data_json,
+                    authenticator_data: req.authenticator_data,
+                    signature: req.signature,
+                },
+                now,
+            )?;
             let user = user_by_id(&tx, &stored.uid)?
                 .ok_or(AppError::code(ErrorCode::InvalidCredentials))?;
             if user.disabled {
@@ -195,18 +197,268 @@ pub async fn login(
             }
             limit::release(&tx, &reserved)?;
             limit::clear_account(&tx, &user.info.email)?;
-            tx.execute(
-                "UPDATE passkeys SET sign_count = ?2, last_used = ?3 WHERE id = ?1",
-                params![stored.id, data.sign_count, now],
-            )?;
+            // This device's passkey unlock, when it was set up with this
+            // passkey; anything else is simply not released.
+            let secret = match req.device_unlock {
+                Some(id) if device_unlock_on(&tx)? => {
+                    release(&tx, &id.to_string(), &stored.uid, now)?
+                        .filter(|(passkey, _)| *passkey == stored.id)
+                        .map(|(_, secret)| secret)
+                }
+                _ => None,
+            };
             let (sid, refresh) = start_session(&tx, &stored.uid, &device, now)?;
             tx.commit()?;
-            Ok((user.info, sid, refresh))
+            Ok((user.info, sid, refresh, secret))
         })
         .await;
-    let (user, sid, refresh) = settle(&state, &held, outcome).await?;
-    tracing::info!("signed in with a passkey");
-    Ok(Json(LoginResponse::Ok(tokens(&state, user, sid, refresh))))
+    let (user, sid, refresh, secret) = settle(&state, &held, outcome).await?;
+    tracing::info!(
+        "signed in with a passkey{}",
+        if secret.is_some() {
+            "; device unlock released"
+        } else {
+            ""
+        }
+    );
+    let mut t = tokens(&state, user, sid, refresh);
+    t.device_unlock_secret = secret.map(B64);
+    Ok(Json(LoginResponse::Ok(t)))
+}
+
+/// Checks a sign-in passkey's answer, its challenge already taken: the
+/// passkey it came from, its signature counter moved on.
+fn check_answer(
+    tx: &Connection,
+    site: &Site,
+    answer: &PasskeyAnswer,
+    now: i64,
+) -> Result<Stored, AppError> {
+    let stored = tx
+        .query_row(
+            "SELECT id, user_id, public_key, sign_count FROM passkeys
+             WHERE credential_id = ?1",
+            [&answer.credential_id.0],
+            |r| {
+                Ok(Stored {
+                    id: r.get(0)?,
+                    uid: r.get(1)?,
+                    public_key: r.get(2)?,
+                    sign_count: r.get(3)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(AppError::code(ErrorCode::InvalidCredentials))?;
+    let data = webauthn::auth_data(&answer.authenticator_data.0, site).map_err(refused)?;
+    let key = webauthn::public_key(&stored.public_key).map_err(refused)?;
+    webauthn::verify(
+        &key,
+        &answer.authenticator_data.0,
+        &answer.client_data_json.0,
+        &answer.signature.0,
+    )
+    .map_err(refused)?;
+    if !webauthn::counter_ok(stored.sign_count, data.sign_count) {
+        tracing::warn!("a passkey's signature counter went back: refused (copied key?)");
+        return Err(AppError::code(ErrorCode::InvalidCredentials));
+    }
+    tx.execute(
+        "UPDATE passkeys SET sign_count = ?2, last_used = ?3 WHERE id = ?1",
+        params![stored.id, data.sign_count, now],
+    )?;
+    Ok(stored)
+}
+
+/// A device unlock of the account: the passkey it was set up with and the
+/// server's part, its use noted. `None`: there is none (removed).
+fn release(
+    tx: &Connection,
+    id: &str,
+    uid: &str,
+    now: i64,
+) -> Result<Option<(String, Vec<u8>)>, AppError> {
+    let row: Option<(String, Vec<u8>)> = tx
+        .query_row(
+            "SELECT passkey_id, secret FROM device_unlocks WHERE id = ?1 AND user_id = ?2",
+            params![id, uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if row.is_some() {
+        tx.execute(
+            "UPDATE device_unlocks SET last_used = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+    }
+    Ok(row)
+}
+
+fn unlock_off() -> AppError {
+    AppError::bad_request("an admin turned passkey unlock off on this server")
+}
+
+/// Takes a challenge for a device unlock and checks the answer: the
+/// account's passkey that answered.
+async fn unlock_answer(
+    state: &State,
+    uid: &str,
+    answer: PasskeyAnswer,
+) -> Result<(Site, PasskeyAnswer), AppError> {
+    let site = site(state)?;
+    let challenge =
+        webauthn::client_data_challenge(&answer.client_data_json.0, "webauthn.get", &site)
+            .map_err(refused)?;
+    let uid = uid.to_string();
+    state
+        .db
+        .call(move |c| {
+            if !device_unlock_on(c)? {
+                return Err(unlock_off());
+            }
+            if !take_challenge(c, &challenge, KIND_UNLOCK, Some(&uid), now())? {
+                return Err(AppError::bad_request(
+                    "the passkey took too long; try again",
+                ));
+            }
+            Ok(())
+        })
+        .await?;
+    Ok((site, answer))
+}
+
+/// `POST /v1/account/device-unlocks/start`.
+pub async fn unlock_start(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(_): ApiJson<Empty>,
+) -> Result<Json<PasskeyLoginOptions>, AppError> {
+    let site = site(&state)?;
+    let uid = user.uid.clone();
+    let challenge = state
+        .db
+        .call(move |c| {
+            if !device_unlock_on(c)? {
+                return Err(unlock_off());
+            }
+            new_challenge(c, KIND_UNLOCK, Some(&uid), now())
+        })
+        .await?;
+    Ok(Json(PasskeyLoginOptions {
+        challenge: B64(challenge),
+        rp_id: site.rp_id,
+        timeout_ms: TIMEOUT_MS,
+    }))
+}
+
+/// The answer came from another account's passkey (or an unknown one).
+fn not_this_account() -> AppError {
+    AppError::bad_request("that passkey is not one of this account's sign-in passkeys")
+}
+
+/// `POST /v1/account/device-unlocks`: sets up passkey unlock on a device,
+/// after the master password and an answer from the passkey that will
+/// release it.
+pub async fn unlock_enroll(
+    S(state): S<State>,
+    ClientIp(ip): ClientIp,
+    user: AuthUser,
+    ApiJson(req): ApiJson<DeviceUnlockEnrollRequest>,
+) -> Result<Json<DeviceUnlockSecret>, AppError> {
+    reauth(&state, ip, &user.uid, &user.email, &req.current_auth_key).await?;
+    let (site, answer) = unlock_answer(&state, &user.uid, req.answer).await?;
+    let uid = user.uid.clone();
+    let (id, secret) = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored = check_answer(&tx, &site, &answer, now).map_err(|_| not_this_account())?;
+            if stored.uid != uid {
+                return Err(not_this_account());
+            }
+            // The oldest goes when there are too many.
+            tx.execute(
+                "DELETE FROM device_unlocks WHERE id IN (
+                     SELECT id FROM device_unlocks WHERE user_id = ?1
+                     ORDER BY created DESC, rowid DESC LIMIT -1 OFFSET ?2)",
+                params![uid, MAX_DEVICE_UNLOCKS - 1],
+            )?;
+            let id = uuid::Uuid::new_v4();
+            let secret = crate::crypto::random_bytes::<32>().to_vec();
+            tx.execute(
+                "INSERT INTO device_unlocks (id, user_id, passkey_id, secret, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id.to_string(), uid, stored.id, secret, now],
+            )?;
+            tx.commit()?;
+            Ok((id, secret))
+        })
+        .await?;
+    tracing::info!("passkey unlock set up on a device");
+    Ok(Json(DeviceUnlockSecret {
+        id,
+        secret: B64(secret),
+    }))
+}
+
+/// `POST /v1/account/device-unlocks/{id}/open`: the server's part again,
+/// for the lock screen, with an answer from the passkey it was set up
+/// with.
+pub async fn unlock_open(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<DeviceUnlockOpenRequest>,
+) -> Result<Json<DeviceUnlockSecret>, AppError> {
+    let parsed = uuid::Uuid::parse_str(&id).map_err(|_| AppError::code(ErrorCode::NotFound))?;
+    let (site, answer) = unlock_answer(&state, &user.uid, req.answer).await?;
+    let uid = user.uid.clone();
+    let secret = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Gone (password changed, passkey removed, turned off): said
+            // first, so the device forgets it whichever passkey answered.
+            let (passkey, secret) =
+                release(&tx, &id, &uid, now)?.ok_or(AppError::code(ErrorCode::NotFound))?;
+            let stored = check_answer(&tx, &site, &answer, now).map_err(|_| not_this_account())?;
+            if stored.uid != uid {
+                return Err(not_this_account());
+            }
+            if passkey != stored.id {
+                return Err(AppError::bad_request(
+                    "that is not the passkey this browser's unlock was set up with",
+                ));
+            }
+            tx.commit()?;
+            Ok(secret)
+        })
+        .await?;
+    Ok(Json(DeviceUnlockSecret {
+        id: parsed,
+        secret: B64(secret),
+    }))
+}
+
+/// `DELETE /v1/account/device-unlocks/{id}` (turning it off, signing out).
+pub async fn unlock_remove(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Empty>, AppError> {
+    state
+        .db
+        .call(move |c| {
+            c.execute(
+                "DELETE FROM device_unlocks WHERE id = ?1 AND user_id = ?2",
+                params![id, user.uid],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(Empty {}))
 }
 
 fn list(c: &Connection, uid: &str) -> Result<Vec<PasskeyInfo>, AppError> {

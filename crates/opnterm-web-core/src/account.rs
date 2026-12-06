@@ -137,20 +137,26 @@ pub async fn start_sign_in_with_keys<T: Transport>(
 /// Signs in with a sign-in passkey's answer (#70): signed in, and locked
 /// until the master password (or this browser's unlock passkey) opens the
 /// vault. No code is asked: the passkey counts as two factors.
+/// `device_unlock`: this browser's passkey unlock (#91), if it has one;
+/// the server's part of it comes back when this passkey set it up.
 pub async fn passkey_sign_in<T: Transport>(
     client: &ServerClient<T>,
     account_client: impl FnOnce() -> ServerClient<T>,
     answer: opnterm_sync::passkey::PasskeyAssertion,
+    device_unlock: Option<uuid::Uuid>,
     server_url: &str,
-) -> Result<Box<WebAccount<T>>, SyncError> {
-    let (session, header) =
-        opnterm_sync::passkey::passkey_sign_in(client, answer, DEVICE_NAME).await?;
-    Ok(Box::new(WebAccount::locked(
-        account_client(),
-        session,
-        header,
-        server_url,
-    )))
+) -> Result<(Box<WebAccount<T>>, Option<zeroize::Zeroizing<Vec<u8>>>), SyncError> {
+    let out =
+        opnterm_sync::passkey::passkey_sign_in(client, answer, DEVICE_NAME, device_unlock).await?;
+    Ok((
+        Box::new(WebAccount::locked(
+            account_client(),
+            out.session,
+            out.header,
+            server_url,
+        )),
+        out.device_unlock_secret,
+    ))
 }
 
 /// Finishes a sign-in with a code. A refused code gives the pending
@@ -506,6 +512,39 @@ impl<T: Transport> WebAccount<T> {
         id: uuid::Uuid,
     ) -> Result<Vec<opnterm_proto::PasskeyInfo>, SyncError> {
         opnterm_sync::passkey::remove_passkey(&self.client, &self.shared, id).await
+    }
+
+    /// The challenge for a sign-in passkey's answer that sets up or opens
+    /// this browser's passkey unlock (#91).
+    pub async fn device_unlock_start(
+        &self,
+    ) -> Result<opnterm_proto::PasskeyLoginOptions, SyncError> {
+        opnterm_sync::passkey::device_unlock_start(&self.client, &self.shared).await
+    }
+
+    /// Sets up passkey unlock in this browser: `keys` from the master
+    /// password ([`crate::passkey::keys_for`]). The id and the server's
+    /// part.
+    pub async fn device_unlock_enroll(
+        &self,
+        keys: &opnterm_vault::ServerKeys,
+        answer: opnterm_sync::passkey::PasskeyAssertion,
+    ) -> Result<(uuid::Uuid, zeroize::Zeroizing<Vec<u8>>), SyncError> {
+        opnterm_sync::passkey::device_unlock_enroll(&self.client, &self.shared, keys, answer).await
+    }
+
+    /// The server's part of this browser's passkey unlock, on the lock
+    /// screen.
+    pub async fn device_unlock_open(
+        &self,
+        id: uuid::Uuid,
+        answer: opnterm_sync::passkey::PasskeyAssertion,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, SyncError> {
+        opnterm_sync::passkey::device_unlock_open(&self.client, &self.shared, id, answer).await
+    }
+
+    pub async fn device_unlock_remove(&self, id: uuid::Uuid) -> Result<(), SyncError> {
+        opnterm_sync::passkey::device_unlock_remove(&self.client, &self.shared, id).await
     }
 
     /// Turns two-factor sign-in off: the master password is checked in this

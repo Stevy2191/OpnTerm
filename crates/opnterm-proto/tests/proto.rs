@@ -33,6 +33,7 @@ fn tokens() -> Tokens {
         access_expires_in: 900,
         refresh_token: "rt".into(),
         user: user(),
+        device_unlock_secret: None,
     }
 }
 fn admin_user() -> AdminUser {
@@ -138,6 +139,7 @@ fn roundtrip_every_type() {
         browser_terminals: Some(true),
         remember_days: None,
         monitoring: None,
+        device_unlock: None,
     });
     rt(PreloginRequest {
         email: "a@b.c".into(),
@@ -266,6 +268,7 @@ fn roundtrip_every_type() {
         discovery: None,
         remember_days: None,
         monitoring: None,
+        device_unlock: None,
     });
     rt(AdminSettings {
         registration_open: true,
@@ -281,6 +284,7 @@ fn roundtrip_every_type() {
         discovery: None,
         remember_days: None,
         monitoring: None,
+        device_unlock: None,
     });
     // Older peers neither send nor expect the field.
     let old: AdminSettings =
@@ -380,10 +384,20 @@ fn tokens_debug_redacted() {
         access_expires_in: 900,
         refresh_token: "secret-refresh-value".into(),
         user: user(),
+        device_unlock_secret: Some(B64(b"secret-unlock-part".to_vec())),
     };
     let s = format!("{t:?}");
     assert!(!s.contains("secret-access-value"), "{s}");
     assert!(!s.contains("secret-refresh-value"), "{s}");
+    assert!(!s.contains("c2VjcmV0") && !s.contains("115, 101"), "{s}");
+    let d = format!(
+        "{:?}",
+        DeviceUnlockSecret {
+            id: Uuid::nil(),
+            secret: B64(b"secret-unlock-part".to_vec())
+        }
+    );
+    assert!(!d.contains("c2VjcmV0") && !d.contains("115, 101"), "{d}");
     assert!(
         s.contains("access_expires_in: 900") && s.contains("a@b.c"),
         "{s}"

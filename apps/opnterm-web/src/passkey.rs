@@ -8,6 +8,9 @@
 //!   included: the server checks the passkey and signs in; the vault stays
 //!   locked until the master password opens it. Added and removed in
 //!   Settings, Account.
+//! - **Passkey unlock** (#91) for sign-in passkeys: once set up in this
+//!   browser, a passkey sign-in (or the passkey on the lock screen) opens
+//!   the vault too. The sealing is `opnterm_web_core::device_unlock`.
 //!
 //! WebAuthn is `static/passkey.js`.
 
@@ -15,8 +18,12 @@ use crate::app::{Ctx, Screen, client};
 use leptos::prelude::*;
 use opnterm_web_core::account::{SignInStep, start_sign_in_with_keys};
 use opnterm_web_core::browser;
+use opnterm_web_core::device_unlock::{self as device, DeviceUnlockRecord};
 use opnterm_web_core::passkey::{PRF_SALT_LEN, PasskeyRecord, STORE_KEY, keys_for};
+use opnterm_web_core::proto::PasskeyLoginOptions;
 use opnterm_web_core::sync::SyncError;
+use opnterm_web_core::sync::passkey::PasskeyAssertion;
+use opnterm_web_core::vault::ServerKeys;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -49,7 +56,20 @@ extern "C" {
     #[wasm_bindgen(js_namespace = opntermPasskey, js_name = signInGet)]
     fn js_sign_in_get(challenge: &js_sys::Uint8Array, rp_id: &str, timeout: u32)
     -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = opntermPasskey, js_name = deviceSeal)]
+    fn js_device_seal(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = opntermPasskey, js_name = deviceOpen)]
+    fn js_device_open(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
+    #[wasm_bindgen(js_namespace = opntermPasskey, js_name = deviceForget)]
+    fn js_device_forget() -> js_sys::Promise;
 }
+
+/// This browser's passkey unlock no longer works (the server's part or
+/// this browser's key is gone).
+const DEVICE_GONE: &str = "Passkey unlock no longer works in this browser (the master password \
+     was changed, the passkey was removed, an admin turned it off, or this site's data was \
+     cleared), so it has been turned off. Use your master password; you can set it up again \
+     in Settings, Account.";
 
 /// A sign-in passkey the server does not know (removed, or never added).
 const UNKNOWN_PASSKEY: &str = "That passkey is not one this server knows. Sign in with your \
@@ -62,14 +82,15 @@ const NO_PRF_SAVED: &str = "Your passkey manager made a passkey, but it can't un
      example). The passkey it saved under \u{201c}OpnTerm\u{201d} is no use here: delete it \
      there. Try again with your browser's or device's own passkeys (Google Password Manager, \
      iCloud Keychain, Windows Hello) or a security key. If the passkey manager offers no other \
-     choice, turn off its passkey prompts in its settings for now. Your master password keeps \
-     working.";
+     choice, use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Account instead: \
+     it works with any passkey manager. Your master password keeps working.";
 
 /// Before setting up: which passkeys work.
 const WHICH_PASSKEYS: &str = "It needs a passkey with the PRF feature: your browser's or \
      device's own passkeys (Google Password Manager, iCloud Keychain, Windows Hello) or a \
      recent security key. Some passkey managers, such as Bitwarden, don't offer it yet: when \
-     one offers to save the passkey, choose your browser or device instead.";
+     one offers to save the passkey, choose your browser or device instead. With Bitwarden, \
+     use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Account.";
 
 const STALE: &str = "Your master password was changed on another device, so the passkey set up \
                      in this browser no longer works and has been turned off. Use the new \
@@ -108,12 +129,81 @@ async fn ask(rec: &PasskeyRecord) -> Result<Vec<u8>, String> {
     Ok(js_sys::Uint8Array::new(&out).to_vec())
 }
 
-/// Reads the passkey set up in this browser, if any.
+/// Reads the passkeys set up in this browser, if any.
 pub async fn load(ctx: Ctx) {
     let rec = browser::load(STORE_KEY)
         .await
         .and_then(|j| PasskeyRecord::from_json(&j));
     ctx.passkey.set(rec);
+    let dev = browser::load(device::STORE_KEY)
+        .await
+        .and_then(|j| DeviceUnlockRecord::from_json(&j));
+    ctx.device_unlock.set(dev);
+}
+
+/// Forgets this browser's passkey unlock (#91): the record and this
+/// browser's own key. The server's part is removed by the caller.
+pub async fn forget_device(ctx: Ctx) {
+    browser::remove(device::STORE_KEY).await;
+    let _ = JsFuture::from(js_device_forget()).await;
+    ctx.device_unlock.set(None);
+}
+
+/// A sign-in passkey's answer to `opts` (the passkey manager offers the
+/// passkeys it has for this site).
+async fn answer(opts: &PasskeyLoginOptions) -> Result<PasskeyAssertion, String> {
+    let out = JsFuture::from(js_sign_in_get(
+        &js_sys::Uint8Array::from(opts.challenge.as_bytes()),
+        &opts.rp_id,
+        opts.timeout_ms,
+    ))
+    .await
+    .map_err(why)?;
+    Ok(PasskeyAssertion {
+        credential_id: field(&out, "id")?,
+        client_data_json: field(&out, "clientDataJSON")?,
+        authenticator_data: field(&out, "authenticatorData")?,
+        signature: field(&out, "signature")?,
+    })
+}
+
+/// The keys, from the server's part and this browser's own key. `None`:
+/// they can't be had here any more.
+async fn device_keys(rec: &DeviceUnlockRecord, part: &[u8]) -> Option<ServerKeys> {
+    let inner = JsFuture::from(js_device_open(&js_sys::Uint8Array::from(
+        rec.sealed.as_bytes(),
+    )))
+    .await
+    .ok()?;
+    rec.keys(part, &js_sys::Uint8Array::new(&inner).to_vec())
+        .ok()
+}
+
+/// Unlocks with keys a passkey gave: unlocked, or the error shown.
+/// `stale`: what to forget when the master password changed since.
+async fn unlock_with(ctx: Ctx, keys: ServerKeys, device: bool) {
+    let res = ctx
+        .account
+        .try_update_value(|a| a.as_mut().map(|a| a.unlock_with_keys(&keys)))
+        .flatten();
+    drop(keys);
+    ctx.busy.set(false);
+    match res {
+        Some(Ok(())) => ctx.unlocked(),
+        Some(Err(SyncError::PasswordChangedElsewhere)) => {
+            if device {
+                forget_device(ctx).await;
+                ctx.error.set(Some(DEVICE_GONE.into()));
+            } else {
+                forget(ctx).await;
+                ctx.error.set(Some(STALE.into()));
+            }
+        }
+        Some(Err(e)) => ctx.fail(&e),
+        None => ctx
+            .error
+            .set(Some("The page is busy. Try again in a moment.".into())),
+    }
 }
 
 /// Forgets the passkey's kept keys (signing out, turning it off, a stale
@@ -185,22 +275,50 @@ async fn unlock(ctx: Ctx, rec: PasskeyRecord) {
             return;
         }
     };
-    let res = ctx
-        .account
-        .try_update_value(|a| a.as_mut().map(|a| a.unlock_with_keys(&keys)))
-        .flatten();
-    drop(keys);
-    ctx.busy.set(false);
-    match res {
-        Some(Ok(())) => ctx.unlocked(),
-        Some(Err(SyncError::PasswordChangedElsewhere)) => {
-            forget(ctx).await;
-            ctx.error.set(Some(STALE.into()));
+    unlock_with(ctx, keys, false).await;
+}
+
+/// Unlocks with the sign-in passkey this browser's passkey unlock was set
+/// up with (#91), on the lock screen.
+async fn unlock_device(ctx: Ctx, rec: DeviceUnlockRecord) {
+    ctx.busy.set(true);
+    ctx.error.set(None);
+    let Some(a) = ctx.take_when_free().await else {
+        ctx.busy.set(false);
+        return;
+    };
+    let res = async {
+        let opts = a
+            .device_unlock_start()
+            .await
+            .map_err(|e| (e.user_message(), false))?;
+        let got = answer(&opts).await.map_err(|e| (e, false))?;
+        a.device_unlock_open(rec.id, got)
+            .await
+            .map_err(|e| match e.code() {
+                Some(opnterm_web_core::proto::ErrorCode::NotFound) => {
+                    (DEVICE_GONE.to_string(), true)
+                }
+                _ => (e.user_message(), false),
+            })
+    }
+    .await;
+    ctx.put_back(a);
+    let keys = match res {
+        Ok(part) => device_keys(&rec, &part)
+            .await
+            .ok_or((DEVICE_GONE.to_string(), true)),
+        Err(e) => Err(e),
+    };
+    match keys {
+        Ok(k) => unlock_with(ctx, k, true).await,
+        Err((e, gone)) => {
+            ctx.busy.set(false);
+            if gone {
+                forget_device(ctx).await;
+            }
+            ctx.error.set(Some(e));
         }
-        Some(Err(e)) => ctx.fail(&e),
-        None => ctx
-            .error
-            .set(Some("The page is busy. Try again in a moment.".into())),
     }
 }
 
@@ -216,41 +334,68 @@ fn field(o: &JsValue, k: &str) -> Result<Vec<u8>, String> {
 /// Signs in with any sign-in passkey (#70): the passkey manager offers the
 /// ones it has for this site. Ends signed in and locked.
 async fn sign_in_any(ctx: Ctx) {
-    use opnterm_web_core::sync::passkey::{PasskeyAssertion, passkey_sign_in_start};
+    use opnterm_web_core::sync::passkey::passkey_sign_in_start;
     ctx.busy.set(true);
     ctx.error.set(None);
     let c = client();
+    // This browser's passkey unlock, if any: the server's part comes back
+    // when this passkey set it up.
+    let dev = ctx.device_unlock.get_untracked();
     let res = async {
         let opts = passkey_sign_in_start(&c)
             .await
             .map_err(|e| e.user_message())?;
-        let out = JsFuture::from(js_sign_in_get(
-            &js_sys::Uint8Array::from(opts.challenge.as_bytes()),
-            &opts.rp_id,
-            opts.timeout_ms,
-        ))
+        let got = answer(&opts).await?;
+        opnterm_web_core::account::passkey_sign_in(
+            &c,
+            client,
+            got,
+            dev.as_ref().map(|r| r.id),
+            &browser::origin(),
+        )
         .await
-        .map_err(why)?;
-        let answer = PasskeyAssertion {
-            credential_id: field(&out, "id")?,
-            client_data_json: field(&out, "clientDataJSON")?,
-            authenticator_data: field(&out, "authenticatorData")?,
-            signature: field(&out, "signature")?,
-        };
-        opnterm_web_core::account::passkey_sign_in(&c, client, answer, &browser::origin())
-            .await
-            .map_err(|e| match e.code() {
-                Some(opnterm_web_core::proto::ErrorCode::InvalidCredentials) => {
-                    UNKNOWN_PASSKEY.to_string()
-                }
-                _ => e.user_message(),
-            })
+        .map_err(|e| match e.code() {
+            Some(opnterm_web_core::proto::ErrorCode::InvalidCredentials) => {
+                UNKNOWN_PASSKEY.to_string()
+            }
+            _ => e.user_message(),
+        })
     }
     .await;
-    ctx.busy.set(false);
-    match res {
-        Ok(a) => ctx.passkey_signed_in(a).await,
-        Err(e) => ctx.error.set(Some(e)),
+    let (a, part) = match res {
+        Ok(r) => r,
+        Err(e) => {
+            ctx.busy.set(false);
+            ctx.error.set(Some(e));
+            return;
+        }
+    };
+    // The keys, when this browser's passkey unlock is the account's, still
+    // for its master password, and opens here.
+    let keys = match (dev, part) {
+        (Some(rec), Some(part)) if rec.user == a.user().id => if rec.matches(a.header()) {
+            device_keys(&rec, &part).await
+        } else {
+            None
+        }
+        .ok_or(()),
+        _ => Err(()),
+    };
+    let gone = matches!(keys, Err(()))
+        && ctx
+            .device_unlock
+            .get_untracked()
+            .is_some_and(|r| r.user == a.user().id && !r.matches(a.header()));
+    ctx.passkey_signed_in(a).await;
+    match keys {
+        Ok(k) => unlock_with(ctx, k, true).await,
+        Err(()) => {
+            ctx.busy.set(false);
+            if gone {
+                forget_device(ctx).await;
+                ctx.error.set(Some(DEVICE_GONE.into()));
+            }
+        }
     }
 }
 
@@ -307,8 +452,13 @@ pub fn SignInWithPasskey() -> impl IntoView {
                 <div class="passkey-any">
                     {any()}
                     <p class="muted small">
-                        "From any passkey manager, once added in Settings, Account. Then your \
-                         master password unlocks the vault. Or sign in with it:"
+                        {move || if ctx.device_unlock.with(|d| d.is_some()) {
+                            "It unlocks the vault in this browser too. Or use your master \
+                             password:"
+                        } else {
+                            "From any passkey manager, once added in Settings, Account. Then \
+                             your master password unlocks the vault. Or sign in with it:"
+                        }}
                     </p>
                 </div>
             }
@@ -317,17 +467,19 @@ pub fn SignInWithPasskey() -> impl IntoView {
     }
 }
 
-/// "Unlock with a passkey" on the locked screen, for the account it is for.
+/// "Unlock with a passkey" on the locked screen, for the account it is
+/// for: this browser's unlock passkey, and the sign-in passkey of this
+/// browser's passkey unlock (#91).
 #[component]
 pub fn UnlockWithPasskey() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    move || {
+    let me = move || {
+        ctx.rev.track();
+        ctx.account.with_value(|a| a.as_ref().map(|a| a.user().id))
+    };
+    let prf = move || {
         let rec = ctx.passkey.get()?;
-        let mine = ctx
-            .account
-            .with_value(|a| a.as_ref().map(|a| a.user().id))
-            .is_none_or(|id| id == rec.user);
-        mine.then(|| {
+        me().is_none_or(|id| id == rec.user).then(|| {
             view! {
                 <button
                     type="button"
@@ -339,7 +491,30 @@ pub fn UnlockWithPasskey() -> impl IntoView {
                 </button>
             }
         })
-    }
+    };
+    let dev = move || {
+        let rec = ctx.device_unlock.get()?;
+        if !js_available() || me().is_some_and(|id| id != rec.user) {
+            return None;
+        }
+        // The PRF passkey's button comes first when there is one.
+        let label = if ctx.passkey.with(|p| p.is_some()) {
+            "Unlock with your sign-in passkey"
+        } else {
+            "Unlock with a passkey"
+        };
+        Some(view! {
+            <button
+                type="button"
+                class="passkey-unlock device-unlock"
+                disabled=move || ctx.busy.get()
+                on:click=move |_| leptos::task::spawn_local(unlock_device(ctx, rec.clone()))
+            >
+                {label}
+            </button>
+        })
+    };
+    view! { {prf} {dev} }
 }
 
 /// Setting the passkey up or turning it off: a row in Settings, General.
@@ -728,6 +903,9 @@ pub fn SignInPasskeys() -> impl IntoView {
                     .collect_view()
             }}
         </ul>
+        <DeviceUnlockSetting has_passkeys=Signal::derive(move || {
+            list.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))
+        }) />
         <Show when=move || open.get()>
             <form class="setting-more account-form" id="sign-in-passkey-form" on:submit=add>
                 <label>
@@ -765,5 +943,192 @@ pub fn SignInPasskeys() -> impl IntoView {
         <Show when=move || done.get().is_some()>
             <p class="ok" role="status">{move || done.get()}</p>
         </Show>
+    }
+}
+
+/// Whether this server allows passkey unlock (#91): `None` when it
+/// predates it.
+fn server_allows_device_unlock(ctx: Ctx) -> Option<bool> {
+    match ctx.server.get() {
+        crate::text::ServerState::Ready(info) => info.device_unlock,
+        _ => None,
+    }
+}
+
+/// Passkey unlock in this browser (#91), under the sign-in passkeys in
+/// Settings, Account: turned on with the master password and one of them.
+#[component]
+fn DeviceUnlockSetting(has_passkeys: Signal<bool>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let working = RwSignal::new(false);
+    let problem: RwSignal<Option<String>> = RwSignal::new(None);
+    let open = RwSignal::new(false);
+    let on_here = move || {
+        ctx.rev.track();
+        let me = ctx.account.with_value(|a| a.as_ref().map(|a| a.user().id));
+        ctx.device_unlock
+            .get()
+            .filter(|r| me.is_none_or(|id| id == r.user))
+    };
+    let set_up = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(input) = pw.get() else { return };
+        let password = zeroize::Zeroizing::new(input.value());
+        input.set_value("");
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(a) = ctx.take_when_free().await else {
+                working.set(false);
+                return;
+            };
+            let (user, email, header) = (a.user().id, a.user().email, a.header().clone());
+            // Let the page show "Waiting" before the key derivation holds it.
+            browser::sleep_ms(30).await;
+            let res = async {
+                let keys = keys_for(&password, &header).map_err(|e| e.user_message())?;
+                let opts = a
+                    .device_unlock_start()
+                    .await
+                    .map_err(|e| e.user_message())?;
+                let got = answer(&opts).await?;
+                let (id, part) = a
+                    .device_unlock_enroll(&keys, got)
+                    .await
+                    .map_err(|e| e.user_message())?;
+                let inner = device::seal(&part, &user, &keys).map_err(|e| e.user_message())?;
+                drop(keys);
+                let sealed =
+                    JsFuture::from(js_device_seal(&js_sys::Uint8Array::from(inner.as_slice())))
+                        .await
+                        .map(|v| js_sys::Uint8Array::new(&v).to_vec());
+                match sealed {
+                    Ok(sealed) => Ok(DeviceUnlockRecord::new(
+                        user,
+                        &email,
+                        id,
+                        &header,
+                        sealed,
+                        browser::unix_ms(),
+                    )),
+                    Err(_) => {
+                        let _ = a.device_unlock_remove(id).await;
+                        Err("This browser could not keep its key (private browsing?).".to_string())
+                    }
+                }
+            }
+            .await;
+            drop(password);
+            ctx.put_back(a);
+            working.set(false);
+            match res {
+                Ok(rec) => {
+                    browser::save(device::STORE_KEY, &rec.to_json()).await;
+                    ctx.device_unlock.set(Some(rec));
+                    let _ = open.try_set(false);
+                }
+                Err(e) => {
+                    let _ = problem.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let turn_off = move |_| {
+        let Some(rec) = ctx.device_unlock.get_untracked() else {
+            return;
+        };
+        working.set(true);
+        leptos::task::spawn_local(async move {
+            if let Some(a) = ctx.take_when_free().await {
+                let _ = a.device_unlock_remove(rec.id).await;
+                ctx.put_back(a);
+            }
+            forget_device(ctx).await;
+            working.set(false);
+        });
+    };
+    let label = "Unlock with a sign-in passkey";
+    move || {
+        if !js_available() || server_allows_device_unlock(ctx).is_none() {
+            return None;
+        }
+        Some(match on_here() {
+            Some(rec) => crate::settings::row(
+                label,
+                Some(format!(
+                    "On in this browser since {}. Signing in with the passkey you chose, or \
+                     using it on the lock screen, opens the vault here without the master \
+                     password. Turning it off, or signing out, removes it.",
+                    browser::local_time(rec.created_ms),
+                )),
+                view! {
+                    <button
+                        type="button"
+                        class="secondary danger-text device-unlock-off"
+                        disabled=move || working.get()
+                        on:click=turn_off
+                    >
+                        "Turn off"
+                    </button>
+                },
+            )
+            .into_any(),
+            None if server_allows_device_unlock(ctx) == Some(false) => crate::settings::row(
+                label,
+                Some("An admin turned this off on this server.".to_string()),
+                (),
+            )
+            .into_any(),
+            None => view! {
+                {crate::settings::row(
+                    label,
+                    Some(
+                        "For passkey managers such as Bitwarden: a sign-in passkey opens the \
+                         vault in this browser too, so you don't type the master password \
+                         after signing in or on the lock screen."
+                            .to_string(),
+                    ),
+                    view! {
+                        <button
+                            type="button"
+                            class="secondary device-unlock-set-up"
+                            disabled=move || open.get() || !has_passkeys.get()
+                            title=move || (!has_passkeys.get()).then_some("Add a sign-in passkey first")
+                            on:click=move |_| {
+                                problem.set(None);
+                                open.set(true);
+                            }
+                        >
+                            "Turn on\u{2026}"
+                        </button>
+                    },
+                )}
+                <Show when=move || open.get()>
+                    <form class="setting-more account-form" id="device-unlock-form" on:submit=set_up>
+                        <p class="caption">
+                            "Your vault keys are sealed twice: under a key this browser keeps \
+                             and can't export, and under a part the server keeps and hands out \
+                             only when the passkey you pick next answers. Neither opens \
+                             anything alone. Only turn this on in a browser you trust: anyone \
+                             who can use your passkey here can open your vault."
+                        </p>
+                        <label>
+                            "Master password (to confirm)"
+                            <input type="password" autocomplete="current-password" required node_ref=pw />
+                        </label>
+                        <div class="actions">
+                            <button type="submit" class="primary" disabled=move || working.get()>
+                                {move || if working.get() { "Waiting for the passkey\u{2026}" } else { "Turn on" }}
+                            </button>
+                            <button type="button" class="secondary" on:click=move |_| open.set(false)>
+                                "Cancel"
+                            </button>
+                        </div>
+                    </form>
+                </Show>
+            }
+            .into_any(),
+        })
     }
 }

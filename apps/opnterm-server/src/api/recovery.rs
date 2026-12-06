@@ -240,6 +240,8 @@ pub async fn reset(
                 return Err(AppError::code(ErrorCode::InvalidCredentials));
             }
             revoke_sessions(&tx, &uid, None)?;
+            // Passkey unlock kept the keys of the old password.
+            tx.execute("DELETE FROM device_unlocks WHERE user_id = ?1", [&uid])?;
             tx.execute("UPDATE challenges SET used = 1 WHERE user_id = ?1", [&uid])?;
             // A code an admin made is used up by any reset.
             super::admin_recovery::used(&tx, &uid)?;

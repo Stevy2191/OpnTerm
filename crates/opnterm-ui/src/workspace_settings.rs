@@ -1754,6 +1754,7 @@ impl WorkspacesPane {
                                     discovery: None,
                                     remember_days: None,
                                     monitoring: None,
+                                    device_unlock: None,
                                 },
                                 cx,
                             )
@@ -1783,6 +1784,7 @@ impl WorkspacesPane {
                                     discovery: None,
                                     remember_days: None,
                                     monitoring: None,
+                                    device_unlock: None,
                                 },
                                 cx,
                             )
@@ -1817,6 +1819,7 @@ impl WorkspacesPane {
                                     discovery: None,
                                     remember_days: None,
                                     monitoring: None,
+                                    device_unlock: None,
                                 },
                                 cx,
                             )
@@ -1838,6 +1841,7 @@ impl WorkspacesPane {
                     discovery: None,
                     remember_days: None,
                     monitoring: None,
+                    device_unlock: None,
                 };
                 g = g
                     .child(row(

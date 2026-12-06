@@ -196,6 +196,8 @@ pub(crate) struct Ctx {
     pub(crate) terms: Terms,
     /// A passkey set up in this browser.
     pub(crate) passkey: RwSignal<Option<PasskeyRecord>>,
+    /// Passkey unlock with a sign-in passkey, set up in this browser (#91).
+    pub(crate) device_unlock: RwSignal<Option<opnterm_web_core::device_unlock::DeviceUnlockRecord>>,
     /// What the server said when the page opened.
     pub(crate) server: RwSignal<ServerState>,
     /// A setup or invite token from the link that opened the page.
@@ -304,6 +306,7 @@ impl Ctx {
             secret_on_clipboard: RwSignal::new(false),
             terms: Terms::new(),
             passkey: RwSignal::new(None),
+            device_unlock: RwSignal::new(None),
             server: RwSignal::new(ServerState::Checking),
             join: RwSignal::new(None),
             created: StoredValue::new_local(None),
@@ -563,11 +566,20 @@ impl Ctx {
             a = again;
             self.busy.set(true);
         }
+        // This browser's passkey unlock goes too, the server's part first.
+        if let Some(rec) = self
+            .device_unlock
+            .get_untracked()
+            .filter(|r| r.user == a.user().id)
+        {
+            let _ = a.device_unlock_remove(rec.id).await;
+        }
         let _ = a.sign_out().await;
         self.busy.set(false);
         self.forget(a).await;
-        // Signing out forgets this browser, passkey included.
+        // Signing out forgets this browser, passkeys included.
         crate::passkey::forget(self).await;
+        crate::passkey::forget_device(self).await;
     }
 
     /// Makes a change (shown at once, synced shortly after). `done` gets
