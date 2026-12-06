@@ -21,6 +21,10 @@ import uniffi.opnterm_mobile.NetworkInfo
 import uniffi.opnterm_mobile.TestStepInfo
 import uniffi.opnterm_mobile.SnippetInfo
 import uniffi.opnterm_mobile.SnippetInput
+import uniffi.opnterm_mobile.LinkCheck
+import uniffi.opnterm_mobile.LinkStep
+import uniffi.opnterm_mobile.ServerInfo
+import uniffi.opnterm_mobile.WorkspaceInfo
 
 sealed interface Screen {
     data object Setup : Screen
@@ -30,6 +34,7 @@ sealed interface Screen {
     data object Hosts : Screen
     data object Snippets : Screen
     data object Networks : Screen
+    data object Servers : Screen
     data class Terminal(val sessionId: Long) : Screen
 }
 
@@ -72,6 +77,27 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _autoLockMinutes.value = minutes
     }
 
+    /** Linked server accounts. */
+    private val _servers = MutableStateFlow<List<ServerInfo>>(emptyList())
+    val servers: StateFlow<List<ServerInfo>> = _servers.asStateFlow()
+
+    /** The unlocked workspaces, for choosing where a new host goes. */
+    private val _workspaces = MutableStateFlow<List<WorkspaceInfo>>(emptyList())
+    val workspaces: StateFlow<List<WorkspaceInfo>> = _workspaces.asStateFlow()
+
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
+    init {
+        // Sync linked servers every minute while the app runs unlocked.
+        viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(SYNC_EVERY_MS)
+                if (core.isUnlocked() && _servers.value.isNotEmpty()) syncNow()
+            }
+        }
+    }
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
@@ -88,6 +114,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _error.value = null
         _screen.value = screen
         if (screen == Screen.Hosts) reloadHosts()
+        if (screen == Screen.Servers) reloadServers()
         if (screen == Screen.Networks) reloadNetworks()
     }
 
@@ -126,16 +153,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Default) { core.unlock(password) }
         go(Screen.Hosts)
         unlocked()
+        syncNow()
     }
 
     fun unlockWithRecovery(key: String) = run {
         withContext(Dispatchers.Default) { core.unlockWithRecovery(key) }
         go(Screen.Hosts)
+        syncNow()
     }
 
     fun lock() {
         core.lock()
         _hosts.value = emptyList()
+        _servers.value = core.linkedServers()
         go(Screen.Unlock)
     }
 
@@ -149,19 +179,107 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     fun reloadHosts() = run {
-        _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
+        withContext(Dispatchers.Default) {
+            _hosts.value = core.hosts()
+            _workspaces.value = core.workspaces()
+            _servers.value = core.linkedServers()
+        }
     }
 
     fun saveHost(input: HostInput, done: () -> Unit) = run {
         withContext(Dispatchers.Default) { core.saveHost(input) }
         _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
         done()
+        syncNow()
     }
 
     fun deleteHost(id: String) = run {
         withContext(Dispatchers.Default) { core.deleteHost(id) }
         _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
+        syncNow()
     }
+
+    // ----- linked servers -----
+
+    fun reloadServers() {
+        viewModelScope.launch(Dispatchers.Default) { _servers.value = core.linkedServers() }
+    }
+
+    /** One sync of every linked server, in the background. */
+    fun syncNow() {
+        if (_syncing.value) return
+        _syncing.value = true
+        viewModelScope.launch {
+            try {
+                val changed = withContext(Dispatchers.IO) { core.syncServers() }
+                withContext(Dispatchers.Default) {
+                    _servers.value = core.linkedServers()
+                    if (changed && core.isUnlocked()) {
+                        _hosts.value = core.hosts()
+                        _workspaces.value = core.workspaces()
+                    }
+                }
+            } catch (e: Exception) {
+                _error.value = e.message ?: e.toString()
+            } finally {
+                _syncing.value = false
+            }
+        }
+    }
+
+    fun linkCheck(url: String, plainHttpOk: Boolean, done: (LinkCheck) -> Unit) = run {
+        done(withContext(Dispatchers.IO) { core.linkCheck(url, plainHttpOk) })
+    }
+
+    /** `done(true)`: linked; `done(false)`: a two-factor code is next. */
+    fun linkSignIn(login: String, password: String, done: (Boolean) -> Unit) = run {
+        val step = withContext(Dispatchers.IO) { core.linkSignIn(login, password, deviceName()) }
+        linked(step, done)
+    }
+
+    fun linkCode(code: String, done: (Boolean) -> Unit) = run {
+        val step = withContext(Dispatchers.IO) { core.linkCode(code) }
+        linked(step, done)
+    }
+
+    private fun linked(step: LinkStep, done: (Boolean) -> Unit) {
+        val ok = step is LinkStep.Done
+        if (ok) {
+            reloadHosts()
+            syncNow()
+        }
+        done(ok)
+    }
+
+    fun linkCancel() = core.linkCancel()
+
+    fun unlockServer(id: String, password: String, done: () -> Unit) = run {
+        withContext(Dispatchers.Default) { core.unlockServer(id, password) }
+        done()
+        reloadHosts()
+        syncNow()
+    }
+
+    fun signOutServer(id: String) = run {
+        withContext(Dispatchers.IO) { core.signOutServer(id) }
+        _servers.value = core.linkedServers()
+    }
+
+    fun removeServer(id: String) = run {
+        withContext(Dispatchers.IO) { core.removeServer(id) }
+        withContext(Dispatchers.Default) {
+            _servers.value = core.linkedServers()
+            _hosts.value = core.hosts()
+            _workspaces.value = core.workspaces()
+        }
+    }
+
+    private fun deviceName(): String =
+        listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" ")
+            .replaceFirstChar { it.uppercase() }
 
     fun reloadSnippets() = run {
         _snippets.value = withContext(Dispatchers.Default) { core.snippets() }
@@ -297,6 +415,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
+        private const val SYNC_EVERY_MS = 60_000L
         const val DEFAULT_AUTO_LOCK = 5
 
         /** The choices offered, in minutes; 0 = never. */

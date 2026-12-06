@@ -762,6 +762,7 @@ mod tests {
             username: "admin".into(),
             password: None,
             network,
+            workspace_id: None,
         })
         .unwrap()
     }

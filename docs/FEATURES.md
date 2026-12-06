@@ -24,6 +24,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   End), kept hosts with their tunnels, and scheduled snippets.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
+- **On Android**, ⋮ > **Servers** > **Link a server** signs the phone in to your
+  OpnTerm server (address, email or user name, password, two-factor code). Its
+  workspaces appear as sections of the host list and sync both ways: on unlock, after
+  each change, every minute and with **Sync now**. A new host chooses its workspace.
+  The vault's unlock, fingerprint included, opens a server account that has the same
+  password; another one shows **Unlock** on the Servers screen. **Sign out** keeps the
+  hosts on the phone offline; **Remove from phone** deletes them here only.
 - **Move to workspace...** on a host's or folder's menu moves it (a folder with
   everything in it) into another unlocked workspace, with its credentials and host
   keys, then deletes it here, so each host lives in one place. A credential it

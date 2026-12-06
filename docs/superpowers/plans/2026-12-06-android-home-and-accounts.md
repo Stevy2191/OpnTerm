@@ -1,6 +1,8 @@
 # Android: Home screen, bottom navigation and server accounts
 
-Status: **to do**, not started (roadmap row S). The account switcher is wanted on the
+Status: **in progress** (roadmap row S). Decided 2026-12-06: link a server first (before
+the Home screen and bottom bar); iOS later; the status card is for everyone. The first
+step, linking a server, shipped in 0.4.6 (see "Done: link a server" below). The account switcher is wanted on the
 Mac/Linux app as well as Android; see "Desktop account switcher" below. Inspired by the layout of another self-hosted
 SSH manager's Android app (screenshots reviewed 2026-12-06); we take the ideas, not its
 name, branding or look. OpnTerm keeps its own skin and wording.
@@ -126,10 +128,42 @@ The same account model as stage 4, so the sidebar stays uncluttered:
 - A shortcut to switch accounts (Cmd/Ctrl+Shift+1..9) and an entry in the command
   palette.
 
+## Done: link a server (0.4.6)
+
+The phone links a server the way the desktop adds one, using the same state code
+(`AppData` server accounts, the sync round, the sessions-key pin):
+- `opnterm-mobile` has `opnterm-sync` (`src/server.rs`): check the address (plain
+  http:// on the local network after a warning, never to the internet), sign in with
+  email or user name and password, two-factor code, then the account's workspace is
+  added and synced. Linking an account that is already here signs it in again.
+- Sync: one round per signed-in account on unlock, after every host change, every
+  minute while the app runs, and from "Sync now". The refresh token is stored sealed
+  in the account's vault and rotated after each call; locking forgets the sessions and
+  the next unlock resumes them.
+- Unlock: the vault's unlock (password or fingerprint) also opens every server account
+  with the same password; one with another password shows "Unlock" on the Servers
+  screen.
+- Hosts list: a section per workspace once a server is linked; a new host chooses its
+  workspace. Servers screen (menu > Servers): status, last sync, errors, sign out,
+  sign in again, remove from phone.
+- Tested end to end against the real server binary
+  (`apps/opnterm-server/tests/mobile_client.rs`: two phones, both directions, lock,
+  sign out, link again, remove).
+
+Still to do from stage 4: profiles and the switcher (today one merged list with
+sections), QR pairing, passkey sign-in through Credential Manager (needs Digital Asset
+Links on the server), two-factor setup on the phone (today: set it up on the web page
+first), and fingerprint unlock for an account whose password differs from the vault's.
+
+## Decisions (2026-12-06)
+- Order: link a server first, then the navigation shell and Home. iOS comes later.
+- The server status card (stage 5) is shown to everyone; admin-only fields (database,
+  devices) stay hidden for non-admins.
+
 ## Open questions
 1. Profiles per server (as above), or one merged host list with a server filter? The
    per-server model is simpler for keys and matches the desktop's one-account model.
+   (0.4.6 uses one list with a section per workspace.)
 2. Should "This device" hosts be movable into a server account (copy up on link)?
 3. Which "logins" number matters to you: signed-in devices, or failed sign-ins?
-4. Is a status card for non-admins useful, or admins only?
-5. Bottom-bar order and whether Tools earns a tab, or folds into Settings.
+4. Bottom-bar order and whether Tools earns a tab, or folds into Settings.

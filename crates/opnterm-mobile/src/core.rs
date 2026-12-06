@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The app's data: one database, its Local workspace and vault, and hosts.
-//! Server workspaces arrive with sync (Android step D).
+//! The app's data: one database, its Local workspace and vault, the
+//! workspaces of linked servers (server.rs), and hosts.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,6 +44,11 @@ pub struct HostInfo {
     pub can_connect: bool,
     /// The host's own Network setting.
     pub network: NetworkChoice,
+    /// The workspace the host is in.
+    pub workspace_id: String,
+    pub workspace: String,
+    /// The workspace syncs with a server.
+    pub synced: bool,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
@@ -61,6 +66,9 @@ pub struct HostInput {
     pub password: Option<String>,
     /// Reach the host through a WireGuard network, or inherit.
     pub network: NetworkChoice,
+    /// Where a new host goes (`None`: the Local workspace). Ignored when
+    /// editing: a host stays in its workspace.
+    pub workspace_id: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -70,6 +78,9 @@ pub struct Core {
     /// Keys made for "Add this device to your router" and not saved yet,
     /// so the public key shown stays the same until the user saves.
     pending_keys: Mutex<HashMap<NetworkId, NetworkKey>>,
+    /// Linked servers: live sessions and a sign-in in progress.
+    pub(crate) servers: Mutex<crate::server::Servers>,
+    pub(crate) server_work: Mutex<()>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -128,102 +139,23 @@ impl Core {
         }
     }
 
-    pub(crate) fn save_known_host(&self, entry: &KnownHostEntry) {
-        let mut data = self.data();
-        if let Some(ws) = Self::local(&data)
-            && let Err(e) = data.save_known_host(ws, entry)
-        {
-            eprintln!("OpnTerm: could not save the host key: {e}");
+    /// The unlocked workspace holding host `id`.
+    fn host_workspace(data: &AppData, id: Uuid) -> Result<WorkspaceId, MobileError> {
+        if !data.any_unlocked() {
+            return Err(MobileError::Locked);
         }
-    }
-}
-
-#[uniffi::export]
-impl Core {
-    /// Opens (or creates) the database in `data_dir`, the app's private
-    /// files folder. Every workspace starts locked.
-    #[uniffi::constructor]
-    pub fn open(data_dir: String) -> Result<Arc<Self>, MobileError> {
-        let path = PathBuf::from(data_dir).join(DB_FILE);
-        let data = AppData::open(&path)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("opnterm")
-            .enable_all()
-            .build()
-            .map_err(|e| MobileError::Storage(e.to_string()))?;
-        Ok(Arc::new(Self {
-            data: Mutex::new(data),
-            runtime,
-            pending_keys: Mutex::default(),
-        }))
+        data.workspaces()
+            .iter()
+            .filter(|w| data.is_unlocked(w.id))
+            .find(|w| {
+                data.snapshot(w.id)
+                    .is_some_and(|s| s.hosts.iter().any(|h| h.id.0 == id))
+            })
+            .map(|w| w.id)
+            .ok_or(MobileError::NotFound)
     }
 
-    /// True until a vault has been created on this device.
-    pub fn needs_setup(&self) -> bool {
-        Self::local(&self.data()).is_none()
-    }
-
-    /// Creates the Local workspace and its vault, and leaves it unlocked.
-    /// Returns the recovery key, to show to the user once.
-    pub fn create_vault(&self, password: String) -> Result<String, MobileError> {
-        if password.chars().count() < 8 {
-            return Err(MobileError::Invalid(
-                "Use at least 8 characters for the master password".into(),
-            ));
-        }
-        let mut data = self.data();
-        if Self::local(&data).is_some() {
-            return Err(MobileError::Invalid("A vault already exists".into()));
-        }
-        let (_, recovery) = data.create_workspace(
-            LOCAL_NAME,
-            WorkspaceKind::Local,
-            &password,
-            KdfParams::default(),
-        )?;
-        Ok(recovery.to_display())
-    }
-
-    /// Unlocks the Local workspace with the master password.
-    pub fn unlock(&self, password: String) -> Result<(), MobileError> {
-        // Derive without holding the data lock: Argon2 takes a moment.
-        let (ws, header) = {
-            let data = self.data();
-            let ws = Self::local(&data).ok_or(MobileError::Locked)?;
-            (ws, data.header(ws).cloned().ok_or(MobileError::Locked)?)
-        };
-        let vault = header.unlock(&password)?;
-        self.data().unlock_with(ws, vault)?;
-        Ok(())
-    }
-
-    /// Unlocks with the recovery key (any spacing or case).
-    pub fn unlock_with_recovery(&self, recovery_key: String) -> Result<(), MobileError> {
-        let key = RecoveryKey::parse(&recovery_key).map_err(|_| MobileError::WrongPassword)?;
-        let (ws, header) = {
-            let data = self.data();
-            let ws = Self::local(&data).ok_or(MobileError::Locked)?;
-            (ws, data.header(ws).cloned().ok_or(MobileError::Locked)?)
-        };
-        let vault = header.unlock_with_recovery(&key)?;
-        self.data().unlock_with(ws, vault)?;
-        Ok(())
-    }
-
-    /// Locks every workspace. Open sessions keep running.
-    pub fn lock(&self) {
-        self.data().lock_all();
-    }
-
-    pub fn is_unlocked(&self) -> bool {
-        self.data().any_unlocked()
-    }
-
-    /// Every host of the Local workspace, sorted by folder path then name.
-    pub fn hosts(&self) -> Result<Vec<HostInfo>, MobileError> {
-        let data = self.data();
-        let ws = Self::local_or_locked(&data)?;
+    fn hosts_of(data: &AppData, ws: WorkspaceId, name: &str) -> Result<Vec<HostInfo>, MobileError> {
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
         let path = |mut folder: Option<opnterm_core::ids::FolderId>| {
             let mut names = Vec::new();
@@ -263,6 +195,9 @@ impl Core {
                 },
                 can_connect: matches!(h.protocol, Protocol::Ssh | Protocol::Telnet),
                 network: host_choice(h),
+                workspace_id: ws.0.to_string(),
+                workspace: name.to_string(),
+                synced: data.account_of(ws).is_some(),
             })
             .collect();
         list.sort_by(|a, b| {
@@ -270,6 +205,115 @@ impl Core {
                 .cmp(&(b.folder.as_deref().unwrap_or(""), b.name.to_lowercase()))
         });
         Ok(list)
+    }
+
+    pub(crate) fn save_known_host(&self, ws: WorkspaceId, entry: &KnownHostEntry) {
+        let mut data = self.data();
+        if let Err(e) = data.save_known_host(ws, entry) {
+            eprintln!("OpnTerm: could not save the host key: {e}");
+        }
+    }
+}
+
+#[uniffi::export]
+impl Core {
+    /// Opens (or creates) the database in `data_dir`, the app's private
+    /// files folder. Every workspace starts locked.
+    #[uniffi::constructor]
+    pub fn open(data_dir: String) -> Result<Arc<Self>, MobileError> {
+        let path = PathBuf::from(data_dir).join(DB_FILE);
+        let data = AppData::open(&path)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("opnterm")
+            .enable_all()
+            .build()
+            .map_err(|e| MobileError::Storage(e.to_string()))?;
+        Ok(Arc::new(Self {
+            data: Mutex::new(data),
+            runtime,
+            pending_keys: Mutex::default(),
+            servers: Mutex::default(),
+            server_work: Mutex::default(),
+        }))
+    }
+
+    /// True until a vault has been created on this device.
+    pub fn needs_setup(&self) -> bool {
+        Self::local(&self.data()).is_none()
+    }
+
+    /// Creates the Local workspace and its vault, and leaves it unlocked.
+    /// Returns the recovery key, to show to the user once.
+    pub fn create_vault(&self, password: String) -> Result<String, MobileError> {
+        if password.chars().count() < 8 {
+            return Err(MobileError::Invalid(
+                "Use at least 8 characters for the master password".into(),
+            ));
+        }
+        let mut data = self.data();
+        if Self::local(&data).is_some() {
+            return Err(MobileError::Invalid("A vault already exists".into()));
+        }
+        let (_, recovery) = data.create_workspace(
+            LOCAL_NAME,
+            WorkspaceKind::Local,
+            &password,
+            KdfParams::default(),
+        )?;
+        Ok(recovery.to_display())
+    }
+
+    /// Unlocks the Local workspace with the master password.
+    pub fn unlock(&self, password: String) -> Result<(), MobileError> {
+        // Derive without holding the data lock: Argon2 takes a moment.
+        let (ws, header) = {
+            let data = self.data();
+            let ws = Self::local(&data).ok_or(MobileError::Locked)?;
+            (ws, data.header(ws).cloned().ok_or(MobileError::Locked)?)
+        };
+        let vault = header.unlock(&password)?;
+        self.data().unlock_with(ws, vault)?;
+        self.unlock_accounts_with(&password);
+        Ok(())
+    }
+
+    /// Unlocks with the recovery key (any spacing or case).
+    pub fn unlock_with_recovery(&self, recovery_key: String) -> Result<(), MobileError> {
+        let key = RecoveryKey::parse(&recovery_key).map_err(|_| MobileError::WrongPassword)?;
+        let (ws, header) = {
+            let data = self.data();
+            let ws = Self::local(&data).ok_or(MobileError::Locked)?;
+            (ws, data.header(ws).cloned().ok_or(MobileError::Locked)?)
+        };
+        let vault = header.unlock_with_recovery(&key)?;
+        self.data().unlock_with(ws, vault)?;
+        Ok(())
+    }
+
+    /// Locks every workspace. Open sessions keep running.
+    pub fn lock(&self) {
+        self.data().lock_all();
+        self.forget_sessions();
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.data().any_unlocked()
+    }
+
+    /// Every host of the unlocked workspaces: the Local workspace first,
+    /// then by workspace name, folder path and host name.
+    pub fn hosts(&self) -> Result<Vec<HostInfo>, MobileError> {
+        let data = self.data();
+        Self::local_or_locked(&data)?;
+        let mut all = Vec::new();
+        for w in data.workspaces().iter().filter(|w| data.is_unlocked(w.id)) {
+            all.extend(Self::hosts_of(&data, w.id, &w.name)?);
+        }
+        all.sort_by(|a, b| {
+            (a.synced, a.workspace.to_lowercase()).cmp(&(b.synced, b.workspace.to_lowercase()))
+        });
+        Ok(all)
     }
 
     /// Saves a host; returns its id.
@@ -281,7 +325,18 @@ impl Core {
         }
         let protocol = parse_protocol(&input.protocol)?;
         let mut data = self.data();
-        let ws = Self::local_or_locked(&data)?;
+        Self::local_or_locked(&data)?;
+        let ws = match (&input.id, &input.workspace_id) {
+            (Some(id), _) => Self::host_workspace(&data, parse_id(id)?)?,
+            (None, Some(w)) => {
+                let ws = WorkspaceId(parse_id(w)?);
+                if !data.is_unlocked(ws) {
+                    return Err(MobileError::Locked);
+                }
+                ws
+            }
+            (None, None) => Self::local_or_locked(&data)?,
+        };
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
         let existing = match &input.id {
             Some(id) => {
@@ -355,7 +410,7 @@ impl Core {
     pub fn delete_host(&self, id: String) -> Result<(), MobileError> {
         let uuid = parse_id(&id)?;
         let mut data = self.data();
-        let ws = Self::local_or_locked(&data)?;
+        let ws = Self::host_workspace(&data, uuid)?;
         data.delete(ws, uuid)?;
         Ok(())
     }
@@ -372,7 +427,7 @@ impl Core {
         let uuid = parse_id(&host_id)?;
         let target = {
             let data = self.data();
-            let ws_id = Self::local_or_locked(&data)?;
+            let ws_id = Self::host_workspace(&data, uuid)?;
             let ws = data.workspace(ws_id).ok_or(MobileError::Locked)?;
             let snap = data.snapshot(ws_id).ok_or(MobileError::Locked)?;
             let host = snap
@@ -407,11 +462,13 @@ impl Core {
                 },
                 plan.username_hint.clone(),
                 plan.scrollback,
+                ws_id,
             )
         };
-        let (target, username_hint, scrollback) = target;
+        let (target, username_hint, scrollback, ws) = target;
         Ok(Session::start(
             self,
+            ws,
             target,
             username_hint,
             scrollback,
@@ -442,6 +499,7 @@ mod tests {
             username: "admin".into(),
             password: Some("pw".into()),
             network: NetworkChoice::Inherit,
+            workspace_id: None,
         }
     }
 

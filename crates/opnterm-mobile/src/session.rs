@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use opnterm_connect::{CredentialPrompter, Target};
+use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
@@ -165,8 +166,10 @@ impl Session {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         core: Arc<Core>,
+        workspace: WorkspaceId,
         target: Target,
         username_hint: Option<String>,
         scrollback: u32,
@@ -190,6 +193,7 @@ impl Session {
         let prompter = Arc::new(MobilePrompter {
             session: Arc::downgrade(&session),
             core: Arc::downgrade(&core),
+            workspace,
             username_hint,
         });
         let task = session.clone();
@@ -416,6 +420,8 @@ impl Session {
 struct MobilePrompter {
     session: Weak<Session>,
     core: Weak<Core>,
+    /// Where the host is: its known host keys are saved there.
+    workspace: WorkspaceId,
     username_hint: Option<String>,
 }
 
@@ -470,7 +476,7 @@ impl Prompter for MobilePrompter {
         // Saved as soon as the server proved it holds the key, even if
         // signing in then fails, so the question isn't asked again.
         if let Some(core) = self.core.upgrade() {
-            core.save_known_host(entry);
+            core.save_known_host(self.workspace, entry);
         }
     }
 }

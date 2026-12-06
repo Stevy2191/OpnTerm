@@ -82,6 +82,8 @@ opnterm-sync = { path = "../../crates/opnterm-sync", features = ["test-util"] }
 opnterm-state = { path = "../../crates/opnterm-state" }
 # The web client's engine, checked against this server (tests/web_account.rs).
 opnterm-web-core = { path = "../../crates/opnterm-web-core" }
+# The Android app's core, linking this server (tests/mobile_client.rs).
+opnterm-mobile = { path = "../../crates/opnterm-mobile" }
 # The app's local store, for the sync tests.
 opnterm-core = { path = "../../crates/opnterm-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }

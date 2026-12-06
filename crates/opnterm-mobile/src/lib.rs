@@ -2,7 +2,7 @@
 //! The Rust core of OpnTerm for Android, exposed to Kotlin through UniFFI.
 //!
 //! The API is deliberately narrow and coarse: the store and vault, hosts,
-//! and terminal sessions. Kotlin draws the screen snapshot that [`Session`]
+//! linked servers and their sync, and terminal sessions. Kotlin draws the screen snapshot that [`Session`]
 //! hands out and sends keys back; the terminal emulator, SSH, Telnet and the
 //! vault all stay in Rust, exactly as on the desktop.
 
@@ -10,6 +10,7 @@ mod core;
 mod error;
 mod networks;
 mod screen;
+mod server;
 mod session;
 mod snippets;
 mod update;
@@ -22,6 +23,7 @@ pub use networks::{
     preview_network_conf,
 };
 pub use screen::{Run, Screen, ScreenRow};
+pub use server::{LinkCheck, LinkStep, ServerInfo, WorkspaceInfo};
 pub use session::{KeyCode, Prompt, PromptField, Session, SessionListener};
 pub use snippets::{SnippetInfo, SnippetInput};
 pub use update::{AndroidUpdate, android_update, verify_apk};

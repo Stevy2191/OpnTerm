@@ -116,6 +116,7 @@ fn host(core: &Core, password: Option<&str>) -> String {
         username: "opnterm".into(),
         password: password.map(str::to_string),
         network: NetworkChoice::Inherit,
+        workspace_id: None,
     })
     .unwrap()
 }

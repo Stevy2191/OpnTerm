@@ -1,0 +1,686 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Linking a server: sign in once, keep the session (its refresh token
+//! sealed in the account's vault), and sync the account's workspaces, as
+//! the desktop does. The calls block (network, Argon2): Kotlin runs them
+//! off the main thread.
+
+use std::collections::HashMap;
+use std::sync::{Arc, MutexGuard};
+
+use opnterm_core::ids::{AccountId, WorkspaceId};
+use opnterm_core::server_session::ServerSessionRecord;
+use opnterm_state::account::{apply_sign_in_again, workspace_of_account};
+use opnterm_state::server_flow::{ServerStatus, server_workspace_name};
+use opnterm_sync::{
+    HttpTransport, NetRequest, NetResponse, PendingSignIn, Round, RoundReport, ServerAddress,
+    ServerClient, SharedSession, SignInOutcome, SignedIn, SyncError, UrlSecurity, check_server,
+    complete_totp, logout, pull_items, push_items, resume_session, sign_in, sign_out,
+};
+use uuid::Uuid;
+
+use crate::core::Core;
+use crate::error::MobileError;
+
+type Client = ServerClient<HttpTransport>;
+
+/// A signed-in session of an unlocked account.
+struct Live {
+    client: Arc<Client>,
+    shared: SharedSession,
+}
+
+/// A sign-in in progress (address checked, maybe waiting for a code).
+struct Link {
+    base: String,
+    client: Arc<Client>,
+    device: String,
+    /// The server's sessions key, pinned on first sign-in.
+    sessions_key: Option<[u8; 32]>,
+    pending: Option<PendingSignIn>,
+}
+
+/// The last sync of an account: when it worked, and what went wrong since.
+#[derive(Default, Clone)]
+struct Last {
+    ok: Option<i64>,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Servers {
+    live: HashMap<AccountId, Live>,
+    link: Option<Link>,
+    last: HashMap<AccountId, Last>,
+}
+
+/// The address after a check.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LinkCheck {
+    /// The address as it will be stored ("https://opnterm.example.com").
+    pub address: String,
+    /// Plain http:// on the local network: ask the user before going on,
+    /// then check again with `plain_http_ok`.
+    pub needs_http_ok: bool,
+}
+
+/// What a sign-in step asks for next.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LinkStep {
+    /// Linked: the account's first workspace.
+    Done { workspace_id: String },
+    /// Enter a code from the authenticator app (or a recovery code).
+    Code,
+}
+
+/// A linked server account, as the Servers screen shows it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerInfo {
+    pub id: String,
+    pub url: String,
+    pub email: String,
+    /// "locked", "connecting", "signed_in", "offline" or "signed_out".
+    pub status: String,
+    pub workspaces: Vec<WorkspaceInfo>,
+    /// Unix seconds of the last sync that worked (since the app started).
+    pub last_sync: Option<i64>,
+    /// What went wrong in the last sync or sign-in, ready to show.
+    pub error: Option<String>,
+}
+
+/// A workspace hosts can be saved to.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WorkspaceInfo {
+    pub id: String,
+    pub name: String,
+    /// The server account it syncs with; `None` for the Local workspace.
+    pub server: Option<String>,
+}
+
+fn server_err(e: SyncError) -> MobileError {
+    MobileError::Invalid(e.user_message())
+}
+
+fn account_id(id: &str) -> Result<AccountId, MobileError> {
+    Uuid::parse_str(id)
+        .map(AccountId)
+        .map_err(|_| MobileError::NotFound)
+}
+
+fn client_for(url: &str) -> Result<Arc<Client>, SyncError> {
+    let addr = ServerAddress::parse(url)?;
+    // The address was confirmed when the server was linked.
+    Ok(Arc::new(ServerClient::new(HttpTransport::new(
+        &addr, true,
+    )?)))
+}
+
+fn now() -> i64 {
+    opnterm_sync::unix_now() as i64
+}
+
+fn status_text(locked: bool, s: Option<ServerStatus>) -> &'static str {
+    match (locked, s) {
+        (true, _) => "locked",
+        (false, None | Some(ServerStatus::Connecting)) => "connecting",
+        (false, Some(ServerStatus::SignedIn)) => "signed_in",
+        (false, Some(ServerStatus::Offline)) => "offline",
+        (false, Some(ServerStatus::SignedOut)) => "signed_out",
+    }
+}
+
+const TWO_FACTOR_ON_WEB: &str = "This server requires two-factor sign-in and your account \
+     doesn\u{2019}t have it yet. Set it up on the server\u{2019}s web page, then link the server \
+     here.";
+const NOT_SET_UP: &str = "This server isn\u{2019}t set up yet. Open its web page to create the \
+     first account, then link it here.";
+const PUBLIC_HTTP: &str = "Plain http:// only works for a server on your own network. Use the \
+     server\u{2019}s https:// address.";
+
+impl Core {
+    pub(crate) fn servers(&self) -> MutexGuard<'_, Servers> {
+        self.servers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Serializes work that uses a refresh token (resume, rounds, sign
+    /// out): a token is single-use, and two calls with the same one would
+    /// make the server end the session.
+    fn server_work(&self) -> MutexGuard<'_, ()> {
+        self.server_work.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Locking forgets the sessions; the next unlock resumes them from the
+    /// stored refresh tokens.
+    pub(crate) fn forget_sessions(&self) {
+        let mut s = self.servers();
+        s.live.clear();
+        s.link = None;
+    }
+
+    /// After the vault is unlocked with `password`: every locked account
+    /// with the same password unlocks too.
+    pub(crate) fn unlock_accounts_with(&self, password: &str) {
+        let locked: Vec<(AccountId, opnterm_vault::VaultHeader)> = {
+            let data = self.data();
+            data.accounts()
+                .iter()
+                .filter(|r| !data.is_account_unlocked(r.id))
+                .map(|r| (r.id, r.vault_header.clone()))
+                .collect()
+        };
+        for (a, header) in locked {
+            if let Ok(vault) = header.unlock(password) {
+                let _ = self.data().unlock_account_with(a, vault);
+            }
+        }
+    }
+
+    fn set_error(&self, a: AccountId, error: Option<String>) {
+        self.servers().last.entry(a).or_default().error = error;
+    }
+
+    fn set_status(&self, a: AccountId, s: ServerStatus) {
+        self.data().set_account_status(a, s);
+    }
+
+    /// Stores a signed-in account: a new one gets its workspace, one that
+    /// is here already (signed out, or locked) is signed in again.
+    fn save_sign_in(&self, link: Link, s: SignedIn) -> Result<LinkStep, MobileError> {
+        let record = ServerSessionRecord {
+            email: s.session.user.email.clone(),
+            user_id: s.session.user.id,
+            refresh_token: s.session.refresh_token.clone(),
+            device_name: link.device.clone(),
+            sessions_key: link.sessions_key,
+        };
+        let SignedIn {
+            vault,
+            header,
+            session,
+        } = s;
+        let saved = {
+            let mut data = self.data();
+            match workspace_of_account(&data, &header, record.user_id) {
+                Some(ws) => apply_sign_in_again(&mut data, ws, vault, header, &record)
+                    .map(|()| ws)
+                    .map_err(MobileError::Invalid),
+                None => data
+                    .add_server_workspace(
+                        &server_workspace_name(&record.email),
+                        &link.base,
+                        vault,
+                        header,
+                        &record,
+                    )
+                    .map_err(MobileError::from),
+            }
+            .map(|ws| (ws, data.account_of(ws)))
+        };
+        match saved {
+            Ok((ws, Some(a))) => {
+                let mut servers = self.servers();
+                servers.live.insert(
+                    a,
+                    Live {
+                        client: link.client,
+                        shared: SharedSession::new(session),
+                    },
+                );
+                servers.last.insert(a, Last::default());
+                Ok(LinkStep::Done {
+                    workspace_id: ws.0.to_string(),
+                })
+            }
+            Ok((_, None)) => Err(MobileError::Storage("the account was not saved".into())),
+            Err(e) => {
+                // Not kept here: end the new session again.
+                let client = link.client;
+                self.runtime.spawn(async move {
+                    let _ = logout(&client, &session).await;
+                });
+                Err(e)
+            }
+        }
+    }
+
+    fn after_auth(&self, mut link: Link, out: SignInOutcome) -> Result<LinkStep, MobileError> {
+        match out {
+            SignInOutcome::SignedIn(s) => self.save_sign_in(link, s),
+            SignInOutcome::TotpRequired(p) => {
+                link.pending = Some(p);
+                self.servers().link = Some(link);
+                Ok(LinkStep::Code)
+            }
+            SignInOutcome::TotpSetupRequired(_) => {
+                Err(MobileError::Invalid(TWO_FACTOR_ON_WEB.into()))
+            }
+            SignInOutcome::AccountSetupRequired(_) => Err(server_err(SyncError::AccountSetupOnWeb)),
+        }
+    }
+
+    /// For every unlocked account without a session: starts it again from
+    /// the stored refresh token. Offline is not an error: the workspaces
+    /// work without the server.
+    fn resume_locked(&self) {
+        let todo: Vec<(AccountId, String, ServerSessionRecord)> = {
+            let data = self.data();
+            let servers = self.servers();
+            let mut v = Vec::new();
+            for r in data.accounts() {
+                let a = r.id;
+                if !data.is_account_unlocked(a)
+                    || servers.live.contains_key(&a)
+                    || data.account_status(a) == Some(ServerStatus::SignedOut)
+                {
+                    continue;
+                }
+                if let Ok(Some(rec)) = data.account_session(a) {
+                    v.push((a, r.url.clone(), rec));
+                }
+            }
+            v
+        };
+        // Signed out here before: nothing to resume.
+        let signed_out: Vec<AccountId> = {
+            let data = self.data();
+            data.accounts()
+                .iter()
+                .filter(|r| {
+                    data.is_account_unlocked(r.id)
+                        && data.account_status(r.id).is_none()
+                        && matches!(data.account_session(r.id), Ok(None))
+                })
+                .map(|r| r.id)
+                .collect()
+        };
+        for a in signed_out {
+            self.set_status(a, ServerStatus::SignedOut);
+        }
+        for (a, url, mut rec) in todo {
+            self.set_status(a, ServerStatus::Connecting);
+            let client = match client_for(&url) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.set_status(a, ServerStatus::Offline);
+                    self.set_error(a, Some(e.user_message()));
+                    continue;
+                }
+            };
+            let r = self
+                .runtime
+                .block_on(resume_session(&client, &rec.refresh_token));
+            let mut data = self.data();
+            if !data.is_account_unlocked(a) {
+                // Locked meanwhile: the new token cannot be stored.
+                if let Ok(Some(session)) = r {
+                    self.runtime.spawn(async move {
+                        let _ = logout(&client, &session).await;
+                    });
+                }
+                continue;
+            }
+            match r {
+                Ok(Some(session)) => {
+                    rec.refresh_token = session.refresh_token.clone();
+                    if data.save_account_session(a, &rec).is_ok() {
+                        data.set_account_status(a, ServerStatus::SignedIn);
+                        drop(data);
+                        self.servers().live.insert(
+                            a,
+                            Live {
+                                client,
+                                shared: SharedSession::new(session),
+                            },
+                        );
+                        self.set_error(a, None);
+                    } else {
+                        data.set_account_status(a, ServerStatus::SignedOut);
+                        self.runtime.spawn(async move {
+                            let _ = logout(&client, &session).await;
+                        });
+                    }
+                }
+                Ok(None) => {
+                    let _ = data.clear_account_session(a);
+                    data.set_account_status(a, ServerStatus::SignedOut);
+                }
+                Err(e) => {
+                    data.set_account_status(a, ServerStatus::Offline);
+                    drop(data);
+                    self.set_error(a, Some(e.user_message()));
+                }
+            }
+        }
+    }
+
+    /// After a call with the account's session: stores a rotated refresh
+    /// token, or signs the account out here when the server ended it.
+    fn settle(&self, a: AccountId, shared: &SharedSession) {
+        if shared.is_signed_out() {
+            self.signed_out_here(a);
+            return;
+        }
+        let mut data = self.data();
+        if let Ok(Some(mut rec)) = data.account_session(a) {
+            let token = shared.refresh_token();
+            if rec.refresh_token.expose() != token.expose() {
+                rec.refresh_token = token;
+                let _ = data.save_account_session(a, &rec);
+            }
+        }
+    }
+
+    fn signed_out_here(&self, a: AccountId) {
+        self.servers().live.remove(&a);
+        let mut data = self.data();
+        let _ = data.clear_account_session(a);
+        data.set_account_status(a, ServerStatus::SignedOut);
+    }
+
+    /// One sync round of account `a`, as the desktop's runner does it.
+    fn round(&self, a: AccountId) -> Result<RoundReport, SyncError> {
+        let (client, shared) = {
+            let s = self.servers();
+            let l = s.live.get(&a).ok_or(SyncError::SignedOut)?;
+            (l.client.clone(), l.shared.clone())
+        };
+        let local = |e: opnterm_state::DataError| SyncError::Protocol(format!("local data: {e}"));
+        let mut round = Round::new();
+        let mut hooked = false;
+        loop {
+            let req = {
+                let mut data = self.data();
+                if !hooked && round.pull_done() {
+                    hooked = true;
+                    let infos = round.report().workspace_infos.clone();
+                    data.sync_pull_done(a, &infos).map_err(local)?;
+                }
+                let (mut store, vault) = data.account_store(a).ok_or(SyncError::SignedOut)?;
+                round.next(&mut store, vault)?
+            };
+            let Some(req) = req else {
+                break;
+            };
+            let resp = self.runtime.block_on(async {
+                match req {
+                    NetRequest::Pull { since } => pull_items(&client, &shared, since)
+                        .await
+                        .map(NetResponse::Pull),
+                    NetRequest::Push(r) => push_items(&client, &shared, &r)
+                        .await
+                        .map(NetResponse::Push),
+                }
+            });
+            self.settle(a, &shared);
+            let resp = resp?;
+            let data = self.data();
+            let (mut store, vault) = data.account_store(a).ok_or(SyncError::SignedOut)?;
+            round.handle(&mut store, vault, resp)?;
+        }
+        let report = round.into_report();
+        self.data()
+            .sync_round_done(a, &report.changed)
+            .map_err(local)?;
+        Ok(report)
+    }
+
+    fn account_url_email(&self, a: AccountId) -> Option<String> {
+        self.data()
+            .account(a)
+            .map(|r| format!("{} on {}", r.email, r.url))
+    }
+}
+
+#[uniffi::export]
+impl Core {
+    /// Checks a server address. Call again with `plain_http_ok` after the
+    /// user accepted plain http:// on the local network.
+    pub fn link_check(&self, url: String, plain_http_ok: bool) -> Result<LinkCheck, MobileError> {
+        let addr = ServerAddress::parse(&url).map_err(server_err)?;
+        match addr.security() {
+            UrlSecurity::PublicHttp => return Err(MobileError::Invalid(PUBLIC_HTTP.into())),
+            UrlSecurity::PlainHttp if !plain_http_ok => {
+                return Ok(LinkCheck {
+                    address: addr.base,
+                    needs_http_ok: true,
+                });
+            }
+            _ => {}
+        }
+        let client = Arc::new(ServerClient::new(
+            HttpTransport::new(&addr, plain_http_ok).map_err(server_err)?,
+        ));
+        let info = self
+            .runtime
+            .block_on(check_server(&client))
+            .map_err(server_err)?;
+        if info.setup_needed {
+            return Err(MobileError::Invalid(NOT_SET_UP.into()));
+        }
+        let sessions_key = info
+            .sessions_key
+            .as_ref()
+            .and_then(|k| k.as_bytes().try_into().ok());
+        self.servers().link = Some(Link {
+            base: addr.base.clone(),
+            client,
+            device: String::new(),
+            sessions_key,
+            pending: None,
+        });
+        Ok(LinkCheck {
+            address: addr.base,
+            needs_http_ok: false,
+        })
+    }
+
+    /// Signs in to the checked server with the account's email or user
+    /// name and password. `device`: the name the server lists this phone
+    /// under ("Pixel 8").
+    pub fn link_sign_in(
+        &self,
+        login: String,
+        password: String,
+        device: String,
+    ) -> Result<LinkStep, MobileError> {
+        let _work = self.server_work();
+        let mut link = self.servers().link.take().ok_or(MobileError::Invalid(
+            "Check the server address first.".into(),
+        ))?;
+        link.device = if device.trim().is_empty() {
+            "Android".into()
+        } else {
+            device.trim().to_string()
+        };
+        let r = self
+            .runtime
+            .block_on(sign_in(&link.client, &login, &password, &link.device));
+        match r {
+            Ok(out) => self.after_auth(link, out),
+            Err(e) => {
+                // The address stays checked: try again.
+                self.servers().link = Some(link);
+                Err(server_err(e))
+            }
+        }
+    }
+
+    /// Sends the two-factor code after [`LinkStep::Code`].
+    pub fn link_code(&self, code: String) -> Result<LinkStep, MobileError> {
+        let _work = self.server_work();
+        let mut link = self.servers().link.take().ok_or(MobileError::Invalid(
+            "Sign in again: the sign-in ended.".into(),
+        ))?;
+        let pending = link.pending.take().ok_or(MobileError::Invalid(
+            "Sign in again: the sign-in ended.".into(),
+        ))?;
+        let r = self
+            .runtime
+            .block_on(complete_totp(&link.client, pending, code.trim()));
+        match r {
+            Ok(s) => self.save_sign_in(link, s),
+            Err((e, pending)) => {
+                if pending.is_some() {
+                    link.pending = pending;
+                    self.servers().link = Some(link);
+                }
+                Err(server_err(e))
+            }
+        }
+    }
+
+    /// Stops a sign-in in progress.
+    pub fn link_cancel(&self) {
+        self.servers().link = None;
+    }
+
+    /// The linked server accounts.
+    pub fn linked_servers(&self) -> Vec<ServerInfo> {
+        let data = self.data();
+        let servers = self.servers();
+        data.accounts()
+            .iter()
+            .map(|r| {
+                let a = r.id;
+                let locked = !data.is_account_unlocked(a);
+                let last = servers.last.get(&a).cloned().unwrap_or_default();
+                ServerInfo {
+                    id: a.0.to_string(),
+                    url: r.url.clone(),
+                    email: r.email.clone(),
+                    status: status_text(locked, data.account_status(a)).into(),
+                    workspaces: data
+                        .workspaces_of(a)
+                        .into_iter()
+                        .filter_map(|ws| data.workspace(ws))
+                        .map(|w| WorkspaceInfo {
+                            id: w.id.0.to_string(),
+                            name: w.name.clone(),
+                            server: Some(r.email.clone()),
+                        })
+                        .collect(),
+                    last_sync: last.ok,
+                    error: last.error,
+                }
+            })
+            .collect()
+    }
+
+    /// The unlocked workspaces (Local first), for choosing where a new
+    /// host goes.
+    pub fn workspaces(&self) -> Vec<WorkspaceInfo> {
+        let data = self.data();
+        let mut v: Vec<WorkspaceInfo> = data
+            .workspaces()
+            .iter()
+            .filter(|w| data.is_unlocked(w.id))
+            .map(|w| WorkspaceInfo {
+                id: w.id.0.to_string(),
+                name: w.name.clone(),
+                server: data
+                    .account_of(w.id)
+                    .and_then(|a| data.account(a))
+                    .map(|r| r.email.clone()),
+            })
+            .collect();
+        v.sort_by_key(|w| w.server.is_some());
+        v
+    }
+
+    /// Unlocks a server account whose password differs from the vault's.
+    pub fn unlock_server(&self, id: String, password: String) -> Result<(), MobileError> {
+        let a = account_id(&id)?;
+        let header = self
+            .data()
+            .account(a)
+            .map(|r| r.vault_header.clone())
+            .ok_or(MobileError::NotFound)?;
+        let vault = header.unlock(&password)?;
+        self.data().unlock_account_with(a, vault)?;
+        Ok(())
+    }
+
+    /// Resumes the sessions of unlocked accounts, then runs a sync round
+    /// for each signed-in one. Returns true when local data changed (reload
+    /// the host list).
+    pub fn sync_servers(&self) -> bool {
+        let _work = self.server_work();
+        self.resume_locked();
+        let ready: Vec<AccountId> = {
+            let data = self.data();
+            let servers = self.servers();
+            servers
+                .live
+                .keys()
+                .copied()
+                .filter(|a| {
+                    data.is_account_unlocked(*a)
+                        && data.account_status(*a) == Some(ServerStatus::SignedIn)
+                })
+                .collect()
+        };
+        // Changes made here are pushed by these rounds.
+        let _ = self.data().take_changed_accounts();
+        let mut changed = false;
+        for a in ready {
+            match self.round(a) {
+                Ok(report) => {
+                    changed |= !report.changed.is_empty() || report.pulled > 0;
+                    let mut s = self.servers();
+                    let last = s.last.entry(a).or_default();
+                    last.ok = Some(now());
+                    last.error = None;
+                }
+                Err(e) if e.is_signed_out() => {
+                    self.signed_out_here(a);
+                    changed = true;
+                }
+                Err(e) => {
+                    if matches!(e, SyncError::Network(_)) {
+                        self.set_status(a, ServerStatus::Offline);
+                        // Reached again by the next resume.
+                        self.servers().live.remove(&a);
+                    }
+                    self.set_error(a, Some(e.user_message()));
+                }
+            }
+        }
+        changed
+    }
+
+    /// Signs this phone out of a server account; its workspaces stay here
+    /// (offline) until it is removed or signed in again.
+    pub fn sign_out_server(&self, id: String) -> Result<(), MobileError> {
+        let a = account_id(&id)?;
+        let _work = self.server_work();
+        let live = self.servers().live.remove(&a);
+        if let Some(l) = live {
+            let _ = self.runtime.block_on(sign_out(&l.client, &l.shared));
+        }
+        let mut data = self.data();
+        if data.is_account_unlocked(a) {
+            data.clear_account_session(a)?;
+        }
+        data.set_account_status(a, ServerStatus::SignedOut);
+        Ok(())
+    }
+
+    /// Signs out and removes the account and its workspaces from this
+    /// phone. The server keeps everything.
+    pub fn remove_server(&self, id: String) -> Result<(), MobileError> {
+        let a = account_id(&id)?;
+        if self.data().account(a).is_none() {
+            return Err(MobileError::NotFound);
+        }
+        self.sign_out_server(id)?;
+        self.servers().last.remove(&a);
+        self.data().remove_account(a)?;
+        Ok(())
+    }
+
+    /// "email on https://server" of the account a workspace syncs with.
+    pub fn workspace_server(&self, workspace_id: String) -> Option<String> {
+        let ws = WorkspaceId(Uuid::parse_str(&workspace_id).ok()?);
+        let a = self.data().account_of(ws)?;
+        self.account_url_email(a)
+    }
+}

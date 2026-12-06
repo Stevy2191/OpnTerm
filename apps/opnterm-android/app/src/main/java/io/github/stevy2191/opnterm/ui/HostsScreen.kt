@@ -60,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +96,7 @@ fun HostsScreen(state: AppState) {
     val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
     val update by state.updater.state.collectAsStateWithLifecycle()
     val networksLine by state.networksLine.collectAsStateWithLifecycle()
+    val servers by state.servers.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
     // The networks that are up, and their traffic, as on the desktop's status bar.
     LaunchedEffect(Unit) {
@@ -126,6 +128,10 @@ fun HostsScreen(state: AppState) {
                                 overflow = false
                                 state.go(Screen.Networks)
                             })
+                            DropdownMenuItem(text = { Text("Servers") }, onClick = {
+                                overflow = false
+                                state.go(Screen.Servers)
+                            }, modifier = Modifier.testTag("menu-servers"))
                             DropdownMenuItem(text = { Text("Lock now") }, onClick = {
                                 overflow = false
                                 state.lock()
@@ -184,6 +190,29 @@ fun HostsScreen(state: AppState) {
                         StatusDot(Connected)
                         Text(
                             line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            // Linked servers that need attention (locked, signed out, offline).
+            servers.filter { it.status != "signed_in" && it.status != "connecting" }.forEach { s ->
+                item(key = "srv${s.id}") {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { state.go(Screen.Servers) }.padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(if (s.status == "offline") Connecting else ClosedGrey)
+                        Text(
+                            "${s.email}: " + when (s.status) {
+                                "locked" -> "locked, tap to unlock"
+                                "signed_out" -> "signed out, tap to sign in"
+                                else -> "offline"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -262,23 +291,30 @@ fun HostsScreen(state: AppState) {
                 }
             }
             val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
-            shown.groupBy { it.folder }.forEach { (folder, inFolder) ->
-                val key = folder ?: ""
-                val isCollapsed = key in collapsed && query.isBlank()
-                item(key = "f$key") {
-                    FolderHeader(folder ?: "Hosts", inFolder.size, isCollapsed) {
-                        collapsed = if (key in collapsed) collapsed - key else collapsed + key
-                    }
+            // A section per workspace once a server is linked.
+            val byWorkspace = shown.groupBy { it.workspaceId }
+            byWorkspace.forEach { (wsId, inWorkspace) ->
+                if (byWorkspace.size > 1 || inWorkspace.first().synced) {
+                    item(key = "w$wsId") { Section(inWorkspace.first().workspace) }
                 }
-                if (!isCollapsed) {
-                    items(inFolder, key = { it.id }) { h ->
-                        HostRow(
-                            h,
-                            connected = h.id in connectedHosts,
-                            onOpen = { state.connect(h) },
-                            onEdit = { editingId = h.id },
-                            onDelete = { deleting = h },
-                        )
+                inWorkspace.groupBy { it.folder }.forEach { (folder, inFolder) ->
+                    val key = wsId + "/" + (folder ?: "")
+                    val isCollapsed = key in collapsed && query.isBlank()
+                    item(key = "f$key") {
+                        FolderHeader(folder ?: "Hosts", inFolder.size, isCollapsed) {
+                            collapsed = if (key in collapsed) collapsed - key else collapsed + key
+                        }
+                    }
+                    if (!isCollapsed) {
+                        items(inFolder, key = { it.id }) { h ->
+                            HostRow(
+                                h,
+                                connected = h.id in connectedHosts,
+                                onOpen = { state.connect(h) },
+                                onEdit = { editingId = h.id },
+                                onDelete = { deleting = h },
+                            )
+                        }
                     }
                 }
             }
@@ -391,6 +427,8 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
     var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
     var outcome by remember { mutableStateOf("") }
+    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    var workspaceId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         picks = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkChoices(host?.id) } }
             .getOrDefault(emptyList())
@@ -412,6 +450,15 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             shape = SegmentedButtonDefaults.itemShape(i, 2),
                         ) { Text(label) }
                     }
+                }
+                // Where a new host goes, once a server is linked.
+                if (host == null && workspaces.size > 1) {
+                    Text("Workspace", style = MaterialTheme.typography.labelMedium)
+                    val current = workspaces.firstOrNull { it.id == workspaceId } ?: workspaces.first()
+                    Picker(
+                        current.name + (current.server?.let { " (synced)" } ?: ""),
+                        workspaces.map { (it.name + (it.server?.let { " (synced)" } ?: "")) to it.id },
+                    ) { workspaceId = it }
                 }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
@@ -462,6 +509,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             username = username,
                             password = if (host == null) password else password.ifEmpty { null },
                             network = network,
+                            workspaceId = if (host == null) workspaceId else null,
                         ),
                     )
                 },

@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The Android app's core linking this server: two phones sign in to the
+//! same account, a host saved on one reaches the other through sync, the
+//! session survives locking, and signing out and removing work.
+mod common;
+
+use common::*;
+use opnterm_mobile::{Core, HostInput, LinkStep, NetworkChoice};
+use opnterm_sync::*;
+
+const PW: &str = "a long master password for the phone test";
+const EMAIL: &str = "admin@example.com";
+
+fn phone() -> (tempfile::TempDir, std::sync::Arc<Core>) {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    // The same password as the account: one unlock opens both.
+    core.create_vault(PW.into()).unwrap();
+    (dir, core)
+}
+
+fn link(core: &Core, base: &str, device: &str) -> String {
+    let check = core.link_check(base.into(), false).unwrap();
+    assert!(!check.needs_http_ok, "{check:?}");
+    match core
+        .link_sign_in(EMAIL.into(), PW.into(), device.into())
+        .unwrap()
+    {
+        LinkStep::Done { workspace_id } => workspace_id,
+        other => panic!("expected to be linked, got {other:?}"),
+    }
+}
+
+fn host(name: &str, workspace_id: Option<String>) -> HostInput {
+    HostInput {
+        id: None,
+        name: name.into(),
+        address: "10.1.2.3".into(),
+        port: None,
+        protocol: "ssh".into(),
+        username: "admin".into(),
+        password: Some("router-password".into()),
+        network: NetworkChoice::Inherit,
+        workspace_id,
+    }
+}
+
+fn names(core: &Core) -> Vec<(String, String)> {
+    let mut v: Vec<_> = core
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .map(|h| (h.workspace, h.name))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn two_phones_link_and_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path(), &random_secret());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let addr = ServerAddress::parse(&server.base).unwrap();
+        let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+    });
+
+    // A plain http:// address on the internet is refused outright.
+    let (_d0, a) = phone();
+    assert!(a.link_check("http://example.com".into(), false).is_err());
+
+    let ws_a = link(&a, &server.base, "Phone A");
+    let servers = a.linked_servers();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].status, "signed_in");
+    assert_eq!(servers[0].email, EMAIL);
+    let choices = a.workspaces();
+    assert_eq!(choices.len(), 2, "{choices:?}");
+    assert_eq!(choices[0].server, None, "the Local workspace comes first");
+    assert_eq!(choices[1].id, ws_a);
+
+    a.save_host(host("local-only", None)).unwrap();
+    a.save_host(host("core-router", Some(ws_a.clone())))
+        .unwrap();
+    a.sync_servers();
+    assert!(a.linked_servers()[0].last_sync.is_some());
+
+    // The second phone gets the synced host, not the local one.
+    let (_d1, b) = phone();
+    link(&b, &server.base, "Phone B");
+    assert!(b.sync_servers(), "the pull changed local data");
+    // Its new, empty workspace gave way to the account's.
+    let ws: Vec<String> = b.linked_servers()[0]
+        .workspaces
+        .iter()
+        .map(|w| w.id.clone())
+        .collect();
+    assert_eq!(ws, vec![ws_a.clone()]);
+    assert_eq!(
+        names(&b),
+        vec![(EMAIL.to_string(), "core-router".to_string())]
+    );
+
+    // Edited on B, synced back to A.
+    let id = b.hosts().unwrap()[0].id.clone();
+    let mut edit = host("core-router-2", None);
+    edit.id = Some(id);
+    edit.password = None;
+    b.save_host(edit).unwrap();
+    b.sync_servers();
+    a.sync_servers();
+    assert_eq!(
+        names(&a),
+        vec![
+            ("Local workspace".to_string(), "local-only".to_string()),
+            (EMAIL.to_string(), "core-router-2".to_string()),
+        ]
+    );
+
+    // Locked: server hosts are gone with the rest; the unlock opens the
+    // account too and the next sync resumes the session.
+    a.lock();
+    assert_eq!(a.linked_servers()[0].status, "locked");
+    a.unlock(PW.into()).unwrap();
+    assert_eq!(names(&a).len(), 2);
+    a.sync_servers();
+    assert_eq!(a.linked_servers()[0].status, "signed_in");
+    assert_eq!(a.linked_servers()[0].error, None);
+
+    // Signed out: its hosts stay (offline), syncing stops.
+    let account = a.linked_servers()[0].id.clone();
+    a.sign_out_server(account.clone()).unwrap();
+    assert_eq!(a.linked_servers()[0].status, "signed_out");
+    a.sync_servers();
+    assert_eq!(a.linked_servers()[0].status, "signed_out");
+    assert_eq!(names(&a).len(), 2);
+
+    // Linking again signs the same account back in.
+    assert_eq!(link(&a, &server.base, "Phone A"), ws_a);
+    a.sync_servers();
+    assert_eq!(a.linked_servers()[0].status, "signed_in");
+
+    // Removed: only the Local workspace is left.
+    a.remove_server(account).unwrap();
+    assert!(a.linked_servers().is_empty());
+    assert_eq!(
+        names(&a),
+        vec![("Local workspace".to_string(), "local-only".to_string())]
+    );
+
+    // The other phone is unaffected.
+    b.sync_servers();
+    assert_eq!(b.linked_servers()[0].status, "signed_in");
+}
+
+#[test]
+fn two_factor_code_on_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path(), &random_secret());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let recovery_codes = rt.block_on(async {
+        let addr = ServerAddress::parse(&server.base).unwrap();
+        let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        let out = create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+        let SignInOutcome::SignedIn(me) = out.next else {
+            panic!("expected a session");
+        };
+        let shared = SharedSession::new(me.session);
+        let setup = start_two_factor(&c, &shared, &me.header, PW).await.unwrap();
+        let mut app = Authenticator::from_setup(&serde_json::to_value(&setup).unwrap());
+        confirm_two_factor(&c, &shared, &app.code()).await.unwrap()
+    });
+
+    let (_d, phone) = phone();
+    phone.link_check(server.base.clone(), false).unwrap();
+    let step = phone
+        .link_sign_in(EMAIL.into(), PW.into(), "Phone".into())
+        .unwrap();
+    assert_eq!(step, LinkStep::Code);
+    // A wrong code keeps the sign-in waiting for the right one.
+    assert!(phone.link_code("000000".into()).is_err());
+    let step = phone.link_code(recovery_codes[0].clone()).unwrap();
+    assert!(matches!(step, LinkStep::Done { .. }), "{step:?}");
+    phone.sync_servers();
+    assert_eq!(phone.linked_servers()[0].status, "signed_in");
+}

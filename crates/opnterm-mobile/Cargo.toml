@@ -21,6 +21,8 @@ path = "src/bin/uniffi-bindgen.rs"
 opnterm-core = { path = "../opnterm-core" }
 opnterm-vault = { path = "../opnterm-vault" }
 opnterm-state = { path = "../opnterm-state" }
+# Linking a server and syncing its workspaces.
+opnterm-sync = { path = "../opnterm-sync", features = ["store"] }
 opnterm-term = { path = "../opnterm-term" }
 opnterm-connect = { path = "../opnterm-connect" }
 opnterm-ssh = { path = "../opnterm-ssh" }
