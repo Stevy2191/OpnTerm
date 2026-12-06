@@ -28,6 +28,8 @@ pub struct PaneContent {
     pub metrics: HashMap<TabId, Entity<crate::metrics_page::MetricsView>>,
     /// The Discovery tab's view (one per window), by tab.
     pub discovery: HashMap<TabId, Entity<crate::discovery::DiscoveryView>>,
+    /// The Server tab's view (one per window), by tab (#86).
+    pub server: HashMap<TabId, Entity<crate::workspace_settings::WorkspacesPane>>,
 }
 
 /// Renders a [`Workbench`] layout: splits with 1 px dividers, and panes.
@@ -133,6 +135,40 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                     });
                 });
             let metrics = active.and_then(|t| cx.content.metrics.get(&t)).cloned();
+            if let Some(view) = active.and_then(|t| cx.content.server.get(&t)).cloned() {
+                return pane_div
+                    .min_w_0()
+                    .min_h_0()
+                    .items_stretch()
+                    .justify_start()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .bg(theme.bg_panel)
+                    .child(
+                        div()
+                            .id("server-page")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .px(px(28.0))
+                            .py(px(20.0))
+                            .child(
+                                div()
+                                    .max_w(px(900.0))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .pb(px(6.0))
+                                            .child("Server"),
+                                    )
+                                    .child(view),
+                            ),
+                    )
+                    .into_any_element();
+            }
             if let Some(view) = active.and_then(|t| cx.content.discovery.get(&t)).cloned() {
                 return pane_div
                     .min_w_0()

@@ -716,10 +716,11 @@ project's own.
 - **Running sessions.** The server connects to the host itself (SSH, also through
   jump hosts, or Telnet) and keeps each terminal's screen and scrollback in memory.
   Closing a tab or the app leaves the session running; the **Server** page (the
-  title bar's **Server** button, which counts the running sessions) lists it
+  web page's title bar **Server** button, which counts the running sessions;
+  the **Server** tab in the apps, from the tab bar or View > Server) lists it
   under **Running sessions** with **Attach** and **End**, and a host with a
-  session running shows a dot in the sidebar and **Attach to the session on the
-  server** in its menu. Several devices can be attached to one
+  session running shows a dot in the web page's sidebar and **Attach to the
+  session on the server** in its menu. Several devices can be attached to one
   session at once; the last one to resize sets its size. The Files tab of an
   opted-in host runs SFTP through the server too. Sessions end with the program
   in them, with **End**, when the server stops, and when the account loses the

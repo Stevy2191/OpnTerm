@@ -1364,8 +1364,20 @@ impl Shell {
             .read(cx)
             .tab(tab)
             .is_some_and(|t| t.kind == TabKind::Discovery);
-        if dashboard || discovery {
-            line.connection = if dashboard { "Dashboard" } else { "Discovery" }.into();
+        let server = self
+            .workbench
+            .read(cx)
+            .tab(tab)
+            .is_some_and(|t| t.kind == TabKind::Server);
+        if dashboard || discovery || server {
+            line.connection = if dashboard {
+                "Dashboard"
+            } else if discovery {
+                "Discovery"
+            } else {
+                "Server"
+            }
+            .into();
             line.size = String::new();
             line.encoding = "";
             line.device = None;
@@ -1607,6 +1619,7 @@ impl Shell {
             || !closed_tmux.is_empty()
             || self.content.metrics.keys().any(|t| !open.contains(t))
             || self.content.discovery.keys().any(|t| !open.contains(t))
+            || self.content.server.keys().any(|t| !open.contains(t))
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
@@ -1618,6 +1631,8 @@ impl Shell {
             content.metrics.retain(|t, _| open.contains(t));
             // A closed Discovery tab's scans and ping stop with its view.
             content.discovery.retain(|t, _| open.contains(t));
+            // A closed Server tab stops asking the servers.
+            content.server.retain(|t, _| open.contains(t));
         }
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
@@ -1853,6 +1868,22 @@ impl Shell {
             }
         };
         view.update(cx, |v, cx| v.set_destination(dest, cx));
+        cx.notify();
+    }
+
+    /// Shows the Server tab (one per window, #86): what runs and is kept
+    /// on the servers of the signed-in accounts.
+    fn open_server(&mut self, cx: &mut Context<Self>) {
+        let mut opened = None;
+        self.update(cx, |w| opened = Some(w.open_server()));
+        let Some((tab, _)) = opened else { return };
+        if !self.content.server.contains_key(&tab) {
+            let (data, modals) = (self.data.clone(), self.modals.clone());
+            let view = cx.new(|cx| {
+                opnterm_ui::workspace_settings::WorkspacesPane::server_page(data, modals, cx)
+            });
+            Rc::make_mut(&mut self.content).server.insert(tab, view);
+        }
         cx.notify();
     }
 
@@ -2716,7 +2747,7 @@ impl Shell {
                 TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) | TabKind::Metrics(h) => {
                     hosts.contains(&h)
                 }
-                TabKind::Local | TabKind::Dashboard | TabKind::Discovery => false,
+                TabKind::Local | TabKind::Dashboard | TabKind::Discovery | TabKind::Server => false,
             })
             .map(|t| t.id)
             .collect();
@@ -2841,6 +2872,9 @@ impl Render for Shell {
                 .key_context("Workbench")
                 .on_action(cx.listener(|this, _: &opnterm_ui::OpenDiscovery, _, cx| {
                     this.open_discovery(None, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
+                    this.open_server(cx);
                 }))
                 .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
                     this.update(cx, |w| {

@@ -221,12 +221,12 @@ impl WorkspacesPane {
         let k = match self.kept.get(&ws)? {
             None => return None,
             Some(Err(e)) => {
-                return Some(row("Kept on the server", Some(e.clone()), refresh, theme));
+                return Some(row("Kept hosts", Some(e.clone()), refresh, theme));
             }
             Some(Ok(k)) => k.clone(),
         };
         let mut out = div().flex().flex_col().child(row(
-            "Kept on the server",
+            "Kept hosts",
             Some(
                 "Hosts set to \u{201c}Kept\u{201d} keep their credential here, sealed with the \
                  server\u{2019}s key, so the server can run tunnels, checks and scheduled \

@@ -14,6 +14,8 @@ use crate::theme::{Theme, metrics as m};
 
 /// The Discovery tab's mark (a target: devices found around you).
 const DISCOVERY_GLYPH: &str = "\u{25ce}";
+/// The Server tab's mark: stacked boxes.
+const SERVER_GLYPH: &str = "\u{2630}";
 
 /// Renders the tabs of the focused pane of a [`Workbench`], plus a "new tab"
 /// button.
@@ -132,6 +134,13 @@ fn tab_element(
                 .text_size(px(11.0))
                 .text_color(ink(theme.accent))
                 .child(DISCOVERY_GLYPH),
+        ),
+        TabKind::Server => el.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(ink(theme.accent))
+                .child(SERVER_GLYPH),
         ),
         TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => {
             let dot =
@@ -413,6 +422,39 @@ impl RenderOnce for TabStrip {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(crate::OpenDiscovery), cx);
             });
+        // Opens (or brings back) the window's Server tab (also View ›
+        // Server), once there is a server workspace (#86).
+        let has_server = crate::server_sessions::ServerSessions::any(cx);
+        let on_server = active
+            .and_then(|a| tabs.iter().find(|t| t.id == a))
+            .is_some_and(|t| t.kind == TabKind::Server);
+        let server = div()
+            .id("server-open")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(m::TAB_HEIGHT - 6.0))
+            .mb(px(3.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .text_size(px(12.5))
+            .text_color(if on_server {
+                theme.accent
+            } else {
+                theme.text_muted
+            })
+            .when(on_server, |d| d.bg(theme.bg_panel))
+            .hover(|s| s.text_color(theme.text))
+            .child(div().text_size(px(11.0)).child(SERVER_GLYPH))
+            .child("Server")
+            .tooltip(crate::widgets::tooltip(
+                "Sessions, kept hosts and scheduled snippets on the server",
+            ))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                window.dispatch_action(Box::new(crate::OpenServer), cx);
+            });
         strip
             .child(
                 div()
@@ -434,6 +476,7 @@ impl RenderOnce for TabStrip {
             .child(div().flex_1())
             .child(dashboard)
             .child(discovery)
+            .when(has_server, |d| d.child(server))
             .child(snippets)
     }
 }

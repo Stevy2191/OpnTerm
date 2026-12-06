@@ -70,6 +70,8 @@ struct AdminView {
 
 /// How often the status is asked for while a backup runs.
 const BACKUP_POLL: Duration = Duration::from_secs(2);
+/// How often the Server tab asks again.
+const SERVER_PAGE_REFRESH: Duration = Duration::from_secs(20);
 
 pub struct WorkspacesPane {
     data: Entity<AppData>,
@@ -89,6 +91,9 @@ pub struct WorkspacesPane {
     kept: HashMap<WorkspaceId, level2::KeptState>,
     /// Admin: every account's tunnels on the server.
     admin_tunnels: HashMap<WorkspaceId, level2::AdminTunnelsState>,
+    /// Shown as the Server tab (#86): only what runs and is kept on the
+    /// servers, for each signed-in account, refreshed every little while.
+    page: bool,
     /// A long call is running (its text is shown).
     busy: Option<&'static str>,
     note: Option<String>,
@@ -166,11 +171,115 @@ impl WorkspacesPane {
             running: HashMap::new(),
             kept: HashMap::new(),
             admin_tunnels: HashMap::new(),
+            page: false,
             busy: None,
             note: None,
             error: None,
             _subs: subs,
         }
+    }
+
+    /// The Server tab's view (#86): Running sessions, Kept hosts and
+    /// Scheduled snippets for each signed-in server account, as on the web
+    /// page's Server page; refreshed every 20 seconds while it exists.
+    pub fn server_page(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut pane = Self::new(data, modals, cx);
+        pane.page = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SERVER_PAGE_REFRESH).await;
+                let alive = this.update(cx, |this, cx| {
+                    for ws in this.page_workspaces(cx) {
+                        this.load_running(ws, true, cx);
+                        this.load_kept(ws, true, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        pane
+    }
+
+    /// One signed-in server workspace per account (server sessions belong
+    /// to the account, not the workspace).
+    fn page_workspaces(&self, cx: &App) -> Vec<WorkspaceId> {
+        let d = self.data.read(cx);
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for w in d.workspaces() {
+            if !matches!(w.kind, WorkspaceKind::Server { .. })
+                || d.server_status(w.id) != Some(ServerStatus::SignedIn)
+            {
+                continue;
+            }
+            let Some(a) = crate::server_sessions::account_of(&self.data, w.id, cx) else {
+                continue;
+            };
+            if ServerSessions::live(a, cx).is_none() || seen.contains(&a) {
+                continue;
+            }
+            seen.push(a);
+            out.push(w.id);
+        }
+        out
+    }
+
+    /// The Server tab's content.
+    fn render_page(&mut self, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let mut out = div().flex().flex_col().gap(px(4.0)).child(caption(
+            "What the OpnTerm server runs and keeps for you, with no device on: sessions you \
+             can attach to again, hosts whose credential it keeps, with their tunnels, and \
+             scheduled snippets.",
+            theme,
+        ));
+        let workspaces = self.page_workspaces(cx);
+        if workspaces.is_empty() {
+            return out.child(caption(
+                "Sign in to a server workspace (Settings, Workspaces) to see what runs on its \
+                 server.",
+                theme,
+            ));
+        }
+        let several = workspaces.len() > 1;
+        for ws in workspaces {
+            self.load_sessions(ws, false, cx);
+            if several {
+                let account = ServerSessions::live_for(&self.data, ws, cx)
+                    .map(|(_, s)| opnterm_sync::server_text(&s.user().email))
+                    .unwrap_or_default();
+                out = out.child(
+                    div()
+                        .pt(px(14.0))
+                        .text_size(px(15.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(account),
+                );
+            }
+            let running = self.running_group(ws, cx, theme);
+            let kept = self.kept_group(ws, cx, theme);
+            if running.is_none() && kept.is_none() {
+                let text = match self.sessions.get(&ws) {
+                    Some(None) | None => "Asking the server\u{2026}",
+                    Some(Some(Ok(st))) if !st.allowed => {
+                        "This server runs nothing for you: an admin allows server sessions \
+                         for your account on the server\u{2019}s web page."
+                    }
+                    Some(Some(Err(_))) => "The server could not be asked.",
+                    Some(Some(Ok(_))) => "Nothing runs on the server for you now.",
+                };
+                out = out.child(caption(text, theme));
+            }
+            out = out.children(running).children(kept);
+        }
+        out.children(self.note.clone().map(|n| caption(n, theme).pt(px(8.0))))
+            .children(self.error.clone().map(|e| error_text(e, theme)))
     }
 
     /// The selected workspace (the first server workspace, else the first).
@@ -364,7 +473,7 @@ impl WorkspacesPane {
             None => return None,
             Some(Err(e)) => {
                 return Some(row(
-                    "Running on the server",
+                    "Running sessions",
                     Some(e.clone()),
                     small("run-retry", "Try again", ButtonKind::Secondary, theme).on_click(
                         cx.listener(move |this, _, _, cx| this.load_running(ws, true, cx)),
@@ -385,7 +494,7 @@ impl WorkspacesPane {
             })
         };
         let mut out = div().flex().flex_col().child(row(
-            "Running on the server",
+            "Running sessions",
             Some(format!(
                 "{} of {} running. A terminal nobody attaches to for {} h ends by itself; \
                  closing a tab leaves its session running.",
@@ -1088,8 +1197,18 @@ impl WorkspacesPane {
         ));
         if signed_in {
             out = out.children(self.sessions_row(ws, cx, theme));
-            out = out.children(self.running_group(ws, cx, theme));
-            out = out.children(self.kept_group(ws, cx, theme));
+            // Running sessions, kept hosts and scheduled snippets are on
+            // the Server tab, as on the web page's Server page (#86).
+            if matches!(self.sessions.get(&ws), Some(Some(Ok(st))) if st.allowed) {
+                out = out.child(row(
+                    "Running sessions, kept hosts and scheduled snippets",
+                    Some("On the Server tab, beside Dashboard and Discovery.".into()),
+                    small("open-server", "Open Server", ButtonKind::Secondary, theme).on_click(
+                        |_, window, cx| window.dispatch_action(Box::new(crate::OpenServer), cx),
+                    ),
+                    theme,
+                ));
+            }
         }
         out = out.child(self.sync_group(ws, signed_in, cx, theme));
         let need = |b: gpui::Stateful<gpui::Div>| if signed_in && !busy { b } else { disabled(b) };
@@ -2021,6 +2140,9 @@ impl WorkspacesPane {
 impl Render for WorkspacesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        if self.page {
+            return self.render_page(cx, &theme);
+        }
         let current = self.current(cx);
         let list = self.list(current, cx, &theme);
         let mut out = div()

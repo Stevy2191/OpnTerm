@@ -173,6 +173,9 @@ gpui::actions!(
         OpenDashboard,
         /// Show the Discovery tab (opens it if closed).
         OpenDiscovery,
+        /// Show the Server tab (opens it if closed): sessions, kept hosts
+        /// and scheduled snippets on the OpnTerm servers (#86).
+        OpenServer,
         /// Focus the Dashboard's host filter.
         FocusDashboardFilter,
     ]

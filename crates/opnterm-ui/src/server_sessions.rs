@@ -93,6 +93,12 @@ impl ServerSessions {
         cx.try_global::<ServerSessions>()
     }
 
+    /// Some server account is signed in (the tab strip's Server button
+    /// shows).
+    pub fn any(cx: &App) -> bool {
+        Self::get(cx).is_some_and(|s| !s.live.is_empty())
+    }
+
     pub fn session(&self, a: AccountId) -> Option<&LiveSession> {
         self.live.get(&a)
     }

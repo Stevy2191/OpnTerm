@@ -25,6 +25,10 @@ pub enum TabKind {
     /// Network discovery: scan, the devices found and actions on them
     /// (one per window).
     Discovery,
+    /// What runs and is kept on the OpnTerm servers for the signed-in
+    /// accounts: sessions, kept hosts, scheduled snippets (one per window,
+    /// #86).
+    Server,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -67,6 +71,8 @@ pub struct Tab {
 pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
 /// Title of the Discovery tab.
 pub const DISCOVERY_TAB_TITLE: &str = "Discovery";
+/// Title of the Server tab.
+pub const SERVER_TAB_TITLE: &str = "Server";
 
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
@@ -273,6 +279,24 @@ impl Workbench {
             return (id, false);
         }
         let id = self.open(TabKind::Discovery, DISCOVERY_TAB_TITLE.to_string());
+        self.set_status(id, TabStatus::Connected);
+        (id, true)
+    }
+
+    /// Shows the Server tab: activates the open one, or opens it in the
+    /// focused pane (one per window). Returns the tab and whether it was
+    /// opened now.
+    pub fn open_server(&mut self) -> (TabId, bool) {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Server)
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return (id, false);
+        }
+        let id = self.open(TabKind::Server, SERVER_TAB_TITLE.to_string());
         self.set_status(id, TabStatus::Connected);
         (id, true)
     }

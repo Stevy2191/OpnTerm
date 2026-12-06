@@ -238,6 +238,22 @@ fn one_discovery_tab_per_window() {
 }
 
 #[test]
+fn one_server_tab_per_window() {
+    let mut w = Workbench::new();
+    let (s, new) = w.open_server();
+    assert!(new);
+    assert_eq!(w.tab(s).unwrap().title, "Server");
+    assert_eq!(w.tab(s).unwrap().status, TabStatus::Connected);
+    let l = w.open(TabKind::Local, "l".into());
+    assert_eq!(w.active_tab(), Some(l));
+    assert_eq!(w.open_server(), (s, false));
+    assert_eq!(w.active_tab(), Some(s));
+    assert_eq!(w.tabs().filter(|t| t.kind == TabKind::Server).count(), 1);
+    w.close(s);
+    assert!(w.open_server().1);
+}
+
+#[test]
 fn one_metrics_tab_per_host_per_window() {
     let mut w = Workbench::new();
     let (h1, h2) = (HostId::new(), HostId::new());
