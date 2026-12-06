@@ -71,6 +71,8 @@ pub struct ConnectPlan {
     pub known_hosts: Vec<KnownHostEntry>,
     /// "Start in tmux" (SSH): the tmux session this tab attaches to.
     pub tmux_session: Option<String>,
+    /// The tab browses the host's tmux sessions (#85).
+    pub browse_tmux: bool,
     /// Things the browser leaves out (shown to the user, not errors).
     pub notes: Vec<String>,
     /// Which highlighting profile the terminal uses.
@@ -87,8 +89,18 @@ impl ConnectPlan {
         self.jumps.first().unwrap_or(&self.target)
     }
 
+    /// The plan for a tab that browses the host's tmux sessions instead.
+    pub fn browsing_tmux(mut self) -> Self {
+        self.tmux_session = None;
+        self.browse_tmux = true;
+        self
+    }
+
     /// What to run instead of the login shell.
     pub fn command(&self) -> Option<String> {
+        if self.browse_tmux {
+            return Some(opnterm_core::tmux::tmux_browse_command());
+        }
         self.tmux_session
             .as_deref()
             .map(opnterm_core::tmux::tmux_command)
@@ -312,6 +324,7 @@ pub fn plan(
         jumps,
         known_hosts: ws.known_hosts.clone(),
         tmux_session,
+        browse_tmux: false,
         notes,
         device_profile: eff.device_profile.value.clone(),
         server_sessions: eff.server_sessions.value,
@@ -697,5 +710,15 @@ mod tests {
         assert!(p.command().unwrap().contains("opnterm-web-server"));
         let p = plan(&w, h, &["opnterm-web-server"]).unwrap();
         assert_eq!(p.tmux_session.as_deref(), Some("opnterm-web-server-2"));
+    }
+
+    #[test]
+    fn a_tmux_browser_tab_runs_the_session_tree() {
+        let mut w = ws();
+        let h = add_host(&mut w, "Web Server", Protocol::Ssh);
+        host_mut(&mut w, h).settings.tmux = Inheritable::Value(true);
+        let p = plan(&w, h, &[]).unwrap().browsing_tmux();
+        assert!(p.tmux_session.is_none());
+        assert!(p.command().unwrap().contains("choose-tree"));
     }
 }

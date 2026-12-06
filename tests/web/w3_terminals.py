@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Terminals (phase W3): SSH with a saved password and a saved key, the host
 key question, keyboard-interactive sign-in, Telnet direct (with its warning)
-and through a jump host, tmux surviving a reconnect, the PTY following the
+and through a jump host, tmux surviving a reconnect and its sessions' tree, the PTY following the
 window size, locking with sessions open, closing and signing out."""
 import json
 import os
@@ -125,6 +125,16 @@ with Browser(1300, 800) as b:
     b.type("echo $MARK")
     wait_screen("kept-42", "the same tmux session")
     print("8 reconnected to the same tmux session")
+
+    # #85: the host's tmux sessions, in tmux's own tree (windows and panes).
+    b.row_menu("tmux-box", "tmux sessions")
+    b.wait("[...document.querySelectorAll('.tabstrip .tab-title')].some(t => t.innerText.trim() == 'tmux: tmux-box')",
+           "the tmux sessions tab", 20)
+    wait_screen("windows", "the session tree", 30)
+    tree = b.js(ACTIVE + ".querySelector('.xterm-rows').innerText")
+    assert "opnterm-tmux-box" in tree, tree
+    b.shot("w3-8b-tmux-sessions.png")
+    print("8b tmux sessions: the tree lists opnterm-tmux-box")
 
     # Locked: terminals hidden, still running after unlocking.
     b.settings("Lock")

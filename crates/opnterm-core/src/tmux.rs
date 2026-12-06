@@ -67,6 +67,25 @@ pub fn tmux_command(session: &str) -> String {
     format!("sh -c {}", shell_quote(&script))
 }
 
+/// The command for a terminal that browses the host's tmux sessions
+/// (#85, the web page): tmux's own tree of every session with its windows
+/// and panes, previewed (Enter attaches, x kills, and once attached the
+/// usual prefix-$ renames). With no session it says so and starts the
+/// login shell; without tmux, [`NO_TMUX_NOTE`].
+pub fn tmux_browse_command() -> String {
+    let script = format!(
+        "PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; \
+         if ! command -v tmux >/dev/null 2>&1; then \
+           printf \"%s\\r\\n\" {note}; exec \"${{SHELL:-/bin/sh}}\" -l; fi; \
+         if ! tmux has-session 2>/dev/null; then \
+           printf \"%s\\r\\n\" {none}; exec \"${{SHELL:-/bin/sh}}\" -l; fi; \
+         exec tmux attach-session \\; set-option mouse on \\; choose-tree -Zs",
+        note = shell_quote(NO_TMUX_NOTE),
+        none = shell_quote("No tmux sessions run on this host."),
+    );
+    format!("sh -c {}", shell_quote(&script))
+}
+
 // ----- session browser -----
 
 /// One pane of a tmux window.

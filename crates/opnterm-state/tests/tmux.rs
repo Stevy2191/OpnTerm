@@ -165,3 +165,15 @@ fn commands_work_with_real_tmux() {
     run(&tmux_op_command(&TmuxOp::KillSession(sid)));
     assert!(parse_tmux_list(&run(&tmux_list_command()).0).is_empty());
 }
+
+#[test]
+fn the_session_browser_command_opens_tmuxs_tree_or_says_there_is_none() {
+    let c = opnterm_core::tmux::tmux_browse_command();
+    assert!(c.starts_with("sh -c "), "{c}");
+    // Every session, with its windows and panes, previewed; Enter attaches.
+    assert!(c.contains("choose-tree -Zs"), "{c}");
+    assert!(c.contains("has-session"), "{c}");
+    assert!(c.contains("No tmux sessions run on this host."), "{c}");
+    // Without tmux: the note, then the login shell.
+    assert!(c.contains("command -v tmux"), "{c}");
+}

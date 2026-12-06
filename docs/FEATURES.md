@@ -215,6 +215,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   live preview of the selected pane. Create, rename, split and kill sessions, windows
   and panes, and **Attach** opens a terminal tab in that session at the window and pane
   you picked.
+- On the server's web page, **tmux sessions** on an SSH host's menu opens a terminal
+  tab with tmux's own tree of every session, window and pane, previewed: Enter
+  attaches, `x` kills, and once attached prefix-`$` renames. GNU screen isn't
+  supported yet.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

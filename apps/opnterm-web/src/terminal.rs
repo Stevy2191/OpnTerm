@@ -603,6 +603,23 @@ pub fn quick_connect(
 }
 
 pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
+    open_host_as(ctx, terms, workspace, host, place, false);
+}
+
+/// A tab that browses the host's tmux sessions (#85): tmux's own tree of
+/// sessions, windows and panes.
+pub fn open_tmux_browser(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId) {
+    open_host_as(ctx, terms, workspace, host, Place::Here, true);
+}
+
+fn open_host_as(
+    ctx: Ctx,
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    place: Place,
+    browse: bool,
+) {
     if !ctx.server.get_untracked().browser_terminals() {
         ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
         return;
@@ -617,6 +634,7 @@ pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, p
     let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
     let planned = ctx.with_workspace(workspace, |w| plan_for(ctx, w, host, &refs));
     let p = match planned {
+        Some(Ok(p)) if browse => p.browsing_tmux(),
         Some(Ok(p)) => p,
         Some(Err(e)) => {
             ctx.plan_error(workspace, &e);
@@ -643,7 +661,11 @@ pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, p
         }
         let tab = Tab {
             id: 0,
-            title: p.target.name.clone(),
+            title: if browse {
+                format!("tmux: {}", p.target.name)
+            } else {
+                p.target.name.clone()
+            },
             workspace,
             host,
             state: TabState::Connecting,

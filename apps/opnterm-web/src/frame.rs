@@ -414,6 +414,12 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             }
             if d.has_files && terminals {
                 out.push(act("Open files", move || open_files(ctx, ws, h)));
+                out.push(act("tmux sessions", move || {
+                    ctx.workspace.set(Some(ws));
+                    ctx.selected.set(Some(Sel::Host(h)));
+                    crate::terminal::open_tmux_browser(ctx, ctx.terms, ws, h);
+                    leave_drawer(ctx);
+                }));
             }
             let running = ctx
                 .on_server
