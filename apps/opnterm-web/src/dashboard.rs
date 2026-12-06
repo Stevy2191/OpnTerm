@@ -250,11 +250,79 @@ pub(crate) fn DashboardSide() -> impl IntoView {
     }
 }
 
-/// The Dashboard's main part: every checked host with its figures.
+/// Where the Dashboard's Cards or Table choice is kept in this browser.
+const LAYOUT_KEY: &str = "opnterm.dashboard-layout";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok().flatten()
+}
+
+/// A bar with its label and figure, on a host's card.
+fn card_meter(label: &'static str, pct: Option<u8>, text: Option<String>) -> impl IntoView {
+    view! {
+        <div class="hc-meter">
+            <span class="muted small">{label}</span>
+            {meter(pct)}
+            {text.map(|t| view! { <span class="muted small hc-sub">{t}</span> })}
+        </div>
+    }
+}
+
+/// One host's card (#67, as in the app): its status, CPU, memory and disk,
+/// the fullest disk, Docker and uptime. A click opens its Metrics.
+fn host_card(ctx: Ctx, r: Row) -> impl IntoView {
+    let id = r.host;
+    let fullest = r.fullest.clone();
+    let docker = r.docker.map(|(ok, all)| format!("{ok}/{all} healthy"));
+    let uptime = r.uptime_secs.map(uptime_text);
+    let note = r.issue.map(str::to_string);
+    let tone = r.badge.tone();
+    view! {
+        <article
+            class=format!("host-card {tone}")
+            tabindex="0"
+            on:click=move |_| ctx.show_metrics(id)
+            on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { ctx.show_metrics(id) }
+        >
+            <header>
+                <span class="hc-name">{r.name.clone()}</span>
+                {badge_view(r.badge, r.stale, r.at_ms)}
+            </header>
+            <div class="muted small mono hc-addr">{r.address.clone()}</div>
+            {note.map(|n| view! { <div class="muted small">{n}</div> })}
+            {card_meter("CPU", r.cpu.map(|c| c.clamp(0.0, 100.0) as u8), None)}
+            {card_meter("Memory", r.mem, None)}
+            {card_meter(
+                "Disk",
+                r.disk,
+                fullest.map(|(m, p)| format!("fullest: {m} {p} %")),
+            )}
+            <footer class="muted small">
+                <span>{uptime.map(|u| format!("up {u}")).unwrap_or_else(|| "\u{2014}".into())}</span>
+                {docker.map(|d| view! { <span>{format!("Docker {d}")}</span> })}
+            </footer>
+        </article>
+    }
+}
+
+/// The Dashboard's main part: every checked host with its figures, as
+/// cards (the default, as in the app) or a table.
 #[component]
 pub(crate) fn DashboardTable() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let monitor = expect_context::<Monitor>();
+    let cards = RwSignal::new(
+        storage()
+            .and_then(|s| s.get_item(LAYOUT_KEY).ok().flatten())
+            .as_deref()
+            != Some("table"),
+    );
+    let set_layout = move |as_cards: bool| {
+        cards.set(as_cards);
+        if let Some(s) = storage() {
+            let _ = s.set_item(LAYOUT_KEY, if as_cards { "cards" } else { "table" });
+        }
+    };
     let row_view = move |r: Row| {
         let id = r.host;
         let docker = r.docker.map(|(ok, all)| format!("{ok}/{all}"));
@@ -277,7 +345,7 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                 <td class="metric">{meter(r.cpu.map(|c| c.clamp(0.0, 100.0) as u8))}</td>
                 <td class="metric">{meter(r.mem)}</td>
                 <td class="metric">{meter(r.disk)}</td>
-                <td class="muted small hide-narrow">
+                <td class="muted small">
                     {r.uptime_secs.map(uptime_text).unwrap_or_else(|| "\u{2014}".into())}
                     {docker.map(|d| view! { <div>{format!("Docker {d}")}</div> })}
                 </td>
@@ -285,7 +353,29 @@ pub(crate) fn DashboardTable() -> impl IntoView {
         }
     };
     view! {
-        <h2>"Dashboard"</h2>
+        <div class="dash-head">
+            <h2>"Dashboard"</h2>
+            <div class="segs dash-layout" role="group" aria-label="Show the hosts as">
+                <button
+                    type="button"
+                    class="seg"
+                    class:current=move || cards.get()
+                    aria-pressed=move || cards.get().to_string()
+                    on:click=move |_| set_layout(true)
+                >
+                    "Cards"
+                </button>
+                <button
+                    type="button"
+                    class="seg"
+                    class:current=move || !cards.get()
+                    aria-pressed=move || (!cards.get()).to_string()
+                    on:click=move |_| set_layout(false)
+                >
+                    "Table"
+                </button>
+            </div>
+        </div>
         {move || match model(ctx, monitor, &monitor.filter.get()) {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
@@ -317,6 +407,15 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                     .last_ms
                     .map(|t| format!("Updated {}", age_text(browser::unix_ms() - t)))
                     .unwrap_or_default();
+                if cards.get() {
+                    return view! {
+                        <p class="muted small">{updated}</p>
+                        <div class="host-cards">
+                            {d.rows.into_iter().map(|r| host_card(ctx, r)).collect_view()}
+                        </div>
+                    }
+                    .into_any();
+                }
                 view! {
                     <p class="muted small">{updated}</p>
                     <div class="table-wrap">
@@ -328,7 +427,7 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                                     <th>"CPU"</th>
                                     <th>"Memory"</th>
                                     <th>"Disk"</th>
-                                    <th class="hide-narrow">"Uptime"</th>
+                                    <th>"Uptime"</th>
                                 </tr>
                             </thead>
                             <tbody>{d.rows.into_iter().map(row_view).collect_view()}</tbody>

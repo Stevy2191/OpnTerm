@@ -318,6 +318,27 @@ button:disabled { opacity: 0.6; cursor: default; }
 .dashboard-page .dash-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .dashboard-page > .card { width: 100%; margin: 0; }
 .dash-hosts { padding: 12px 16px; }
+/* The Dashboard's Cards or Table switch, and a card per host (#67). */
+.dash-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+.dash-head h2 { margin: 0; flex: 1; }
+.dash-layout { flex: none; }
+.host-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.host-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px; cursor: pointer;
+  border: 1px solid var(--border); border-left: 3px solid var(--ok); border-radius: 8px; background: var(--card);
+}
+.host-card.warn { border-left-color: var(--warn); }
+.host-card.err { border-left-color: var(--err); }
+.host-card.off, .host-card.busy { border-left-color: var(--muted); }
+.host-card:hover { background: var(--hover); }
+.host-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.host-card header { display: flex; align-items: center; gap: 8px; }
+.host-card .hc-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-card .hc-addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hc-meter { display: grid; grid-template-columns: 56px 1fr; align-items: center; column-gap: 8px; }
+.hc-meter .meter { width: 100%; }
+.hc-meter .hc-sub { grid-column: 2; }
+.host-card footer { display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; }
 
 /* Signed out: sign-in, two-factor, lock, set-up, in the app's unlock
    dialog (vault_dialogs.rs): a 440 px panel centred on the skin's
@@ -839,7 +860,13 @@ td.metric { white-space: nowrap; }
 .meter .fill.warn { background: var(--warn); }
 .meter .fill.err { background: var(--err); }
 .metric .num { font-size: calc(13px * var(--z)); }
-@media (max-width: 720px) { .hide-narrow { display: none; } .meter { width: 32px; } }
+/* A narrow window keeps every column (#60): the table scrolls sideways,
+   the Host column pinned on the left. */
+@media (max-width: 720px) { .meter { width: 32px; } }
+.dash-table { min-width: 560px; }
+.dash-table th:first-child, .dash-table td:first-child {
+  position: sticky; left: 0; z-index: 1; background: var(--card);
+}
 .metrics-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .metrics-head h2 { margin: 0; }
 .status-line { display: flex; align-items: center; gap: 10px; }

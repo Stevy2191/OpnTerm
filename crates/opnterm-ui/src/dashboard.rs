@@ -142,6 +142,43 @@ impl Columns {
         cells.iter().sum::<f32>() + mem + (cells.len() - 1) as f32 * self.gap + 26.0
     }
 
+    /// The optional columns left out at this width, in the header's
+    /// order (#60): the header says so, and each row's tooltip has their
+    /// values.
+    fn hidden(&self) -> Vec<&'static str> {
+        [
+            (!self.address, "Address"),
+            (!self.memory, "Memory"),
+            (!self.fullest, "Fullest disk"),
+            (!self.docker, "Docker"),
+            (!self.uptime, "Uptime"),
+        ]
+        .into_iter()
+        .filter_map(|(hidden, name)| hidden.then_some(name))
+        .collect()
+    }
+
+    /// The values of the hidden columns for one row, a line each.
+    fn hidden_values(&self, r: &HostRow) -> String {
+        let dash = || "\u{2014}".to_string();
+        self.hidden()
+            .into_iter()
+            .map(|name| {
+                let v = match name {
+                    "Address" => r.address.clone(),
+                    "Memory" => mem_value(r).map_or_else(dash, |v| v.1),
+                    "Fullest disk" => fullest_value(r).map_or_else(dash, |v| v.1),
+                    "Docker" => r
+                        .docker
+                        .map_or_else(dash, |(ok, all)| format!("{ok}/{all} healthy")),
+                    _ => r.uptime.map_or_else(dash, uptime_text),
+                };
+                format!("{name}: {v}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn for_width(w: f32) -> Self {
         let mut c = Columns::WIDE;
         if c.base() > w {
@@ -784,6 +821,31 @@ fn header_row(cols: Columns, theme: &Theme) -> gpui::Div {
         .when(cols.docker, |d| d.child(h("Docker", col::DOCKER)))
         .when(cols.uptime, |d| d.child(h("Uptime", col::UPTIME)))
         .child(h("Status", cols.badge))
+        .children(hidden_marker(cols, theme))
+}
+
+/// "+3" at the header's end when columns are left out (#60), naming them.
+fn hidden_marker(cols: Columns, theme: &Theme) -> Option<gpui::Stateful<gpui::Div>> {
+    let hidden = cols.hidden();
+    if hidden.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .id("dash-hidden-cols")
+            .flex_shrink_0()
+            .px(px(5.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme.border)
+            .text_color(theme.text_muted)
+            .child(format!("+{}", hidden.len()))
+            .tooltip(tooltip(format!(
+                "Hidden at this width: {}. Point at a host to see them, or make the window \
+                 wider.",
+                hidden.join(", ")
+            ))),
+    )
 }
 
 fn group_header(
@@ -939,8 +1001,12 @@ impl DashboardView {
             .tooltip(tooltip(row.address.clone()));
         let docker = row.docker.map(|(ok, all)| format!("{ok}/{all} healthy"));
         let badge_color = status_color(row.badge, theme);
+        // The values of the columns left out at this width (#60).
+        let hidden = (!cols.hidden().is_empty())
+            .then(|| format!("{}\n{}", row.name, cols.hidden_values(row)));
         div()
             .id(("dash-row", ix))
+            .when_some(hidden, |d, text| d.tooltip(tooltip(text)))
             .flex()
             .flex_row()
             .items_center()
@@ -1665,5 +1731,19 @@ mod tests {
         let half = Columns::for_width(480.0);
         assert!(!half.fullest && !half.address && !half.uptime && !half.docker);
         assert!(half.memory);
+    }
+
+    #[test]
+    fn hidden_columns_are_named() {
+        // Nothing hidden when everything fits.
+        assert!(Columns::for_width(1300.0).hidden().is_empty());
+        // A narrow list names what it dropped, in the header's order (#60).
+        assert_eq!(
+            Columns::for_width(480.0).hidden(),
+            ["Address", "Fullest disk", "Docker", "Uptime"]
+        );
+        let tiny = Columns::for_width(300.0);
+        assert_eq!(tiny.hidden().first(), Some(&"Address"));
+        assert!(tiny.hidden().contains(&"Memory"));
     }
 }

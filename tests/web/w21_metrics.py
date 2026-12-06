@@ -158,5 +158,33 @@ with Browser(1440, 1000) as b:
           ", ".join(texts(b, "#metrics-docker tbody td:first-child")))
     b.js("document.querySelector('.metrics-page').scrollIntoView(false)")
     b.shot("w21-2-tables.png")
+
+    # A narrow window keeps every Dashboard column (#60): the table scrolls
+    # sideways with the Host column pinned, Uptime included.
+    b.call("Emulation.setDeviceMetricsOverride", width=420, height=900, deviceScaleFactor=1, mobile=False)
+    b.js("document.querySelector('.page-tab').click()")
+    # Cards first (#67, as in the app): one per host, with its meters.
+    b.wait("!!document.querySelector('.host-cards .host-card')", "the host cards")
+    card = b.js("[...document.querySelectorAll('.host-card')].find(c => c.innerText.includes('modern')).innerText")
+    for part in ("CPU", "Memory", "Disk", "fullest: /mnt/media", "Docker 14/17 healthy"):
+        assert part in card, (part, card)
+    b.shot("w21-3-cards.png")
+    print("7a the Dashboard's host cards: meters, fullest disk, Docker")
+    b.js("window.__click('.dash-layout .seg', 'Table')")
+    assert b.js("localStorage.getItem('opnterm.dashboard-layout')") == "table"
+    b.wait("!!document.querySelector('.dash-table tbody tr')", "the Dashboard's hosts")
+    heads = texts(b, ".dash-table thead th")
+    assert "Uptime" in heads, heads
+    shown = b.js("[...document.querySelectorAll('.dash-table thead th')].every(t => t.offsetWidth > 0)")
+    assert shown, "a hidden column"
+    wrap = b.js("(() => { const w = document.querySelector('.dash-hosts .table-wrap');"
+                " return [w.scrollWidth, w.clientWidth]; })()")
+    assert wrap[0] > wrap[1], wrap
+    b.js("document.querySelector('.dash-hosts .table-wrap').scrollLeft = 1000")
+    left = b.js("Math.round(document.querySelector('.dash-table tbody td').getBoundingClientRect().left"
+                " - document.querySelector('.dash-hosts .table-wrap').getBoundingClientRect().left)")
+    assert left <= 1, left
+    b.shot("w21-4-narrow.png")
+    print("7 a narrow Dashboard keeps every column, scrolls sideways, Host pinned")
     b.assert_clean("metrics")
 print("w21_metrics passed")
