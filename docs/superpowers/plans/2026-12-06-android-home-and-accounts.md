@@ -1,6 +1,7 @@
 # Android: Home screen, bottom navigation and server accounts
 
-Status: draft plan, nothing built yet. Inspired by the layout of another self-hosted
+Status: **to do**, not started (roadmap row S). The account switcher is wanted on the
+Mac/Linux app as well as Android; see "Desktop account switcher" below. Inspired by the layout of another self-hosted
 SSH manager's Android app (screenshots reviewed 2026-12-06); we take the ideas, not its
 name, branding or look. OpnTerm keeps its own skin and wording.
 
@@ -111,6 +112,19 @@ Each stage ships on its own and keeps `cargo fmt/clippy/test` and the Android bu
 ### Stage 6: search
 - Top-bar search across hosts, open sessions and snippets of the active profile;
   results open the host, focus the session or run the snippet.
+
+## Desktop account switcher (Mac and Linux)
+
+The same account model as stage 4, so the sidebar stays uncluttered:
+- An account menu at the top of the sidebar: icon, account name, sync state, and a
+  menu with "This device", each linked server, "Link a server" and unlink.
+- The sidebar, Dashboard and Snippets show the active account's data only. Open tabs
+  keep running across a switch and carry a small tag naming their account (the
+  "Server" tab tag from 0.4.5 is the starting point).
+- Each account keeps its own vault and state database, as on the phone; share the
+  profile code in `opnterm-core`/`opnterm-state` so both apps use one implementation.
+- A shortcut to switch accounts (Cmd/Ctrl+Shift+1..9) and an entry in the command
+  palette.
 
 ## Open questions
 1. Profiles per server (as above), or one merged host list with a server filter? The

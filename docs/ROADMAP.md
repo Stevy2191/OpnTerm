@@ -18,6 +18,7 @@ Back to the [README](../README.md).
 | **7** | Automation scripts | Planned |
 | **W** | Windows app: the desktop app on Windows 10 and 11 (x86-64 and Arm), with an installer and in-app updates | Planned |
 | **A** | Android app: vault with fingerprint unlock, hosts, SSH/Telnet terminal with an extra-keys row, background sessions, WireGuard networks, signed APK updates (Obtainium works too); host sync and QR pairing once the server is ready | In progress |
+| **S** | Account switcher, to do: switch between "This device" (no server) and each linked server from the top of the window (Mac and Linux) or screen (Android), with open tabs kept running across a switch, so every server's hosts don't crowd one sidebar. On Android it comes with a Home screen and a bottom bar; see the [plan](superpowers/plans/2026-12-06-android-home-and-accounts.md) | Planned |
 
 ## Phase 4: the gateway
 
