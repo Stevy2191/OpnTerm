@@ -42,7 +42,7 @@ and how to verify your download.
 5. **Keep an eye on things**: the **Dashboard** (⌘0) shows which hosts are up and how
    their CPU, memory and disks are doing.
 
-On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+K to search hosts) so plain Ctrl
+On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+K for the Go to palette) so plain Ctrl
 keys reach the terminal.
 
 ## Highlights

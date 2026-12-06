@@ -1015,6 +1015,134 @@ impl Shell {
             .update(cx, |p, cx| p.set_context(ws, profile, selected, cx));
     }
 
+    /// The command palette, over tabs, hosts, snippets, pages and actions.
+    fn show_palette(&mut self, cx: &mut Context<Self>) {
+        use opnterm_core::palette::{Entry, Kind};
+        use opnterm_ui::PaletteTarget as T;
+        let entry = |kind, title: &str, detail: String, target| Entry {
+            kind,
+            title: title.to_string(),
+            detail,
+            target,
+        };
+        let mut v = Vec::new();
+        for t in self.workbench.read(cx).tabs() {
+            v.push(entry(Kind::Tab, &t.title, String::new(), T::Tab(t.id)));
+        }
+        {
+            let data = self.data.read(cx);
+            for w in data.workspaces() {
+                let Some(snap) = data.snapshot(w.id) else {
+                    continue;
+                };
+                let space = opnterm_core::same_machine::Space {
+                    workspace: w,
+                    folders: &snap.folders,
+                    hosts: &snap.hosts,
+                    credentials: &snap.credentials,
+                };
+                for h in &snap.hosts {
+                    let detail = format!(
+                        "{} \u{b7} {} \u{b7} {}",
+                        w.name,
+                        opnterm_core::same_machine::host_path(&space, h),
+                        h.address
+                    );
+                    v.push(entry(Kind::Host, &h.name, detail, T::Host(w.id, h.id)));
+                }
+                for sn in &snap.snippets {
+                    let first = sn.body.lines().next().unwrap_or_default();
+                    let detail = format!("{} \u{b7} {first}", w.name);
+                    v.push(entry(
+                        Kind::Snippet,
+                        &sn.name,
+                        detail,
+                        T::Snippet(sn.clone()),
+                    ));
+                }
+            }
+        }
+        let page =
+            |title: &str, detail: &str, target| entry(Kind::Page, title, detail.into(), target);
+        v.push(page("Dashboard", "Hosts, checks and alerts", T::Dashboard));
+        if opnterm_ui::server_sessions::ServerSessions::any(cx) {
+            v.push(page(
+                "Server",
+                "Running sessions, kept hosts, scheduled snippets",
+                T::Server,
+            ));
+        }
+        v.push(page(
+            "Discovery",
+            "Network scans and inventory",
+            T::Discovery,
+        ));
+        v.push(page("Settings", "Settings", T::Settings));
+        let action =
+            |title: &str, detail: &str, target| entry(Kind::Action, title, detail.into(), target);
+        v.push(action(
+            "New host\u{2026}",
+            "In the selected workspace",
+            T::NewHost,
+        ));
+        v.push(action(
+            "Import SSH config\u{2026}",
+            "Into the selected workspace",
+            T::ImportSshConfig,
+        ));
+        v.push(action("Lock", "Lock the vaults", T::Lock));
+        let view = cx.new(|cx| opnterm_ui::Palette::new(v, cx));
+        cx.subscribe(&view, |this, _, pick: &opnterm_ui::PalettePick, cx| {
+            this.palette_pick(pick.0.clone(), cx);
+        })
+        .detach();
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn palette_pick(&mut self, t: opnterm_ui::PaletteTarget, cx: &mut Context<Self>) {
+        use opnterm_ui::PaletteTarget as T;
+        match t {
+            T::Tab(id) => self.update(cx, |w| w.activate(id)),
+            T::Host(ws, h) => self.open_host(ws, h, cx),
+            T::Snippet(sn) => {
+                // No questions: sent to this tab; else the snippets panel,
+                // which asks for the values.
+                let text = opnterm_core::snippets::placeholders(&sn.body)
+                    .is_empty()
+                    .then(|| {
+                        opnterm_core::snippets::render(&sn.body, &std::collections::BTreeMap::new())
+                            .ok()
+                    })
+                    .flatten();
+                match text {
+                    Some(text) => self.snippets_event(
+                        &SnippetsEvent::Send {
+                            name: sn.name,
+                            text,
+                            target: SendTarget::ThisTab,
+                        },
+                        cx,
+                    ),
+                    None => AppSettings::update(cx, |s| s.snippets_open = true),
+                }
+            }
+            T::Dashboard => self.update(cx, |w| {
+                w.open_dashboard();
+            }),
+            T::Server => self.open_server(cx),
+            T::Discovery => self.open_discovery(None, cx),
+            T::Settings => {
+                self.open_settings(cx);
+            }
+            T::NewHost => self.sidebar.update(cx, |s, cx| s.new_host_current(cx)),
+            T::ImportSshConfig => self
+                .sidebar
+                .update(cx, |s, cx| s.import_ssh_config_current(cx)),
+            T::Lock => self.lock(false, cx),
+        }
+        cx.notify();
+    }
+
     /// Sends a snippet's text to the tabs it targets, asking first when it
     /// goes to more than one.
     fn snippets_event(&mut self, ev: &SnippetsEvent, cx: &mut Context<Self>) {
@@ -2901,8 +3029,8 @@ impl Render for Shell {
                     this.sidebar
                         .update(cx, |s, cx| s.import_ssh_config_current(cx));
                 }))
-                .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
-                    this.sidebar.update(cx, |s, cx| s.focus_search(window, cx));
+                .on_action(cx.listener(|this, _: &FocusHostSearch, _, cx| {
+                    this.show_palette(cx);
                 }))
                 .on_action(cx.listener(|this, _: &opnterm_ui::SwitchAccount, _, cx| {
                     this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));

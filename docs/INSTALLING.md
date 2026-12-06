@@ -95,7 +95,7 @@ another package (a distribution's own, for example) is left to the package manag
 **View release** is offered instead. With **Install updates automatically** on, the
 update is downloaded and checked in the background and **Install now** only has to
 install it. You can always install the new release's package by hand as above. App shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K
-search hosts, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
+go to, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
 in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
 
 ## Moving to a new computer

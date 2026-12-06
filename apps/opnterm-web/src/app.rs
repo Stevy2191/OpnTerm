@@ -887,8 +887,16 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// Whether the keyboard is in a terminal.
+fn in_terminal() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.active_element())
+        .is_some_and(|e| e.closest(".xterm").ok().flatten().is_some())
+}
+
 /// The app's shortcuts, with Ctrl+Shift (or Cmd+Shift), as the app has them
-/// on Linux and Windows: K searches the hosts, D and E split right and
+/// on Linux and Windows: K opens the palette (as Ctrl+K outside a terminal), D and E split right and
 /// down, [ and ] go to the previous and next tab, 0 shows the Dashboard,
 /// comma opens Settings, B hides the sidebar, L locks; Ctrl+Alt+S shows the
 /// snippets. Closing a tab has none: browsers keep Ctrl+Shift+W.
@@ -900,6 +908,13 @@ fn watch_shortcuts(ctx: Ctx) {
         }
         let mods = ev.ctrl_key() || ev.meta_key();
         let code = ev.code();
+        // Ctrl+K: the palette, unless a terminal has the keyboard (where
+        // Ctrl+K erases to the end of the line); Ctrl+Shift+K always.
+        if mods && !ev.alt_key() && code == "KeyK" && (ev.shift_key() || !in_terminal()) {
+            ev.prevent_default();
+            crate::palette::open(ctx);
+            return;
+        }
         if mods && ev.alt_key() && !ev.shift_key() && code == "KeyS" {
             ev.prevent_default();
             ctx.terms.snippets_open.update(|o| *o = !*o);
@@ -911,7 +926,6 @@ fn watch_shortcuts(ctx: Ctx) {
         // Over a dialog only the dialog's keys count.
         let dialog = !ctx.dialogs.get_untracked().is_empty();
         match code.as_str() {
-            "KeyK" => crate::frame::focus_search(ctx),
             _ if dialog => return,
             "KeyD" => crate::frame::split_active(ctx, SplitDir::Horizontal),
             "KeyE" => crate::frame::split_active(ctx, SplitDir::Vertical),

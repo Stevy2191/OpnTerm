@@ -64,6 +64,7 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
             view! { <crate::importing::ImportDialog folder=folder /> }.into_any()
         }
         Dialog::Export => view! { <crate::importing::ExportDialog /> }.into_any(),
+        Dialog::Palette => view! { <crate::palette::PaletteDialog /> }.into_any(),
         Dialog::AddDevice => view! { <crate::discovery::AddDeviceDialog /> }.into_any(),
         Dialog::Switch => view! { <crate::topology::SwitchDialog /> }.into_any(),
         Dialog::Backup => view! { <crate::backups::BackupDialog /> }.into_any(),

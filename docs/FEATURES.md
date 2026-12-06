@@ -10,6 +10,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   right-click opens a menu with Copy, Paste and Open files here
 - Dragging a selection past the top or bottom edge scrolls the terminal (faster the
   further you go), so long output can be selected without the scroll wheel
+- **Go to** (⌘K; Ctrl+Shift+K on Linux; on the web page Ctrl+K, or Ctrl+Shift+K inside
+  a terminal): one box over open tabs, every workspace's hosts, snippets, the pages
+  and a few actions. Type to narrow it, Up and Down to move, Enter to open; a
+  snippet with no questions runs in the tab shown.
 - **Quick connect:** type an address in the host search (`user@host:port`,
   `nas.lan`, `telnet://switch:23`) and press Enter, or click **Connect to ...**, to
   open a terminal without saving a host first. The password is asked for, with the
@@ -332,7 +336,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | New local tab / close tab | ⌘T / ⌘W |
 | Previous / next tab | ⇧⌘[ / ⇧⌘] |
 | Split right / split down | ⌘D / ⇧⌘D |
-| Search hosts | ⌘K |
+| Go to: hosts, tabs, snippets, pages (command palette) | ⌘K |
 | Find in terminal | ⌘F |
 | Open files here (SSH tab) | ⇧⌘O |
 | Snippets panel | ⌥⌘S |
@@ -345,7 +349,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | Settings | ⌘, (or the ⚙ button under the sidebar) |
 | Quit | ⌘Q |
 
-On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K search hosts,
+On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K go to,
 Ctrl+Shift+0 Dashboard, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal.
 
 ## Bitwarden SSH agent

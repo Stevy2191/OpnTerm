@@ -26,6 +26,7 @@ pub mod metrics_store;
 pub mod model;
 pub mod network;
 pub mod order;
+pub mod palette;
 pub mod proxy;
 pub mod quick;
 pub mod reconnect;

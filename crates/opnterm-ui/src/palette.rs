@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The command palette (the search hosts key: Cmd+K, Ctrl+Shift+K on
+//! Linux): one box over open tabs, hosts, snippets, pages and actions.
+//! Up and Down move, Enter opens, Esc closes. The search is the web
+//! page's (`opnterm_core::palette`); the window makes the entries and acts
+//! on the one picked ([`PalettePick`]).
+
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px,
+};
+use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::model::Snippet;
+use opnterm_core::palette::{Entry, search};
+use opnterm_core::tabs::TabId;
+
+use crate::dialogs::Dismissed;
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::Theme;
+use crate::widgets::{backdrop, modal_panel};
+
+/// The most lines shown.
+const MAX: usize = 50;
+
+/// What an entry opens.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaletteTarget {
+    Tab(TabId),
+    Host(WorkspaceId, HostId),
+    Snippet(Snippet),
+    Dashboard,
+    Server,
+    Discovery,
+    Settings,
+    NewHost,
+    ImportSshConfig,
+    Lock,
+}
+
+/// The entry picked; the palette closes itself.
+pub struct PalettePick(pub PaletteTarget);
+
+pub struct Palette {
+    entries: Vec<Entry<PaletteTarget>>,
+    field: Entity<TextField>,
+    at: usize,
+    _sub: Subscription,
+}
+
+impl EventEmitter<Dismissed> for Palette {}
+impl EventEmitter<PalettePick> for Palette {}
+
+impl Focusable for Palette {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.field.focus_handle(cx)
+    }
+}
+
+impl Palette {
+    pub fn new(entries: Vec<Entry<PaletteTarget>>, cx: &mut Context<Self>) -> Self {
+        let field =
+            cx.new(|cx| TextField::new("", cx).placeholder("Hosts, tabs, snippets, pages\u{2026}"));
+        let sub = cx.subscribe(&field, |this: &mut Self, _, ev, cx| match ev {
+            TextFieldEvent::Submit => this.pick(this.at, cx),
+            TextFieldEvent::Cancel => cx.emit(Dismissed),
+            TextFieldEvent::Changed => {
+                this.at = 0;
+                cx.notify();
+            }
+        });
+        Palette {
+            entries,
+            field,
+            at: 0,
+            _sub: sub,
+        }
+    }
+
+    fn found(&self, cx: &App) -> Vec<&Entry<PaletteTarget>> {
+        search(&self.entries, self.field.read(cx).text(), MAX)
+    }
+
+    fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.found(cx).get(i).map(|e| e.target.clone()) else {
+            return;
+        };
+        cx.emit(Dismissed);
+        cx.emit(PalettePick(t));
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.found(cx).len();
+        if n > 0 {
+            self.at = (self.at as isize + by).rem_euclid(n as isize) as usize;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Palette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let found: Vec<(usize, &'static str, String, String)> = self
+            .found(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| (i, e.kind.label(), e.title.clone(), e.detail.clone()))
+            .collect();
+        let empty = found.is_empty();
+        let at = self.at;
+        let mut list = div()
+            .id("palette-list")
+            .flex()
+            .flex_col()
+            .max_h(px(420.0))
+            .overflow_y_scroll()
+            .p(px(4.0));
+        for (i, kind, title, detail) in found {
+            list = list.child(
+                div()
+                    .id(("palette-item", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(i == at, |d| d.bg(theme.accent_soft))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.at != i {
+                            this.at = i;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
+                    .child(
+                        div()
+                            .w(px(58.0))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(kind.to_uppercase()),
+                    )
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(title))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child(detail),
+                    ),
+            );
+        }
+        backdrop().child(
+            modal_panel(620.0, &theme)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    match e.keystroke.key.as_str() {
+                        "down" => this.step(1, cx),
+                        "up" => this.step(-1, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
+                .child(div().p(px(12.0)).child(self.field.clone()))
+                .child(list)
+                .when(empty, |d| {
+                    d.child(
+                        div()
+                            .px(px(16.0))
+                            .pb(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child("Nothing matches."),
+                    )
+                }),
+        )
+    }
+}

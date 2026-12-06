@@ -761,20 +761,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
     };
     let terminals = move || ctx.server.get().browser_terminals();
     let look = expect_context::<Look>();
-    let shortcut = if browser::is_mac() {
-        "\u{21e7}\u{2318}K"
-    } else {
-        "Ctrl+Shift+K"
-    };
-    // No keyboard shortcut to show on a phone.
-    let placeholder = move || {
-        let words = look.word("search_hosts");
-        if terms.phone.get() {
-            words.to_string()
-        } else {
-            format!("{words}  {shortcut}")
-        }
-    };
+    let placeholder = move || look.word("search_hosts").to_string();
     // New hosts go in the selected folder, or the selected host's.
     let here = move || match ctx.selected.get_untracked() {
         Some(Sel::Folder(f)) => Some(f),
@@ -1330,9 +1317,9 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 <button
                     type="button"
                     class="tab-new"
-                    title="Open a host: search the sidebar (Ctrl+Shift+K)"
+                    title="Open a host, a tab or a page (Ctrl+K)"
                     aria-label="Open a host"
-                    on:click=move |_| focus_search(ctx)
+                    on:click=move |_| crate::palette::open(ctx)
                 >
                     "+"
                 </button>
@@ -1452,25 +1439,6 @@ fn metrics_icon() -> impl IntoView {
             <rect x="8" y="0" width="2.5" height="10" rx="0.5" fill="currentColor" />
         </svg>
     }
-}
-
-/// Shows the sidebar and puts the cursor in its search.
-pub(crate) fn focus_search(ctx: Ctx) {
-    use wasm_bindgen::JsCast;
-    ctx.side_open.set(true);
-    set_timeout(
-        || {
-            if let Some(el) = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.get_element_by_id("host-search"))
-                .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok())
-            {
-                let _ = el.focus();
-                el.select();
-            }
-        },
-        std::time::Duration::from_millis(0),
-    );
 }
 
 fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) -> impl IntoView {

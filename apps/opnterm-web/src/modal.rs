@@ -44,6 +44,8 @@ pub(crate) enum Dialog {
     /// Save as host… from a quick-connect tab: the host editor with that
     /// host, saved under the same id so the tab keeps working.
     SaveQuick(HostId),
+    /// The command palette (Ctrl+K).
+    Palette,
     /// Import SSH config…, into the workspace or a folder of it.
     ImportSsh(Option<FolderId>),
     /// Import… (an `.opnterm` file), into the workspace or a folder of it.

@@ -710,6 +710,14 @@ impl SidebarView {
 
     /// Imports `~/.ssh/config` into the current workspace, in the selected
     /// folder (or the selected host's folder).
+    /// New host in the current workspace, in the selected folder.
+    pub fn new_host_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.current_workspace(cx) {
+            let folder = self.current_folder(cx);
+            self.edit_host(w, None, folder, cx);
+        }
+    }
+
     pub fn import_ssh_config_current(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.current_workspace(cx) {
             let folder = self.current_folder(cx);

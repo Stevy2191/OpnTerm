@@ -1358,3 +1358,18 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 }
 .dup-note p { margin: 0; flex: 1 1 260px; }
 .dup-note .actions { display: flex; gap: 8px; }
+/* The command palette (Ctrl+K). */
+.palette-back { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / 0.35); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+.palette {
+  width: min(640px, calc(100vw - 24px)); max-height: 70vh; display: flex; flex-direction: column;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 40px rgb(0 0 0 / 0.35); overflow: hidden;
+}
+.palette-input { margin: 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 12px 14px; font-size: 15px; background: transparent; }
+.palette-input:focus { outline: none; box-shadow: none; }
+.palette-list { list-style: none; margin: 0; padding: 4px; overflow-y: auto; }
+.palette-item { display: grid; grid-template-columns: 64px minmax(0, max-content) minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 6px 10px; border-radius: 6px; cursor: pointer; }
+.palette-item.current { background: var(--selected); }
+.palette-kind { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.palette-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.palette-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.palette-none { padding: 10px 14px; margin: 0; }

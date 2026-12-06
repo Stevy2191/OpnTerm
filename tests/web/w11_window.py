@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The window as in the apps (0.4.1): the app's fonts, a sidebar with the
 host tree, the title bar with the tabs, a status bar, right-click menus for
-hosts, the workspace, tabs and Settings, Ctrl+Shift+K and the host search,
+hosts, the workspace, tabs and Settings, Ctrl+Shift+K and the palette,
 hiding the sidebar, and the sidebar as a drawer on a phone."""
 import json
 import os
@@ -69,9 +69,9 @@ with Browser(1400, 860) as b:
     # Ctrl+Shift+K, then the search: Enter opens the first match.
     b.call("Input.dispatchKeyEvent", type="keyDown", key="K", code="KeyK", windowsVirtualKeyCode=75, modifiers=10)
     b.call("Input.dispatchKeyEvent", type="keyUp", key="K", code="KeyK", windowsVirtualKeyCode=75, modifiers=10)
-    b.wait("document.activeElement?.id == 'host-search'", "Ctrl+Shift+K to focus the search")
+    b.wait("document.activeElement?.classList.contains('palette-input')", "Ctrl+Shift+K to open the palette")
     b.call("Input.insertText", text="moder")
-    b.wait("document.querySelectorAll('.host-row').length == 2", "the search result")
+    b.wait("document.querySelector('.palette-item.current .palette-title')?.innerText == 'modern'", "the match")
     b.call("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13)
     b.wait("!!document.querySelector('.dialog') || window.__screen(0).includes('$')", "a terminal for the first match", 30)
     if b.js("!!document.querySelector('.dialog')"):
@@ -80,7 +80,7 @@ with Browser(1400, 860) as b:
     assert b.js(TABS + ".map(t => t.innerText.trim())")[0].startswith("modern"), b.js(TABS + ".map(t => t.innerText)")
     b.wait(STATUS + ".join(' ').includes('SSH · 127.0.0.1') && " + STATUS + ".includes('UTF-8')"
            " && " + STATUS + ".some(s => /^\\d+×\\d+$/.test(s))", "the terminal in the status bar")
-    print("3 Ctrl+Shift+K, a search and Enter opened a terminal; the status bar:", b.js(STATUS))
+    print("3 Ctrl+Shift+K, the palette and Enter opened a terminal; the status bar:", b.js(STATUS))
     b.shot("w11-3-terminal.png")
 
     # The page tab: the Dashboard and back; the tab's menu closes it.
