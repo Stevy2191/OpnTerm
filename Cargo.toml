@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "apps/opnterm-mac", "apps/opnterm-server", "apps/opnterm-web"]
 
 [workspace.package]
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.97"
