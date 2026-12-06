@@ -72,6 +72,8 @@ pub(crate) fn SshConfigDialog(folder: Option<FolderId>) -> impl IntoView {
     let ask_user = RwSignal::new(false);
     let rows = RwSignal::new(Vec::<ConfigRow>::new());
     let ticked = RwSignal::new(Vec::<bool>::new());
+    // Per row: the other workspaces that have it already (#89).
+    let elsewhere = RwSignal::new(Vec::<Option<String>>::new());
     let notes = RwSignal::new(Vec::<String>::new());
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
@@ -87,14 +89,50 @@ pub(crate) fn SshConfigDialog(folder: Option<FolderId>) -> impl IntoView {
         else {
             return error.set(Some("The workspace is locked.".into()));
         };
+        let found: Vec<Option<String>> = ctx
+            .with_vault(|v| {
+                let spaces: Vec<_> = v
+                    .workspaces
+                    .iter()
+                    .filter_map(opnterm_web_core::view::WorkspaceView::space)
+                    .collect();
+                r.iter()
+                    .map(|row| {
+                        let m = opnterm_web_core::core::same_machine::find_target_elsewhere(
+                            &spaces,
+                            ws,
+                            opnterm_web_core::core::model::Protocol::Ssh,
+                            &row.host.address,
+                            row.host.port,
+                            &row.user,
+                        );
+                        let mut names: Vec<String> = Vec::new();
+                        for e in m {
+                            if !names.contains(&e.workspace_name) {
+                                names.push(e.workspace_name);
+                            }
+                        }
+                        (!names.is_empty()).then(|| format!("also in {}", names.join(", ")))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let old = ticked.get_untracked();
         let same = old.len() == r.len();
+        // A host already in another workspace starts unticked.
         ticked.set(
             r.iter()
                 .enumerate()
-                .map(|(i, row)| if same { old[i] } else { row.selected })
+                .map(|(i, row)| {
+                    if same {
+                        old[i]
+                    } else {
+                        row.selected && found.get(i).is_none_or(Option::is_none)
+                    }
+                })
                 .collect(),
         );
+        elsewhere.set(found);
         rows.set(r);
         notes.set(n);
     };
@@ -203,6 +241,11 @@ pub(crate) fn SshConfigDialog(folder: Option<FolderId>) -> impl IntoView {
                     </span>
                 </label>
                 {r.existing.clone().map(|n| view! { <span class="pill">{format!("saved as {n}")}</span> })}
+                {move || {
+                    elsewhere
+                        .with(|e| e.get(i).cloned().flatten())
+                        .map(|t| view! { <span class="pill warn" title="Unticked: tick it to add it here too">{t}</span> })
+                }}
             </li>
         }
     };

@@ -38,6 +38,8 @@ pub struct SshConfigDialog {
     target_name: String,
     step: Step,
     rows: Vec<ConfigRow>,
+    /// Per row: the other workspaces that have it already (#89).
+    also_in: Vec<Vec<String>>,
     /// What the config reader skipped.
     notes: Vec<String>,
     error: Option<String>,
@@ -77,6 +79,7 @@ impl SshConfigDialog {
             target_name,
             step: Step::Results,
             rows: Vec::new(),
+            also_in: Vec::new(),
             notes: Vec::new(),
             error: None,
             focus: cx.focus_handle(),
@@ -107,6 +110,26 @@ impl SshConfigDialog {
             return;
         };
         self.rows = config_rows(&config, &snap, &home, &local_user_name(), check_key);
+        let data = self.data.read(cx);
+        self.also_in = self
+            .rows
+            .iter()
+            .map(|r| {
+                data.also_in(
+                    self.workspace,
+                    opnterm_core::model::Protocol::Ssh,
+                    &r.host.address,
+                    r.host.port,
+                    &r.user,
+                )
+            })
+            .collect();
+        // A host already in another workspace starts unticked.
+        for (r, also) in self.rows.iter_mut().zip(&self.also_in) {
+            if !also.is_empty() {
+                r.selected = false;
+            }
+        }
         self.notes = config.notes;
     }
 
@@ -212,30 +235,34 @@ impl SshConfigDialog {
                         .text_color(theme.text_muted)
                         .child(row.sign_in_text()),
                 );
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .when(i > 0, |d| d.border_t_1().border_color(theme.border))
-                    .child(
-                        checkbox(("ssh-config-row", i), row.selected, true, label, theme)
-                            .flex_1()
-                            .min_w_0()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.rows[i].selected = !this.rows[i].selected;
-                                cx.notify();
-                            })),
-                    )
-                    .children(
-                        row.existing
-                            .clone()
-                            .map(|name| pill(format!("saved as {name}"), theme.text_muted, theme)),
-                    ),
-            );
+            list =
+                list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .when(i > 0, |d| d.border_t_1().border_color(theme.border))
+                        .child(
+                            checkbox(("ssh-config-row", i), row.selected, true, label, theme)
+                                .flex_1()
+                                .min_w_0()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.rows[i].selected = !this.rows[i].selected;
+                                    cx.notify();
+                                })),
+                        )
+                        .children(
+                            row.existing.clone().map(|name| {
+                                pill(format!("saved as {name}"), theme.text_muted, theme)
+                            }),
+                        )
+                        .children(self.also_in.get(i).filter(|a| !a.is_empty()).map(|a| {
+                            pill(format!("also in {}", a.join(", ")), theme.warning, theme)
+                        })),
+                );
         }
         body.child(list)
     }

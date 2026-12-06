@@ -30,6 +30,7 @@ pub mod proxy;
 pub mod quick;
 pub mod reconnect;
 pub mod repo;
+pub mod same_machine;
 pub mod secret;
 pub mod server_session;
 pub mod session;

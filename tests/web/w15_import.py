@@ -244,6 +244,37 @@ with Browser(1300, 900) as b:
     b.shot("w15-4-new-workspace.png")
     print("6 the sealed file into a new workspace, Lab again, with every host")
 
+    # #89: a new host that is a machine already in the other workspace.
+    b.js("document.querySelector('.side-foot .new-host').click()")
+    b.dialog("New host")
+    b.js("window.__set('Name', 'web-again')")
+    b.js("window.__set('Address', '10.30.0.5')")
+    b.js("window.__set('Port', '2200')")
+    b.js("window.__seg('Credential', 'Just this host')")
+    b.js("window.__seg('Signs in with', 'Ask every time')")
+    b.js("window.__set('Username', 'deploy')")
+    b.save()
+    b.wait("!!window.__top()?.querySelector('.dup-note')", "the note that the host is in another workspace")
+    note = b.js("window.__top().querySelector('.dup-note p').innerText")
+    assert note.startswith("This host is already in ") and "cfg-web" in note, note
+    b.shot("w15-5-already-there.png")
+    b.click(".dup-note button", "Add anyway")
+    b.wait("!window.__top()", "the host saved anyway")
+    b.wait("!!window.__row('web-again')", "the new host")
+    print("6b a new host already in another workspace:", note)
+
+    # The SSH config again into the new workspace: its hosts are in Lab.
+    b.menu(".ws-head", "Import SSH config…")
+    b.dialog("Import SSH config into “Lab”")
+    b.set_files("#ssh-config-file", [config_path])
+    b.wait("document.querySelectorAll('#ssh-config-rows .config-row').length == 3", "the config's hosts")
+    b.wait("[...document.querySelectorAll('#ssh-config-rows .pill.warn')].some(p => p.innerText == 'also in Lab again')",
+           "the hosts marked as in Lab again")
+    b.shot("w15-6-also-in.png")
+    b.cancel()
+    b.wait("!window.__top()", "the dialog to close")
+    print("6c the SSH config marks hosts that are in another workspace")
+
     b.sync_now()
     b.assert_clean("7", expected=("401",))
 print("w15_import passed")

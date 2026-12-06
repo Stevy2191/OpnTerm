@@ -1174,6 +1174,56 @@ impl AppData {
         self.snapshots.get(&ws)
     }
 
+    /// The hosts of the other unlocked workspaces that are the same
+    /// machine as `host` (#89), which may be a draft not saved yet in
+    /// workspace `own`. Compared on this device only.
+    pub fn same_machine_elsewhere(
+        &self,
+        own: WorkspaceId,
+        host: &opnterm_core::model::Host,
+    ) -> Vec<opnterm_core::same_machine::Elsewhere> {
+        use opnterm_core::same_machine::{find_elsewhere, machine_key};
+        let Some(mine) = self.workspace(own).and_then(|w| unlocked_space(self, w)) else {
+            return Vec::new();
+        };
+        let key = machine_key(&mine, host);
+        find_elsewhere(&self.unlocked_spaces(), own, &key)
+    }
+
+    fn unlocked_spaces(&self) -> Vec<opnterm_core::same_machine::Space<'_>> {
+        self.workspaces
+            .iter()
+            .filter_map(|w| unlocked_space(self, w))
+            .collect()
+    }
+
+    /// The other unlocked workspaces with a host that reaches `address`
+    /// and `port` as `user` (#89): for an import's rows, by name.
+    pub fn also_in(
+        &self,
+        own: WorkspaceId,
+        protocol: opnterm_core::model::Protocol,
+        address: &str,
+        port: Option<u16>,
+        user: &str,
+    ) -> Vec<String> {
+        let found = opnterm_core::same_machine::find_target_elsewhere(
+            &self.unlocked_spaces(),
+            own,
+            protocol,
+            address,
+            port,
+            user,
+        );
+        let mut names: Vec<String> = Vec::new();
+        for e in found {
+            if !names.contains(&e.workspace_name) {
+                names.push(e.workspace_name);
+            }
+        }
+        names
+    }
+
     /// Input for [`crate::build_rows`].
     pub fn views(&self) -> Vec<WorkspaceView> {
         self.workspaces
@@ -1375,4 +1425,17 @@ impl AppData {
 /// together share the recovery seal (a random nonce makes it unique).
 fn shares_local_key(a: &VaultHeader, b: &VaultHeader) -> bool {
     a.format == b.format && !a.by_recovery.is_empty() && a.by_recovery == b.by_recovery
+}
+
+/// An unlocked workspace's records, for comparing hosts across workspaces.
+fn unlocked_space<'a>(
+    d: &'a AppData,
+    w: &'a Workspace,
+) -> Option<opnterm_core::same_machine::Space<'a>> {
+    d.snapshot(w.id).map(|s| opnterm_core::same_machine::Space {
+        workspace: w,
+        folders: &s.folders,
+        hosts: &s.hosts,
+        credentials: &s.credentials,
+    })
 }

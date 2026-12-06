@@ -424,3 +424,73 @@ fn local_workspaces_have_no_account() {
     assert!(d.is_unlocked(ws));
     assert!(d.accounts().is_empty());
 }
+
+#[test]
+fn a_host_already_in_another_unlocked_workspace_is_found() {
+    let kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, _) = d
+        .create_local_workspace("Home", "home password!", kdf)
+        .unwrap();
+    let (work, _) = d
+        .create_local_workspace("Work", "work password!", kdf)
+        .unwrap();
+    let web = host(home, "web");
+    d.save_host(&web).unwrap();
+    let draft = Host {
+        name: "web again".into(),
+        ..host(work, "x")
+    };
+    let found = d.same_machine_elsewhere(work, &draft);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].workspace, found[0].host), (home, web.id));
+    // Its own workspace doesn't count; another address matches nothing.
+    assert!(
+        d.same_machine_elsewhere(
+            home,
+            &Host {
+                workspace: home,
+                ..draft.clone()
+            }
+        )
+        .is_empty()
+    );
+    let other = Host {
+        address: "10.0.0.9".into(),
+        ..draft
+    };
+    assert!(d.same_machine_elsewhere(work, &other).is_empty());
+}
+
+#[test]
+fn an_import_row_already_in_another_workspace_is_found() {
+    let kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, _) = d
+        .create_local_workspace("Home", "home password!", kdf)
+        .unwrap();
+    let (work, _) = d
+        .create_local_workspace("Work", "work password!", kdf)
+        .unwrap();
+    d.save_host(&host(home, "web")).unwrap();
+    assert_eq!(
+        d.also_in(work, Protocol::Ssh, "10.0.0.1", None, ""),
+        vec!["Home".to_string()]
+    );
+    assert!(
+        d.also_in(home, Protocol::Ssh, "10.0.0.1", None, "")
+            .is_empty()
+    );
+    assert!(
+        d.also_in(work, Protocol::Ssh, "10.0.0.1", Some(2222), "")
+            .is_empty()
+    );
+}

@@ -1088,6 +1088,10 @@ fn HostEditor(
     });
     let base_settings = form.settings.clone();
     let save_base = base.clone();
+    // The same machine already in another workspace (#89): shown once on
+    // Save, which then needs "Add anyway".
+    let dup = RwSignal::new(None::<Vec<opnterm_web_core::core::same_machine::Elsewhere>>);
+    let dup_ok = RwSignal::new(false);
     let save = move || {
         if saving.get_untracked() {
             return;
@@ -1119,6 +1123,15 @@ fn HostEditor(
         if let Some(Err(e)) = ctx.with_ws(|w| check_jump(w, &host)) {
             return error.set(Some(e));
         }
+        if save_base.is_none() && !dup_ok.get_untracked() {
+            let found = ctx
+                .with_vault(|v| opnterm_web_core::view::same_machine_elsewhere(v, ws, &host))
+                .unwrap_or_default();
+            if !found.is_empty() {
+                tab.set(0);
+                return dup.set(Some(found));
+            }
+        }
         saving.set(true);
         ctx.change(Change::Host(Box::new(host)), move |r| {
             let _ = saving.try_set(false);
@@ -1133,6 +1146,44 @@ fn HostEditor(
                 }
             }
         });
+    };
+    let save: Rc<dyn Fn()> = Rc::new(save);
+    let add_anyway = StoredValue::new_local(save.clone());
+    let dup_note = move || {
+        dup.get().map(|found| {
+            let text = opnterm_web_core::core::same_machine::elsewhere_text(&found);
+            let first = found[0].clone();
+            view! {
+                <div class="dup-note" role="alert">
+                    <p>{text}</p>
+                    <span class="actions">
+                        <button
+                            type="button"
+                            class="secondary"
+                            on:click=move |_| {
+                                ctx.close(me);
+                                ctx.workspace.set(Some(first.workspace));
+                                ctx.selected.set(Some(Sel::Host(first.host)));
+                                ctx.side_open.set(true);
+                            }
+                        >
+                            "Open it"
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            on:click=move |_| {
+                                dup_ok.set(true);
+                                dup.set(None);
+                                add_anyway.with_value(|f| f());
+                            }
+                        >
+                            "Add anyway"
+                        </button>
+                    </span>
+                </div>
+            }
+        })
     };
     let left = base.as_ref().map(|b| {
         let n = b.name.clone();
@@ -1243,6 +1294,7 @@ fn HostEditor(
         }}
     };
     let body = view! {
+        {dup_note}
         {panel(0, tab, general)}
         {panel(1, tab, terminal_fields(settings, inh, kind))}
         {panel(2, tab, forwarding)}
@@ -1270,7 +1322,7 @@ fn HostEditor(
             }),
             saving.into(),
         )),
-        on_save: Rc::new(save),
+        on_save: save,
         on_close: Rc::new(move || ctx.close(me)),
         fixed: true,
     })

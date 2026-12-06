@@ -77,6 +77,37 @@ impl WorkspaceView {
     }
 }
 
+impl WorkspaceView {
+    /// The workspace's records, for comparing hosts across workspaces.
+    pub fn space(&self) -> Option<opnterm_core::same_machine::Space<'_>> {
+        Some(opnterm_core::same_machine::Space {
+            workspace: self.workspace.as_ref()?,
+            folders: &self.folders,
+            hosts: &self.hosts,
+            credentials: &self.credentials,
+        })
+    }
+}
+
+/// The hosts of the other workspaces that are the same machine as `host`
+/// (#89), which may be a draft not saved yet in workspace `own`.
+pub fn same_machine_elsewhere(
+    v: &VaultView,
+    own: WorkspaceId,
+    host: &Host,
+) -> Vec<opnterm_core::same_machine::Elsewhere> {
+    let Some(mine) = v.workspace(own).and_then(WorkspaceView::space) else {
+        return Vec::new();
+    };
+    let key = opnterm_core::same_machine::machine_key(&mine, host);
+    let spaces: Vec<_> = v
+        .workspaces
+        .iter()
+        .filter_map(WorkspaceView::space)
+        .collect();
+    opnterm_core::same_machine::find_elsewhere(&spaces, own, &key)
+}
+
 /// Every workspace the account's items describe.
 #[derive(Clone, Debug, Default)]
 pub struct VaultView {
@@ -513,6 +544,74 @@ pub fn copy_text(ws: &WorkspaceView, id: HostId, what: CopyWhat) -> Option<Zeroi
         _ => return None,
     };
     (!text.is_empty()).then(|| Zeroizing::new(text))
+}
+
+#[cfg(test)]
+mod same_machine_tests {
+    use super::*;
+    use opnterm_core::model::{HostSettings, Protocol, WorkspaceKind};
+    use opnterm_core::order::OrderKey;
+
+    fn ws(name: &str, hosts: &[(&str, &str)]) -> WorkspaceView {
+        let id = WorkspaceId::new();
+        WorkspaceView {
+            workspace: Some(Workspace {
+                id,
+                name: name.into(),
+                kind: WorkspaceKind::Local,
+                defaults: HostSettings::default(),
+            }),
+            hosts: hosts
+                .iter()
+                .map(|(n, a)| Host {
+                    id: HostId::new(),
+                    workspace: id,
+                    folder: None,
+                    name: (*n).into(),
+                    protocol: Protocol::Ssh,
+                    address: (*a).into(),
+                    port: None,
+                    order_key: OrderKey::first(),
+                    settings: HostSettings::default(),
+                })
+                .collect(),
+            ..WorkspaceView::default()
+        }
+    }
+
+    #[test]
+    fn a_new_host_is_matched_in_the_other_workspaces() {
+        let home = ws("Home", &[("nas", "nas.lan")]);
+        let local = ws("Local", &[]);
+        let draft = Host {
+            workspace: local.id(),
+            ..local_host(&local, "nas.LAN")
+        };
+        let v = VaultView {
+            workspaces: vec![home.clone(), local.clone()],
+            ..VaultView::default()
+        };
+        let found = same_machine_elsewhere(&v, local.id(), &draft);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].host, home.hosts[0].id);
+        assert!(
+            same_machine_elsewhere(&v, local.id(), &local_host(&local, "other.lan")).is_empty()
+        );
+    }
+
+    fn local_host(w: &WorkspaceView, address: &str) -> Host {
+        Host {
+            id: HostId::new(),
+            workspace: w.id(),
+            folder: None,
+            name: "draft".into(),
+            protocol: Protocol::Ssh,
+            address: address.into(),
+            port: None,
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        }
+    }
 }
 
 #[cfg(test)]

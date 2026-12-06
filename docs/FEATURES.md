@@ -20,6 +20,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   End), kept hosts with their tunnels, and scheduled snippets.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
+- A new host that is a machine you already have in another workspace (same address,
+  port, user and route) says where it is before saving, with **Add anyway** (and
+  **Open it** on the web page). Import SSH config marks such hosts "also in ..." and
+  leaves them unticked. The comparison runs on this device; nothing about your
+  hosts is sent anywhere for it.
 - Mouse support for programs that ask for it (tmux, vim, htop, mc): clicks, drags and
   the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
   may copy to the clipboard (OSC 52) but can never read it.

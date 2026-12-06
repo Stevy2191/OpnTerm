@@ -99,6 +99,8 @@ pub struct HostEditor {
     proxy_command: Entity<TextField>,
     open_dropdown: Option<&'static str>,
     errors: Vec<String>,
+    /// "Add anyway" was chosen for a machine already in another workspace.
+    dup_ok: bool,
     test: TestState,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -285,6 +287,7 @@ impl HostEditor {
             proxy_command,
             open_dropdown: None,
             errors: Vec::new(),
+            dup_ok: false,
             test: TestState::Idle,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -423,6 +426,8 @@ impl HostEditor {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         match self.collect(cx) {
+            Ok(host) if self.base.is_none() && !self.dup_ok && self.ask_if_elsewhere(&host, cx) => {
+            }
             Ok(host) => {
                 let r = self.data.update(cx, |d, cx| {
                     let r = d.save_host(&host);
@@ -437,6 +442,41 @@ impl HostEditor {
             Err(e) => self.errors = e,
         }
         cx.notify();
+    }
+
+    /// A new host that is a machine already in another workspace (#89):
+    /// asks first. True when it asked.
+    fn ask_if_elsewhere(&mut self, host: &Host, cx: &mut Context<Self>) -> bool {
+        let found = self
+            .data
+            .read(cx)
+            .same_machine_elsewhere(self.workspace, host);
+        if found.is_empty() {
+            return false;
+        }
+        let body = format!(
+            "{} Add it to this workspace as well?",
+            opnterm_core::same_machine::elsewhere_text(&found)
+        );
+        let editor = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                "Already in another workspace",
+                body,
+                "Add anyway",
+                move |cx| {
+                    let _ = editor.update(cx, |this, cx| {
+                        this.dup_ok = true;
+                        this.save(cx);
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+            .safe()
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+        true
     }
 
     fn test_connection(&mut self, cx: &mut Context<Self>) {
