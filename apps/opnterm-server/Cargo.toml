@@ -36,6 +36,9 @@ uuid.workspace = true
 zeroize.workspace = true
 chacha20poly1305.workspace = true
 subtle = "2.6"
+# Sign-in passkeys (#70): their signatures (ES256, EdDSA, RS256). Already
+# in the build through russh.
+ring = "0.17"
 # RFC 6238 TOTP; otpauth gives Totp::to_url for the authenticator QR code.
 totp-rs = { version = "6", default-features = false, features = ["std", "otpauth"] }
 # SFTP backups. ring, not aws-lc-rs: builds on musl with no extra toolchain.

@@ -21,6 +21,7 @@ mod error;
 mod flows;
 pub mod level2;
 pub mod merge;
+pub mod passkey;
 pub mod pin;
 mod recover;
 pub mod server_run;

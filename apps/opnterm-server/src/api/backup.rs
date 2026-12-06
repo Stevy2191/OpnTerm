@@ -94,7 +94,7 @@ pub async fn probe(
 
 /// Checks the admin's current auth key; wrong keys count toward the
 /// account lockout like any sign-in.
-async fn reauth(
+pub(super) async fn reauth(
     state: &State,
     ip: IpAddr,
     uid: &str,

@@ -503,6 +503,7 @@ pub(crate) fn AccountSection() -> impl IntoView {
             )
             .into_any(),
         }}
+        <crate::passkey::SignInPasskeys />
         {row(
             "Sign-in animation",
             Some(

@@ -7,6 +7,7 @@ mod admin_recovery;
 mod auth;
 mod backup;
 mod info;
+mod passkey;
 mod recovery;
 mod sync;
 mod totp;
@@ -45,6 +46,17 @@ pub fn router(state: State) -> Router {
         .route(paths::ACCOUNT_VAULT, get(account::vault))
         .route(paths::ACCOUNT_PASSWORD, post(account::change_password))
         .route(paths::ACCOUNT_USERNAME, put(account::set_username))
+        .route(paths::LOGIN_PASSKEY_START, post(passkey::login_start))
+        .route(paths::LOGIN_PASSKEY, post(passkey::login))
+        .route(
+            paths::ACCOUNT_PASSKEYS,
+            get(passkey::get_passkeys).post(passkey::add),
+        )
+        .route(paths::ACCOUNT_PASSKEYS_START, post(passkey::add_start))
+        .route(
+            "/v1/account/passkeys/{id}",
+            axum::routing::delete(passkey::remove),
+        )
         .route(
             paths::ACCOUNT_RECOVERY,
             axum::routing::put(recovery::enroll),

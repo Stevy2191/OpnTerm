@@ -367,7 +367,14 @@ fn Users() -> impl IntoView {
                     {mine.then(|| view! { <span class="muted small">" (you)"</span> })}
                 </td>
                 <td>{if u.is_admin { "Admin" } else { "User" }}</td>
-                <td class="totp">{if u.totp_enabled { "On" } else { "Off" }}</td>
+                <td class="totp">
+                    {if u.totp_enabled { "On" } else { "Off" }}
+                    {match u.passkeys.unwrap_or(0) {
+                        0 => None,
+                        1 => Some(view! { <span class="muted small passkeys">" \u{b7} 1 passkey"</span> }.into_any()),
+                        n => Some(view! { <span class="muted small passkeys">{format!(" \u{b7} {n} passkeys")}</span> }.into_any()),
+                    }}
+                </td>
                 <td>
                     {move || if sessions_on() {
                         view! {

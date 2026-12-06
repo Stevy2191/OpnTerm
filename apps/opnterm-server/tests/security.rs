@@ -751,6 +751,7 @@ fn invite_flow_end_to_end() {
                 "email",
                 "id",
                 "is_admin",
+                "passkeys",
                 "server_sessions",
                 "totp_enabled"
             ]

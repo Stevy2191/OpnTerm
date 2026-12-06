@@ -65,7 +65,7 @@ pub(super) fn validate_vault_fields(
     Ok(())
 }
 
-fn device_name(s: &str) -> String {
+pub(super) fn device_name(s: &str) -> String {
     let name: String = s
         .trim()
         .chars()

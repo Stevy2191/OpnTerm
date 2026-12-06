@@ -134,6 +134,25 @@ pub async fn start_sign_in_with_keys<T: Transport>(
     })
 }
 
+/// Signs in with a sign-in passkey's answer (#70): signed in, and locked
+/// until the master password (or this browser's unlock passkey) opens the
+/// vault. No code is asked: the passkey counts as two factors.
+pub async fn passkey_sign_in<T: Transport>(
+    client: &ServerClient<T>,
+    account_client: impl FnOnce() -> ServerClient<T>,
+    answer: opnterm_sync::passkey::PasskeyAssertion,
+    server_url: &str,
+) -> Result<Box<WebAccount<T>>, SyncError> {
+    let (session, header) =
+        opnterm_sync::passkey::passkey_sign_in(client, answer, DEVICE_NAME).await?;
+    Ok(Box::new(WebAccount::locked(
+        account_client(),
+        session,
+        header,
+        server_url,
+    )))
+}
+
 /// Finishes a sign-in with a code. A refused code gives the pending
 /// sign-in back (try again); `None` means start over.
 pub async fn finish_sign_in<T: Transport>(
@@ -447,6 +466,46 @@ impl<T: Transport> WebAccount<T> {
                 .await?;
         self.header = header;
         Ok(())
+    }
+
+    /// The account's sign-in passkeys (#70).
+    pub async fn passkeys(&self) -> Result<Vec<opnterm_proto::PasskeyInfo>, SyncError> {
+        opnterm_sync::passkey::passkeys(&self.client, &self.shared).await
+    }
+
+    /// What the browser needs to make a sign-in passkey, after the master
+    /// password is checked in this tab.
+    pub async fn add_passkey_start(
+        &self,
+        password: &str,
+    ) -> Result<opnterm_proto::PasskeyCreateOptions, SyncError> {
+        opnterm_sync::passkey::add_passkey_start(&self.client, &self.shared, &self.header, password)
+            .await
+    }
+
+    /// Adds the passkey the browser made.
+    pub async fn add_passkey(
+        &self,
+        password: &str,
+        name: &str,
+        passkey: opnterm_sync::passkey::NewPasskey,
+    ) -> Result<Vec<opnterm_proto::PasskeyInfo>, SyncError> {
+        opnterm_sync::passkey::add_passkey(
+            &self.client,
+            &self.shared,
+            &self.header,
+            password,
+            name,
+            passkey,
+        )
+        .await
+    }
+
+    pub async fn remove_passkey(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<Vec<opnterm_proto::PasskeyInfo>, SyncError> {
+        opnterm_sync::passkey::remove_passkey(&self.client, &self.shared, id).await
     }
 
     /// Turns two-factor sign-in off: the master password is checked in this

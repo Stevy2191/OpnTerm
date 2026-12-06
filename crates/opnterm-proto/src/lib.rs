@@ -27,6 +27,19 @@ pub mod paths {
     /// `PUT`, signed in, with a [`crate::UsernameRequest`]: changes the
     /// account's user name.
     pub const ACCOUNT_USERNAME: &str = "/v1/account/username";
+    /// `POST` `{}`: a [`crate::PasskeyLoginOptions`] for signing in with a
+    /// passkey (#70). Servers before 0.4.4 answer 404.
+    pub const LOGIN_PASSKEY_START: &str = "/v1/login/passkey/start";
+    /// `POST`, with a [`crate::PasskeyLoginRequest`]: the passkey's answer;
+    /// a [`crate::LoginResponse`] like any sign-in.
+    pub const LOGIN_PASSKEY: &str = "/v1/login/passkey";
+    /// `GET`, signed in: the account's sign-in passkeys
+    /// ([`crate::PasskeysResponse`]); `POST` with a
+    /// [`crate::PasskeyAddRequest`] adds one.
+    pub const ACCOUNT_PASSKEYS: &str = "/v1/account/passkeys";
+    /// `POST` `{}`, signed in: a [`crate::PasskeyCreateOptions`] for a new
+    /// sign-in passkey. Removing one is `DELETE /v1/account/passkeys/{id}`.
+    pub const ACCOUNT_PASSKEYS_START: &str = "/v1/account/passkeys/start";
     pub const TOKEN_REFRESH: &str = "/v1/token/refresh";
     /// `POST`, signed in (the web page), with a [`crate::RememberRequest`]:
     /// the server sets an `HttpOnly` cookie that resumes this session after
@@ -564,6 +577,77 @@ pub struct AccountSetupRequest {
     pub recovery: Option<RecoveryEnrollRequest>,
 }
 
+/// What the browser needs to ask for a sign-in passkey
+/// (`navigator.credentials.get`). No account is named: the passkey manager
+/// offers the passkeys it has for this site.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeyLoginOptions {
+    /// Random, single use, good for a few minutes.
+    pub challenge: B64,
+    /// The site the passkeys belong to: the host of the server's address.
+    pub rp_id: String,
+    pub timeout_ms: u32,
+}
+
+/// The body of [`paths::LOGIN_PASSKEY`]: the passkey's assertion, as the
+/// browser gave it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeyLoginRequest {
+    pub credential_id: B64,
+    pub client_data_json: B64,
+    pub authenticator_data: B64,
+    pub signature: B64,
+    pub device_name: String,
+}
+
+/// What the browser needs to make a sign-in passkey
+/// (`navigator.credentials.create`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeyCreateOptions {
+    pub challenge: B64,
+    pub rp_id: String,
+    /// The name the passkey manager shows for the site.
+    pub rp_name: String,
+    /// The account's id (its UUID's 16 bytes).
+    pub user_id: B64,
+    /// The account's user name, or its email.
+    pub user_name: String,
+    pub user_display_name: String,
+    /// The account's passkeys, so the same one is not added twice.
+    pub exclude: Vec<B64>,
+    pub timeout_ms: u32,
+}
+
+/// The body of `POST` [`paths::ACCOUNT_PASSKEYS`]: the new passkey, and the
+/// master password's auth key (adding a way in needs the password).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeyAddRequest {
+    pub current_auth_key: B64,
+    /// What the person calls it ("Bitwarden", "Phone").
+    pub name: String,
+    pub client_data_json: B64,
+    pub attestation_object: B64,
+}
+
+/// One sign-in passkey of the account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeyInfo {
+    pub id: Uuid,
+    pub name: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PasskeysResponse {
+    pub passkeys: Vec<PasskeyInfo>,
+}
+
+/// The longest name a passkey can have, in characters.
+pub const PASSKEY_NAME_MAX: usize = 64;
+
 /// The body of [`paths::ACCOUNT_USERNAME`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsernameRequest {
@@ -795,6 +879,10 @@ pub struct AdminUser {
     /// always may).
     #[serde(default)]
     pub discovery: bool,
+    /// How many sign-in passkeys the account has (`None` from a server
+    /// before 0.4.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkeys: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

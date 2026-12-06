@@ -222,7 +222,9 @@ pub async fn list_users(
         .call(|c| {
             let mut st = c.prepare(
                 "SELECT id, email, is_admin, totp_enabled, disabled, created, server_sessions,
-                 discovery FROM users ORDER BY created, rowid",
+                 discovery,
+                 (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = users.id)
+                 FROM users ORDER BY created, rowid",
             )?;
             let rows = st.query_map([], |r| {
                 Ok((
@@ -236,6 +238,7 @@ pub async fn list_users(
                         created_at: r.get(5)?,
                         server_sessions: r.get(6)?,
                         discovery: r.get(7)?,
+                        passkeys: Some(r.get(8)?),
                     },
                 ))
             })?;

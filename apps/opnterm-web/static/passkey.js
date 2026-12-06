@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Passkeys for unlocking (W7): WebAuthn with the PRF extension. A passkey is
-// used here only for its PRF output, which seals the keys this browser keeps
-// (see opnterm-web-core's passkey module); nothing is sent to the server, so
-// the challenges are random and the signatures are not checked.
+// Passkeys, two kinds:
+// - Unlock passkeys (W7): WebAuthn with the PRF extension. Used only for the
+//   PRF output, which seals the keys this browser keeps (see
+//   opnterm-web-core's passkey module); nothing is sent to the server, so
+//   the challenges are random and the signatures are not checked.
+// - Sign-in passkeys (#70): any passkey manager, no PRF. The server makes
+//   the challenge and checks the signature (apps/opnterm-server's webauthn
+//   module); the vault still needs the master password.
 
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -97,5 +101,56 @@ globalThis.opntermPasskey = {
   // The PRF output of the passkey with this id.
   get(id, salt) {
     return ask(id, salt);
+  },
+
+  // Sign-in passkeys (#70). A new one, with the server's options:
+  // { clientDataJSON, attestationObject } (Uint8Arrays).
+  async signInCreate(challenge, rpId, rpName, userId, userName, displayName, exclude, timeout) {
+    let cred;
+    try {
+      cred = await navigator.credentials.create({
+        publicKey: {
+          rp: { id: rpId, name: rpName },
+          user: { id: userId, name: userName, displayName },
+          challenge,
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -8 },
+            { type: 'public-key', alg: -257 },
+          ],
+          excludeCredentials: exclude.map((id) => ({ type: 'public-key', id })),
+          authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+          attestation: 'none',
+          timeout,
+        },
+      });
+    } catch (e) {
+      fail(e);
+    }
+    return {
+      clientDataJSON: new Uint8Array(cred.response.clientDataJSON),
+      attestationObject: new Uint8Array(cred.response.attestationObject),
+    };
+  },
+
+  // Signs in: the passkey manager offers the passkeys it has for this site
+  // (no account is named). { id, clientDataJSON, authenticatorData,
+  // signature } (Uint8Arrays).
+  async signInGet(challenge, rpId, timeout) {
+    let cred;
+    try {
+      cred = await navigator.credentials.get({
+        publicKey: { challenge, rpId, userVerification: 'required', timeout },
+      });
+    } catch (e) {
+      fail(e);
+    }
+    const r = cred.response;
+    return {
+      id: new Uint8Array(cred.rawId),
+      clientDataJSON: new Uint8Array(r.clientDataJSON),
+      authenticatorData: new Uint8Array(r.authenticatorData),
+      signature: new Uint8Array(r.signature),
+    };
   },
 };

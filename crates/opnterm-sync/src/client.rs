@@ -160,6 +160,79 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    /// A sign-in passkey's challenge (#70).
+    pub async fn passkey_login_start(
+        &self,
+    ) -> Result<opnterm_proto::PasskeyLoginOptions, SyncError> {
+        self.call(
+            Method::Post,
+            paths::LOGIN_PASSKEY_START,
+            Some(to_value(&Empty {})?),
+            None,
+        )
+        .await
+    }
+
+    /// Signs in with the passkey's answer.
+    pub async fn passkey_login(
+        &self,
+        req: &opnterm_proto::PasskeyLoginRequest,
+    ) -> Result<LoginResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::LOGIN_PASSKEY,
+            Some(to_value(req)?),
+            None,
+        )
+        .await
+    }
+
+    /// The account's sign-in passkeys.
+    pub async fn passkeys(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::PasskeysResponse, SyncError> {
+        self.call(Method::Get, paths::ACCOUNT_PASSKEYS, None, Some(access))
+            .await
+    }
+
+    /// What the browser needs to make a new sign-in passkey.
+    pub async fn passkey_add_start(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::PasskeyCreateOptions, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ACCOUNT_PASSKEYS_START,
+            Some(to_value(&Empty {})?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn passkey_add(
+        &self,
+        access: &str,
+        req: &opnterm_proto::PasskeyAddRequest,
+    ) -> Result<opnterm_proto::PasskeysResponse, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ACCOUNT_PASSKEYS,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn passkey_remove(
+        &self,
+        access: &str,
+        id: uuid::Uuid,
+    ) -> Result<opnterm_proto::PasskeysResponse, SyncError> {
+        let path = format!("{}/{id}", paths::ACCOUNT_PASSKEYS);
+        self.call(Method::Delete, &path, None, Some(access)).await
+    }
+
     pub async fn login_totp(&self, req: &TotpLoginRequest) -> Result<LoginResponse, SyncError> {
         self.call(Method::Post, paths::LOGIN_TOTP, Some(to_value(req)?), None)
             .await

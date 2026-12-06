@@ -17,6 +17,7 @@ mod relay;
 mod sessions;
 mod totp;
 mod web;
+mod webauthn;
 
 pub use config::Config;
 

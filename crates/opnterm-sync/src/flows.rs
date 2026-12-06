@@ -441,7 +441,7 @@ async fn login_outcome<T: Transport>(
     }
 }
 
-fn parse_header(v: &VaultResponse) -> Result<VaultHeader, SyncError> {
+pub(crate) fn parse_header(v: &VaultResponse) -> Result<VaultHeader, SyncError> {
     let header: VaultHeader = serde_json::from_slice(v.vault_header.as_bytes())
         .map_err(|_| SyncError::Protocol("the vault header is not readable".into()))?;
     if !header.is_server() {

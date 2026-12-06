@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Sign-in passkeys (#70), from any passkey manager: no PRF is needed,
+//! because the passkey only proves who signs in. The vault stays locked
+//! until the master password (or a PRF passkey in that browser) opens it.
+//!
+//! A passkey sign-in counts as two factors: the server asks for user
+//! verification (fingerprint, face, PIN) and refuses an answer without it.
+//! Adding a passkey takes the master password, so a browser left signed in
+//! can't add a lasting way into the account.
+
+use super::auth::{device_name, start_session, tokens, user_by_id};
+use super::backup::reauth;
+use super::{ApiJson, AuthUser, ClientIp, State, settle};
+use crate::limit::{self, Key};
+use crate::webauthn::{self, Refused, Site};
+use crate::{error::AppError, now};
+use axum::Json;
+use axum::extract::{Path, State as S};
+use opnterm_proto::{
+    B64, Empty, ErrorCode, LoginResponse, PASSKEY_NAME_MAX, PasskeyAddRequest,
+    PasskeyCreateOptions, PasskeyInfo, PasskeyLoginOptions, PasskeyLoginRequest, PasskeysResponse,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
+
+/// How long a challenge is good for (seconds), and the browser's timeout.
+const CHALLENGE_TTL: i64 = 5 * 60;
+const TIMEOUT_MS: u32 = 3 * 60 * 1000;
+/// Live sign-in challenges kept at once (anyone may ask for one).
+const MAX_LIVE_CHALLENGES: i64 = 1000;
+/// Passkeys per account.
+const MAX_PASSKEYS: i64 = 20;
+
+const KIND_LOGIN: &str = "login";
+const KIND_ADD: &str = "add";
+
+fn site(state: &State) -> Result<Site, AppError> {
+    Site::from_public_url(&state.public_url).ok_or(AppError::bad_request(
+        "passkeys need the server's address to be HTTPS (or localhost)",
+    ))
+}
+
+/// A new challenge of `kind`: its random bytes.
+fn new_challenge(
+    c: &Connection,
+    kind: &str,
+    uid: Option<&str>,
+    now: i64,
+) -> Result<Vec<u8>, AppError> {
+    c.execute("DELETE FROM webauthn_challenges WHERE expires <= ?1", [now])?;
+    let live: i64 = c.query_row(
+        "SELECT COUNT(*) FROM webauthn_challenges WHERE kind = ?1",
+        [kind],
+        |r| r.get(0),
+    )?;
+    if live >= MAX_LIVE_CHALLENGES {
+        return Err(AppError::RateLimited(30));
+    }
+    let bytes = crate::crypto::random_bytes::<32>().to_vec();
+    let hash: [u8; 32] = Sha256::digest(&bytes).into();
+    c.execute(
+        "INSERT INTO webauthn_challenges (challenge_hash, kind, user_id, expires)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![&hash[..], kind, uid, now + CHALLENGE_TTL],
+    )?;
+    Ok(bytes)
+}
+
+/// Uses up the challenge the client data names: `true` when it was live,
+/// of `kind`, and (for a new passkey) this account's.
+fn take_challenge(
+    c: &Connection,
+    challenge: &[u8],
+    kind: &str,
+    uid: Option<&str>,
+    now: i64,
+) -> Result<bool, AppError> {
+    let hash: [u8; 32] = Sha256::digest(challenge).into();
+    let n = c.execute(
+        "DELETE FROM webauthn_challenges
+         WHERE challenge_hash = ?1 AND kind = ?2 AND user_id IS ?3 AND expires > ?4",
+        params![&hash[..], kind, uid, now],
+    )?;
+    Ok(n == 1)
+}
+
+fn refused(r: Refused) -> AppError {
+    match r {
+        Refused::Format(what) => {
+            tracing::debug!("passkey answer refused: malformed {what}");
+            AppError::bad_request("the passkey's answer is not valid")
+        }
+        Refused::Check(what) => {
+            tracing::debug!("passkey answer refused: {what}");
+            AppError::code(ErrorCode::InvalidCredentials)
+        }
+    }
+}
+
+/// `POST /v1/login/passkey/start`.
+pub async fn login_start(
+    S(state): S<State>,
+    ClientIp(ip): ClientIp,
+    ApiJson(_): ApiJson<Empty>,
+) -> Result<Json<PasskeyLoginOptions>, AppError> {
+    let site = site(&state)?;
+    let challenge = state
+        .db
+        .call(move |c| {
+            let now = now();
+            limit::reserve(c, &[Key::Prelogin(ip)], now)?;
+            new_challenge(c, KIND_LOGIN, None, now)
+        })
+        .await?;
+    Ok(Json(PasskeyLoginOptions {
+        challenge: B64(challenge),
+        rp_id: site.rp_id,
+        timeout_ms: TIMEOUT_MS,
+    }))
+}
+
+/// A sign-in passkey's row.
+struct Stored {
+    id: String,
+    uid: String,
+    public_key: Vec<u8>,
+    sign_count: u32,
+}
+
+/// `POST /v1/login/passkey`: checks the passkey's answer and starts a
+/// session. Two-factor is not asked: the person was verified.
+pub async fn login(
+    S(state): S<State>,
+    ClientIp(ip): ClientIp,
+    ApiJson(req): ApiJson<PasskeyLoginRequest>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let site = site(&state)?;
+    let device = device_name(&req.device_name);
+    let reserved = state
+        .db
+        .call(move |c| limit::reserve(c, &[Key::Ip(ip)], now()))
+        .await?;
+    let held = reserved.clone();
+    let outcome = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let challenge =
+                webauthn::client_data_challenge(&req.client_data_json.0, "webauthn.get", &site)
+                    .map_err(refused)?;
+            if !take_challenge(&tx, &challenge, KIND_LOGIN, None, now)? {
+                // Expired or used: commit so it can't be tried again.
+                tx.commit()?;
+                return Err(AppError::code(ErrorCode::InvalidCredentials));
+            }
+            tx.commit()?;
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored = tx
+                .query_row(
+                    "SELECT id, user_id, public_key, sign_count FROM passkeys
+                     WHERE credential_id = ?1",
+                    [&req.credential_id.0],
+                    |r| {
+                        Ok(Stored {
+                            id: r.get(0)?,
+                            uid: r.get(1)?,
+                            public_key: r.get(2)?,
+                            sign_count: r.get(3)?,
+                        })
+                    },
+                )
+                .optional()?
+                .ok_or(AppError::code(ErrorCode::InvalidCredentials))?;
+            let data = webauthn::auth_data(&req.authenticator_data.0, &site).map_err(refused)?;
+            let key = webauthn::public_key(&stored.public_key).map_err(refused)?;
+            webauthn::verify(
+                &key,
+                &req.authenticator_data.0,
+                &req.client_data_json.0,
+                &req.signature.0,
+            )
+            .map_err(refused)?;
+            if !webauthn::counter_ok(stored.sign_count, data.sign_count) {
+                tracing::warn!("a passkey's signature counter went back: refused (copied key?)");
+                return Err(AppError::code(ErrorCode::InvalidCredentials));
+            }
+            let user = user_by_id(&tx, &stored.uid)?
+                .ok_or(AppError::code(ErrorCode::InvalidCredentials))?;
+            if user.disabled {
+                return Err(AppError::code(ErrorCode::AccountDisabled));
+            }
+            if user.pending_until.is_some() {
+                return Err(AppError::code(ErrorCode::InvalidCredentials));
+            }
+            limit::release(&tx, &reserved)?;
+            limit::clear_account(&tx, &user.info.email)?;
+            tx.execute(
+                "UPDATE passkeys SET sign_count = ?2, last_used = ?3 WHERE id = ?1",
+                params![stored.id, data.sign_count, now],
+            )?;
+            let (sid, refresh) = start_session(&tx, &stored.uid, &device, now)?;
+            tx.commit()?;
+            Ok((user.info, sid, refresh))
+        })
+        .await;
+    let (user, sid, refresh) = settle(&state, &held, outcome).await?;
+    tracing::info!("signed in with a passkey");
+    Ok(Json(LoginResponse::Ok(tokens(&state, user, sid, refresh))))
+}
+
+fn list(c: &Connection, uid: &str) -> Result<Vec<PasskeyInfo>, AppError> {
+    let mut st = c.prepare(
+        "SELECT id, name, created, last_used FROM passkeys WHERE user_id = ?1
+         ORDER BY created, rowid",
+    )?;
+    let rows = st.query_map([uid], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, name, created_at, last_used_at) = row?;
+        out.push(PasskeyInfo {
+            id: uuid::Uuid::parse_str(&id).map_err(AppError::internal)?,
+            name,
+            created_at,
+            last_used_at,
+        });
+    }
+    Ok(out)
+}
+
+/// `GET /v1/account/passkeys`.
+pub async fn get_passkeys(
+    S(state): S<State>,
+    user: AuthUser,
+) -> Result<Json<PasskeysResponse>, AppError> {
+    let passkeys = state.db.call(move |c| list(c, &user.uid)).await?;
+    Ok(Json(PasskeysResponse { passkeys }))
+}
+
+/// `POST /v1/account/passkeys/start`.
+pub async fn add_start(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(_): ApiJson<Empty>,
+) -> Result<Json<PasskeyCreateOptions>, AppError> {
+    let site = site(&state)?;
+    let uid = user.uid.clone();
+    let (challenge, exclude, name) = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let challenge = new_challenge(c, KIND_ADD, Some(&uid), now)?;
+            let mut st = c.prepare("SELECT credential_id FROM passkeys WHERE user_id = ?1")?;
+            let exclude = st
+                .query_map([&uid], |r| r.get::<_, Vec<u8>>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let name: Option<String> =
+                c.query_row("SELECT username FROM users WHERE id = ?1", [&uid], |r| {
+                    r.get(0)
+                })?;
+            Ok((challenge, exclude, name))
+        })
+        .await?;
+    let id = uuid::Uuid::parse_str(&user.uid).map_err(AppError::internal)?;
+    Ok(Json(PasskeyCreateOptions {
+        challenge: B64(challenge),
+        rp_name: format!("OpnTerm ({})", site.rp_id),
+        rp_id: site.rp_id,
+        user_id: B64(passkey_user_handle(&id)),
+        user_name: name.unwrap_or_else(|| user.email.clone()),
+        user_display_name: format!("{} (sign-in)", user.email),
+        exclude: exclude.into_iter().map(B64).collect(),
+        timeout_ms: TIMEOUT_MS,
+    }))
+}
+
+/// The WebAuthn user id of the account's sign-in passkeys. Not the
+/// account's id: the browser's unlock passkeys (W7) use that, and many
+/// passkey managers replace a passkey of the same site and user id, which
+/// would delete the unlock passkey. The server finds passkeys by their
+/// credential id, never by this.
+fn passkey_user_handle(id: &uuid::Uuid) -> Vec<u8> {
+    let mut h = Sha256::new();
+    h.update(b"OpnTerm sign-in passkey\0");
+    h.update(id.as_bytes());
+    h.finalize()[..16].to_vec()
+}
+
+/// The name a passkey is listed under.
+fn passkey_name(s: &str) -> Result<String, AppError> {
+    let name: String = s
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(PASSKEY_NAME_MAX)
+        .collect();
+    let name = name.trim().to_string();
+    Ok(if name.is_empty() {
+        "Passkey".into()
+    } else {
+        name
+    })
+}
+
+/// `POST /v1/account/passkeys`: a new sign-in passkey, after the master
+/// password.
+pub async fn add(
+    S(state): S<State>,
+    ClientIp(ip): ClientIp,
+    user: AuthUser,
+    ApiJson(req): ApiJson<PasskeyAddRequest>,
+) -> Result<Json<PasskeysResponse>, AppError> {
+    let site = site(&state)?;
+    let name = passkey_name(&req.name)?;
+    reauth(&state, ip, &user.uid, &user.email, &req.current_auth_key).await?;
+    let challenge =
+        webauthn::client_data_challenge(&req.client_data_json.0, "webauthn.create", &site)
+            .map_err(refused)?;
+    let auth_data = webauthn::attestation_auth_data(&req.attestation_object.0).map_err(refused)?;
+    let data = webauthn::auth_data(&auth_data, &site).map_err(refused)?;
+    let (credential, cose) = data
+        .attested
+        .ok_or(AppError::bad_request("the passkey's answer is not valid"))?;
+    webauthn::public_key(&cose).map_err(|r| match r {
+        Refused::Check(_) => AppError::bad_request(
+            "this passkey uses a kind of key OpnTerm does not check; try another passkey manager",
+        ),
+        other => refused(other),
+    })?;
+    let uid = user.uid.clone();
+    let passkeys = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !take_challenge(&tx, &challenge, KIND_ADD, Some(&uid), now)? {
+                return Err(AppError::bad_request(
+                    "the passkey took too long; add it again",
+                ));
+            }
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM passkeys WHERE user_id = ?1",
+                [&uid],
+                |r| r.get(0),
+            )?;
+            if count >= MAX_PASSKEYS {
+                tx.commit()?;
+                return Err(AppError::bad_request(
+                    "this account has as many passkeys as it can; remove one first",
+                ));
+            }
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM passkeys WHERE credential_id = ?1)",
+                [&credential],
+                |r| r.get(0),
+            )?;
+            if taken {
+                tx.commit()?;
+                return Err(AppError::bad_request("this passkey is already added"));
+            }
+            tx.execute(
+                "INSERT INTO passkeys (id, user_id, credential_id, public_key, sign_count, name,
+                    created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    uid,
+                    credential,
+                    cose,
+                    data.sign_count,
+                    name,
+                    now
+                ],
+            )?;
+            let out = list(&tx, &uid)?;
+            tx.commit()?;
+            Ok(out)
+        })
+        .await?;
+    tracing::info!("a sign-in passkey was added");
+    Ok(Json(PasskeysResponse { passkeys }))
+}
+
+/// `DELETE /v1/account/passkeys/{id}`.
+pub async fn remove(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<PasskeysResponse>, AppError> {
+    let passkeys = state
+        .db
+        .call(move |c| {
+            let n = c.execute(
+                "DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2",
+                params![id, user.uid],
+            )?;
+            if n == 0 {
+                return Err(AppError::code(ErrorCode::NotFound));
+            }
+            list(c, &user.uid)
+        })
+        .await?;
+    Ok(Json(PasskeysResponse { passkeys }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_user_handle_is_not_the_account_id() {
+        let id = uuid::Uuid::new_v4();
+        let h = passkey_user_handle(&id);
+        assert_eq!(h.len(), 16);
+        assert_ne!(h, id.as_bytes().to_vec());
+        assert_eq!(h, passkey_user_handle(&id));
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(passkey_name("  Bitwarden ").unwrap(), "Bitwarden");
+        assert_eq!(passkey_name("\u{7}").unwrap(), "Passkey");
+        assert_eq!(
+            passkey_name(&"x".repeat(200)).unwrap().chars().count(),
+            PASSKEY_NAME_MAX
+        );
+    }
+}

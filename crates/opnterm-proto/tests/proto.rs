@@ -45,6 +45,7 @@ fn admin_user() -> AdminUser {
         created_at: 1,
         server_sessions: true,
         discovery: false,
+        passkeys: None,
     }
 }
 

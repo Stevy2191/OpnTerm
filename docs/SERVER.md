@@ -588,6 +588,15 @@ finds their way in the other:
     They still save the passkey when you try, so delete the "OpnTerm" passkey from the
     manager afterwards. When the manager offers to save the passkey, choose the browser
     or device instead, or turn its passkey prompts off for now.
+- **Sign-in passkeys** (from 0.4.4): **Settings > Account > Sign-in passkeys > Add…**
+  adds a passkey from any passkey manager (Bitwarden, a phone, a security key; no PRF
+  needed) after the master password. Then **Sign in with a passkey** on the sign-in
+  screen signs in with no email, password or two-step code: the passkey manager asks
+  for your fingerprint, face or PIN. The vault is still locked: the master password
+  (or an unlock passkey) opens it. Each passkey is listed with when it was added and
+  last used, and **Remove** takes it off the server (delete it in the passkey manager
+  too). Admins see how many each user has in **Users and invites**. They need the
+  server's address to be `https://` (or `localhost`), and work in the browser only.
 - **Dashboard and Metrics:** the **Dashboard** tab shows every host of the
   workspace the server monitors (see Monitoring above): its status, CPU, memory and
   disk, uptime and Docker, with what needs attention and since when. A host's

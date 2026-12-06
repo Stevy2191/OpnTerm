@@ -432,6 +432,27 @@ impl Ctx {
         self.rev.update(|r| *r += 1);
     }
 
+    /// Signed in with a sign-in passkey (#70): the session, with the vault
+    /// locked until the master password (or an unlock passkey) opens it.
+    pub(crate) async fn passkey_signed_in(self, mut a: Account) {
+        if let Some(c) = browser::load(&cache_key(a.user().id))
+            .await
+            .and_then(|j| ItemCache::from_json(&j, a.user().id))
+        {
+            a.use_cache(c);
+        }
+        self.signin_note.set(None);
+        self.pending.set_value(None);
+        self.error.set(None);
+        self.reset_view();
+        let shared = a.shared();
+        self.account.set_value(Some(a));
+        self.screen.set(Screen::Locked);
+        self.rev.update(|r| *r += 1);
+        remember(shared.clone(), self.remember_me.get_untracked());
+        crate::welcome::after_resume(self, shared).await;
+    }
+
     /// After unlocking: the vault again, and a sync.
     pub(crate) fn unlocked(self) {
         self.autolock

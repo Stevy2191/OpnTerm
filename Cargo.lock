@@ -5459,6 +5459,7 @@ dependencies = [
  "opnterm-vault",
  "opnterm-web-core",
  "reqwest",
+ "ring",
  "rusqlite",
  "russh",
  "russh-sftp",

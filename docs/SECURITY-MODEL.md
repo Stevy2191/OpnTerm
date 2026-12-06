@@ -177,6 +177,22 @@ apps, with the limits of a page served by the server:
   could read a typed password), and anyone who can unlock your device's passkeys can
   unlock the vault in that browser. Changing the master password turns it off; signing
   out removes it.
+- **Sign-in passkeys** (optional, from 0.4.4) sign in to the server from any passkey
+  manager, Bitwarden included, with no PRF. The server keeps the passkey's public key
+  (never a secret), makes a random single-use challenge good for 5 minutes, and checks
+  the signature, the site (the host of the server's public address), the page's
+  origin, the signature counter, and that the person was verified (fingerprint, face
+  or PIN). A sign-in with it counts as two factors, so no code is asked. It opens
+  nothing in the vault: the browser ends signed in and locked, and the master
+  password (or an unlock passkey) still opens the vault, so a stolen passkey without
+  the password gets a session, its encrypted items and what the server would do for
+  the account (server sessions and kept credentials, if the admin allowed them), not
+  the vault. Adding one asks for the master password, so a browser left signed in
+  can't add a lasting way in. They use their own WebAuthn user id, so a passkey
+  manager doesn't replace the browser's unlock passkey with one. They need the
+  server's address to be `https://` (or `localhost`); losing them all locks nobody
+  out, as the master password still signs in. The desktop and Android apps don't use
+  them: an app can't offer passkeys for a self-hosted address it doesn't know.
 - **Locking** forgets the keys and hides the terminals; open sessions stay connected
   until the tab closes or you sign out. Closing the tab ends every session.
 - **Reloading** keeps you signed in, locked. After signing in, the server gives the

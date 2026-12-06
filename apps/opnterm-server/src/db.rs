@@ -359,6 +359,29 @@ ALTER TABLE users ADD COLUMN username TEXT;
 ALTER TABLE users ADD COLUMN pending_until INTEGER;
 CREATE UNIQUE INDEX users_username ON users(username);
 ",
+    // 15: sign-in passkeys (#70). `public_key` is the passkey's COSE key;
+    // `sign_count` its last signature counter. A challenge is kept by the
+    // hash of its random bytes, single use: `user_id` is NULL for a
+    // sign-in (no account is named) and the account for a new passkey.
+    "
+CREATE TABLE passkeys (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    credential_id BLOB UNIQUE NOT NULL,
+    public_key BLOB NOT NULL,
+    sign_count INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    last_used INTEGER
+);
+CREATE INDEX passkeys_user ON passkeys(user_id);
+CREATE TABLE webauthn_challenges (
+    challenge_hash BLOB PRIMARY KEY,
+    kind TEXT NOT NULL,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    expires INTEGER NOT NULL
+);
+",
 ];
 
 /// The newest schema version this server knows.
