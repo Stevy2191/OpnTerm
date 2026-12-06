@@ -8,7 +8,7 @@ use opnterm_core::model::{
 };
 use opnterm_core::order::OrderKey;
 use opnterm_core::same_machine::{
-    Space, elsewhere_text, find_elsewhere, find_target_elsewhere, machine_key, twins,
+    Space, elsewhere_text, find_elsewhere, find_target_elsewhere, host_detail, machine_key, twins,
 };
 
 struct W {
@@ -217,4 +217,20 @@ fn twins_point_at_the_first_copy_in_another_workspace() {
     assert_eq!(t.get(&same_ws), None);
     assert_eq!(t.get(&other), None);
     assert_eq!(t.len(), 1);
+}
+
+#[test]
+fn a_hosts_detail_names_its_folders_only_when_it_has_some() {
+    let mut home = W::new("Home");
+    let lab = home.folder("Lab");
+    let a = home.host("switch-1", "10.0.0.2", None, "admin", Some(lab));
+    let b = home.host("nas", "nas.lan", None, "admin", None);
+    assert_eq!(
+        host_detail(&home.space(), home.get(a)),
+        "Home \u{b7} Lab \u{b7} 10.0.0.2"
+    );
+    assert_eq!(
+        host_detail(&home.space(), home.get(b)),
+        "Home \u{b7} nas.lan"
+    );
 }

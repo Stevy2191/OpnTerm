@@ -1472,11 +1472,48 @@ impl DashboardView {
         };
         if m.no_hosts {
             let locked = !self.data.read(cx).any_unlocked();
-            return empty(if locked {
-                "Unlock a workspace to see its hosts here"
-            } else {
-                "Add a host to see it here"
-            });
+            if locked {
+                return empty("Unlock a workspace to see its hosts here");
+            }
+            // A starting point, as on the web page.
+            let start = |id: &'static str, label: &str, kind, action: Box<dyn gpui::Action>| {
+                crate::widgets::button(id, label.to_string(), kind, theme)
+                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .p(px(24.0))
+                .child(div().text_color(theme.text_muted).child("No hosts yet"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .child(start(
+                            "dash-new-host",
+                            "New host",
+                            crate::widgets::ButtonKind::Primary,
+                            Box::new(crate::NewHostHere),
+                        ))
+                        .child(start(
+                            "dash-import-ssh",
+                            "Import SSH config\u{2026}",
+                            crate::widgets::ButtonKind::Secondary,
+                            Box::new(crate::ImportSshConfigHere),
+                        ))
+                        .child(start(
+                            "dash-discover",
+                            "Scan network\u{2026}",
+                            crate::widgets::ButtonKind::Secondary,
+                            Box::new(crate::OpenDiscovery),
+                        )),
+                )
+                .into_any_element();
         }
         if self.items.is_empty() {
             return empty("No host matches the filter");

@@ -1045,12 +1045,7 @@ impl Shell {
                 let mut hosts: Vec<_> = snap.hosts.iter().collect();
                 hosts.sort_by_key(|h| h.name.to_lowercase());
                 for h in hosts {
-                    let detail = format!(
-                        "{} \u{b7} {} \u{b7} {}",
-                        w.name,
-                        opnterm_core::same_machine::host_path(&space, h),
-                        h.address
-                    );
+                    let detail = opnterm_core::same_machine::host_detail(&space, h);
                     v.push(entry(Kind::Host, &h.name, detail, T::Host(w.id, h.id)));
                 }
                 for sn in &snap.snippets {
@@ -3045,6 +3040,15 @@ impl Render for Shell {
                 .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
                     this.open_server(cx);
                 }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::NewHostHere, _, cx| {
+                    this.sidebar.update(cx, |s, cx| s.new_host_current(cx));
+                }))
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::ImportSshConfigHere, _, cx| {
+                        this.sidebar
+                            .update(cx, |s, cx| s.import_ssh_config_current(cx));
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &opnterm_ui::SaveTabAsHost, _, cx| {
                     this.save_tab_as_host(cx);
                 }))

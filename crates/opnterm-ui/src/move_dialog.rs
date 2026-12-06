@@ -93,9 +93,20 @@ impl Render for MoveDialog {
                     .rounded(px(6.0))
                     .border_1()
                     .border_color(theme.border)
+                    .bg(theme.bg_panel)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.accent_soft))
-                    .child(name)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(div().flex_1().child(name))
+                    // A choice, not a field: say what clicking does.
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.accent)
+                            .child("Move here \u{2192}"),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.go(id, cx))),
             );
         }
@@ -119,8 +130,9 @@ impl Render for MoveDialog {
                                 .child(self.title.clone()),
                         )
                         .child(div().text_color(theme.text_muted).child(
-                            "It goes with its credentials and host keys, and is deleted here \
-                             once it is there. Credentials and snippets also stay here.",
+                            "Its credentials and host keys are copied with it, and it is \
+                             deleted here once it is there. The credentials and snippets here \
+                             are kept.",
                         ))
                         .child(list)
                         .children(none)

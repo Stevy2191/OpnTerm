@@ -183,5 +183,9 @@ gpui::actions!(
         OpenServer,
         /// Focus the Dashboard's host filter.
         FocusDashboardFilter,
+        /// New host in the selected workspace (the empty Dashboard's button).
+        NewHostHere,
+        /// Import SSH config into the selected workspace.
+        ImportSshConfigHere,
     ]
 );

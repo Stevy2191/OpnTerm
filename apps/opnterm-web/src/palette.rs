@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::palette::{Entry, Kind, search};
-use opnterm_web_core::core::same_machine::host_path;
+use opnterm_web_core::core::same_machine::host_detail;
 use opnterm_web_core::core::snippets::{placeholders, render, to_wire};
 
 use crate::app::{Ctx, Pane};
@@ -56,12 +56,7 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
                 v.push(Entry {
                     kind: Kind::Host,
                     title: h.name.clone(),
-                    detail: format!(
-                        "{} \u{b7} {} \u{b7} {}",
-                        space.workspace.name,
-                        host_path(&space, h),
-                        h.address
-                    ),
+                    detail: host_detail(&space, h),
                     target: Target::Host(w.id(), h.id),
                 });
             }

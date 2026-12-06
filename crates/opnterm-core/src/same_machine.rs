@@ -113,6 +113,22 @@ pub struct Elsewhere {
     pub path: String,
 }
 
+/// "Home · Lab · 10.0.0.2": where a host is (its workspace, then its
+/// folders when it has any) and its address, as the palettes show it.
+pub fn host_detail(space: &Space, host: &Host) -> String {
+    let folders: Vec<&str> = folder_chain(space.folders, host.folder)
+        .into_iter()
+        .rev()
+        .map(|f| f.name.as_str())
+        .collect();
+    let mut parts = vec![space.workspace.name.clone()];
+    if !folders.is_empty() {
+        parts.push(folders.join(" > "));
+    }
+    parts.push(host.address.clone());
+    parts.join(" \u{b7} ")
+}
+
 /// "Lab > switch-1": the host's folders, outermost first, then its name.
 pub fn host_path(space: &Space, host: &Host) -> String {
     let mut parts: Vec<String> = folder_chain(space.folders, host.folder)

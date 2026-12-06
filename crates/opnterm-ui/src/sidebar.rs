@@ -189,15 +189,11 @@ impl SidebarView {
         workbench: Entity<Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = format!(
-            "{}  {}",
-            Theme::get(cx).strings.get("search_hosts", false),
-            if cfg!(target_os = "macos") {
-                "\u{2318}K"
-            } else {
-                "Ctrl+Shift+K"
-            }
-        );
+        // The search hosts key opens the palette now, so no key here.
+        let placeholder = Theme::get(cx)
+            .strings
+            .get("search_hosts", false)
+            .to_string();
         let search = cx.new(|cx| TextField::new("", cx).placeholder(placeholder));
         let subs = vec![
             cx.subscribe(&search, |this: &mut Self, field, ev, cx| match ev {
@@ -944,6 +940,59 @@ impl SidebarView {
                     .folder
             }
         }
+    }
+
+    /// A starting point in an empty workspace, as on the web page: New
+    /// host, Import SSH config and Scan network as buttons.
+    fn getting_started(
+        &self,
+        i: usize,
+        w: WorkspaceId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let start =
+            |id: &'static str, label: &str, item: MenuItem, kind, cx: &mut Context<Self>| {
+                button((id, i), label.to_string(), kind, theme)
+                    .h(px(28.0))
+                    .text_size(px(12.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_menu(item, MenuTarget::Workspace(w), cx)
+                    }))
+            };
+        div()
+            .px(px(8.0))
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child("No hosts yet. Start here, or right-click for more."),
+            )
+            .child(start(
+                "start-new-host",
+                "New host",
+                MenuItem::NewHost,
+                ButtonKind::Primary,
+                cx,
+            ))
+            .child(start(
+                "start-import-ssh",
+                "Import SSH config\u{2026}",
+                MenuItem::ImportSshConfig,
+                ButtonKind::Secondary,
+                cx,
+            ))
+            .child(start(
+                "start-scan",
+                "Scan network\u{2026}",
+                MenuItem::ScanNetwork,
+                ButtonKind::Secondary,
+                cx,
+            ))
     }
 
     fn run_menu(&mut self, item: MenuItem, target: MenuTarget, cx: &mut Context<Self>) {
@@ -2004,24 +2053,22 @@ impl Render for SidebarView {
                 .snapshot(*w)
                 .is_some_and(|s| s.hosts.is_empty() && s.folders.is_empty());
             if drag_enabled && empty && matches!(row, Row::WorkspaceHeader { .. }) {
-                list = list.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child(
-                            if matches!(
-                                self.data.read(cx).workspace(*w).map(|w| &w.kind),
-                                Some(opnterm_core::model::WorkspaceKind::Server { .. })
-                            ) {
-                                "Nothing synced yet \u{2014} sync arrives in a later update."
-                            } else {
-                                "No hosts yet. Click + above (or right-click here) to add a \
-                                 folder or host, or to scan your network."
-                            },
-                        ),
+                let server = matches!(
+                    self.data.read(cx).workspace(*w).map(|w| &w.kind),
+                    Some(opnterm_core::model::WorkspaceKind::Server { .. })
                 );
+                if server {
+                    list = list.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child("Nothing synced yet \u{2014} sync arrives in a later update."),
+                    );
+                } else {
+                    list = list.child(self.getting_started(i, *w, &theme, cx));
+                }
             }
         }
         if rows

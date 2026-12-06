@@ -113,7 +113,9 @@ impl Render for Palette {
             .id("palette-list")
             .flex()
             .flex_col()
-            .max_h(px(420.0))
+            // A steady height: the dialog is centred, so a list that
+            // shrank as you typed made it jump.
+            .h(px(420.0))
             .overflow_y_scroll()
             .p(px(4.0));
         for (i, kind, title, detail) in found {
