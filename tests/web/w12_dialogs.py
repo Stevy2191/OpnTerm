@@ -149,10 +149,14 @@ with Browser(1400, 900) as b:
     b.open_settings("General")
     assert rect(b, ".modal.settings")[0] == 980, rect(b, ".modal.settings")
     nav = b.js("[...document.querySelectorAll('.settings-nav > *')].map(x => x.textContent.trim())")
-    assert nav == ["General", "Appearance", "Account", "Workspace", "Server", "Users and invites", "Features",
-                   "Sessions", "Backups", "Recovery", "Server and updates"], nav
+    assert nav == ["General", "Appearance", "Account and security", "Workspace", "Server",
+                   "For everyone on this server", "Users and invites", "Sign-in and security", "Features",
+                   "Activity", "Server backups", "Recovery", "Server and updates",
+                   "Your admin account has no two-factor sign-in.Set up two-factor"], nav
     labels = b.js("[...document.querySelectorAll('.setting-label')].map(x => x.innerText)")
-    assert labels[:4] == ["Lock after inactivity", "Sync", "Backup", "Unlock with a passkey"], labels
+    assert labels == ["Lock after inactivity", "Sync", "Back up and restore", "About"], labels
+    groups = b.js("[...document.querySelectorAll('.settings-body .settings-sub')].map(x => x.innerText)")
+    assert [g.lower() for g in groups] == ["this browser", "your data"], groups
     # The control on the right of its label.
     lr = b.js("(() => { const r = document.querySelector('.setting-row');"
               " return [r.querySelector('.setting-text').getBoundingClientRect().right,"

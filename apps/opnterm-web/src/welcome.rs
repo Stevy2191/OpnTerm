@@ -147,8 +147,8 @@ pub(crate) fn SignInAnimation() -> impl IntoView {
     }
 }
 
-/// The signed-in person's own settings (Settings, Account): master
-/// password, two-factor, sign-in animation.
+/// The signed-in person's own settings (Settings, Account and security):
+/// who they are, master password and two-factor, passkeys, signing out.
 /// The form open in the Account section.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -163,57 +163,9 @@ pub(crate) fn AccountSection() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let working = RwSignal::new(false);
     let problem: RwSignal<Option<String>> = RwSignal::new(None);
-    let close = move || ctx.close(crate::modal::Dialog::Settings);
     let user = move || {
         ctx.rev.track();
         ctx.account.with_value(|a| a.as_ref().map(|a| a.user()))
-    };
-    let own = move || {
-        ctx.prefs
-            .get()
-            .and_then(|p| p.signin_animation)
-            .unwrap_or_default()
-    };
-    let server_default = move || {
-        ctx.prefs
-            .get()
-            .and_then(|p| p.server_signin_animation)
-            .unwrap_or_else(|| anim::MOLTEN_POUR.id.into())
-    };
-    let choose = move |ev: leptos::ev::Event| {
-        let v = event_target_value(&ev);
-        let req = AccountPreferences {
-            signin_animation: (!v.is_empty()).then_some(v),
-            server_signin_animation: None,
-        };
-        working.set(true);
-        problem.set(None);
-        leptos::task::spawn_local(async move {
-            let Some(a) = ctx.take_when_free().await else {
-                working.set(false);
-                return;
-            };
-            let shared = a.shared();
-            ctx.put_back(a);
-            let res = set_account_preferences(&client(), &shared, &req).await;
-            working.set(false);
-            match res {
-                Ok(p) => ctx.prefs.set(Some(p)),
-                Err(e) => problem.set(Some(format!("Not saved: {}", e.user_message()))),
-            }
-        });
-    };
-    let preview = move |_| {
-        let p = ctx.prefs.get_untracked().unwrap_or_default();
-        let id = p
-            .signin_animation
-            .or(p.server_signin_animation)
-            .unwrap_or_default();
-        // Shown even with reduced motion, since it was asked for.
-        if let Some(a) = anim::resolve(Some(&id), None, false) {
-            close();
-            start(ctx, a);
-        }
     };
     let set_up_two_factor = move |_| ctx.two_factor_open.set(true);
     // Which form is open below: none, the new password, or two-factor off.
@@ -410,6 +362,7 @@ pub(crate) fn AccountSection() -> impl IntoView {
                 </div>
             </form>
         </Show>
+        {crate::settings::group("Security")}
         {row(
             "Master password",
             Some(
@@ -512,7 +465,97 @@ pub(crate) fn AccountSection() -> impl IntoView {
             )
             .into_any(),
         }}
+        {crate::settings::group("Passkeys")}
         <crate::passkey::SignInPasskeys />
+        <crate::passkey::PasskeySetting />
+        <Show when=move || problem.get().is_some()>
+            <p class="err" role="alert">{move || problem.get()}</p>
+        </Show>
+        <Show when=move || done.get().is_some()>
+            <p class="ok" role="status">{move || done.get()}</p>
+        </Show>
+        {crate::settings::group("This browser")}
+        {row(
+            "Sign out",
+            Some(
+                "Signs you out in this browser. Your vault stays on the server, and your \
+                 other devices stay signed in."
+                    .to_string(),
+            ),
+            view! {
+                <button
+                    type="button"
+                    class="secondary danger-text sign-out"
+                    on:click=move |_| leptos::task::spawn_local(ctx.sign_out())
+                >
+                    "Sign out"
+                </button>
+            },
+        )}
+        <p class="caption settings-note">
+            "Your vault is encrypted in this browser with keys from your master password. The \
+             server keeps only encrypted data: it cannot read your hosts, passwords or keys."
+        </p>
+    }
+}
+
+/// The person's own sign-in animation (Settings, Appearance): kept on the
+/// server, so it plays on every browser they use.
+#[component]
+pub(crate) fn SigninAnimationSetting() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let working = RwSignal::new(false);
+    let problem: RwSignal<Option<String>> = RwSignal::new(None);
+    let close = move || ctx.close(crate::modal::Dialog::Settings);
+    let own = move || {
+        ctx.prefs
+            .get()
+            .and_then(|p| p.signin_animation)
+            .unwrap_or_default()
+    };
+    let server_default = move || {
+        ctx.prefs
+            .get()
+            .and_then(|p| p.server_signin_animation)
+            .unwrap_or_else(|| anim::MOLTEN_POUR.id.into())
+    };
+    let choose = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        let req = AccountPreferences {
+            signin_animation: (!v.is_empty()).then_some(v),
+            server_signin_animation: None,
+        };
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(a) = ctx.take_when_free().await else {
+                working.set(false);
+                return;
+            };
+            let shared = a.shared();
+            ctx.put_back(a);
+            let res = set_account_preferences(&client(), &shared, &req).await;
+            working.set(false);
+            match res {
+                Ok(p) => ctx.prefs.set(Some(p)),
+                Err(e) => problem.set(Some(format!("Not saved: {}", e.user_message()))),
+            }
+        });
+    };
+    let preview = move |_| {
+        let p = ctx.prefs.get_untracked().unwrap_or_default();
+        let id = p
+            .signin_animation
+            .or(p.server_signin_animation)
+            .unwrap_or_default();
+        // Shown even with reduced motion, since it was asked for.
+        if let Some(a) = anim::resolve(Some(&id), None, false) {
+            close();
+            start(ctx, a);
+        }
+    };
+    use crate::settings::row;
+    view! {
         {row(
             "Sign-in animation",
             Some(
@@ -549,29 +592,5 @@ pub(crate) fn AccountSection() -> impl IntoView {
         <Show when=move || problem.get().is_some()>
             <p class="err" role="alert">{move || problem.get()}</p>
         </Show>
-        <Show when=move || done.get().is_some()>
-            <p class="ok" role="status">{move || done.get()}</p>
-        </Show>
-        {row(
-            "Sign out",
-            Some(
-                "Signs you out in this browser. Your vault stays on the server, and your \
-                 other devices stay signed in."
-                    .to_string(),
-            ),
-            view! {
-                <button
-                    type="button"
-                    class="secondary danger-text sign-out"
-                    on:click=move |_| leptos::task::spawn_local(ctx.sign_out())
-                >
-                    "Sign out"
-                </button>
-            },
-        )}
-        <p class="caption settings-note">
-            "Your vault is encrypted in this browser with keys from your master password. The \
-             server keeps only encrypted data: it cannot read your hosts, passwords or keys."
-        </p>
     }
 }

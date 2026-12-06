@@ -253,6 +253,8 @@ class Page:
 
     def open_settings(self, section="General"):
         """Opens Settings (from the Settings button's menu) on `section`."""
+        # Older names of sections that moved or were renamed.
+        section = {"Account": "Account and security"}.get(section, section)
         if not self.js("!!document.querySelector('.modal.settings')"):
             self.settings("Settings\u2026")
             self.wait("!!document.querySelector('.modal.settings')", "Settings")
@@ -270,7 +272,8 @@ class Page:
         """Opens the server's section `name` in Settings (an admin's); the
         admin area's old tab names lead to the section that holds them."""
         section = {"Users": "Users and invites", "Invites": "Users and invites",
-                   "Sign-in": "Users and invites", "Logs": "Sessions", "Tunnels": "Sessions",
+                   "Sign-in": "Sign-in and security", "Logs": "Activity", "Tunnels": "Activity",
+                   "Sessions": "Activity", "Backups": "Server backups",
                    "Server": "Server and updates"}.get(name, name)
         self.open_settings(section)
         self.wait("document.querySelector('.modal.settings .admin')?.dataset.busy == 'false'",

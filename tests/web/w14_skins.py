@@ -124,7 +124,7 @@ with Browser(1300, 860) as b:
     b.wait(new_host + " == '+ Summon host'", "Cursed's New host")
     assert b.js(search).startswith("Seek a host…"), b.js(search)
     b.shot("w14-4-cursed.png")
-    b.open_settings("General")
+    b.open_settings("Appearance")
     b.js("document.querySelector('#plain-wording').click()")
     b.wait(new_host + " == '+ New host'", "plain wording")
     assert b.js(search).startswith("Search hosts"), b.js(search)

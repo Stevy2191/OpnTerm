@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings, as the app's: a menu on the left (General, Appearance,
-//! Account, Workspace, and the server's sections for an admin), rows with
-//! the label and its explanation on the left and the control on the right,
-//! and Done in the footer. The panel is not a form: sections hold their
-//! own (the master password, the workspace's defaults).
+//! Account and security, Workspace, and the server's sections for an
+//! admin), rows with the label and its explanation on the left and the
+//! control on the right, grouped under small headings, and Done in the
+//! footer. Each thing is in one place. The panel is not a form: sections
+//! hold their own (the master password, the workspace's defaults).
 
 use crate::admin::{SERVER, Server};
 use crate::app::Ctx;
@@ -25,7 +26,7 @@ pub(crate) enum Section {
 const MINE: [(Section, &str); 4] = [
     (Section::General, "General"),
     (Section::Appearance, "Appearance"),
-    (Section::Account, "Account"),
+    (Section::Account, "Account and security"),
     (Section::Workspace, "Workspace"),
 ];
 
@@ -79,6 +80,31 @@ pub(crate) fn row(
             </div>
             <div class="setting-control">{control}</div>
         </div>
+    }
+}
+
+/// A small heading over a group of rows.
+pub(crate) fn group(title: &'static str) -> impl IntoView {
+    view! { <h3 class="settings-sub">{title}</h3> }
+}
+
+/// An on/off setting: a switch.
+pub(crate) fn toggle(
+    id: &'static str,
+    label: &'static str,
+    on: impl Fn() -> bool + Send + Sync + 'static,
+    set: impl Fn(bool) + 'static,
+) -> impl IntoView {
+    view! {
+        <input
+            type="checkbox"
+            role="switch"
+            class="switch"
+            id=id
+            aria-label=label
+            prop:checked=on
+            on:change=move |ev| set(event_target_checked(&ev))
+        />
     }
 }
 
@@ -161,7 +187,24 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
                         {MINE.iter().map(|&(s, l)| item(s, l)).collect_view()}
                         <Show when=is_admin>
                             <span class="settings-group">"Server"</span>
+                            <span class="settings-group-note">"For everyone on this server"</span>
                             {SERVER.iter().map(|&(s, l)| item(Section::Server(s), l)).collect_view()}
+                            <Show when=crate::admin::admin_without_two_factor>
+                                <div
+                                    class="settings-nav-warn"
+                                    role="note"
+                                    title="Anyone with your master password could change this server."
+                                >
+                                    "Your admin account has no two-factor sign-in."
+                                    <button
+                                        type="button"
+                                        class="link"
+                                        on:click=move |_| ctx.two_factor_open.set(true)
+                                    >
+                                        "Set up two-factor"
+                                    </button>
+                                </div>
+                            </Show>
                         </Show>
                     </nav>
                     <div class="settings-body">
@@ -187,7 +230,6 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
 #[component]
 fn General() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let look = expect_context::<Look>();
     let minutes = RwSignal::new(look::lock_minutes());
     let pick = move |ev: leptos::ev::Event| {
         let Ok(m) = event_target_value(&ev).parse::<u32>() else {
@@ -203,7 +245,21 @@ fn General() -> impl IntoView {
             .flatten()
             .unwrap_or_else(|| "Everything is synced.".into())
     };
+    // This page's version, and the server's when it is known.
+    let about = move || {
+        let web = format!("OpnTerm Web {}", opnterm_web_core::VERSION);
+        match ctx.server.get() {
+            crate::text::ServerState::Ready(info) => {
+                format!(
+                    "{web} \u{b7} server {}",
+                    info.server_version.trim_start_matches('v')
+                )
+            }
+            _ => web,
+        }
+    };
     view! {
+        {group("This browser")}
         {row(
             "Lock after inactivity",
             Some(
@@ -223,6 +279,7 @@ fn General() -> impl IntoView {
                 </select>
             },
         )}
+        {group("Your data")}
         {move || row(
             "Sync",
             Some(unsynced()),
@@ -237,7 +294,7 @@ fn General() -> impl IntoView {
             },
         )}
         {row(
-            "Backup",
+            "Back up and restore",
             Some(
                 "One encrypted file with this account\u{2019}s workspaces, made and read in this \
                  browser."
@@ -246,31 +303,19 @@ fn General() -> impl IntoView {
             view! {
                 <span class="setting-buttons">
                     <button type="button" class="secondary back-up" on:click=move |_| ctx.open(Dialog::Backup)>
-                        "Back up OpnTerm\u{2026}"
+                        "Back up\u{2026}"
                     </button>
                     <button type="button" class="secondary restore" on:click=move |_| ctx.open(Dialog::Restore)>
-                        "Restore from backup\u{2026}"
+                        "Restore\u{2026}"
                     </button>
                 </span>
             },
         )}
-        <crate::passkey::PasskeySetting />
-        {row(
-            "Plain wording",
-            Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s.".to_string()),
-            view! {
-                <input
-                    type="checkbox"
-                    id="plain-wording"
-                    aria-label="Plain wording"
-                    prop:checked=move || look.plain.get()
-                    on:change=move |ev| look.set_plain(event_target_checked(&ev))
-                />
-            },
+        {move || row(
+            "About",
+            None,
+            view! { <span class="setting-value about">{about()}</span> },
         )}
-        <p class="caption settings-note">
-            {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
-        </p>
     }
 }
 
@@ -329,10 +374,16 @@ fn Appearance() -> impl IntoView {
         })
         .collect_view();
     view! {
+        {group("Look")}
         {row(
             "Skin",
             Some("Kept in this browser, as the app keeps its skin on each computer.".to_string()),
             view! { <div class="segments skins" role="radiogroup" aria-label="Skin">{skins}</div> },
+        )}
+        {row(
+            "Plain wording",
+            Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s.".to_string()),
+            toggle("plain-wording", "Plain wording", move || look.plain.get(), move |on| look.set_plain(on)),
         )}
         {move || row(
             "Interface size",
@@ -341,6 +392,7 @@ fn Appearance() -> impl IntoView {
                 look.set_ui_size(v)
             }),
         )}
+        {group("Terminals")}
         {row(
             "Terminal size",
             Some("In this browser, for every terminal.".to_string()),
@@ -431,18 +483,14 @@ fn Appearance() -> impl IntoView {
         {row(
             "Blinking cursor",
             None,
-            view! {
-                <input
-                    type="checkbox"
-                    id="cursor-blink"
-                    aria-label="Blinking cursor"
-                    prop:checked=move || look.term.get().blink
-                    on:change=move |ev| {
-                        let on = event_target_checked(&ev);
-                        look.set_term(|t| t.blink = on);
-                    }
-                />
-            },
+            toggle(
+                "cursor-blink",
+                "Blinking cursor",
+                move || look.term.get().blink,
+                move |on| look.set_term(|t| t.blink = on),
+            ),
         )}
+        {group("Signing in")}
+        <crate::welcome::SigninAnimationSetting />
     }
 }

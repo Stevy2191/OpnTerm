@@ -50,7 +50,7 @@ with Browser(1200, 900) as b:
     b.open()
     b.sign_in()
     tab(b, "Users")
-    assert "no two-factor" in b.js("document.querySelector('.banner.warn').innerText")
+    assert "no two-factor" in b.js("document.querySelector('.settings-nav-warn').innerText")
     b.wait("document.querySelectorAll('tr.user').length == 1", "the users")
     me = b.js("document.querySelector('tr.user').innerText")
     assert "admin@example.com" in me and "(you)" in me and "Admin" in me, me
@@ -87,7 +87,7 @@ with Browser(1200, 900) as b:
     b.js("document.querySelector('.dialog button.secondary')?.click()")
     b.open_settings("General")
     items = b.js("[...document.querySelectorAll('.settings-item')].map(x => x.innerText)")
-    assert items == ["General", "Appearance", "Account", "Workspace"], items
+    assert items == ["General", "Appearance", "Account and security", "Workspace"], items
     b.close_settings()
     print("3 the invite made an account; its Settings have no server sections")
 

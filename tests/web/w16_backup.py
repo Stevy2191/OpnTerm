@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Back up and restore in the browser (0.4.2, part 2), with the app's
-code: Back up OpnTerm… in Settings > General downloads an .opnbackup of
-the account's workspaces; Restore from backup… reads one made by the app
+code: Back up… in Settings > General downloads an .opnbackup of
+the account's workspaces; Restore… reads one made by the app
 (checked at once: an export file is refused), lists its workspaces all
 ticked, with " (restored)" on a taken name and what the page leaves out,
 restores the ticked ones as new workspaces, and a host from it connects.

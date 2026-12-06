@@ -35,8 +35,8 @@ with Browser(1300, 900) as b:
         b.js(DIALOG + ".querySelector('form').requestSubmit()")
 
     def open_dialog():
-        # Settings, General: the passkey's row.
-        b.open_settings("General")
+        # Settings, Account and security: the passkey's row.
+        b.open_settings("Account")
         b.wait("!!document.querySelector('.passkey-set-up, .passkey-off')", "the passkey row")
         if b.js("!!document.querySelector('.passkey-set-up')"):
             b.js("document.querySelector('.passkey-set-up').click()")

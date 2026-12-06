@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Back up OpnTerm… and Restore from backup…, in Settings > General as in
-//! the app. The `.opnbackup` file is made and read in this tab
+//! Back up… and Restore…, in Settings > General (Back up and restore), as
+//! in the app. The `.opnbackup` file is made and read in this tab
 //! (`opnterm_web_core::backup`, with the app's code): a restore adds the
 //! backup's workspaces to this account as new ones, encrypted like every
 //! other change.

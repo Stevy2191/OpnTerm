@@ -29,18 +29,20 @@ use std::future::Future;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Server {
     Users,
+    SignIn,
     Features,
-    Sessions,
+    Activity,
     Backups,
     Recovery,
     Info,
 }
 
-pub(crate) const SERVER: [(Server, &str); 6] = [
+pub(crate) const SERVER: [(Server, &str); 7] = [
     (Server::Users, "Users and invites"),
+    (Server::SignIn, "Sign-in and security"),
     (Server::Features, "Features"),
-    (Server::Sessions, "Sessions"),
-    (Server::Backups, "Backups"),
+    (Server::Activity, "Activity"),
+    (Server::Backups, "Server backups"),
     (Server::Recovery, "Recovery"),
     (Server::Info, "Server and updates"),
 ];
@@ -181,27 +183,16 @@ pub(crate) fn provide(ctx: Ctx) {
     }
 }
 
-/// One of the server's sections: the admin area's tables and forms.
+/// One of the server's sections: the admin area's tables and forms. That
+/// they apply to everyone, and the admin's own missing two-factor, are said
+/// once, beside the Server group in Settings' menu.
 #[component]
 pub(crate) fn ServerSection(which: Server) -> impl IntoView {
     let ad = expect_context::<Admin>();
-    let ctx = ad.ctx;
     ad.problem.set(None);
     ad.note.set(None);
-    let no_two_factor = move || ad.me().is_some_and(|u| !u.totp_enabled);
     view! {
         <div class="admin" data-busy=move || ad.working.get().to_string()>
-            <p class="caption settings-note">"These apply to everyone on this server."</p>
-            <Show when=no_two_factor>
-                <div class="banner warn" role="note">
-                    "Your admin account has no two-factor sign-in. Anyone with your master \
-                     password could change this server."
-                    " "
-                    <button type="button" on:click=move |_| ctx.two_factor_open.set(true)>
-                        "Set up two-factor"
-                    </button>
-                </div>
-            </Show>
             <Show when=move || ad.problem.get().is_some()>
                 <p class="banner err" role="alert">{move || ad.problem.get()}</p>
             </Show>
@@ -213,12 +204,11 @@ pub(crate) fn ServerSection(which: Server) -> impl IntoView {
                     <Users />
                     <h3 class="settings-sub">"Invites"</h3>
                     <Invites />
-                    <h3 class="settings-sub">"Sign-in"</h3>
-                    <SignInRules />
                 }
                 .into_any(),
+                Server::SignIn => view! { <SignInRules /> }.into_any(),
                 Server::Features => view! { <Features /> }.into_any(),
-                Server::Sessions => view! {
+                Server::Activity => view! {
                     <Logs />
                     <h3 class="settings-sub">"Tunnels"</h3>
                     <Tunnels />
@@ -232,7 +222,16 @@ pub(crate) fn ServerSection(which: Server) -> impl IntoView {
     }
 }
 
-/// A setting with its explanation.
+/// Whether the signed-in admin has no two-factor sign-in (said once, in
+/// Settings' menu).
+pub(crate) fn admin_without_two_factor() -> bool {
+    expect_context::<Admin>()
+        .me()
+        .is_some_and(|u| u.is_admin && !u.totp_enabled)
+}
+
+/// A switch, as every setting's row: the label and its explanation on the
+/// left, the switch on the right.
 fn switch(
     id: &'static str,
     label: &'static str,
@@ -241,21 +240,22 @@ fn switch(
     enabled: impl Fn() -> bool + Send + Sync + 'static,
     set: impl Fn(bool) + 'static,
 ) -> impl IntoView {
-    view! {
-        <div class="setting">
-            <label class="check">
-                <input
-                    type="checkbox"
-                    id=id
-                    prop:checked=on
-                    disabled=move || !enabled()
-                    on:change=move |ev| set(event_target_checked(&ev))
-                />
-                {label}
-            </label>
-            <p class="muted small">{help}</p>
-        </div>
-    }
+    crate::settings::row(
+        label,
+        Some(help),
+        view! {
+            <input
+                type="checkbox"
+                role="switch"
+                class="switch"
+                id=id
+                aria-label=label
+                prop:checked=on
+                disabled=move || !enabled()
+                on:change=move |ev| set(event_target_checked(&ev))
+            />
+        },
+    )
 }
 
 // ----- Users -----
@@ -580,7 +580,7 @@ fn SignInRules() -> impl IntoView {
                 {switch(
                     "device-unlock",
                     "Sign-in passkeys can unlock the vault",
-                    "Each person can turn it on for a browser (Account): then a passkey from any \
+                    "Each person can turn it on for a browser (Account and security): then a passkey from any \
                      passkey manager opens the vault there, without the master password. The \
                      server keeps half of the key and never sees the vault keys. Off: removed \
                      from every browser."
@@ -590,43 +590,22 @@ fn SignInRules() -> impl IntoView {
                     move |on| ad.save(move |s| s.device_unlock = Some(on)),
                 )}
             </Show>
-            <div class="setting">
-                <label>
-                    "Sign-in animation"
-                    <select id="default-animation" disabled=move || !loaded() on:change=pick>
-                        {move || {
-                            let cur = current();
-                            let known = cur == OFF || anim::find(&cur).is_some();
-                            let mut opts: Vec<(String, String)> = ANIMATIONS
-                                .iter()
-                                .map(|a| (a.id.to_string(), a.name.to_string()))
-                                .collect();
-                            opts.push((OFF.into(), "Off".into()));
-                            if !known {
-                                opts.push((cur.clone(), cur.clone()));
-                            }
-                            opts.into_iter()
-                                .map(|(id, name)| {
-                                    let sel = id == cur;
-                                    view! { <option value=id selected=sel>{name}</option> }
-                                })
-                                .collect_view()
-                        }}
-                    </select>
-                </label>
-                <p class="muted small">
-                    "Plays after signing in to this page, for everyone who did not choose their \
-                     own (Account)."
-                </p>
-            </div>
-            <div class="setting">
-                <label>
-                    "\"Remember me\" lasts at most (days)"
+            {crate::settings::row(
+                "\u{201c}Remember me\u{201d} lasts at most",
+                Some(format!(
+                    "Days. With \u{201c}Remember me\u{201d} ticked at sign-in, a browser stays \
+                     signed in after it is closed, without the password or two-factor code; the \
+                     master password still unlocks the vault. 0 turns it off, \
+                     {REMEMBER_DAYS_MAX} is the most. Lowering it shortens browsers already \
+                     remembered."
+                )),
+                view! {
                     <input
                         type="text"
                         inputmode="numeric"
                         id="remember-days"
                         class="days"
+                        aria-label="Remember me lasts at most (days)"
                         disabled=move || !loaded()
                         prop:value=move || {
                             ad.settings
@@ -646,16 +625,43 @@ fn SignInRules() -> impl IntoView {
                             }
                         }
                     />
-                </label>
-                <p class="muted small">
-                    {format!(
-                        "With \"Remember me\" ticked at sign-in, a browser stays signed in \
-                         after it is closed, without the password or two-factor code; the \
-                         master password still unlocks the vault. 0 turns it off, {REMEMBER_DAYS_MAX} \
-                         is the most. Lowering it shortens browsers already remembered."
-                    )}
-                </p>
-            </div>
+                },
+            )}
+            {crate::settings::row(
+                "Default sign-in animation",
+                Some(
+                    "Plays after signing in to this page, for everyone who did not choose their \
+                     own (Appearance)."
+                        .to_string(),
+                ),
+                view! {
+                    <select
+                        id="default-animation"
+                        aria-label="Default sign-in animation"
+                        disabled=move || !loaded()
+                        on:change=pick
+                    >
+                        {move || {
+                            let cur = current();
+                            let known = cur == OFF || anim::find(&cur).is_some();
+                            let mut opts: Vec<(String, String)> = ANIMATIONS
+                                .iter()
+                                .map(|a| (a.id.to_string(), a.name.to_string()))
+                                .collect();
+                            opts.push((OFF.into(), "Off".into()));
+                            if !known {
+                                opts.push((cur.clone(), cur.clone()));
+                            }
+                            opts.into_iter()
+                                .map(|(id, name)| {
+                                    let sel = id == cur;
+                                    view! { <option value=id selected=sel>{name}</option> }
+                                })
+                                .collect_view()
+                        }}
+                    </select>
+                },
+            )}
         </div>
     }
 }
@@ -710,7 +716,7 @@ fn Features() -> impl IntoView {
                 "Browser terminals",
                 "Lets people open SSH and Telnet sessions and files on this page. Encryption \
                  still happens in their browser, but the server connects to their hosts for \
-                 them and logs which ones (Logs). When off, the page still shows and edits hosts."
+                 them and logs which ones (Activity). When off, the page still shows and edits hosts."
                     .into(),
                 move || ad.settings.get().is_some_and(|s| s.web_client.unwrap_or(false)),
                 loaded,
@@ -1109,9 +1115,14 @@ fn Backups() -> impl IntoView {
                 }
             })}
             <div class="actions">
+                // Without a backup key there is nothing to run (the line
+                // above says so): no greyed-out button.
                 <button
                     type="button"
                     id="backup-now"
+                    style:display=move || {
+                        if st().is_some_and(|s| s.key_id.is_none()) { "none" } else { "" }
+                    }
                     disabled=move || {
                         ad.working.get()
                             || st().is_none_or(|s| s.running || s.key_id.is_none() || s.settings.is_none())
@@ -1125,7 +1136,7 @@ fn Backups() -> impl IntoView {
                 </button>
             </div>
             <form class="backup-form" on:submit=save>
-                <h3>"Where and when"</h3>
+                <h3 class="settings-sub">"Where and when"</h3>
                 <div class="row-fields">
                     <label>
                         "Back up"
@@ -1231,7 +1242,7 @@ fn Backups() -> impl IntoView {
             {move || {
                 let files = st().map(|s| s.backups).unwrap_or_default();
                 (!files.is_empty()).then(|| view! {
-                    <h3>"Backups kept"</h3>
+                    <h3 class="settings-sub">"Backups kept"</h3>
                     <table class="ftable">
                         <thead><tr><th>"File"</th><th>"Made"</th><th class="num">"Size"</th></tr></thead>
                         <tbody>
@@ -1332,7 +1343,7 @@ fn Logs() -> impl IntoView {
                     "Refresh"
                 </button>
             </div>
-            <h3>"Browser terminals"</h3>
+            <h3 class="settings-sub">"Browser terminals"</h3>
             <p class="muted small">"Connections this page made through the server, newest first."</p>
             <div class="table-wrap">
                 <table class="ftable relay-log">
@@ -1344,7 +1355,7 @@ fn Logs() -> impl IntoView {
                 </table>
             </div>
             {move || relay.get().is_some_and(|r| r.is_empty()).then(|| view! { <p class="muted small">"None yet."</p> })}
-            <h3>"Server sessions"</h3>
+            <h3 class="settings-sub">"Server sessions"</h3>
             <div class="table-wrap">
                 <table class="ftable sessions-log">
                     <thead><tr>
@@ -1357,7 +1368,7 @@ fn Logs() -> impl IntoView {
             {move || scans.get().map(|list| {
                 let empty = list.is_empty();
                 view! {
-                    <h3>"Network discovery"</h3>
+                    <h3 class="settings-sub">"Network discovery"</h3>
                     <p class="muted small">"Who scanned which addresses, and how many devices were found, newest first."</p>
                     <div class="table-wrap">
                         <table class="ftable discovery-log">

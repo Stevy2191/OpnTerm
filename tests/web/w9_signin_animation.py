@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The sign-in animation (phase 1b): the server's default (Molten pour) plays
 over the vault after signing in and a click ends it; the person picks Torn
-open in Account, which plays after unlocking and which a key ends; "Off"
+open in Appearance, which plays after unlocking and which a key ends; "Off"
 plays nothing; reduced motion plays nothing; the choice is kept on the
 account, so another sign-in finds it."""
 import json
@@ -39,16 +39,16 @@ with Browser(1100, 700) as b:
     b.wait("!document.querySelector('.signin-anim')", "a click to end it")
     print("1 Molten pour played over the vault; a click ended it")
 
-    b.open_settings("Account")
+    b.open_settings("Appearance")
     b.wait("document.querySelector('#signin-animation') && !document.querySelector('#signin-animation').disabled",
-           "Settings, Account")
+           "Settings, Appearance")
     first = b.js("document.querySelector('#signin-animation option').innerText")
     assert first == "Server default (Molten pour)", first
     pick(b, "torn_open")
     b.wait("!document.querySelector('#signin-animation').disabled", "the choice saved")
     b.shot("w9-2-account.png")
     b.close_settings()
-    print("2 chose Torn open in Account")
+    print("2 chose Torn open in Appearance")
 
     unlock(b)
     got = b.wait(ANIM, "the animation after unlocking")
@@ -68,8 +68,8 @@ with Browser(1100, 700) as b:
     print("4 the choice is kept on the account")
 
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
-    b.open_settings("Account")
-    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, Account")
+    b.open_settings("Appearance")
+    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, Appearance")
     pick(b, "off")
     b.wait("!document.querySelector('#signin-animation').disabled", "Off saved")
     b.close_settings()
@@ -79,8 +79,8 @@ with Browser(1100, 700) as b:
     print("5 Off: nothing plays")
 
     # Back to the server's default, then reduced motion: nothing plays.
-    b.open_settings("Account")
-    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, Account")
+    b.open_settings("Appearance")
+    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, Appearance")
     pick(b, "")
     b.wait("!document.querySelector('#signin-animation').disabled", "the default saved")
     b.close_settings()
