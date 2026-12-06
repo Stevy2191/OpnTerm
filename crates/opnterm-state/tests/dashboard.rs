@@ -36,6 +36,8 @@ fn view(ws: WorkspaceId, name: &str, folder: Option<(FolderId, &str)>) -> HostVi
         address: format!("{}.lan", name.to_lowercase()),
         protocol: Protocol::Ssh,
         coverage: Coverage::Metrics,
+        same_as: None,
+        also_in: Vec::new(),
     }
 }
 
@@ -894,4 +896,47 @@ fn hosts_without_metrics_show_as_up_down_only_with_the_reason() {
     assert_eq!(m.hosts[0].badge, Badge::Reachable);
     assert_eq!(m.hosts[0].issue, None);
     assert_eq!(m.hosts[0].explanation(), None);
+}
+
+#[test]
+fn the_same_machine_in_two_workspaces_is_one_row_in_all() {
+    let mut w = World::new();
+    let nas = w.add("nas", Some(HostStatus::Down), None);
+    w.samples
+        .push(sample(nas, NOW - 31_000, HostStatus::Down, None));
+    let mut copy = view(w.other, "nas", None);
+    copy.workspace_name = "Work".into();
+    copy.same_as = Some(nas);
+    let copy_id = copy.host;
+    w.hosts.push(copy);
+    w.samples
+        .push(sample(copy_id, NOW - 1000, HostStatus::Down, None));
+    w.samples
+        .push(sample(copy_id, NOW - 31_000, HostStatus::Down, None));
+    let all = build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(all.summary.total, 1);
+    assert_eq!(all.summary.attention, 1);
+    assert_eq!(all.attention.len(), 1);
+    assert_eq!(all.hosts.len(), 1);
+    assert_eq!(all.hosts[0].host, nas);
+    assert_eq!(all.hosts[0].also_in, vec!["Work".to_string()]);
+    // One workspace alone: its own copy, nothing else.
+    let work = build(
+        &scope(&[w.other]),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    );
+    assert_eq!(work.hosts.len(), 1);
+    assert_eq!(work.hosts[0].host, copy_id);
+    assert!(work.hosts[0].also_in.is_empty());
 }

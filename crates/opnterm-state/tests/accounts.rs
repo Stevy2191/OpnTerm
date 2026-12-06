@@ -494,3 +494,37 @@ fn an_import_row_already_in_another_workspace_is_found() {
             .is_empty()
     );
 }
+
+#[test]
+fn host_views_link_the_same_machine_across_workspaces() {
+    use opnterm_state::dashboard::{Scope, host_views};
+    let kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, _) = d
+        .create_local_workspace("Home", "home password!", kdf)
+        .unwrap();
+    let (work, _) = d
+        .create_local_workspace("Work", "work password!", kdf)
+        .unwrap();
+    let first = host(home, "web");
+    d.save_host(&first).unwrap();
+    d.save_host(&host(work, "web copy")).unwrap();
+    d.save_host(&Host {
+        address: "10.0.0.2".into(),
+        ..host(work, "db")
+    })
+    .unwrap();
+    let all = Scope {
+        name: String::new(),
+        workspaces: vec![home, work],
+    };
+    let v = host_views(&d, &all);
+    let by = |n: &str| v.iter().find(|h| h.name == n).unwrap();
+    assert_eq!(by("web").same_as, None);
+    assert_eq!(by("web copy").same_as, Some(first.id));
+    assert_eq!(by("db").same_as, None);
+}

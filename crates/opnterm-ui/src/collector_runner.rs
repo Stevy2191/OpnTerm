@@ -306,6 +306,9 @@ pub struct CollectorRunner {
     /// Each host's last CPU counters (from a probe or a detail run), so
     /// the next run records the share over the whole time between them.
     cpu_last: HashMap<HostId, (i64, CpuCounters)>,
+    /// The same machine in other workspaces (#59): checked once, as the
+    /// first copy, whose samples the others get too.
+    twins: HashMap<HostId, Vec<HostId>>,
 }
 
 /// What the Metrics pages need from the runner.
@@ -399,6 +402,7 @@ impl Default for CollectorRunner {
             server_poll: HashMap::new(),
             detail: DetailRuns::default(),
             cpu_last: HashMap::new(),
+            twins: HashMap::new(),
         }
     }
 }
@@ -501,6 +505,11 @@ impl CollectorRunner {
         // Stored samples saying the host gives no metrics: not tried again
         // at once after an unlock.
         let mut no_metrics = Vec::new();
+        let copies = same_machines(data, &unlocked);
+        let mut twins: HashMap<HostId, Vec<HostId>> = HashMap::new();
+        for (copy, first) in &copies {
+            twins.entry(*first).or_default().push(*copy);
+        }
         for (ws, generation) in &unlocked {
             let (Some(w), Some(snap)) = (data.workspace(*ws), data.snapshot(*ws)) else {
                 continue;
@@ -531,6 +540,9 @@ impl CollectorRunner {
                     changed.push(h.id);
                 }
                 hosts.insert(h.id, watched);
+                if copies.contains_key(&h.id) {
+                    continue;
+                }
                 polled.push(Polled {
                     host: h.id,
                     address: h.address.clone(),
@@ -585,6 +597,7 @@ impl CollectorRunner {
         self.detail.forget_errors(&changed);
         let valid = hosts.iter().map(|(h, w)| (*h, w.token)).collect();
         self.hosts = hosts;
+        self.twins = twins;
         self.collector.set_hosts(polled);
         let now = now_ms();
         for h in no_metrics {
@@ -1778,14 +1791,63 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
             ));
         }
         r.latest.insert(host, sample.clone());
-        let update = HostUpdate {
-            workspace: w.workspace,
-            sample,
+        let probed = match &outcome {
+            Outcome::Probed(p) if decision == Keep::Save && p.found_anything() => Some(p),
+            _ => None,
         };
+        let mut updates = vec![HostUpdate {
+            workspace: w.workspace,
+            sample: sample.clone(),
+        }];
+        // The same machine in other workspaces gets the same sample.
+        for twin in r.twins.get(&host).cloned().unwrap_or_default() {
+            let Some((tw, tg)) = r.hosts.get(&twin).map(|t| (t.workspace, t.generation)) else {
+                continue;
+            };
+            let s = HostSample {
+                host: twin,
+                ..sample.clone()
+            };
+            if decision == Keep::Save {
+                r.dirty.insert(twin, (tw, tg));
+            }
+            if let Some(p) = probed {
+                r.history.push((tw, tg, twin, p.history_point(s.at_ms)));
+            }
+            r.latest.insert(twin, s.clone());
+            updates.push(HostUpdate {
+                workspace: tw,
+                sample: s,
+            });
+        }
         // A full channel drops its oldest update; a closed one is gone.
-        r.subscribers
-            .retain(|s| s.force_send(update.clone()).is_ok());
+        for update in updates {
+            r.subscribers
+                .retain(|s| s.force_send(update.clone()).is_ok());
+        }
     });
+}
+
+/// The hosts that are a machine already watched from another workspace,
+/// mapped to the first copy (#59), in the order of the workspaces.
+fn same_machines(data: &AppData, unlocked: &[(WorkspaceId, u64)]) -> HashMap<HostId, HostId> {
+    use opnterm_core::same_machine::{Space, machine_key, twins};
+    let mut keyed = Vec::new();
+    for (ws, _) in unlocked {
+        let (Some(w), Some(snap)) = (data.workspace(*ws), data.snapshot(*ws)) else {
+            continue;
+        };
+        let space = Space {
+            workspace: w,
+            folders: &snap.folders,
+            hosts: &snap.hosts,
+            credentials: &snap.credentials,
+        };
+        for h in &snap.hosts {
+            keyed.push((h.id, *ws, machine_key(&space, h)));
+        }
+    }
+    twins(keyed)
 }
 
 #[cfg(test)]

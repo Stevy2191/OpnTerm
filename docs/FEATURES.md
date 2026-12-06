@@ -62,6 +62,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   which is the one that warns when it passes 90 %. Filter it (⌘F), show only hosts that need attention, group by folder, sort,
   or switch to compact rows. Double-click a host for a terminal; right-click for files,
   copying the address or turning its metrics off.
+  The same machine in two workspaces (same address, port, user and route) is one
+  row in All workspaces, marked "also in ...", counted once, and checked over one
+  connection; each workspace on its own still lists its copy.
   A narrow window drops columns; the header's **+N** names them and each host's
   tooltip shows their values. The web page shows a card per host (or a table that
   scrolls sideways, the host column pinned).

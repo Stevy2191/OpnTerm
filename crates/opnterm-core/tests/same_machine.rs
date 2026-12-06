@@ -8,7 +8,7 @@ use opnterm_core::model::{
 };
 use opnterm_core::order::OrderKey;
 use opnterm_core::same_machine::{
-    Space, elsewhere_text, find_elsewhere, find_target_elsewhere, machine_key,
+    Space, elsewhere_text, find_elsewhere, find_target_elsewhere, machine_key, twins,
 };
 
 struct W {
@@ -200,4 +200,21 @@ fn ask_every_time_keeps_its_user_for_matching() {
     let ka = machine_key(&a.space(), a.get(x));
     assert_eq!(ka, machine_key(&b.space(), b.get(y)));
     assert_ne!(ka, machine_key(&b.space(), b.get(z)));
+}
+
+#[test]
+fn twins_point_at_the_first_copy_in_another_workspace() {
+    let (mut a, mut b) = (W::new("A"), W::new("B"));
+    let x = a.host("x", "nas.lan", None, "admin", None);
+    let same_ws = a.host("x again", "nas.lan", None, "admin", None);
+    let y = b.host("y", "nas.lan", None, "admin", None);
+    let other = b.host("z", "db.lan", None, "admin", None);
+    let items = [(&a, x), (&a, same_ws), (&b, y), (&b, other)]
+        .map(|(w, id)| (id, w.ws.id, machine_key(&w.space(), w.get(id))));
+    let t = twins(items);
+    assert_eq!(t.get(&y), Some(&x));
+    // A second record in the same workspace is the user's own: kept.
+    assert_eq!(t.get(&same_ws), None);
+    assert_eq!(t.get(&other), None);
+    assert_eq!(t.len(), 1);
 }

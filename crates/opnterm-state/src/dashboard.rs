@@ -98,6 +98,11 @@ pub struct HostView {
     pub address: String,
     pub protocol: Protocol,
     pub coverage: Coverage,
+    /// The first host, in another workspace, that is the same machine
+    /// (#59): in a scope with both, this one folds into that one's row.
+    pub same_as: Option<HostId>,
+    /// The other workspaces it is in too (set on the row shown).
+    pub also_in: Vec<String>,
 }
 
 /// The order of the host list.
@@ -331,6 +336,8 @@ pub struct HostRow {
     pub rtt_ms: Option<u32>,
     /// `None` when fresh (or never seen); else how old the shown state is.
     pub age: Option<Duration>,
+    /// The other workspaces in scope with the same machine (#59).
+    pub also_in: Vec<String>,
     pub attention: Vec<Attention>,
     /// Why the host gives no metrics although they are collected for it
     /// (a switch or router CLI, a refused command…): it is then shown as
@@ -867,11 +874,30 @@ pub fn build_from_history(
         .collect();
     let offline = device_offline(&live, now_ms, opts.limits);
 
-    let in_scope: Vec<(usize, &HostView)> = hosts
+    let all_in_scope: Vec<(usize, &HostView)> = hosts
         .iter()
         .enumerate()
         .filter(|(_, h)| scope.contains(h.workspace))
         .collect();
+    // The same machine in several workspaces of the scope: one row, the
+    // first in order, naming the others (#59).
+    let mut also: HashMap<HostId, (HostId, Vec<String>)> = HashMap::new();
+    let mut in_scope: Vec<(usize, &HostView)> = Vec::with_capacity(all_in_scope.len());
+    for (i, h) in all_in_scope {
+        let machine = h.same_as.unwrap_or(h.host);
+        match also.get_mut(&machine) {
+            Some((_, names)) => {
+                if !names.contains(&h.workspace_name) {
+                    names.push(h.workspace_name.clone());
+                }
+            }
+            None => {
+                also.insert(machine, (h.host, Vec::new()));
+                in_scope.push((i, h));
+            }
+        }
+    }
+    let also_in: HashMap<HostId, Vec<String>> = also.into_values().collect();
 
     let mut rows: Vec<HostRow> = Vec::with_capacity(in_scope.len());
     for (order, h) in &in_scope {
@@ -950,6 +976,16 @@ pub fn build_from_history(
                 (age >= opts.fresh_ms || last_known)
                     .then(|| Duration::from_millis(age.max(0) as u64))
             }),
+            also_in: also_in
+                .get(&h.host)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter(|n| **n != h.workspace_name)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
             attention: Vec::new(),
             issue: issue.filter(|_| h.coverage == Coverage::Metrics),
             order: *order,
@@ -1320,7 +1356,33 @@ pub fn host_views(data: &AppData, scope: &Scope) -> Vec<HostView> {
             &mut out,
         );
     }
+    link_same_machines(data, &mut out);
     out
+}
+
+/// Sets `same_as` on each host that is a machine already listed from
+/// another workspace (#59): same address, port, user and route.
+fn link_same_machines(data: &AppData, views: &mut [HostView]) {
+    use opnterm_core::same_machine::{Space, machine_key, twins};
+    let keyed: Vec<_> = views
+        .iter()
+        .filter_map(|v| {
+            let w = data.workspace(v.workspace)?;
+            let snap = data.snapshot(v.workspace)?;
+            let h = snap.hosts.iter().find(|h| h.id == v.host)?;
+            let space = Space {
+                workspace: w,
+                folders: &snap.folders,
+                hosts: &snap.hosts,
+                credentials: &snap.credentials,
+            };
+            Some((v.host, v.workspace, machine_key(&space, h)))
+        })
+        .collect();
+    let t = twins(keyed);
+    for v in views {
+        v.same_as = t.get(&v.host).copied();
+    }
 }
 
 fn walk(
@@ -1362,6 +1424,8 @@ fn walk(
                     address: h.address.clone(),
                     protocol: h.protocol,
                     coverage: coverage_of(h, snap, ws),
+                    same_as: None,
+                    also_in: Vec::new(),
                 });
             }
         }

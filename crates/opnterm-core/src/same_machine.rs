@@ -62,6 +62,14 @@ fn user_of(space: &Space, host: &Host) -> String {
     String::new()
 }
 
+impl MachineKey {
+    /// The way to the machine is known (no jump loop or missing jump
+    /// host): only then does it match another host.
+    pub fn is_known(&self) -> bool {
+        self.jumps.is_some()
+    }
+}
+
 fn hop(space: &Space, host: &Host) -> Hop {
     let user = user_of(space, host);
     Hop {
@@ -188,4 +196,31 @@ pub fn elsewhere_text(found: &[Elsewhere]) -> String {
         .map(|(name, paths)| format!("{name} ({})", paths.join(", ")))
         .collect();
     format!("This host is already in {}.", parts.join(" and "))
+}
+
+/// Hosts that are a machine listed earlier from another workspace (#59),
+/// mapped to that first host. `items` is in display order; a second record
+/// of a machine in the same workspace is the user's own and stays apart,
+/// as does a host whose way can't be worked out.
+pub fn twins(
+    items: impl IntoIterator<Item = (HostId, WorkspaceId, MachineKey)>,
+) -> std::collections::HashMap<HostId, HostId> {
+    let mut first: std::collections::HashMap<MachineKey, (HostId, WorkspaceId)> =
+        std::collections::HashMap::new();
+    let mut out = std::collections::HashMap::new();
+    for (host, ws, key) in items {
+        if !key.is_known() {
+            continue;
+        }
+        match first.get(&key) {
+            Some((id, w)) if *w != ws => {
+                out.insert(host, *id);
+            }
+            Some(_) => {}
+            None => {
+                first.insert(key, (host, ws));
+            }
+        }
+    }
+    out
 }

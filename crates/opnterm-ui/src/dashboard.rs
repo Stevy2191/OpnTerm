@@ -986,6 +986,18 @@ impl DashboardView {
         let age = row
             .age
             .map(|a| pill(age_text(a), theme.text_muted, theme).flex_shrink_0());
+        // The same machine in other workspaces of the scope (#59).
+        let also = (!row.also_in.is_empty()).then(|| {
+            let text = format!("also in {}", row.also_in.join(", "));
+            div()
+                .id(("dash-also", ix))
+                .flex_shrink_0()
+                .child(pill(text.clone(), theme.text_muted, theme))
+                .tooltip(tooltip(format!(
+                    "The same machine (address, port, user and route) is in {} too; it is shown, counted and checked once.",
+                    row.also_in.join(", ")
+                )))
+        });
         let address = div()
             .id(("dash-addr", ix))
             .w(px(col::ADDRESS))
@@ -1038,7 +1050,8 @@ impl DashboardView {
                     // Hosts sit under their group's title.
                     .when(cols.indent, |d| d.pl(px(18.0)))
                     .child(name)
-                    .children(age),
+                    .children(age)
+                    .children(also),
             )
             .when(cols.address, |d| d.child(address))
             .child(meter(cpu_value(row), cols.cpu, compact, theme))
