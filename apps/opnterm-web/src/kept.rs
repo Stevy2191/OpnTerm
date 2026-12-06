@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Kept on the server" (level 2): the hosts whose credential the server
 //! keeps (Forget), their tunnels on the server, and the scheduled
-//! snippets (new, edit, run now, runs with output, delete). Shown under
-//! the hosts while there is something kept.
-
-use std::rc::Rc;
-use std::time::Duration;
+//! snippets (new, edit, run now, runs with output, delete). On the
+//! Server page (#76); the lists are fetched by `server_page::watch`.
 
 use leptos::prelude::*;
 use opnterm_web_core::browser;
@@ -14,32 +11,16 @@ use opnterm_web_core::proto::level2::{
     Run, RunSummary, Schedule, ScheduleRequest, Scheduled, Tunnel, TunnelForward, TunnelState,
 };
 use opnterm_web_core::proto::server_sessions::Protocol;
-use opnterm_web_core::server::{self, Kept};
+use opnterm_web_core::server;
 use opnterm_web_core::session::Net;
 use uuid::Uuid;
 
 use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
+use crate::server_page::{load_kept, net};
 
 /// A call to the server made by a button.
 type Call = Box<dyn FnOnce(Net) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>>>>>;
-
-/// How often it refreshes while shown.
-const REFRESH_MS: u64 = 30_000;
-/// Whether "Kept on the server" is open in the sidebar ("1" or "0").
-const OPEN_KEY: &str = "opnterm.kept-open";
-
-fn storage() -> Option<web_sys::Storage> {
-    web_sys::window()?.local_storage().ok().flatten()
-}
-
-fn net(ctx: Ctx) -> Option<Net> {
-    let shared = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared()))?;
-    Some(Net {
-        client: Rc::new(crate::app::client()),
-        shared,
-    })
-}
 
 fn ago(then: i64) -> String {
     let s = (browser::unix_ms() / 1000 - then).max(0);
@@ -132,24 +113,12 @@ impl Draft {
 #[component]
 pub fn KeptOnServer() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let kept = RwSignal::new(None::<Kept>);
+    let kept = ctx.on_server.kept;
     let error = RwSignal::new(None::<String>);
     let draft = RwSignal::new(None::<Draft>);
     let runs = RwSignal::new(None::<(Uuid, Result<Vec<Run>, String>)>);
     let tunnel_input = RwSignal::new(String::new());
-    let load = move || {
-        let Some(net) = net(ctx) else { return };
-        // The answer can come after the panel is gone (signed out,
-        // locked, or the view rebuilt): try_set then drops it.
-        leptos::task::spawn_local(async move {
-            // Level 2 off, or not allowed: the panel just doesn't show.
-            let _ = kept.try_set(server::kept(&net).await.ok());
-        });
-    };
-    load();
-    if let Ok(h) = set_interval_with_handle(load, Duration::from_millis(REFRESH_MS)) {
-        on_cleanup(move || h.clear());
-    }
+    let load = move || load_kept(ctx);
     // Runs `f` on the server, then reloads; an error is shown.
     let act = move |f: Call| {
         let Some(net) = net(ctx) else { return };
@@ -495,13 +464,6 @@ pub fn KeptOnServer() -> impl IntoView {
         })
     };
 
-    let shown = move || {
-        kept.with(|k| {
-            k.as_ref().is_some_and(|k| {
-                !k.stored.credentials.is_empty() || !k.schedules.schedules.is_empty()
-            })
-        })
-    };
     let new_schedule = move |_| {
         let host = ssh_hosts().first().map(|h| h.0);
         draft.set(Some(Draft {
@@ -511,63 +473,39 @@ pub fn KeptOnServer() -> impl IntoView {
             ..Draft::default()
         }));
     };
-    // One line with a count until opened (#82); remembered in this browser.
-    let open = RwSignal::new(
-        storage()
-            .and_then(|s| s.get_item(OPEN_KEY).ok().flatten())
-            .as_deref()
-            == Some("1"),
-    );
-    let toggle = move |_| {
-        let now = !open.get_untracked();
-        open.set(now);
-        if let Some(s) = storage() {
-            let _ = s.set_item(OPEN_KEY, if now { "1" } else { "0" });
-        }
-    };
-    let heading = move || {
-        let (hosts, schedules) = kept.with(|k| {
-            k.as_ref().map_or((0, 0), |k| {
-                (k.stored.credentials.len(), k.schedules.schedules.len())
-            })
-        });
-        match schedules {
-            0 => format!("Kept on the server ({hosts})"),
-            1 => format!("Kept on the server ({hosts}, 1 schedule)"),
-            n => format!("Kept on the server ({hosts}, {n} schedules)"),
-        }
-    };
+    let no_hosts =
+        move || kept.with(|k| k.as_ref().is_none_or(|k| k.stored.credentials.is_empty()));
+    let no_schedules =
+        move || kept.with(|k| k.as_ref().is_none_or(|k| k.schedules.schedules.is_empty()));
     view! {
-        <Show when=shown>
-            <section class="running-list kept-list" aria-label="Kept on the server">
-                <h3>
-                    <button
-                        type="button"
-                        class="list-toggle"
-                        id="kept-toggle"
-                        aria-expanded=move || open.get().to_string()
-                        title="Hosts set to \u{201c}Kept\u{201d}: the server keeps their credential, \
-                               sealed with its key, and runs their tunnels and scheduled snippets \
-                               with no device on."
-                        on:click=toggle
-                    >
-                        <span class="chevron" aria-hidden="true">{move || if open.get() { "\u{25be}" } else { "\u{25b8}" }}</span>
-                        {heading}
-                    </button>
-                </h3>
-                <Show when=move || open.get()>
-                    <ul class="rows">{hosts}</ul>
-                    <h3>"Scheduled snippets"</h3>
-                    <ul class="rows">{schedules}</ul>
-                    <Show when=move || draft.with(Option::is_none) && !ssh_hosts().is_empty()>
-                        <button class="secondary" on:click=new_schedule>"New scheduled snippet"</button>
-                    </Show>
-                    {form}
-                </Show>
-                <Show when=move || error.get().is_some()>
-                    <p class="err small" role="alert">{move || error.get()}</p>
-                </Show>
-            </section>
+        <section class="card running-list kept-list" aria-label="Kept hosts">
+            <h2 title="Hosts set to \u{201c}Kept\u{201d}: the server keeps their credential, \
+                       sealed with its key, and runs their tunnels and scheduled snippets \
+                       with no device on.">
+                "Kept hosts"
+            </h2>
+            <Show when=no_hosts>
+                <p class="muted small">
+                    "No host is kept on the server. Set a host\u{2019}s Server sessions to Kept \
+                     (its editor, Advanced) to have its tunnels and scheduled snippets run with \
+                     no device on."
+                </p>
+            </Show>
+            <ul class="rows">{hosts}</ul>
+        </section>
+        <section class="card running-list kept-list" aria-label="Scheduled snippets">
+            <h2>"Scheduled snippets"</h2>
+            <Show when=move || no_schedules() && draft.with(Option::is_none)>
+                <p class="muted small">"No scheduled snippets. They run on kept SSH hosts."</p>
+            </Show>
+            <ul class="rows">{schedules}</ul>
+            <Show when=move || draft.with(Option::is_none) && !ssh_hosts().is_empty()>
+                <button class="secondary" on:click=new_schedule>"New scheduled snippet"</button>
+            </Show>
+            {form}
+        </section>
+        <Show when=move || error.get().is_some()>
+            <p class="err small" role="alert">{move || error.get()}</p>
         </Show>
     }
 }
@@ -589,7 +527,7 @@ pub fn HostTunnels(host: HostId) -> impl IntoView {
         });
     };
     load();
-    if let Ok(h) = set_interval_with_handle(load, Duration::from_millis(5_000)) {
+    if let Ok(h) = set_interval_with_handle(load, std::time::Duration::from_millis(5_000)) {
         on_cleanup(move || h.clear());
     }
     let forwards = move || -> Vec<TunnelForward> {

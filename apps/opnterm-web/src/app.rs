@@ -115,6 +115,8 @@ pub(crate) enum Pane {
     Metrics(HostId),
     /// The Discovery tab: the server's network scans and inventory.
     Discovery,
+    /// What runs and is kept on the server for this account (#76).
+    Server,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +225,8 @@ pub(crate) struct Ctx {
     /// The server's update check, as an admin last saw it (the version
     /// beside the OpnTerm name, and Settings, Server and updates).
     pub(crate) update: RwSignal<Option<opnterm_web_core::proto::UpdateStatus>>,
+    /// What runs and is kept on the server for this account (#76).
+    pub(crate) on_server: crate::server_page::OnServer,
 }
 
 impl Ctx {
@@ -309,6 +313,7 @@ impl Ctx {
             settings_at: RwSignal::new(crate::settings::Section::General),
             metrics_tabs: RwSignal::new(Vec::new()),
             disc: crate::discovery::Disc::new(),
+            on_server: crate::server_page::OnServer::new(),
             admin_notice: RwSignal::new(None),
             update: RwSignal::new(None),
         }
@@ -381,6 +386,7 @@ impl Ctx {
         self.pane.set(Pane::Empty);
         self.metrics_tabs.set(Vec::new());
         self.disc.reset();
+        self.on_server.clear();
         self.dialogs.set(Vec::new());
         crate::modal::dismiss_question();
         self.selected.set(None);

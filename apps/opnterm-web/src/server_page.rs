@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Server page (#76): what runs and is kept on the OpnTerm server for
+//! this account, out of the host sidebar. Three sections: Running
+//! sessions, Kept hosts (with their tunnels) and Scheduled snippets. The
+//! title bar's Server button opens it, with a badge counting the running
+//! sessions; the sidebar keeps only the hosts, each with a small marker
+//! when it has a session running or a credential kept on the server.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use leptos::prelude::*;
+pub(crate) use opnterm_web_core::on_server::{Marks, marks, running_terminal};
+use opnterm_web_core::proto::server_sessions::RunningList;
+use opnterm_web_core::server::{self, Kept};
+use opnterm_web_core::session::Net;
+
+use crate::app::{Ctx, Pane};
+
+/// How often "Running on the server" refreshes.
+const RUNNING_MS: u64 = 20_000;
+/// How often "Kept on the server" refreshes.
+const KEPT_MS: u64 = 30_000;
+
+/// What the server runs and keeps for this account, as last fetched.
+/// `None`: not fetched, or the server doesn't offer it (server sessions
+/// off, level 2 off or not allowed).
+#[derive(Clone, Copy)]
+pub(crate) struct OnServer {
+    pub(crate) running: RwSignal<Option<RunningList>>,
+    pub(crate) kept: RwSignal<Option<Kept>>,
+}
+
+impl OnServer {
+    pub(crate) fn new() -> Self {
+        OnServer {
+            running: RwSignal::new(None),
+            kept: RwSignal::new(None),
+        }
+    }
+
+    /// Forgets both lists (lock, sign-out).
+    pub(crate) fn clear(self) {
+        self.running.set(None);
+        self.kept.set(None);
+    }
+
+    /// The number of sessions running now (the title bar's badge).
+    pub(crate) fn running_count(self) -> usize {
+        self.running
+            .with(|r| r.as_ref().map_or(0, |r| r.sessions.len()))
+    }
+
+    /// The server offers something to show (the Server button is shown).
+    pub(crate) fn offered(self) -> bool {
+        self.running.with(Option::is_some) || self.kept.with(Option::is_some)
+    }
+}
+
+pub(crate) fn net(ctx: Ctx) -> Option<Net> {
+    let shared = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared()))?;
+    Some(Net {
+        client: Rc::new(crate::app::client()),
+        shared,
+    })
+}
+
+/// Fetches "Running on the server" again.
+pub(crate) fn load_running(ctx: Ctx) {
+    let Some(net) = net(ctx) else { return };
+    let running = ctx.on_server.running;
+    // The answer can come after a lock or sign-out: try_set then drops it.
+    leptos::task::spawn_local(async move {
+        // Server sessions off, or the server out of reach: nothing shows.
+        let _ = running.try_set(server::running(&net).await.ok());
+    });
+}
+
+/// Fetches "Kept on the server" again.
+pub(crate) fn load_kept(ctx: Ctx) {
+    let Some(net) = net(ctx) else { return };
+    let kept = ctx.on_server.kept;
+    leptos::task::spawn_local(async move {
+        // Level 2 off, or not allowed: nothing shows.
+        let _ = kept.try_set(server::kept(&net).await.ok());
+    });
+}
+
+/// Keeps both lists fresh while the vault shows: now, every little while,
+/// and when tabs come and go (a session started or detached).
+pub(crate) fn watch(ctx: Ctx) {
+    let terms = ctx.terms;
+    Effect::new(move |_| {
+        terms.tabs.with(|t| t.len());
+        load_running(ctx);
+    });
+    load_kept(ctx);
+    if let Ok(h) =
+        set_interval_with_handle(move || load_running(ctx), Duration::from_millis(RUNNING_MS))
+    {
+        on_cleanup(move || h.clear());
+    }
+    if let Ok(h) = set_interval_with_handle(move || load_kept(ctx), Duration::from_millis(KEPT_MS))
+    {
+        on_cleanup(move || h.clear());
+    }
+}
+
+/// Shows the Server page.
+pub(crate) fn open(ctx: Ctx) {
+    crate::frame::show_page(ctx, Pane::Server);
+}
+
+/// The title bar's Server button: opens the page, with the number of
+/// running sessions.
+#[component]
+pub(crate) fn ServerButton() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let on = ctx.on_server;
+    let current = move || ctx.terms.active.get().is_none() && ctx.pane.get() == Pane::Server;
+    let count = move || on.running_count();
+    let title = move || match count() {
+        0 => "Server: sessions, kept hosts and scheduled snippets on the server".to_string(),
+        1 => "Server: 1 session running on the server".to_string(),
+        n => format!("Server: {n} sessions running on the server"),
+    };
+    view! {
+        <Show when=move || on.offered()>
+            <button
+                type="button"
+                class="titlebar-btn server-toggle"
+                class:on=current
+                title=title
+                aria-label=title
+                aria-pressed=move || current().to_string()
+                on:click=move |_| open(ctx)
+            >
+                <span class="server-glyph" aria-hidden="true"></span>
+                <span class="server-label">"Server"</span>
+                <Show when=move || count() != 0>
+                    <span class="badge server-count">{count}</span>
+                </Show>
+            </button>
+        </Show>
+    }
+}
+
+/// The Server page.
+#[component]
+pub(crate) fn ServerPage() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let on = ctx.on_server;
+    view! {
+        <div class="page-body server-page">
+            <h1>"Server"</h1>
+            <p class="muted">
+                "What the OpnTerm server runs and keeps for you, with no device on: \
+                 sessions you can attach to again, hosts whose credential it keeps, \
+                 with their tunnels, and scheduled snippets."
+            </p>
+            <Show when=move || !on.offered()>
+                <p class="muted">
+                    "This server runs nothing for you: an admin turns server sessions on in \
+                     Settings, Server sessions."
+                </p>
+            </Show>
+            <Show when=move || on.running.with(Option::is_some)>
+                <section class="card">
+                    <crate::running::RunningOnServer />
+                </section>
+            </Show>
+            <Show when=move || on.kept.with(Option::is_some)>
+                <crate::kept::KeptOnServer />
+            </Show>
+        </div>
+    }
+}

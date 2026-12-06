@@ -1,31 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Running on the server": this account's server sessions, with Attach
-//! (a terminal tab on it) and End. Shown under the hosts once there is one.
-
-use std::rc::Rc;
-use std::time::Duration;
+//! (a terminal tab on it) and End. On the Server page (#76); the list is
+//! fetched by `server_page::watch`.
 
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
-use opnterm_web_core::proto::server_sessions::{Kind, Running, RunningList};
+use opnterm_web_core::proto::server_sessions::{Kind, Running};
 use opnterm_web_core::server;
-use opnterm_web_core::session::Net;
 
 use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
 use crate::terminal::{Terms, attach_running};
 
-/// How often the list refreshes while it shows.
-const REFRESH_MS: u64 = 20_000;
-
-fn net(ctx: Ctx) -> Option<Net> {
-    let shared = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared()))?;
-    Some(Net {
-        client: Rc::new(crate::app::client()),
-        shared,
-    })
-}
+use crate::server_page::{load_running, net};
 
 /// "3 min ago", from Unix seconds.
 fn ago(then: i64) -> String {
@@ -54,34 +42,9 @@ fn host_of(ctx: Ctx, r: &Running) -> Option<(WorkspaceId, HostId, String)> {
 pub fn RunningOnServer() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let terms = expect_context::<Terms>();
-    let list = RwSignal::new(None::<RunningList>);
+    let list = ctx.on_server.running;
     let error = RwSignal::new(None::<String>);
-    let load = move || {
-        let Some(net) = net(ctx) else { return };
-        // The answer can come after the panel is gone (signed out,
-        // locked, or the view rebuilt): try_set then drops it.
-        leptos::task::spawn_local(async move {
-            match server::running(&net).await {
-                Ok(l) => {
-                    let _ = list.try_set(Some(l));
-                    let _ = error.try_set(None);
-                }
-                // Server sessions off, or the server out of reach: the
-                // panel just doesn't show.
-                Err(_) => {
-                    let _ = list.try_set(None);
-                }
-            }
-        });
-    };
-    // Again when tabs come and go (a session started or detached).
-    Effect::new(move |_| {
-        terms.tabs.with(|t| t.len());
-        load();
-    });
-    if let Ok(h) = set_interval_with_handle(load, Duration::from_millis(REFRESH_MS)) {
-        on_cleanup(move || h.clear());
-    }
+    let load = move || load_running(ctx);
     let end = move |id: uuid::Uuid, name: String| {
         let q = Ask::text(
             &format!(
@@ -150,7 +113,7 @@ pub fn RunningOnServer() -> impl IntoView {
             })
             .collect_view()
     };
-    let shown = move || list.with(|l| l.as_ref().is_some_and(|l| !l.sessions.is_empty()));
+    let empty = move || list.with(|l| l.as_ref().is_none_or(|l| l.sessions.is_empty()));
     let limits = move || {
         list.get().map(|l| {
             format!(
@@ -162,15 +125,19 @@ pub fn RunningOnServer() -> impl IntoView {
         })
     };
     view! {
-        <Show when=shown>
-            <section class="running-list" aria-label="Running on the server">
-                <h3>"Running on the server"</h3>
-                <ul class="rows">{rows}</ul>
-                <p class="muted small">{limits}</p>
-                <Show when=move || error.get().is_some()>
-                    <p class="err small" role="alert">{move || error.get()}</p>
-                </Show>
-            </section>
-        </Show>
+        <section class="running-list" aria-label="Running on the server">
+            <h2>"Running sessions"</h2>
+            <Show when=empty>
+                <p class="muted small">
+                    "Nothing runs on the server for you now. Hosts set to Server sessions run \
+                     their terminals here, and keep running when this page closes."
+                </p>
+            </Show>
+            <ul class="rows">{rows}</ul>
+            <p class="muted small">{limits}</p>
+            <Show when=move || error.get().is_some()>
+                <p class="err small" role="alert">{move || error.get()}</p>
+            </Show>
+        </section>
     }
 }

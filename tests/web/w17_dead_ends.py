@@ -210,20 +210,28 @@ with Browser(1300, 900) as b:
     closed(b, "the editor closed")
     print("6 the Forwarding tab: a tunnel on the server added and removed")
 
-    # The sidebar's Kept on the server: one line with a count until opened
-    # (#82), and the choice kept in this browser.
-    b.wait("document.querySelector('#kept-toggle')?.innerText.includes('Kept on the server (1)')",
-           "the kept line", 45)
-    assert b.js("document.querySelector('#kept-toggle').getAttribute('aria-expanded')") == "false"
-    assert not b.js("!!document.querySelector('.kept-list .rows')"), "open before it was asked"
-    b.shot("w17-6-kept.png")
-    b.js("document.querySelector('#kept-toggle').click()")
-    b.wait("document.querySelector('.kept-list .rows')?.innerText.includes('cred-gone')", "the kept host")
-    assert b.js("localStorage.getItem('opnterm.kept-open')") == "1"
-    b.js("document.querySelector('#kept-toggle').click()")
-    b.wait("!document.querySelector('.kept-list .rows')", "closed again")
-    assert b.js("localStorage.getItem('opnterm.kept-open')") == "0"
-    print("6b Kept on the server: one line with a count, opens and closes, remembered")
+    # The Server page (#76): the sidebar shows only hosts, each with a marker
+    # when something of it runs or is kept on the server; the title bar's
+    # Server button counts the running sessions and opens the page, with
+    # Running sessions, Kept hosts and Scheduled snippets.
+    b.wait("!!document.querySelector('.server-toggle .server-count')", "the running count", 45)
+    assert b.js("document.querySelector('.server-toggle .server-count').innerText.trim()") == "1"
+    assert not b.js("!!document.querySelector('.sidebar .running-list')"), "lists left in the sidebar"
+    b.wait("!!window.__row('cred-gone').querySelector('.on-server.running')", "the host's marker", 45)
+    b.js("window.__context(window.__row('cred-gone'))")
+    items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the host menu")
+    assert "Attach to the session on the server" in items, items
+    b.js("document.querySelector('.menu-backdrop').click()")
+    b.js("document.querySelector('.server-toggle').click()")
+    b.wait("!!document.querySelector('.server-page')", "the Server page")
+    b.wait("document.querySelector('.server-page [aria-label=\"Running on the server\"] .rows')"
+           "?.innerText.includes('cred-gone')", "the running session", 30)
+    b.wait("document.querySelector('.server-page [aria-label=\"Kept hosts\"] .rows')"
+           "?.innerText.includes('cred-gone')", "the kept host", 45)
+    assert b.js("!!document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')")
+    assert b.js("document.querySelector('.server-toggle').getAttribute('aria-pressed')") == "true"
+    b.shot("w17-6-server.png")
+    print("6b the Server page: running, kept and scheduled, out of the sidebar; marker and Attach")
 
     b.sync_now()
     b.assert_clean("7")

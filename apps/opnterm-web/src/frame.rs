@@ -303,6 +303,7 @@ enum Strip {
     Dashboard,
     Metrics(HostId),
     Discovery,
+    Server,
     Session(u32),
 }
 
@@ -324,11 +325,15 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     if ctx.disc.open.get_untracked().is_some() {
         strip.push(Strip::Discovery);
     }
+    if ctx.pane.get_untracked() == Pane::Server {
+        strip.push(Strip::Server);
+    }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
         (Some(id), _) => Strip::Session(id),
         (None, Pane::Metrics(h)) => Strip::Metrics(h),
         (None, Pane::Discovery) => Strip::Discovery,
+        (None, Pane::Server) => Strip::Server,
         (None, _) => Strip::Dashboard,
     };
     let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
@@ -343,6 +348,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
             ctx.pane.set(Pane::Discovery);
             terms.show(None);
         }
+        Strip::Server => crate::server_page::open(ctx),
         Strip::Session(id) => terms.show(Some(id)),
     }
 }
@@ -408,6 +414,15 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             }
             if d.has_files && terminals {
                 out.push(act("Open files", move || open_files(ctx, ws, h)));
+            }
+            let running = ctx
+                .on_server
+                .running
+                .with_untracked(|r| crate::server_page::running_terminal(r.as_ref(), h));
+            if let Some(id) = running.filter(|_| terminals) {
+                out.push(act("Attach to the session on the server", move || {
+                    crate::terminal::attach_running(ctx, terms, ws, h, id)
+                }));
             }
             out.push(act("Open metrics", move || {
                 ctx.workspace.set(Some(ws));
@@ -694,6 +709,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
     let monitor = expect_context::<Monitor>();
     crate::dashboard::poll(ctx, monitor);
     crate::discovery::watch(ctx);
+    crate::server_page::watch(ctx);
     let terms = ctx.terms;
     let sections = move || {
         let filter = ctx.filter.get();
@@ -713,6 +729,13 @@ pub(crate) fn Sidebar() -> impl IntoView {
         .unwrap_or_default()
     };
     let tones = Memo::new(move |_| host_tones(ctx, monitor));
+    let on_server = Memo::new(move |_| {
+        let on = ctx.on_server;
+        on.running.with(|r| {
+            on.kept
+                .with(|k| crate::server_page::marks(r.as_ref(), k.as_ref().map(|k| &k.stored)))
+        })
+    });
     let notes = move || {
         ctx.with_vault(|v| {
             let mut n = notices(v.unreadable, v.newer);
@@ -785,7 +808,9 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     let terminals = terminals();
                     sections()
                         .into_iter()
-                        .map(|(ws, name, rows)| section(ctx, ws, name, rows, tones, terminals))
+                        .map(|(ws, name, rows)| {
+                            section(ctx, ws, name, rows, tones, on_server, terminals)
+                        })
                         .collect_view()
                 }}
                 <Show when=move || sections().iter().all(|(_, _, r)| r.is_empty())>
@@ -807,8 +832,6 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         }
                     }}
                 </Show>
-                <crate::running::RunningOnServer />
-                <crate::kept::KeptOnServer />
                 <Show when=move || !terminals()>
                     <p class="side-note terminals-off">{TERMINALS_OFF}</p>
                 </Show>
@@ -905,6 +928,7 @@ fn section(
     name: String,
     rows: Vec<Row>,
     tones: Memo<HashMap<HostId, &'static str>>,
+    on_server: Memo<HashMap<HostId, crate::server_page::Marks>>,
     terminals: bool,
 ) -> impl IntoView {
     let menu = context_menu(ctx, Target::Workspace(ws));
@@ -930,7 +954,8 @@ fn section(
                         folder_row(ctx, ws, id, depth, name, expanded, sort).into_any()
                     }
                     Row::Host { id, depth, name, address, protocol, badge } => host_row(
-                        ctx, ws, id, depth, name, address, protocol, badge, tones, terminals,
+                        ctx, ws, id, depth, name, address, protocol, badge, tones, on_server,
+                        terminals,
                     )
                     .into_any(),
                 })
@@ -1033,6 +1058,7 @@ fn host_row(
     protocol: &'static str,
     badge: Option<&'static str>,
     tones: Memo<HashMap<HostId, &'static str>>,
+    on_server: Memo<HashMap<HostId, crate::server_page::Marks>>,
     terminals: bool,
 ) -> impl IntoView {
     let menu = context_menu(ctx, Target::Host(ws, id));
@@ -1084,6 +1110,23 @@ fn host_row(
                     </span>
                 })}
                 <span class="proto">{protocol}</span>
+                {move || {
+                    on_server
+                        .with(|m| m.get(&id).copied())
+                        .and_then(|m| m.title().map(|t| (m, t)))
+                        .map(|(m, t)| view! {
+                            <span
+                                class="on-server"
+                                class:running=m.running
+                                title=t
+                                aria-label=t
+                                on:click=move |ev| {
+                                    ev.stop_propagation();
+                                    crate::server_page::open(ctx);
+                                }
+                            ></span>
+                        })
+                }}
                 {dot}
             </div>
             <div class="line sub">
@@ -1146,6 +1189,7 @@ fn page_title(ctx: Ctx) -> String {
     match ctx.pane.get() {
         Pane::Empty | Pane::Dashboard => "Dashboard".into(),
         Pane::Discovery => "Discovery".into(),
+        Pane::Server => "Server".into(),
         Pane::Metrics(h) => ctx
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
@@ -1239,6 +1283,7 @@ pub(crate) fn TitleBar() -> impl IntoView {
                     "+"
                 </button>
             </nav>
+            <crate::server_page::ServerButton />
             <button
                 type="button"
                 class="titlebar-btn snippets-toggle"
@@ -1623,6 +1668,7 @@ pub(crate) fn Page() -> impl IntoView {
         }
         .into_any(),
         Pane::Discovery => view! { <crate::discovery::DiscoveryPage /> }.into_any(),
+        Pane::Server => view! { <crate::server_page::ServerPage /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
                 <section class="card details metrics-page">

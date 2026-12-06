@@ -715,9 +715,11 @@ project's own.
   account or turning a level off forgets what was handed over at once.
 - **Running sessions.** The server connects to the host itself (SSH, also through
   jump hosts, or Telnet) and keeps each terminal's screen and scrollback in memory.
-  Closing a tab or the app leaves the session running; **Running on the server**
-  (under the hosts in the web client, in **Settings > Workspaces** in the apps)
-  lists it with **Attach** and **End**. Several devices can be attached to one
+  Closing a tab or the app leaves the session running; the **Server** page (the
+  title bar's **Server** button, which counts the running sessions) lists it
+  under **Running sessions** with **Attach** and **End**, and a host with a
+  session running shows a dot in the sidebar and **Attach to the session on the
+  server** in its menu. Several devices can be attached to one
   session at once; the last one to resize sets its size. The Files tab of an
   opted-in host runs SFTP through the server too. Sessions end with the program
   in them, with **End**, when the server stops, and when the account loses the
@@ -744,7 +746,8 @@ project's own.
   sealed credential each time it connects through the server, and the server keeps
   it, still sealed, in its database (it opens it in memory only when it connects).
   If the server has level 2 off but level 1 on, such hosts fall back to level 1.
-  **Kept on the server** (next to Running on the server) lists them with **Forget**.
+  **Kept hosts** on the **Server** page lists them with their tunnels and
+  **Forget**; **Scheduled snippets** is under it.
   Setting a host back from Kept does not delete what the server keeps (another
   device may not have synced yet): its row says so, and **Forget** deletes it.
   The server deletes everything kept for an account (credentials, tunnels,
