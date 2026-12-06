@@ -366,6 +366,7 @@ async fn admin_calls() {
     assert_eq!(
         s,
         AdminSettings {
+            account_unlock: None,
             registration_open: false,
             require_2fa: false,
             web_client: None,
@@ -383,6 +384,7 @@ async fn admin_calls() {
         &c,
         &shared,
         &AdminSettings {
+            account_unlock: None,
             registration_open: false,
             require_2fa: true,
             web_client: None,

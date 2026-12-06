@@ -195,7 +195,7 @@ apps, with the limits of a page served by the server:
   them: an app can't offer passkeys for a self-hosted address it doesn't know.
 - **Passkey unlock with a sign-in passkey** (optional, from 0.4.6, #91) is for passkey
   managers without PRF, such as Bitwarden, which can't turn a passkey into a key.
-  Turned on per browser in Settings, Account, with the master password and one of
+  Turned on per browser in Settings, Account and security, with the master password and one of
   the account's sign-in passkeys. The browser seals the vault keys (the two the
   master password stands for) under a random 32-byte part that the server makes and
   keeps for that browser, then seals the result again under an AES-GCM key that the
@@ -218,8 +218,29 @@ apps, with the limits of a page served by the server:
   - **Removed** when it is turned off, when signing out of that browser, when the
     passkey it was set up with is removed, when the master password changes
     (changed or reset with the recovery key), and for every browser when an admin
-    turns it off (Users, Sign-in). Removing it deletes the server's part, so
+    turns it off (Sign-in and security). Removing it deletes the server's part, so
     the browser's copy can't be opened again.
+- **Unlock with the account** (optional, off unless an admin allows it, from 0.4.6)
+  gives up zero knowledge for one account, as most web apps (Termix among them) do
+  for everyone: any passkey sign-in, on any browser, opens the vault, with no master
+  password after the one time it is turned on. It needs the server's sessions key
+  (`OPNTERM_SESSIONS_KEY`); an admin allows it in Settings, Sign-in and security,
+  and each person turns it on in Settings, Account and security with the master
+  password. The browser seals the vault keys under a random 32-byte part it makes
+  and sends both; the server keeps the sealed keys and the part sealed under its
+  sessions key, and hands both out at any passkey sign-in to the account, or to a
+  passkey's answer on the lock screen. So:
+  - **The server can open that vault.** Whoever runs it, or anyone with its database
+    together with its sessions key (kept apart from the database and its backups),
+    can read that account's hosts, passwords and keys. The database alone still
+    opens nothing.
+  - **A passkey is the whole way in.** Anyone who can use one of the account's
+    sign-in passkeys can open the vault, from any browser. A password sign-in still
+    asks for the master password.
+  - **Removed** when its owner turns it off, when the master password changes
+    (changed or reset with the recovery key), and for every account when an admin
+    turns it off. Changing the sessions key seals the part again, as for kept
+    credentials.
 - **In the desktop app** there is no passkey sign-in (see above), so the master
   password unlocks it each time it starts or locks. Unlocking with the system's
   keychain (Touch ID, Windows Hello) needs a signed app and comes with the first

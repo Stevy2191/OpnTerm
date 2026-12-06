@@ -398,6 +398,21 @@ CREATE TABLE device_unlocks (
 CREATE INDEX device_unlocks_user ON device_unlocks(user_id);
 CREATE INDEX device_unlocks_passkey ON device_unlocks(passkey_id);
 ",
+    // 17: unlock with the account (opt-in). `sealed` is the vault keys the
+    // client sealed under `part`; `part` is kept sealed under the sessions
+    // key (`key_fp`), so the database alone opens nothing. Any passkey
+    // sign-in to the account (or a passkey's answer when locked) releases
+    // both.
+    "
+CREATE TABLE account_unlocks (
+    id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    part BLOB NOT NULL,
+    sealed BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    last_used INTEGER
+);
+",
 ];
 
 /// The newest schema version this server knows.

@@ -50,6 +50,15 @@ pub mod paths {
     /// [`crate::DeviceUnlockOpenRequest`] gives the server's part again;
     /// `DELETE /v1/account/device-unlocks/{id}` removes it.
     pub const DEVICE_UNLOCKS: &str = "/v1/account/device-unlocks";
+    /// Unlock with the account (opt-in, when an admin allows it): `GET`
+    /// gives an [`crate::AccountUnlockStatus`]; `POST` with an
+    /// [`crate::AccountUnlockEnrollRequest`] turns it on; `DELETE` turns it
+    /// off. Servers before 0.4.6 answer 404.
+    pub const ACCOUNT_UNLOCK: &str = "/v1/account/account-unlock";
+    /// `POST` with an [`crate::AccountUnlockOpenRequest`] (a sign-in
+    /// passkey's answer to a [`DEVICE_UNLOCK_START`] challenge): the
+    /// account's [`crate::AccountUnlockSecret`], on the lock screen.
+    pub const ACCOUNT_UNLOCK_OPEN: &str = "/v1/account/account-unlock/open";
     pub const TOKEN_REFRESH: &str = "/v1/token/refresh";
     /// `POST`, signed in (the web page), with a [`crate::RememberRequest`]:
     /// the server sets an `HttpOnly` cookie that resumes this session after
@@ -368,6 +377,11 @@ pub struct InfoResponse {
     /// server that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_unlock: Option<bool>,
+    /// Accounts may turn on unlocking with the account (the admin's
+    /// [`AdminSettings::account_unlock`], and the server has a sessions
+    /// key). `None` from a server that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_unlock: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -669,6 +683,57 @@ impl std::fmt::Debug for DeviceUnlockSecret {
     }
 }
 
+/// The body of `POST` [`paths::ACCOUNT_UNLOCK`]: the master password's
+/// auth key (turning it on needs the password, once), and the vault keys
+/// sealed by the client under `part`, a random 32-byte key it made. The
+/// server keeps `sealed` as it is and `part` sealed under its sessions key.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountUnlockEnrollRequest {
+    pub current_auth_key: B64,
+    pub part: B64,
+    pub sealed: B64,
+}
+
+impl std::fmt::Debug for AccountUnlockEnrollRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountUnlockEnrollRequest")
+            .field("current_auth_key", &"<redacted>")
+            .field("part", &"<redacted>")
+            .field("sealed", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The body of `POST` [`paths::ACCOUNT_UNLOCK_OPEN`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountUnlockOpenRequest {
+    pub answer: PasskeyAnswer,
+}
+
+/// Unlock with the account: what opens the vault keys (`part`) and the
+/// keys sealed under it (`sealed`), as [`AccountUnlockEnrollRequest`] gave
+/// them.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountUnlockSecret {
+    pub part: B64,
+    pub sealed: B64,
+}
+
+impl std::fmt::Debug for AccountUnlockSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountUnlockSecret(<redacted>)")
+    }
+}
+
+/// `GET` [`paths::ACCOUNT_UNLOCK`]: whether it is on for this account, and
+/// since when (seconds since 1970).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountUnlockStatus {
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
 /// What the browser needs to make a sign-in passkey
 /// (`navigator.credentials.create`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -763,6 +828,10 @@ pub struct Tokens {
     /// (#91): the server's part of its key. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_unlock_secret: Option<B64>,
+    /// After a passkey sign-in to an account that turned on unlocking with
+    /// the account: what opens its vault. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_unlock: Option<AccountUnlockSecret>,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -776,6 +845,7 @@ impl std::fmt::Debug for Tokens {
                 "device_unlock_secret",
                 &self.device_unlock_secret.as_ref().map(|_| "<redacted>"),
             )
+            .field("account_unlock", &self.account_unlock)
             .finish()
     }
 }
@@ -913,6 +983,15 @@ pub struct AdminSettings {
     /// it off removes every device's. `None` as for the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_unlock: Option<bool>,
+    /// Unlock with the account: each person may turn on that any passkey
+    /// sign-in opens their vault, on any browser, without the master
+    /// password. The server then keeps what opens it, sealed under its
+    /// sessions key, so whoever has the server's database and that key can
+    /// read those vaults. Off unless an admin turns it on (and only with a
+    /// sessions key); turning it off removes every account's. `None` as
+    /// for the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_unlock: Option<bool>,
 }
 
 /// "Remember me" on a server where no admin set its period.

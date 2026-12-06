@@ -363,6 +363,7 @@ mod tests {
             "Connecting to the server\u{2026}"
         );
         let info = InfoResponse {
+            account_unlock: None,
             server_version: "0.3.0".into(),
             api_version: 1,
             registration_open: false,
@@ -385,6 +386,7 @@ mod tests {
     fn browser_terminals_switch() {
         let info = |t| {
             ServerState::Ready(InfoResponse {
+                account_unlock: None,
                 server_version: "0.3.0".into(),
                 api_version: 1,
                 registration_open: false,

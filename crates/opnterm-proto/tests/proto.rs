@@ -29,6 +29,7 @@ fn user() -> UserInfo {
 }
 fn tokens() -> Tokens {
     Tokens {
+        account_unlock: None,
         access_token: "at".into(),
         access_expires_in: 900,
         refresh_token: "rt".into(),
@@ -130,6 +131,7 @@ fn roundtrip_every_type() {
     let b = |n: usize| B64::new(vec![7; n]);
     rt(kdf());
     rt(InfoResponse {
+        account_unlock: None,
         server_version: "0.1".into(),
         api_version: API_VERSION,
         registration_open: true,
@@ -258,6 +260,7 @@ fn roundtrip_every_type() {
         code: "1".into(),
     });
     rt(AdminSettings {
+        account_unlock: None,
         registration_open: false,
         require_2fa: true,
         web_client: None,
@@ -271,6 +274,7 @@ fn roundtrip_every_type() {
         device_unlock: None,
     });
     rt(AdminSettings {
+        account_unlock: None,
         registration_open: true,
         require_2fa: false,
         web_client: Some(true),
@@ -380,6 +384,10 @@ fn b64_debug_redacted() {
 #[test]
 fn tokens_debug_redacted() {
     let t = Tokens {
+        account_unlock: Some(AccountUnlockSecret {
+            part: B64(b"secret-account-part".to_vec()),
+            sealed: B64(b"secret-account-keys".to_vec()),
+        }),
         access_token: "secret-access-value".into(),
         access_expires_in: 900,
         refresh_token: "secret-refresh-value".into(),
@@ -398,6 +406,15 @@ fn tokens_debug_redacted() {
         }
     );
     assert!(!d.contains("c2VjcmV0") && !d.contains("115, 101"), "{d}");
+    let e = format!(
+        "{:?}",
+        AccountUnlockEnrollRequest {
+            current_auth_key: B64(b"secret-auth-key".to_vec()),
+            part: B64(b"secret-account-part".to_vec()),
+            sealed: B64(b"secret-account-keys".to_vec()),
+        }
+    );
+    assert!(!e.contains("c2VjcmV0") && !e.contains("115, 101"), "{e}");
     assert!(
         s.contains("access_expires_in: 900") && s.contains("a@b.c"),
         "{s}"

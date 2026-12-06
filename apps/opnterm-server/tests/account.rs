@@ -244,6 +244,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
         &c,
         &shared,
         &AdminSettings {
+            account_unlock: None,
             registration_open: false,
             require_2fa: true,
             web_client: None,
@@ -290,6 +291,7 @@ async fn admin_with(s: &Server) {
     assert!(!st.registration_open && !st.require_2fa);
     for (reg, tfa) in [(true, false), (false, true), (false, false)] {
         let want = AdminSettings {
+            account_unlock: None,
             registration_open: reg,
             require_2fa: tfa,
             web_client: None,
@@ -322,6 +324,8 @@ async fn admin_with(s: &Server) {
                 monitoring: Some(true),
                 // And passkey unlock (on unless an admin turned it off).
                 device_unlock: Some(true),
+                // And unlock with the account (off unless turned on).
+                account_unlock: Some(false),
                 ..want
             }
         );

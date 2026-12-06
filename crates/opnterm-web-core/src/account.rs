@@ -138,14 +138,24 @@ pub async fn start_sign_in_with_keys<T: Transport>(
 /// until the master password (or this browser's unlock passkey) opens the
 /// vault. No code is asked: the passkey counts as two factors.
 /// `device_unlock`: this browser's passkey unlock (#91), if it has one;
-/// the server's part of it comes back when this passkey set it up.
+/// the server's part of it comes back when this passkey set it up. Also
+/// what opens the vault when the account turned on unlocking with the
+/// account.
+#[allow(clippy::type_complexity)]
 pub async fn passkey_sign_in<T: Transport>(
     client: &ServerClient<T>,
     account_client: impl FnOnce() -> ServerClient<T>,
     answer: opnterm_sync::passkey::PasskeyAssertion,
     device_unlock: Option<uuid::Uuid>,
     server_url: &str,
-) -> Result<(Box<WebAccount<T>>, Option<zeroize::Zeroizing<Vec<u8>>>), SyncError> {
+) -> Result<
+    (
+        Box<WebAccount<T>>,
+        Option<zeroize::Zeroizing<Vec<u8>>>,
+        Option<opnterm_proto::AccountUnlockSecret>,
+    ),
+    SyncError,
+> {
     let out =
         opnterm_sync::passkey::passkey_sign_in(client, answer, DEVICE_NAME, device_unlock).await?;
     Ok((
@@ -156,6 +166,7 @@ pub async fn passkey_sign_in<T: Transport>(
             server_url,
         )),
         out.device_unlock_secret,
+        out.account_unlock,
     ))
 }
 
@@ -545,6 +556,39 @@ impl<T: Transport> WebAccount<T> {
 
     pub async fn device_unlock_remove(&self, id: uuid::Uuid) -> Result<(), SyncError> {
         opnterm_sync::passkey::device_unlock_remove(&self.client, &self.shared, id).await
+    }
+
+    /// Whether unlocking with the account is on for it.
+    pub async fn account_unlock_status(
+        &self,
+    ) -> Result<opnterm_proto::AccountUnlockStatus, SyncError> {
+        opnterm_sync::passkey::account_unlock_status(&self.client, &self.shared).await
+    }
+
+    /// Turns unlocking with the account on with the master password's
+    /// `keys`; `part` is 32 random bytes.
+    pub async fn account_unlock_enroll(
+        &self,
+        keys: &opnterm_vault::ServerKeys,
+        part: &[u8],
+    ) -> Result<opnterm_proto::AccountUnlockStatus, SyncError> {
+        let user = self.user().id;
+        opnterm_sync::passkey::account_unlock_enroll(&self.client, &self.shared, &user, keys, part)
+            .await
+    }
+
+    /// The vault's keys, with a sign-in passkey's answer (lock screen).
+    pub async fn account_unlock_open(
+        &self,
+        answer: opnterm_sync::passkey::PasskeyAssertion,
+    ) -> Result<opnterm_vault::ServerKeys, SyncError> {
+        let secret =
+            opnterm_sync::passkey::account_unlock_open(&self.client, &self.shared, answer).await?;
+        opnterm_sync::passkey::account_unlock_keys(&secret, &self.user().id)
+    }
+
+    pub async fn account_unlock_remove(&self) -> Result<(), SyncError> {
+        opnterm_sync::passkey::account_unlock_remove(&self.client, &self.shared).await
     }
 
     /// Turns two-factor sign-in off: the master password is checked in this

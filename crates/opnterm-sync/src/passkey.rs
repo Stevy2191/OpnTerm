@@ -9,6 +9,7 @@
 //! page's; these are the server calls around them.
 
 use opnterm_proto::{
+    AccountUnlockEnrollRequest, AccountUnlockOpenRequest, AccountUnlockSecret, AccountUnlockStatus,
     B64, DeviceUnlockEnrollRequest, DeviceUnlockOpenRequest, LoginResponse, PasskeyAddRequest,
     PasskeyAnswer, PasskeyCreateOptions, PasskeyInfo, PasskeyLoginOptions, PasskeyLoginRequest,
 };
@@ -62,6 +63,9 @@ pub struct PasskeySignIn {
     pub session: Session,
     pub header: VaultHeader,
     pub device_unlock_secret: Option<Zeroizing<Vec<u8>>>,
+    /// When the account turned on unlocking with the account: what opens
+    /// its vault ([`account_unlock_keys`]).
+    pub account_unlock: Option<AccountUnlockSecret>,
 }
 
 /// Signs in with the passkey's answer.
@@ -91,6 +95,7 @@ pub async fn passkey_sign_in<T: Transport>(
         .device_unlock_secret
         .take()
         .map(|s| Zeroizing::new(s.0));
+    let account_unlock = tokens.account_unlock.take();
     let session = Session::from_tokens(tokens, unix_now());
     let v = client.vault(session.access_token.expose()).await?;
     let header = parse_header(&v)?;
@@ -99,7 +104,80 @@ pub async fn passkey_sign_in<T: Transport>(
         session,
         header,
         device_unlock_secret,
+        account_unlock,
     })
+}
+
+/// Binds the account unlock's sealed keys to their account.
+fn account_context(user: &uuid::Uuid) -> Vec<u8> {
+    [b"account-unlock\0".as_slice(), user.as_bytes()].concat()
+}
+
+/// The vault keys from what the server gave for the account's unlock.
+pub fn account_unlock_keys(
+    secret: &AccountUnlockSecret,
+    user: &uuid::Uuid,
+) -> Result<ServerKeys, SyncError> {
+    Ok(opnterm_vault::open_server_keys(
+        &secret.part.0,
+        &account_context(user),
+        &secret.sealed.0,
+    )?)
+}
+
+/// Whether the account's unlock is on.
+pub async fn account_unlock_status<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<AccountUnlockStatus, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.account_unlock_status(access.expose()).await)
+}
+
+/// Turns unlocking with the account on: `keys` are the master password's
+/// (checked against the account's header already), sealed here under
+/// `part` (32 random bytes the caller made) and given to the server with
+/// it.
+pub async fn account_unlock_enroll<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    user: &uuid::Uuid,
+    keys: &ServerKeys,
+    part: &[u8],
+) -> Result<AccountUnlockStatus, SyncError> {
+    let sealed = opnterm_vault::seal_server_keys(part, &account_context(user), keys)?;
+    let req = AccountUnlockEnrollRequest {
+        current_auth_key: b64(&keys.auth),
+        part: B64(part.to_vec()),
+        sealed: B64(sealed),
+    };
+    let access = fresh_access(client, shared).await?;
+    match shared.note(client.account_unlock_enroll(access.expose(), &req).await) {
+        Ok(r) => Ok(r),
+        Err(e) => Err(refused_key(e)),
+    }
+}
+
+/// What opens the vault, with a sign-in passkey's answer (lock screen).
+pub async fn account_unlock_open<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    answer: PasskeyAssertion,
+) -> Result<AccountUnlockSecret, SyncError> {
+    let req = AccountUnlockOpenRequest {
+        answer: answer.wire(),
+    };
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.account_unlock_open(access.expose(), &req).await)
+}
+
+/// Turns unlocking with the account off.
+pub async fn account_unlock_remove<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.account_unlock_remove(access.expose()).await)
 }
 
 /// The challenge for a sign-in passkey's answer that sets up or opens this

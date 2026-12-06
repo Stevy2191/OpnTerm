@@ -222,6 +222,15 @@ pub(crate) fn ServerSection(which: Server) -> impl IntoView {
     }
 }
 
+/// Whether the server has a sessions key (what unlock with the account
+/// needs).
+fn has_sessions_key(ctx: Ctx) -> bool {
+    match ctx.server.get() {
+        crate::text::ServerState::Ready(info) => info.sessions_key.is_some(),
+        _ => false,
+    }
+}
+
 /// Whether the signed-in admin has no two-factor sign-in (said once, in
 /// Settings' menu).
 pub(crate) fn admin_without_two_factor() -> bool {
@@ -588,6 +597,28 @@ fn SignInRules() -> impl IntoView {
                     move || ad.settings.get().is_some_and(|s| s.device_unlock.unwrap_or(true)),
                     loaded,
                     move |on| ad.save(move |s| s.device_unlock = Some(on)),
+                )}
+            </Show>
+            // None: a server that predates it.
+            <Show when=move || ad.settings.get().is_some_and(|s| s.account_unlock.is_some())>
+                {switch(
+                    "account-unlock",
+                    "Accounts can unlock with any passkey sign-in",
+                    if has_sessions_key(ad.ctx) {
+                        "Lets each person turn on (Account and security) that signing in with a \
+                         passkey, on any browser, also opens their vault, as most web apps do. \
+                         This server then keeps what opens those vaults, sealed under its \
+                         sessions key: whoever has the server's database and that key can read \
+                         them. Off: removed from every account."
+                            .into()
+                    } else {
+                        "Needs OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to \
+                         add it)."
+                            .into()
+                    },
+                    move || ad.settings.get().is_some_and(|s| s.account_unlock.unwrap_or(false)),
+                    move || loaded() && has_sessions_key(ad.ctx),
+                    move |on| ad.save(move |s| s.account_unlock = Some(on)),
                 )}
             </Show>
             {crate::settings::row(

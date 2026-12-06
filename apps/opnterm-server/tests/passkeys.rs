@@ -332,10 +332,10 @@ fn the_web_engine_adds_a_passkey_and_signs_in_locked() {
             authenticator_data: unb64(&got["authenticator_data"]),
             signature: unb64(&got["signature"]),
         };
-        let (mut b, part) = passkey_sign_in(&c, connect, answer, None, ORIGIN)
+        let (mut b, part, account) = passkey_sign_in(&c, connect, answer, None, ORIGIN)
             .await
             .unwrap();
-        assert!(part.is_none());
+        assert!(part.is_none() && account.is_none());
         assert!(b.is_locked());
         assert_eq!(b.user().email, "admin@example.com");
         assert!(b.unlock("wrong password").is_err());
@@ -493,5 +493,160 @@ fn a_new_master_password_removes_passkey_unlock() {
     let t = access(&v);
     let (st, _) = s.delete_auth(&format!("/v1/account/device-unlocks/{id}"), &t);
     assert_eq!(st, 200);
+    s.stop();
+}
+
+#[test]
+fn unlock_with_the_account_needs_a_sessions_key_and_an_admin() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, v) = with_admin(dir.path());
+    let token = access(&v);
+    // Off by default, and no turning it on without a sessions key.
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["account_unlock"], false, "{info}");
+    let (_, mut settings) = s.get_auth("/v1/admin/settings", &token);
+    assert_eq!(settings["account_unlock"], false, "{settings}");
+    settings["account_unlock"] = json!(true);
+    let (st, e) = s.put_auth("/v1/admin/settings", &token, &settings);
+    assert_eq!(st, 400, "{e}");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("OPNTERM_SESSIONS_KEY"),
+        "{e}"
+    );
+    s.stop();
+}
+
+#[test]
+fn unlock_with_the_account_releases_the_keys_to_any_passkey_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = b64(&[7u8; 32]);
+    let (s, admin, v) = with_admin_env(dir.path(), &[("OPNTERM_SESSIONS_KEY", &key)]);
+    let token = access(&v);
+    let mut pk = Passkey::new();
+    let mut other = Passkey::new();
+    add_passkey(&s, &token, &admin, &pk, "Bitwarden");
+    add_passkey(&s, &token, &admin, &other, "Phone");
+    let part = [5u8; 32];
+    let sealed = vec![1u8, 2, 3, 4, 5, 6, 7, 8];
+    let enroll = |auth: &[u8]| json!({"current_auth_key": b64(auth), "part": b64(&part), "sealed": b64(&sealed)});
+
+    // Not allowed until an admin turns it on.
+    let (st, _) = s.post_auth(
+        "/v1/account/account-unlock",
+        &token,
+        &enroll(&admin.auth_key),
+    );
+    assert_eq!(st, 400);
+    let (_, mut settings) = s.get_auth("/v1/admin/settings", &token);
+    settings["account_unlock"] = json!(true);
+    let (st, saved) = s.put_auth("/v1/admin/settings", &token, &settings);
+    assert_eq!(st, 200, "{saved}");
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["account_unlock"], true, "{info}");
+
+    // Turning it on takes the master password.
+    let (st, _) = s.post_auth("/v1/account/account-unlock", &token, &enroll(&[9u8; 32]));
+    assert_eq!(st, 401);
+    let (_, status) = s.get_auth("/v1/account/account-unlock", &token);
+    assert_eq!(status["on"], false, "{status}");
+    let (st, status) = s.post_auth(
+        "/v1/account/account-unlock",
+        &token,
+        &enroll(&admin.auth_key),
+    );
+    assert_eq!(st, 200, "{status}");
+    assert_eq!(status["on"], true);
+    // The database keeps the part sealed, never as it was sent.
+    {
+        let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+        let kept: Vec<u8> = c
+            .query_row("SELECT part FROM account_unlocks", [], |r| r.get(0))
+            .unwrap();
+        assert!(!kept.windows(32).any(|w| w == part), "the part is sealed");
+    }
+
+    // Any of the account's passkeys signs in with it.
+    for p in [&mut pk, &mut other] {
+        let (st, v) = s.post("/v1/login/passkey", &p.get(&start(&s)));
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(unb64(&v["account_unlock"]["part"]), part);
+        assert_eq!(unb64(&v["account_unlock"]["sealed"]), sealed);
+    }
+    // A password sign-in doesn't need it, and doesn't get it.
+    let (_, v) = s.post("/v1/login", &admin.login_body());
+    assert!(v.get("account_unlock").is_none(), "{v}");
+
+    // On the lock screen: a passkey's answer to an unlock challenge.
+    let opts = unlock_start(&s, &token);
+    let (st, got) = s.post_auth(
+        "/v1/account/account-unlock/open",
+        &token,
+        &json!({"answer": answer(&mut other, &opts)}),
+    );
+    assert_eq!(st, 200, "{got}");
+    assert_eq!(unb64(&got["part"]), part);
+    // A sign-in challenge is not an unlock challenge.
+    let opts = start(&s);
+    let (st, _) = s.post_auth(
+        "/v1/account/account-unlock/open",
+        &token,
+        &json!({"answer": answer(&mut pk, &opts)}),
+    );
+    assert_eq!(st, 400);
+
+    // Turned off by its owner: gone.
+    let (st, _) = s.delete_auth("/v1/account/account-unlock", &token);
+    assert_eq!(st, 200);
+    let (_, v) = s.post("/v1/login/passkey", &pk.get(&start(&s)));
+    assert!(v.get("account_unlock").is_none(), "{v}");
+    let opts = unlock_start(&s, &token);
+    let (st, _) = s.post_auth(
+        "/v1/account/account-unlock/open",
+        &token,
+        &json!({"answer": answer(&mut pk, &opts)}),
+    );
+    assert_eq!(st, 404);
+
+    // On again, then a new master password removes it.
+    let (st, _) = s.post_auth(
+        "/v1/account/account-unlock",
+        &token,
+        &enroll(&admin.auth_key),
+    );
+    assert_eq!(st, 200);
+    let (_vault, header, _rec, auth) =
+        opnterm_vault::create_server_vault("a brand new master password", client_kdf()).unwrap();
+    let body = json!({
+        "current_auth_key": b64(&admin.auth_key),
+        "new_auth_key": b64(auth.as_bytes()),
+        "new_salt": b64(&header.salt),
+        "new_kdf": {"m_kib": header.kdf.m_kib, "t": header.kdf.t, "p": header.kdf.p},
+        "new_vault_header": b64(&serde_json::to_vec(&header).unwrap()),
+    });
+    let (st, v) = s.post_auth("/v1/account/password", &token, &body);
+    assert_eq!(st, 200, "{v}");
+    let (_, v) = s.post("/v1/login/passkey", &pk.get(&start(&s)));
+    assert_eq!(v["status"], "ok", "{v}");
+    assert!(v.get("account_unlock").is_none(), "{v}");
+    let token = access(&v);
+
+    // On again (the new password), then the admin turns it off: gone for
+    // every account, not only hidden.
+    let (st, _) = s.post_auth(
+        "/v1/account/account-unlock",
+        &token,
+        &enroll(auth.as_bytes()),
+    );
+    assert_eq!(st, 200);
+    let (_, mut settings) = s.get_auth("/v1/admin/settings", &token);
+    settings["account_unlock"] = json!(false);
+    s.put_auth("/v1/admin/settings", &token, &settings);
+    settings["account_unlock"] = json!(true);
+    s.put_auth("/v1/admin/settings", &token, &settings);
+    let (_, status) = s.get_auth("/v1/account/account-unlock", &token);
+    assert_eq!(status["on"], false, "{status}");
     s.stop();
 }

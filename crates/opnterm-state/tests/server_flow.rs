@@ -10,6 +10,7 @@ const PW: &str = "a long master password";
 
 fn info(setup_needed: bool, registration_open: bool) -> InfoResponse {
     InfoResponse {
+        account_unlock: None,
         server_version: "0.3.1".into(),
         api_version: 1,
         registration_open,

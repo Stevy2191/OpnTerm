@@ -7,7 +7,7 @@ mod admin_recovery;
 mod auth;
 mod backup;
 mod info;
-mod passkey;
+pub(crate) mod passkey;
 mod recovery;
 mod sync;
 mod totp;
@@ -59,6 +59,16 @@ pub fn router(state: State) -> Router {
         )
         .route(paths::DEVICE_UNLOCK_START, post(passkey::unlock_start))
         .route(paths::DEVICE_UNLOCKS, post(passkey::unlock_enroll))
+        .route(
+            paths::ACCOUNT_UNLOCK,
+            axum::routing::get(passkey::account_unlock_status)
+                .post(passkey::account_unlock_enroll)
+                .delete(passkey::account_unlock_remove),
+        )
+        .route(
+            paths::ACCOUNT_UNLOCK_OPEN,
+            post(passkey::account_unlock_open),
+        )
         .route(
             "/v1/account/device-unlocks/{id}/open",
             post(passkey::unlock_open),

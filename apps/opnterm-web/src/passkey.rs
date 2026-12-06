@@ -11,6 +11,9 @@
 //! - **Passkey unlock** (#91) for sign-in passkeys: once set up in this
 //!   browser, a passkey sign-in (or the passkey on the lock screen) opens
 //!   the vault too. The sealing is `opnterm_web_core::device_unlock`.
+//! - **Unlock with the account** (opt-in, when an admin allows it): any
+//!   passkey sign-in, on any browser, opens the vault; the server keeps
+//!   what opens it. The sealing is `opnterm_web_core::sync::passkey`.
 //!
 //! WebAuthn is `static/passkey.js`.
 
@@ -70,6 +73,19 @@ const DEVICE_GONE: &str = "Passkey unlock no longer works in this browser (the m
      was changed, the passkey was removed, an admin turned it off, or this site's data was \
      cleared), so it has been turned off. Use your master password; you can set it up again \
      in Settings, Account and security.";
+
+/// Unlock with the account was turned off (here, elsewhere, or by an
+/// admin).
+const ACCOUNT_GONE: &str = "Unlock with your account is off now (it was turned off, the master \
+     password was changed, or an admin turned it off). Use your master password.";
+
+/// Which way a passkey gave the keys.
+#[derive(Clone, Copy, PartialEq)]
+enum Via {
+    Prf,
+    Device,
+    Account,
+}
 
 /// A sign-in passkey the server does not know (removed, or never added).
 const UNKNOWN_PASSKEY: &str = "That passkey is not one this server knows. Sign in with your \
@@ -181,7 +197,7 @@ async fn device_keys(rec: &DeviceUnlockRecord, part: &[u8]) -> Option<ServerKeys
 
 /// Unlocks with keys a passkey gave: unlocked, or the error shown.
 /// `stale`: what to forget when the master password changed since.
-async fn unlock_with(ctx: Ctx, keys: ServerKeys, device: bool) {
+async fn unlock_with(ctx: Ctx, keys: ServerKeys, via: Via) {
     let res = ctx
         .account
         .try_update_value(|a| a.as_mut().map(|a| a.unlock_with_keys(&keys)))
@@ -190,15 +206,20 @@ async fn unlock_with(ctx: Ctx, keys: ServerKeys, device: bool) {
     ctx.busy.set(false);
     match res {
         Some(Ok(())) => ctx.unlocked(),
-        Some(Err(SyncError::PasswordChangedElsewhere)) => {
-            if device {
+        Some(Err(SyncError::PasswordChangedElsewhere)) => match via {
+            Via::Device => {
                 forget_device(ctx).await;
                 ctx.error.set(Some(DEVICE_GONE.into()));
-            } else {
+            }
+            Via::Prf => {
                 forget(ctx).await;
                 ctx.error.set(Some(STALE.into()));
             }
-        }
+            Via::Account => {
+                ctx.account_unlock.set(Some(false));
+                ctx.error.set(Some(ACCOUNT_GONE.into()));
+            }
+        },
         Some(Err(e)) => ctx.fail(&e),
         None => ctx
             .error
@@ -275,7 +296,7 @@ async fn unlock(ctx: Ctx, rec: PasskeyRecord) {
             return;
         }
     };
-    unlock_with(ctx, keys, false).await;
+    unlock_with(ctx, keys, Via::Prf).await;
 }
 
 /// Unlocks with the sign-in passkey this browser's passkey unlock was set
@@ -311,7 +332,7 @@ async fn unlock_device(ctx: Ctx, rec: DeviceUnlockRecord) {
         Err(e) => Err(e),
     };
     match keys {
-        Ok(k) => unlock_with(ctx, k, true).await,
+        Ok(k) => unlock_with(ctx, k, Via::Device).await,
         Err((e, gone)) => {
             ctx.busy.set(false);
             if gone {
@@ -362,7 +383,7 @@ async fn sign_in_any(ctx: Ctx) {
         })
     }
     .await;
-    let (a, part) = match res {
+    let (a, part, account) = match res {
         Ok(r) => r,
         Err(e) => {
             ctx.busy.set(false);
@@ -386,15 +407,90 @@ async fn sign_in_any(ctx: Ctx) {
             .device_unlock
             .get_untracked()
             .is_some_and(|r| r.user == a.user().id && !r.matches(a.header()));
+    // Else unlock with the account, when it is on for it.
+    let me = a.user().id;
+    let by_account = account
+        .as_ref()
+        .and_then(|s| opnterm_web_core::sync::passkey::account_unlock_keys(s, &me).ok());
+    ctx.account_unlock.set(Some(account.is_some()));
     ctx.passkey_signed_in(a).await;
-    match keys {
-        Ok(k) => unlock_with(ctx, k, true).await,
-        Err(()) => {
+    match (keys, by_account) {
+        (Ok(k), _) => unlock_with(ctx, k, Via::Device).await,
+        (Err(()), Some(k)) => {
+            if gone {
+                forget_device(ctx).await;
+            }
+            unlock_with(ctx, k, Via::Account).await
+        }
+        (Err(()), None) => {
             ctx.busy.set(false);
             if gone {
                 forget_device(ctx).await;
                 ctx.error.set(Some(DEVICE_GONE.into()));
             }
+        }
+    }
+}
+
+/// Whether this server lets accounts turn on unlock with the account.
+fn server_allows_account_unlock(ctx: Ctx) -> bool {
+    match ctx.server.get_untracked() {
+        crate::text::ServerState::Ready(info) => info.account_unlock == Some(true),
+        _ => false,
+    }
+}
+
+/// Asks the server whether unlock with the account is on for the account
+/// (the lock screen's button, Settings' row).
+async fn load_account_unlock(ctx: Ctx) {
+    if !server_allows_account_unlock(ctx) {
+        ctx.account_unlock.set(Some(false));
+        return;
+    }
+    let Some(a) = ctx.take_when_free().await else {
+        return;
+    };
+    let res = a.account_unlock_status().await;
+    ctx.put_back(a);
+    if let Ok(s) = res {
+        ctx.account_unlock.set(Some(s.on));
+    }
+}
+
+/// Unlocks with the account, on the lock screen: any of its sign-in
+/// passkeys answers.
+async fn unlock_account(ctx: Ctx) {
+    ctx.busy.set(true);
+    ctx.error.set(None);
+    let Some(a) = ctx.take_when_free().await else {
+        ctx.busy.set(false);
+        return;
+    };
+    let res = async {
+        let opts = a
+            .device_unlock_start()
+            .await
+            .map_err(|e| (e.user_message(), false))?;
+        let got = answer(&opts).await.map_err(|e| (e, false))?;
+        a.account_unlock_open(got)
+            .await
+            .map_err(|e| match e.code() {
+                Some(opnterm_web_core::proto::ErrorCode::NotFound) => {
+                    (ACCOUNT_GONE.to_string(), true)
+                }
+                _ => (e.user_message(), false),
+            })
+    }
+    .await;
+    ctx.put_back(a);
+    match res {
+        Ok(k) => unlock_with(ctx, k, Via::Account).await,
+        Err((e, gone)) => {
+            ctx.busy.set(false);
+            if gone {
+                ctx.account_unlock.set(Some(false));
+            }
+            ctx.error.set(Some(e));
         }
     }
 }
@@ -514,7 +610,30 @@ pub fn UnlockWithPasskey() -> impl IntoView {
             </button>
         })
     };
-    view! { {prf} {dev} }
+    // Unlock with the account: asked once the lock screen shows.
+    if ctx.account_unlock.get_untracked().is_none() && js_available() {
+        leptos::task::spawn_local(load_account_unlock(ctx));
+    }
+    let account = move || {
+        if ctx.account_unlock.get() != Some(true) || !js_available() {
+            return None;
+        }
+        // This browser's own passkey buttons come first.
+        if ctx.passkey.with(|p| p.is_some()) || dev().is_some() {
+            return None;
+        }
+        Some(view! {
+            <button
+                type="button"
+                class="passkey-unlock account-unlock"
+                disabled=move || ctx.busy.get()
+                on:click=move |_| leptos::task::spawn_local(unlock_account(ctx))
+            >
+                "Unlock with a passkey"
+            </button>
+        })
+    };
+    view! { {prf} {dev} {account} }
 }
 
 /// Setting the passkey up or turning it off: a row in Settings, Account
@@ -944,6 +1063,157 @@ pub fn SignInPasskeys() -> impl IntoView {
         <DeviceUnlockSetting has_passkeys=Signal::derive(move || {
             list.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))
         }) />
+        <AccountUnlockSetting has_passkeys=Signal::derive(move || {
+            list.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))
+        }) />
+    }
+}
+
+/// Unlock with the account, under the sign-in passkeys in Settings,
+/// Account and security: only when an admin allows it; turned on with the
+/// master password, once.
+#[component]
+fn AccountUnlockSetting(has_passkeys: Signal<bool>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let pw: NodeRef<leptos::html::Input> = NodeRef::new();
+    let working = RwSignal::new(false);
+    let problem: RwSignal<Option<String>> = RwSignal::new(None);
+    let open = RwSignal::new(false);
+    if server_allows_account_unlock(ctx) {
+        leptos::task::spawn_local(load_account_unlock(ctx));
+    }
+    let set_up = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(input) = pw.get() else { return };
+        let password = zeroize::Zeroizing::new(input.value());
+        input.set_value("");
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            let Some(a) = ctx.take_when_free().await else {
+                working.set(false);
+                return;
+            };
+            let header = a.header().clone();
+            // Let the page show "Turning on" before the key derivation holds it.
+            browser::sleep_ms(30).await;
+            let res = async {
+                let keys = keys_for(&password, &header).map_err(|e| e.user_message())?;
+                let part = zeroize::Zeroizing::new(random(32));
+                a.account_unlock_enroll(&keys, &part)
+                    .await
+                    .map_err(|e| e.user_message())
+            }
+            .await;
+            drop(password);
+            ctx.put_back(a);
+            working.set(false);
+            match res {
+                Ok(_) => {
+                    ctx.account_unlock.set(Some(true));
+                    let _ = open.try_set(false);
+                }
+                Err(e) => {
+                    let _ = problem.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let turn_off = move |_| {
+        working.set(true);
+        problem.set(None);
+        leptos::task::spawn_local(async move {
+            if let Some(a) = ctx.take_when_free().await {
+                let res = a.account_unlock_remove().await;
+                ctx.put_back(a);
+                match res {
+                    Ok(()) => ctx.account_unlock.set(Some(false)),
+                    Err(e) => {
+                        let _ = problem.try_set(Some(e.user_message()));
+                    }
+                }
+            }
+            working.set(false);
+        });
+    };
+    let label = "Unlock with my account";
+    move || {
+        if !server_allows_account_unlock(ctx) {
+            return None;
+        }
+        Some(view! {
+            {match ctx.account_unlock.get() {
+                Some(true) => crate::settings::row(
+                    label,
+                    Some(
+                        "On. Signing in with any of your passkeys, on any browser, opens your \
+                         vault, and the lock screen asks for a passkey. The server keeps what \
+                         opens your vault."
+                            .to_string(),
+                    ),
+                    view! {
+                        <button
+                            type="button"
+                            class="secondary danger-text account-unlock-off"
+                            disabled=move || working.get()
+                            on:click=turn_off
+                        >
+                            "Turn off"
+                        </button>
+                    },
+                )
+                .into_any(),
+                _ => crate::settings::row(
+                    label,
+                    Some(
+                        "Signing in with a passkey, on any browser, also opens your vault: no \
+                         master password after that, as on most websites."
+                            .to_string(),
+                    ),
+                    view! {
+                        <button
+                            type="button"
+                            class="secondary account-unlock-set-up"
+                            disabled=move || open.get() || !has_passkeys.get() || ctx.account_unlock.get().is_none()
+                            title=move || (!has_passkeys.get()).then_some("Add a sign-in passkey first")
+                            on:click=move |_| {
+                                problem.set(None);
+                                open.set(true);
+                            }
+                        >
+                            "Turn on\u{2026}"
+                        </button>
+                    },
+                )
+                .into_any(),
+            }}
+            <Show when=move || open.get() && ctx.account_unlock.get() != Some(true)>
+                <form class="setting-more account-form" id="account-unlock-form" on:submit=set_up>
+                    <p class="caption">
+                        "Your vault stays encrypted, but the server keeps what opens it, sealed \
+                         under its own key. Whoever runs this server, or steals its database \
+                         together with that key, could read your hosts, passwords and keys. \
+                         Without this, nobody but you can. Changing your master password turns \
+                         it off."
+                    </p>
+                    <label>
+                        "Master password (to confirm)"
+                        <input type="password" autocomplete="current-password" required node_ref=pw />
+                    </label>
+                    <div class="actions">
+                        <button type="submit" class="primary" disabled=move || working.get()>
+                            {move || if working.get() { "Turning on\u{2026}" } else { "Turn on" }}
+                        </button>
+                        <button type="button" class="secondary" on:click=move |_| open.set(false)>
+                            "Cancel"
+                        </button>
+                    </div>
+                </form>
+            </Show>
+            <Show when=move || problem.get().is_some()>
+                <p class="err" role="alert">{move || problem.get()}</p>
+            </Show>
+        })
     }
 }
 

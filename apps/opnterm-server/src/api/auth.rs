@@ -549,6 +549,7 @@ pub(super) fn tokens(
         refresh_token,
         user,
         device_unlock_secret: None,
+        account_unlock: None,
     }
 }
 

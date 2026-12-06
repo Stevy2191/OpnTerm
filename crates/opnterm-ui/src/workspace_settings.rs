@@ -1744,6 +1744,7 @@ impl WorkspacesPane {
                             this.set_admin(
                                 ws,
                                 AdminSettings {
+                                    account_unlock: None,
                                     registration_open: !reg,
                                     require_2fa: tfa,
                                     web_client: None,
@@ -1774,6 +1775,7 @@ impl WorkspacesPane {
                             this.set_admin(
                                 ws,
                                 AdminSettings {
+                                    account_unlock: None,
                                     registration_open: reg,
                                     require_2fa: !tfa,
                                     web_client: None,
@@ -1809,6 +1811,7 @@ impl WorkspacesPane {
                             this.set_admin(
                                 ws,
                                 AdminSettings {
+                                    account_unlock: None,
                                     registration_open: reg,
                                     require_2fa: tfa,
                                     web_client: Some(!web),
@@ -1831,6 +1834,7 @@ impl WorkspacesPane {
             // None: the server predates server sessions.
             if let Some(p) = s.server_sessions {
                 let set = move |policy: opnterm_proto::server_sessions::Policy| AdminSettings {
+                    account_unlock: None,
                     registration_open: reg,
                     require_2fa: tfa,
                     web_client: None,

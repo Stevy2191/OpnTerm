@@ -273,6 +273,49 @@ impl<T: Transport> ServerClient<T> {
             .await
     }
 
+    pub async fn account_unlock_status(
+        &self,
+        access: &str,
+    ) -> Result<opnterm_proto::AccountUnlockStatus, SyncError> {
+        self.call(Method::Get, paths::ACCOUNT_UNLOCK, None, Some(access))
+            .await
+    }
+
+    pub async fn account_unlock_enroll(
+        &self,
+        access: &str,
+        req: &opnterm_proto::AccountUnlockEnrollRequest,
+    ) -> Result<opnterm_proto::AccountUnlockStatus, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ACCOUNT_UNLOCK,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn account_unlock_open(
+        &self,
+        access: &str,
+        req: &opnterm_proto::AccountUnlockOpenRequest,
+    ) -> Result<opnterm_proto::AccountUnlockSecret, SyncError> {
+        self.call(
+            Method::Post,
+            paths::ACCOUNT_UNLOCK_OPEN,
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
+    pub async fn account_unlock_remove(&self, access: &str) -> Result<(), SyncError> {
+        let _: Empty = self
+            .call(Method::Delete, paths::ACCOUNT_UNLOCK, None, Some(access))
+            .await?;
+        Ok(())
+    }
+
     pub async fn device_unlock_remove(
         &self,
         access: &str,

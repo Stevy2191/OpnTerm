@@ -109,6 +109,7 @@ async fn main() {
         &c,
         &shared,
         &AdminSettings {
+            account_unlock: None,
             registration_open: false,
             require_2fa: false,
             web_client: Some(true),
@@ -131,6 +132,7 @@ async fn main() {
             &c,
             &shared,
             &AdminSettings {
+                account_unlock: None,
                 registration_open: false,
                 require_2fa: false,
                 web_client: Some(true),

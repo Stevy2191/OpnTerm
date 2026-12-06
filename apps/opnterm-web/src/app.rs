@@ -198,6 +198,9 @@ pub(crate) struct Ctx {
     pub(crate) passkey: RwSignal<Option<PasskeyRecord>>,
     /// Passkey unlock with a sign-in passkey, set up in this browser (#91).
     pub(crate) device_unlock: RwSignal<Option<opnterm_web_core::device_unlock::DeviceUnlockRecord>>,
+    /// Unlock with the account is on for the signed-in account (`None`:
+    /// not asked yet).
+    pub(crate) account_unlock: RwSignal<Option<bool>>,
     /// What the server said when the page opened.
     pub(crate) server: RwSignal<ServerState>,
     /// A setup or invite token from the link that opened the page.
@@ -307,6 +310,7 @@ impl Ctx {
             terms: Terms::new(),
             passkey: RwSignal::new(None),
             device_unlock: RwSignal::new(None),
+            account_unlock: RwSignal::new(None),
             server: RwSignal::new(ServerState::Checking),
             join: RwSignal::new(None),
             created: StoredValue::new_local(None),
@@ -580,6 +584,9 @@ impl Ctx {
         // Signing out forgets this browser, passkeys included.
         crate::passkey::forget(self).await;
         crate::passkey::forget_device(self).await;
+        // Unlock with the account stays on for the account: only this
+        // page's note of it goes.
+        self.account_unlock.set(None);
     }
 
     /// Makes a change (shown at once, synced shortly after). `done` gets

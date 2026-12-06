@@ -16,6 +16,16 @@
 //! on the lock screen. Neither part alone opens anything. Setting it up
 //! takes the master password; changing the password, removing the passkey
 //! or an admin turning it off removes it.
+//!
+//! Unlock with the account (opt-in, off unless an admin allows it, and
+//! only with a sessions key): the client seals the vault keys under a
+//! random part and gives both to the server, which keeps the part sealed
+//! under its sessions key (`account_unlocks`). Any passkey sign-in to the
+//! account, or a passkey's answer on the lock screen, releases them, on
+//! any browser. The server can then open that vault: whoever has its
+//! database and its sessions key can too. Turning it on takes the master
+//! password; changing the password, turning it off, or an admin turning
+//! it off for the server removes it.
 
 use super::auth::{device_name, start_session, tokens, user_by_id};
 use super::backup::reauth;
@@ -26,6 +36,7 @@ use crate::{error::AppError, now};
 use axum::Json;
 use axum::extract::{Path, State as S};
 use opnterm_proto::{
+    AccountUnlockEnrollRequest, AccountUnlockOpenRequest, AccountUnlockSecret, AccountUnlockStatus,
     B64, DeviceUnlockEnrollRequest, DeviceUnlockOpenRequest, DeviceUnlockSecret, Empty, ErrorCode,
     LoginResponse, PASSKEY_NAME_MAX, PasskeyAddRequest, PasskeyAnswer, PasskeyCreateOptions,
     PasskeyInfo, PasskeyLoginOptions, PasskeyLoginRequest, PasskeysResponse,
@@ -49,6 +60,60 @@ const KIND_UNLOCK: &str = "unlock";
 pub(crate) const DEVICE_UNLOCK_SETTING: &str = "device_unlock";
 /// Devices set up for passkey unlock per account (the oldest goes first).
 const MAX_DEVICE_UNLOCKS: i64 = 20;
+
+/// The admin's switch for unlocking with the account: off unless turned on.
+pub(crate) const ACCOUNT_UNLOCK_SETTING: &str = "account_unlock";
+
+pub(crate) fn account_unlock_on(c: &Connection) -> Result<bool, AppError> {
+    crate::db::get_setting_or(c, ACCOUNT_UNLOCK_SETTING, false)
+}
+
+/// The sealing context of an account's part (also used to seal it again
+/// when the sessions key changes).
+pub(crate) const ACCOUNT_UNLOCK_CONTEXT: &str = "account-unlock";
+
+fn account_context(uid: &str) -> String {
+    format!("{ACCOUNT_UNLOCK_CONTEXT}:{uid}")
+}
+
+/// What opens the account's vault, its use noted: `None` when it is off
+/// (for the account, or for the server), or the sessions key can't open
+/// the part.
+fn release_account(
+    tx: &Connection,
+    state: &State,
+    uid: &str,
+    now: i64,
+) -> Result<Option<AccountUnlockSecret>, AppError> {
+    let Some(key) = state.sessions_key.as_ref() else {
+        return Ok(None);
+    };
+    if !account_unlock_on(tx)? {
+        return Ok(None);
+    }
+    let row: Option<(Vec<u8>, Vec<u8>)> = tx
+        .query_row(
+            "SELECT part, sealed FROM account_unlocks WHERE id = ?1",
+            [uid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((part, sealed)) = row else {
+        return Ok(None);
+    };
+    let Some(part) = key.open_data(&account_context(uid), &part) else {
+        tracing::warn!("an account's unlock could not be opened with the sessions key");
+        return Ok(None);
+    };
+    tx.execute(
+        "UPDATE account_unlocks SET last_used = ?2 WHERE id = ?1",
+        params![uid, now],
+    )?;
+    Ok(Some(AccountUnlockSecret {
+        part: B64(part.to_vec()),
+        sealed: B64(sealed),
+    }))
+}
 
 pub(crate) fn device_unlock_on(c: &Connection) -> Result<bool, AppError> {
     crate::db::get_setting_or(c, DEVICE_UNLOCK_SETTING, true)
@@ -161,6 +226,7 @@ pub async fn login(
         .call(move |c| limit::reserve(c, &[Key::Ip(ip)], now()))
         .await?;
     let held = reserved.clone();
+    let st = state.clone();
     let outcome = state
         .db
         .call(move |c| {
@@ -207,22 +273,29 @@ pub async fn login(
                 }
                 _ => None,
             };
+            let account = release_account(&tx, &st, &stored.uid, now)?;
             let (sid, refresh) = start_session(&tx, &stored.uid, &device, now)?;
             tx.commit()?;
-            Ok((user.info, sid, refresh, secret))
+            Ok((user.info, sid, refresh, secret, account))
         })
         .await;
-    let (user, sid, refresh, secret) = settle(&state, &held, outcome).await?;
+    let (user, sid, refresh, secret, account) = settle(&state, &held, outcome).await?;
     tracing::info!(
-        "signed in with a passkey{}",
+        "signed in with a passkey{}{}",
         if secret.is_some() {
             "; device unlock released"
+        } else {
+            ""
+        },
+        if account.is_some() {
+            "; account unlock released"
         } else {
             ""
         }
     );
     let mut t = tokens(&state, user, sid, refresh);
     t.device_unlock_secret = secret.map(B64);
+    t.account_unlock = account;
     Ok(Json(LoginResponse::Ok(t)))
 }
 
@@ -305,6 +378,16 @@ async fn unlock_answer(
     uid: &str,
     answer: PasskeyAnswer,
 ) -> Result<(Site, PasskeyAnswer), AppError> {
+    unlock_answer_for(state, uid, answer, device_unlock_on).await
+}
+
+/// As [`unlock_answer`], with the switch that must be on.
+async fn unlock_answer_for(
+    state: &State,
+    uid: &str,
+    answer: PasskeyAnswer,
+    on: fn(&Connection) -> Result<bool, AppError>,
+) -> Result<(Site, PasskeyAnswer), AppError> {
     let site = site(state)?;
     let challenge =
         webauthn::client_data_challenge(&answer.client_data_json.0, "webauthn.get", &site)
@@ -313,7 +396,7 @@ async fn unlock_answer(
     state
         .db
         .call(move |c| {
-            if !device_unlock_on(c)? {
+            if !on(c)? {
                 return Err(unlock_off());
             }
             if !take_challenge(c, &challenge, KIND_UNLOCK, Some(&uid), now())? {
@@ -338,7 +421,7 @@ pub async fn unlock_start(
     let challenge = state
         .db
         .call(move |c| {
-            if !device_unlock_on(c)? {
+            if !device_unlock_on(c)? && !account_unlock_on(c)? {
                 return Err(unlock_off());
             }
             new_challenge(c, KIND_UNLOCK, Some(&uid), now())
@@ -457,6 +540,118 @@ pub async fn unlock_remove(
             )?;
             Ok(())
         })
+        .await?;
+    Ok(Json(Empty {}))
+}
+
+fn account_unlock_off() -> AppError {
+    AppError::bad_request("unlocking with the account is not allowed on this server")
+}
+
+/// `GET /v1/account/account-unlock`.
+pub async fn account_unlock_status(
+    S(state): S<State>,
+    user: AuthUser,
+) -> Result<Json<AccountUnlockStatus>, AppError> {
+    let uid = user.uid.clone();
+    let since: Option<i64> = state
+        .db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT created FROM account_unlocks WHERE id = ?1",
+                [&uid],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })
+        .await?;
+    Ok(Json(AccountUnlockStatus {
+        on: since.is_some(),
+        since,
+    }))
+}
+
+/// `POST /v1/account/account-unlock`: turns it on (the master password's
+/// auth key, once).
+pub async fn account_unlock_enroll(
+    S(state): S<State>,
+    ClientIp(ip): ClientIp,
+    user: AuthUser,
+    ApiJson(req): ApiJson<AccountUnlockEnrollRequest>,
+) -> Result<Json<AccountUnlockStatus>, AppError> {
+    let Some(key) = state.sessions_key.as_ref() else {
+        return Err(account_unlock_off());
+    };
+    if req.part.0.len() != 32 || req.sealed.0.is_empty() || req.sealed.0.len() > 4096 {
+        return Err(AppError::bad_request("not an account unlock"));
+    }
+    reauth(&state, ip, &user.uid, &user.email, &req.current_auth_key).await?;
+    let uid = user.uid.clone();
+    let part = key.seal_data(&account_context(&uid), &req.part.0);
+    let fp = key.fingerprint.clone();
+    let now = now();
+    state
+        .db
+        .call(move |c| {
+            if !account_unlock_on(c)? {
+                return Err(account_unlock_off());
+            }
+            c.execute(
+                "INSERT INTO account_unlocks (id, part, sealed, key_fp, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET part = excluded.part,
+                     sealed = excluded.sealed, key_fp = excluded.key_fp,
+                     created = excluded.created, last_used = NULL",
+                params![uid, part, req.sealed.0, fp, now],
+            )?;
+            Ok(())
+        })
+        .await?;
+    tracing::info!("unlock with the account turned on");
+    Ok(Json(AccountUnlockStatus {
+        on: true,
+        since: Some(now),
+    }))
+}
+
+/// `POST /v1/account/account-unlock/open`: on the lock screen, with a
+/// passkey's answer to a [`unlock_start`] challenge.
+pub async fn account_unlock_open(
+    S(state): S<State>,
+    user: AuthUser,
+    ApiJson(req): ApiJson<AccountUnlockOpenRequest>,
+) -> Result<Json<AccountUnlockSecret>, AppError> {
+    let (site, answer) =
+        unlock_answer_for(&state, &user.uid, req.answer, account_unlock_on).await?;
+    let uid = user.uid.clone();
+    let st = state.clone();
+    let secret = state
+        .db
+        .call(move |c| {
+            let now = now();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored = check_answer(&tx, &site, &answer, now).map_err(|_| not_this_account())?;
+            if stored.uid != uid {
+                return Err(not_this_account());
+            }
+            let secret =
+                release_account(&tx, &st, &uid, now)?.ok_or(AppError::code(ErrorCode::NotFound))?;
+            tx.commit()?;
+            Ok(secret)
+        })
+        .await?;
+    Ok(Json(secret))
+}
+
+/// `DELETE /v1/account/account-unlock`.
+pub async fn account_unlock_remove(
+    S(state): S<State>,
+    user: AuthUser,
+) -> Result<Json<Empty>, AppError> {
+    let uid = user.uid.clone();
+    state
+        .db
+        .call(move |c| Ok(c.execute("DELETE FROM account_unlocks WHERE id = ?1", [&uid])?))
         .await?;
     Ok(Json(Empty {}))
 }

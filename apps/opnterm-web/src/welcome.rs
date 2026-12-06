@@ -267,6 +267,10 @@ pub(crate) fn AccountSection() -> impl IntoView {
                         crate::passkey::forget_device(ctx).await;
                     }
                     let had_passkey = had_passkey || had_device;
+                    // The server turned unlock with the account off too.
+                    if ctx.account_unlock.get_untracked() == Some(true) {
+                        ctx.account_unlock.set(Some(false));
+                    }
                     form.set(Form::None);
                     done.set(Some(if had_passkey {
                         "Master password changed. Your other devices and browsers are signed \

@@ -401,6 +401,14 @@ pub(crate) async fn rotate(state: &State) -> Result<usize, AppError> {
             )?;
             changed += reseal_column(
                 &tx,
+                "account_unlocks",
+                "part",
+                crate::api::passkey::ACCOUNT_UNLOCK_CONTEXT,
+                (prev, key),
+                (&old_fp, &new_fp),
+            )?;
+            changed += reseal_column(
+                &tx,
                 "snippet_runs",
                 "output",
                 "run",

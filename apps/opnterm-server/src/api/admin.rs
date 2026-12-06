@@ -56,6 +56,7 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
         remember_days: Some(super::auth::remember_days(c)?),
         monitoring: Some(crate::sessions::monitoring_on(c)?),
         device_unlock: Some(super::passkey::device_unlock_on(c)?),
+        account_unlock: Some(super::passkey::account_unlock_on(c)?),
     })
 }
 
@@ -100,6 +101,11 @@ pub async fn put_settings(
             "server sessions need OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
         ));
     }
+    if req.account_unlock == Some(true) && state.sessions_key.is_none() {
+        return Err(AppError::bad_request(
+            "unlocking with the account needs OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
+        ));
+    }
     let s = state
         .db
         .call(move |c| {
@@ -129,6 +135,13 @@ pub async fn put_settings(
                 // Off: every device's server part goes, so none opens again.
                 if !d {
                     tx.execute("DELETE FROM device_unlocks", [])?;
+                }
+            }
+            if let Some(a) = req.account_unlock {
+                changes.push((super::passkey::ACCOUNT_UNLOCK_SETTING, a));
+                // Off: what every account kept goes.
+                if !a {
+                    tx.execute("DELETE FROM account_unlocks", [])?;
                 }
             }
             let put = |k: &str, v: &str| {
@@ -182,7 +195,7 @@ pub async fn put_settings(
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
          server_sessions={}/{} new_accounts={} signin_animation={} update_check={} \
-         remember_days={} monitoring={} device_unlock={}",
+         remember_days={} monitoring={} device_unlock={} account_unlock={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
@@ -193,7 +206,8 @@ pub async fn put_settings(
         s.update_check.unwrap_or(false),
         s.remember_days.unwrap_or(0),
         s.monitoring.unwrap_or(true),
-        s.device_unlock.unwrap_or(true)
+        s.device_unlock.unwrap_or(true),
+        s.account_unlock.unwrap_or(false)
     );
     Ok(Json(s))
 }

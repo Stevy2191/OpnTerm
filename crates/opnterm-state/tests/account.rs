@@ -182,6 +182,7 @@ fn duplicate_accounts_are_refused() {
         remember_days: None,
         monitoring: None,
         device_unlock: None,
+        account_unlock: None,
     }));
     assert_eq!(f.submit_sign_in("ME@example.com", PW), None);
     assert_eq!(f.error.as_deref(), Some(ALREADY_ADDED));
