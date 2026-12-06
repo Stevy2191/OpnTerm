@@ -225,8 +225,10 @@ fn erasing_typed_text_works_across_a_wrapped_line() {
     );
     wait_for(&session, &events, "Name: ");
     // 20 columns: "Name: " plus 20 characters wraps onto the next line.
-    session.send_text("abcdefghijklmnopqrst".into());
-    wait_for(&session, &events, "qrst");
+    // Letters outside hex, so a container's hostname in the prompt
+    // (0abcf68f5f84) can't look like text left over.
+    session.send_text("zyxwvutsrqponmlkjihg".into());
+    wait_for(&session, &events, "jihg");
     for _ in 0..20 {
         session.send_key(opnterm_mobile::KeyCode::Backspace, false, false, false);
     }
@@ -235,6 +237,6 @@ fn erasing_typed_text_works_across_a_wrapped_line() {
     let all = text(&screen);
     assert!(all.contains("got [ok]"), "{all}");
     // Nothing that was erased is left on screen.
-    assert!(!all.contains("abc") && !all.contains("qrst"), "{all}");
+    assert!(!all.contains("zyx") && !all.contains("jihg"), "{all}");
     session.disconnect();
 }
