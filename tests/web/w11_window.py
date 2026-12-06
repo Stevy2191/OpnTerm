@@ -52,7 +52,7 @@ with Browser(1400, 860) as b:
 
     # Menus: the host's, the workspace's and Settings; Esc closes one.
     host = menu(b, "window.__row('modern')")
-    assert host[:3] == ["Open terminal", "Open files", "Open metrics"] and host[-2:] == ["Rename…", "Delete…"], host
+    assert host[:4] == ["Open terminal", "Open files", "tmux sessions", "Open metrics"] and host[-2:] == ["Rename…", "Delete…"], host
     close_menu(b)
     ws = menu(b, "document.querySelector('.ws-head')")
     assert ws == ["New host", "New folder", "Workspace settings…", "Import…", "Export workspace…",
