@@ -1041,7 +1041,10 @@ impl Shell {
                     hosts: &snap.hosts,
                     credentials: &snap.credentials,
                 };
-                for h in &snap.hosts {
+                // By name, so equal matches come in a steady order.
+                let mut hosts: Vec<_> = snap.hosts.iter().collect();
+                hosts.sort_by_key(|h| h.name.to_lowercase());
+                for h in hosts {
                     let detail = format!(
                         "{} \u{b7} {} \u{b7} {}",
                         w.name,

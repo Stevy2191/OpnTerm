@@ -49,7 +49,10 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
     ctx.with_vault(|vault| {
         for w in &vault.workspaces {
             let Some(space) = w.space() else { continue };
-            for h in &w.hosts {
+            // By name, so equal matches come in a steady order.
+            let mut hosts: Vec<_> = w.hosts.iter().collect();
+            hosts.sort_by_key(|h| h.name.to_lowercase());
+            for h in hosts {
                 v.push(Entry {
                     kind: Kind::Host,
                     title: h.name.clone(),
