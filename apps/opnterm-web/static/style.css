@@ -311,6 +311,17 @@ button:disabled { opacity: 0.6; cursor: default; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--selected); outline: none; }
 .menu-item.danger { color: var(--err); }
 .menu-line { height: 1px; margin: 4px 2px; background: var(--border); }
+/* The terminal's right-click menu (term.js): the keys on the right. */
+.term-menu .menu-item { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.term-menu .menu-item:disabled { color: var(--muted); background: transparent; }
+.menu-key { color: var(--muted); font-size: calc(11px * var(--z)); }
+/* A short message over the terminal (copy and paste). */
+.term-notice {
+  position: fixed; z-index: 42; transform: translate(-50%, -100%); max-width: min(520px, 90vw);
+  padding: 6px 12px; border-radius: 6px; background: var(--card); color: var(--text);
+  border: 1px solid var(--border); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  font-size: calc(12px * var(--z)); pointer-events: none;
+}
 
 /* The page or the sessions, with the snippets panel beside them. */
 .work { flex: 1; min-height: 0; display: flex; }

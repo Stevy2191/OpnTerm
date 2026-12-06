@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin w23_signin_passkey w24_quick_connect w25_palette)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin w23_signin_passkey w24_quick_connect w25_palette w26_clipboard)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -64,9 +64,10 @@ for t in "${TESTS[@]}"; do
   data="$WORK/$t"
   mkdir -p "$data"
   port="$(free_port)"
-  # WebAuthn needs a secure origin, and localhost is one; an IP address is not.
+  # WebAuthn and the clipboard need a secure origin, and localhost is one; an IP
+  # address is not.
   host=127.0.0.1
-  if [ "$t" = w7_passkey ] || [ "$t" = w23_signin_passkey ]; then host=localhost; fi
+  if [ "$t" = w7_passkey ] || [ "$t" = w23_signin_passkey ] || [ "$t" = w26_clipboard ]; then host=localhost; fi
   url="http://$host:$port"
   secret="$(head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')"
   # Server sessions (w17_dead_ends's tunnels, w21_metrics's monitoring)

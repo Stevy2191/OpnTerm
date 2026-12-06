@@ -163,11 +163,108 @@ function highlighter(term) {
   };
 }
 
-// Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes (Ctrl+C and
-// Ctrl+V go to the host, as in a terminal).
 const PAGE_KEYS = ['KeyK', 'KeyD', 'KeyE', 'BracketLeft', 'BracketRight', 'Digit0', 'Comma', 'KeyB', 'KeyL'];
 
-function keys(term) {
+const MAC = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+
+// The clipboard (#92). It is an HTTPS feature: browsers give the
+// clipboard API only to secure pages (https://, or localhost).
+//
+// - Copy: Ctrl+Shift+C or Ctrl+Insert (Cmd+C on a Mac), and the menu.
+// - Paste: Ctrl+Shift+V or Shift+Insert (Cmd+V on a Mac) are left to the
+//   browser, whose paste event xterm.js takes in: no permission is asked.
+//   Only when no paste event follows (a browser that has no such key) is
+//   the clipboard read instead, once. The menu's Paste reads it too.
+// - Ctrl+C and Ctrl+V go to the host, as in any terminal.
+// - A failure says why, rather than doing nothing.
+const COPY_KEYS = MAC ? 'Cmd+C' : 'Ctrl+Shift+C';
+const PASTE_KEYS = MAC ? 'Cmd+V' : 'Ctrl+Shift+V';
+const NEEDS_HTTPS = 'Copy and paste need the page on https:// (browsers only give the clipboard to secure pages).';
+
+// One short message over the terminal, gone after a few seconds.
+function notice(el, text) {
+  let n = el.__notice;
+  if (!n) {
+    n = document.createElement('div');
+    n.className = 'term-notice';
+    n.setAttribute('role', 'status');
+    el.__notice = n;
+  }
+  n.textContent = text;
+  const r = el.getBoundingClientRect();
+  n.style.left = (r.left + r.width / 2) + 'px';
+  n.style.top = (r.bottom - 12) + 'px';
+  if (!n.isConnected) {
+    document.body.appendChild(n);
+  }
+  clearTimeout(n.__timer);
+  n.__timer = setTimeout(() => n.remove(), 5000);
+}
+
+// Why the clipboard refused, in plain words.
+function clipboardWhy(e, what) {
+  if (!globalThis.isSecureContext) {
+    return NEEDS_HTTPS;
+  }
+  if (e && e.name === 'NotAllowedError') {
+    return what === 'paste'
+      ? 'The browser did not allow reading the clipboard. Use ' + PASTE_KEYS + ' instead, or allow clipboard access for this site.'
+      : 'The browser did not allow copying. Try ' + COPY_KEYS + ' again with the terminal focused.';
+  }
+  return what === 'paste'
+    ? 'This browser can’t read the clipboard from a menu. Use ' + PASTE_KEYS + ' instead.'
+    : 'This browser can’t copy to the clipboard here.';
+}
+
+function clipboard(term, el) {
+  let warned = false;
+  const copy = () => {
+    const s = term.getSelection();
+    if (!s) {
+      return;
+    }
+    if (!navigator.clipboard?.writeText) {
+      notice(el, clipboardWhy(null, 'copy'));
+      return;
+    }
+    navigator.clipboard.writeText(s).then(
+      () => notice(el, 'Copied.'),
+      (e) => notice(el, clipboardWhy(e, 'copy')),
+    );
+  };
+  // The menu's Paste: the clipboard API (it may ask for permission).
+  const read = () => {
+    if (!navigator.clipboard?.readText) {
+      notice(el, clipboardWhy(null, 'paste'));
+      return;
+    }
+    navigator.clipboard.readText().then(
+      (t) => { if (t) { term.paste(t); } term.focus(); },
+      (e) => notice(el, clipboardWhy(e, 'paste')),
+    );
+  };
+  // A paste key: the browser's paste event normally follows straight away.
+  let waiting = null;
+  el.addEventListener('paste', () => {
+    clearTimeout(waiting);
+    waiting = null;
+  }, true);
+  const pasteKey = () => {
+    clearTimeout(waiting);
+    waiting = setTimeout(() => {
+      waiting = null;
+      if (globalThis.isSecureContext && navigator.clipboard?.readText) {
+        read();
+      } else if (!warned) {
+        warned = true;
+        notice(el, NEEDS_HTTPS);
+      }
+    }, 250);
+  };
+  return { copy, read, pasteKey };
+}
+
+function keys(term, clip) {
   term.attachCustomKeyEventHandler((e) => {
     // The page's shortcuts (app.rs) are not typed into the terminal.
     if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.code === 'KeyS') {
@@ -176,23 +273,95 @@ function keys(term) {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && PAGE_KEYS.includes(e.code)) {
       return false;
     }
-    if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) {
+    if (e.altKey) {
       return true;
     }
-    const k = e.key.toLowerCase();
-    if (k === 'c') {
-      const s = term.getSelection();
-      if (s) {
-        navigator.clipboard.writeText(s).catch(() => {});
+    const mod = MAC ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey;
+    const isCopy = (mod && e.code === 'KeyC') || (e.ctrlKey && !e.shiftKey && !e.metaKey && e.code === 'Insert');
+    const isPaste = (mod && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Insert');
+    if (isCopy) {
+      // Cmd+C with nothing selected: nothing to do, as in Terminal.
+      if (e.type === 'keydown') {
+        // Not the browser's own use of the key (DevTools' picker in Chrome).
+        e.preventDefault();
+        clip.copy();
       }
       return false;
     }
-    if (k === 'v') {
-      navigator.clipboard.readText().then((t) => term.paste(t)).catch(() => {});
+    if (isPaste) {
+      // The browser pastes (its paste event reaches xterm.js); not typed.
+      if (e.type === 'keydown') {
+        clip.pasteKey();
+      }
       return false;
     }
     return true;
   });
+}
+
+// Right-click: Copy, Paste and Select all. A program that takes the mouse
+// (htop, vim with the mouse on) gets the click unless Shift is held.
+function contextMenu(term, el, clip) {
+  let open = null;
+  const close = () => {
+    if (open) {
+      open.forEach((n) => n.remove());
+      open = null;
+    }
+  };
+  el.addEventListener('contextmenu', (e) => {
+    if (term.modes.mouseTrackingMode !== 'none' && !e.shiftKey) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    close();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'menu-backdrop';
+    backdrop.addEventListener('click', close);
+    backdrop.addEventListener('contextmenu', (ev) => { ev.preventDefault(); close(); });
+    const menu = document.createElement('div');
+    menu.className = 'menu term-menu';
+    menu.setAttribute('role', 'menu');
+    const item = (label, keyText, act, enabled) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'menu-item';
+      b.setAttribute('role', 'menuitem');
+      b.disabled = !enabled;
+      const l = document.createElement('span');
+      l.textContent = label;
+      b.appendChild(l);
+      if (keyText) {
+        const k = document.createElement('span');
+        k.className = 'menu-key';
+        k.textContent = keyText;
+        b.appendChild(k);
+      }
+      // Before the backdrop goes: a click is the user activation the
+      // clipboard API wants.
+      b.addEventListener('click', () => { act(); close(); term.focus(); });
+      menu.appendChild(b);
+    };
+    item('Copy', COPY_KEYS, clip.copy, term.hasSelection());
+    item('Paste', PASTE_KEYS, clip.read, true);
+    const line = document.createElement('div');
+    line.className = 'menu-line';
+    line.setAttribute('role', 'separator');
+    menu.appendChild(line);
+    item('Select all', null, () => term.selectAll(), true);
+    document.body.append(backdrop, menu);
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - w - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - h - 4)) + 'px';
+    open = [backdrop, menu];
+    menu.querySelector('button:not([disabled])')?.focus();
+    menu.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { close(); term.focus(); }
+    });
+  });
+  return close;
 }
 
 const FALLBACK_FONTS = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
@@ -215,7 +384,9 @@ globalThis.opntermTerm = {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    keys(term);
+    const clip = clipboard(term, el);
+    keys(term, clip);
+    const closeMenu = contextMenu(term, el, clip);
     const hl = highlighter(term);
     term.onData((s) => onData(encoder.encode(s)));
     // Some mouse reports are raw bytes.
@@ -278,7 +449,7 @@ globalThis.opntermTerm = {
       focus() { term.focus(); },
       cols() { return term.cols; },
       rows() { return term.rows; },
-      dispose() { observer.disconnect(); term.dispose(); },
+      dispose() { closeMenu(); el.__notice?.remove(); observer.disconnect(); term.dispose(); },
     };
   },
 };
