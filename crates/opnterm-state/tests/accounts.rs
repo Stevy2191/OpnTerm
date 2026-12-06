@@ -572,3 +572,61 @@ fn hosts_move_to_another_workspace_and_leave_this_one() {
     // Not into itself.
     assert!(d.move_to(home, home, &Selection::default(), None).is_err());
 }
+
+#[test]
+fn a_folder_tree_moves_whole() {
+    use opnterm_core::export::Selection;
+    use opnterm_core::ids::FolderId;
+    use opnterm_core::model::{Folder, SortMode};
+    let kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, _) = d
+        .create_local_workspace("Home", "home password!", kdf)
+        .unwrap();
+    let (work, _) = d
+        .create_local_workspace("Work", "work password!", kdf)
+        .unwrap();
+    let folder = |parent, name: &str| Folder {
+        id: FolderId::new(),
+        workspace: home,
+        parent,
+        name: name.into(),
+        sort_mode: SortMode::Custom,
+        order_key: OrderKey::first(),
+        defaults: HostSettings::default(),
+    };
+    let lab = folder(None, "Lab");
+    let inner = folder(Some(lab.id), "Inner");
+    d.save_folder(&lab).unwrap();
+    d.save_folder(&inner).unwrap();
+    d.save_host(&Host {
+        folder: Some(inner.id),
+        ..host(home, "deep")
+    })
+    .unwrap();
+    d.save_host(&host(home, "stays")).unwrap();
+    let n = d
+        .move_to(
+            home,
+            work,
+            &Selection {
+                folders: vec![lab.id],
+                hosts: vec![],
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let h = d.snapshot(home).unwrap();
+    assert!(h.folders.is_empty());
+    assert_eq!(h.hosts.len(), 1);
+    let w = d.snapshot(work).unwrap();
+    assert_eq!(w.folders.len(), 2);
+    let deep = w.hosts.iter().find(|x| x.name == "deep").unwrap();
+    let inner_there = w.folders.iter().find(|f| f.name == "Inner").unwrap();
+    assert_eq!(deep.folder, Some(inner_there.id));
+}

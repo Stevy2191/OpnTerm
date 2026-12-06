@@ -309,6 +309,9 @@ pub struct CollectorRunner {
     /// The same machine in other workspaces (#59): checked once, as the
     /// first copy, whose samples the others get too.
     twins: HashMap<HostId, Vec<HostId>>,
+    /// Those copies as the collector would poll them: off its schedule,
+    /// but their Metrics pages' detail runs use them.
+    followers: HashMap<HostId, Polled>,
 }
 
 /// What the Metrics pages need from the runner.
@@ -403,6 +406,7 @@ impl Default for CollectorRunner {
             detail: DetailRuns::default(),
             cpu_last: HashMap::new(),
             twins: HashMap::new(),
+            followers: HashMap::new(),
         }
     }
 }
@@ -507,6 +511,7 @@ impl CollectorRunner {
         let mut no_metrics = Vec::new();
         let copies = same_machines(data, &unlocked);
         let mut twins: HashMap<HostId, Vec<HostId>> = HashMap::new();
+        let mut followers = HashMap::new();
         for (copy, first) in &copies {
             twins.entry(*first).or_default().push(*copy);
         }
@@ -540,16 +545,18 @@ impl CollectorRunner {
                     changed.push(h.id);
                 }
                 hosts.insert(h.id, watched);
-                if copies.contains_key(&h.id) {
-                    continue;
-                }
-                polled.push(Polled {
+                let p = Polled {
                     host: h.id,
                     address: h.address.clone(),
                     port,
                     protocol: h.protocol,
                     metrics: plan.metrics,
-                });
+                };
+                if copies.contains_key(&h.id) {
+                    followers.insert(h.id, p);
+                } else {
+                    polled.push(p);
+                }
             }
             // The last samples stored on this device, until new ones come.
             if fresh && let Ok(stored) = data.store().samples::<HostSample>(*ws) {
@@ -598,6 +605,7 @@ impl CollectorRunner {
         let valid = hosts.iter().map(|(h, w)| (*h, w.token)).collect();
         self.hosts = hosts;
         self.twins = twins;
+        self.followers = followers;
         self.collector.set_hosts(polled);
         let now = now_ms();
         for h in no_metrics {
@@ -800,10 +808,18 @@ impl CollectorRunner {
         }
     }
 
+    /// How the collector polls `host`, or would (a copy checked through
+    /// its twin).
+    fn polled_any(&self, host: HostId) -> Option<&Polled> {
+        self.collector
+            .polled(host)
+            .or_else(|| self.followers.get(&host))
+    }
+
     /// Why `host`'s detail must not run now, if it must not.
     fn detail_block(&self, host: HostId, now: i64) -> Option<DetailBlock> {
         let w = self.hosts.get(&host);
-        let p = self.collector.polled(host);
+        let p = self.polled_any(host);
         let s = self.latest.get(&host);
         let inputs = DetailInputs {
             available: w.is_some() && p.is_some(),
@@ -1322,7 +1338,7 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
         r.hosts
             .get(&host)
             .cloned()
-            .zip(r.collector.polled(host).cloned())
+            .zip(r.polled_any(host).cloned())
             .map(|(w, p)| (w, p, r.kept.clone(), r.prompter()))
     };
     let Some((w, p, kept, prompter)) = found else {
@@ -2219,6 +2235,27 @@ mod tests {
             protocol: Protocol::Ssh,
             network: false,
         }
+    }
+
+    #[test]
+    fn a_copy_checked_through_its_twin_still_gets_its_metrics_page() {
+        // #59: the copy isn't on the collector's schedule, but its Metrics
+        // page's detail runs must not read it as unavailable.
+        let mut r = CollectorRunner::default();
+        let (first, copy) = (HostId::new(), HostId::new());
+        let polled = |host| Polled {
+            host,
+            address: "nas.lan".into(),
+            port: 22,
+            protocol: Protocol::Ssh,
+            metrics: true,
+        };
+        r.collector.set_hosts(vec![polled(first)]);
+        r.hosts.insert(first, watched(1));
+        r.hosts.insert(copy, watched(1));
+        r.followers.insert(copy, polled(copy));
+        assert_eq!(r.detail_block(copy, 0), None);
+        assert_eq!(r.polled_any(copy).map(|p| p.host), Some(copy));
     }
 
     #[test]
