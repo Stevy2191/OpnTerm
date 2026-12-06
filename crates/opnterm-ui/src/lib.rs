@@ -23,6 +23,7 @@ pub mod host_editor;
 pub mod level2_dialogs;
 pub mod metrics_page;
 pub mod modal;
+pub mod move_dialog;
 pub mod network_dialogs;
 pub mod networks;
 pub mod offload;

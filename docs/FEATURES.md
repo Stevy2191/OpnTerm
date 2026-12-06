@@ -24,6 +24,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   End), kept hosts with their tunnels, and scheduled snippets.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
+- **Move to workspace...** on a host's or folder's menu moves it (a folder with
+  everything in it) into another unlocked workspace, with its credentials and host
+  keys, then deletes it here, so each host lives in one place. A credential it
+  inherited from a folder that stays goes with it. A jump host and the hosts that
+  connect through it move together. A server workspace's settings offer **Move**
+  next to **Copy** from a Local workspace.
 - A new host that is a machine you already have in another workspace (same address,
   port, user and route) says where it is before saving, with **Add anyway** (and
   **Open it** on the web page). Import SSH config marks such hosts "also in ..." and

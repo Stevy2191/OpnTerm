@@ -941,6 +941,42 @@ impl AppData {
         self.import(target, bundle, None, ConflictPolicy::KeepBoth, true)
     }
 
+    /// Moves the hosts and folders of `selection` (everything when empty)
+    /// from `source` into `target` (in folder `into`), with what they need
+    /// (credentials, host keys, networks), then deletes them from
+    /// `source` (#88). Credentials and snippets stay in `source` too.
+    /// Returns how many hosts moved.
+    pub fn move_to(
+        &mut self,
+        source: WorkspaceId,
+        target: WorkspaceId,
+        selection: &Selection,
+        into: Option<FolderId>,
+    ) -> Result<usize, DataError> {
+        if source == target {
+            return Err(DataError::Invalid("Choose another workspace.".into()));
+        }
+        if !self.is_unlocked(target) {
+            return Err(DataError::Locked);
+        }
+        let ws = self.workspace(source).ok_or(DataError::Locked)?.clone();
+        let snap = self.snapshot(source).ok_or(DataError::Locked)?;
+        let plan =
+            opnterm_core::moving::plan_move(&ws, snap, selection).map_err(DataError::Invalid)?;
+        self.import(target, plan.bundle, into, ConflictPolicy::KeepBoth, true)?;
+        self.write(source, |r| {
+            for h in &plan.hosts {
+                r.delete(h.0)?;
+            }
+            for f in &plan.folders {
+                r.delete(f.0)?;
+            }
+            Ok(())
+        })?;
+        self.forget_samples(source, &plan.hosts);
+        Ok(plan.hosts.len())
+    }
+
     // ----- per workspace (server workspaces act on their account) -----
 
     /// The stored sign-in of an unlocked server workspace's account.

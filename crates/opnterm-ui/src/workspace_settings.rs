@@ -1461,13 +1461,32 @@ impl WorkspacesPane {
         }
         for (i, (local, name, unlocked)) in locals.into_iter().enumerate() {
             let control = if unlocked {
-                small_i(
-                    ("copy-local", i),
-                    "Copy\u{2026}",
-                    ButtonKind::Secondary,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.copy_from_local(local, ws, cx)))
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(
+                        small_i(
+                            ("copy-local", i),
+                            "Copy\u{2026}",
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.copy_from_local(local, ws, cx)),
+                        ),
+                    )
+                    .child(
+                        small_i(
+                            ("move-local", i),
+                            "Move\u{2026}",
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.move_from_local(local, ws, cx)),
+                        ),
+                    )
+                    .into_any_element()
             } else {
                 small_i(
                     ("copy-local-unlock", i),
@@ -1480,12 +1499,14 @@ impl WorkspacesPane {
                     let view = cx.new(|cx| UnlockDialog::new(data, local, cx));
                     this.show(view, cx);
                 }))
+                .into_any_element()
             };
             out = out.child(row(
-                &format!("Copy from {name}"),
+                &format!("Copy or move from {name}"),
                 Some(format!(
                     "Copies its folders, hosts, credentials, snippets and host keys into this \
-                     workspace, where they sync. {name} stays as it is."
+                     workspace, where they sync. Copy leaves {name} as it is; Move then \
+                     deletes its hosts and folders there, so each host lives in one place."
                 )),
                 control,
                 theme,
@@ -1526,6 +1547,48 @@ impl WorkspacesPane {
             )
         });
         self.selected = None;
+        self.show(view, cx);
+    }
+
+    /// "Move from Local…" (#88): the hosts and folders go into `target`,
+    /// then are deleted from `source`.
+    fn move_from_local(
+        &mut self,
+        source: WorkspaceId,
+        target: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        let (name, target_name, hosts) = {
+            let d = self.data.read(cx);
+            let name = |w| d.workspace(w).map(|w| w.name.clone()).unwrap_or_default();
+            let hosts = d.snapshot(source).map_or(0, |s| s.hosts.len());
+            (name(source), name(target), hosts)
+        };
+        let body = format!(
+            "{hosts} host{} and their folders, credentials and host keys go into \
+             {target_name}, then the hosts and folders are deleted from {name}. Its \
+             credentials and snippets stay there too.",
+            plural(hosts),
+        );
+        let data = self.data.clone();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("Move from {name}?"),
+                body,
+                "Move",
+                move |cx| {
+                    data.update(cx, |d, cx| {
+                        let r = d.move_to(source, target, &Selection::default(), None);
+                        cx.notify();
+                        r
+                    })
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+                },
+                cx,
+            )
+            .safe()
+        });
         self.show(view, cx);
     }
 

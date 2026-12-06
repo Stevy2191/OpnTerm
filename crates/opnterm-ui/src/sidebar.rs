@@ -871,6 +871,38 @@ impl SidebarView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    fn move_to(&mut self, w: WorkspaceId, n: NodeRef, cx: &mut Context<Self>) {
+        let Some(snap) = self.data.read(cx).snapshot(w) else {
+            return;
+        };
+        let (selection, name) = match n {
+            NodeRef::Host(h) => (
+                opnterm_core::export::Selection {
+                    folders: vec![],
+                    hosts: vec![h],
+                },
+                snap.hosts
+                    .iter()
+                    .find(|x| x.id == h)
+                    .map(|x| x.name.clone()),
+            ),
+            NodeRef::Folder(f) => (
+                opnterm_core::export::Selection {
+                    folders: vec![f],
+                    hosts: vec![],
+                },
+                snap.folders
+                    .iter()
+                    .find(|x| x.id == f)
+                    .map(|x| x.name.clone()),
+            ),
+        };
+        let what = format!("\u{201c}{}\u{201d}", name.unwrap_or_default());
+        let data = self.data.clone();
+        let view = cx.new(|cx| crate::move_dialog::MoveDialog::new(data, w, selection, &what, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     fn folder_settings(&mut self, w: WorkspaceId, f: FolderId, cx: &mut Context<Self>) {
         FolderPanel::show(self.data.clone(), self.modals.clone(), w, f, cx);
     }
@@ -955,6 +987,7 @@ impl SidebarView {
                 let view = cx.new(|cx| HostEditor::duplicate(data, modals, w, h, cx));
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
+            (MenuItem::MoveTo, MenuTarget::Node(w, n)) => self.move_to(w, n, cx),
             (MenuItem::Rename, MenuTarget::Node(w, n)) => self.rename(w, n, cx),
             (MenuItem::Delete, MenuTarget::Node(w, n)) => self.delete(w, n, cx),
             (MenuItem::FolderSettings, MenuTarget::Node(w, NodeRef::Folder(f))) => {
@@ -1719,6 +1752,7 @@ impl SidebarView {
                     MenuItem::FolderSettings,
                     format!("{}\u{2026}", s.get("folder_settings", false)),
                 ),
+                (MenuItem::MoveTo, "Move to workspace\u{2026}".into()),
                 (
                     MenuItem::Export,
                     format!("{}\u{2026}", s.get("export", false)),
@@ -1822,6 +1856,7 @@ enum MenuItem {
     StopTunnels,
     Edit,
     Duplicate,
+    MoveTo,
     Rename,
     Delete,
     FolderSettings,
@@ -2223,6 +2258,7 @@ fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
     vec![
         (MenuItem::Edit, "Edit host\u{2026}".into()),
         (MenuItem::Duplicate, "Duplicate\u{2026}".into()),
+        (MenuItem::MoveTo, "Move to workspace\u{2026}".into()),
         (MenuItem::NewHost, s.get("new_host", false).into()),
         (
             MenuItem::Rename,

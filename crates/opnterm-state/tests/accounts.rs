@@ -528,3 +528,47 @@ fn host_views_link_the_same_machine_across_workspaces() {
     assert_eq!(by("web copy").same_as, Some(first.id));
     assert_eq!(by("db").same_as, None);
 }
+
+#[test]
+fn hosts_move_to_another_workspace_and_leave_this_one() {
+    use opnterm_core::export::Selection;
+    let kdf = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (home, _) = d
+        .create_local_workspace("Home", "home password!", kdf)
+        .unwrap();
+    let (work, _) = d
+        .create_local_workspace("Work", "work password!", kdf)
+        .unwrap();
+    let (web, db) = (host(home, "web"), host(home, "db"));
+    d.save_host(&web).unwrap();
+    d.save_host(&db).unwrap();
+    let moved = d
+        .move_to(
+            home,
+            work,
+            &Selection {
+                folders: vec![],
+                hosts: vec![web.id],
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(moved, 1);
+    let names = |w| -> Vec<String> {
+        d.snapshot(w)
+            .unwrap()
+            .hosts
+            .iter()
+            .map(|h| h.name.clone())
+            .collect()
+    };
+    assert_eq!(names(home), vec!["db".to_string()]);
+    assert_eq!(names(work), vec!["web".to_string()]);
+    // Not into itself.
+    assert!(d.move_to(home, home, &Selection::default(), None).is_err());
+}
