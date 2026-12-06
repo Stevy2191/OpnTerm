@@ -114,6 +114,15 @@ button:disabled { opacity: 0.6; cursor: default; }
 .side-search { padding: 12px 12px 4px; flex: none; }
 .side-search input { padding: 9px 12px; border-radius: var(--radius); }
 .side-tree { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; }
+/* Quick connect: the search reads as an address (user@host:port). */
+.quick-connect {
+  display: flex; align-items: center; gap: 8px; width: 100%; margin: 4px 0 6px; padding: 7px 10px;
+  border: 1px dashed var(--accent); border-radius: 6px; background: transparent; color: var(--text);
+  text-align: left; font-size: calc(13px * var(--z)); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.quick-connect:hover { background: var(--hover); }
+.quick-connect .mono { color: var(--accent); font-size: calc(11px * var(--z)); }
 .ws-head {
   display: flex; align-items: center; gap: 6px; padding: 14px 8px 4px;
   font-size: calc(11px * var(--z)); font-weight: 600; color: var(--muted); text-transform: uppercase;

@@ -460,6 +460,9 @@ struct Shell {
     modals: Entity<ModalLayer>,
     prompts: async_channel::Sender<PromptRequest>,
     host_tabs: HashMap<TabId, HostTab>,
+    /// Hosts opened with quick connect (not saved), by id: their tabs plan
+    /// their connections from here.
+    quick_hosts: HashMap<HostId, opnterm_core::model::Host>,
     files_tabs: HashMap<TabId, FilesTab>,
     /// tmux session browser tabs (same shape as Files tabs).
     tmux_tabs: HashMap<TabId, FilesTab>,
@@ -714,6 +717,7 @@ impl Shell {
             modals,
             prompts,
             host_tabs: HashMap::new(),
+            quick_hosts: HashMap::new(),
             files_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
             _prompt_loop: prompt_loop,
@@ -1806,6 +1810,7 @@ impl Shell {
                 elsewhere,
             } => self.workspace_removed(name, hosts, *elsewhere, cx),
             SidebarEvent::OpenDiscovery(dest) => self.open_discovery(*dest, cx),
+            SidebarEvent::QuickConnect(ws, t) => self.quick_connect(*ws, t, cx),
             SidebarEvent::SignInAgain(ws) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
                 if let Some(view) = AddWorkspaceDialog::sign_in_again(data, modals, *ws, cx) {
@@ -1833,8 +1838,40 @@ impl Shell {
             .hosts
             .iter()
             .find(|h| h.id == host)
+            .or_else(|| self.quick_hosts.get(&host))
             .ok_or("the host was deleted")?;
         Ok(connect_plan(host, snap, ws))
+    }
+
+    /// Quick connect: a terminal on `t` in `workspace`, without saving a
+    /// host (File › Save Tab as Host keeps it).
+    fn quick_connect(
+        &mut self,
+        workspace: WorkspaceId,
+        t: &opnterm_core::quick::QuickTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let h = opnterm_core::quick::quick_host(t, workspace);
+        let id = h.id;
+        self.quick_hosts.insert(id, h);
+        self.open_host(workspace, id, cx);
+    }
+
+    /// File › Save Tab as Host: the host editor with the active
+    /// quick-connect tab's host.
+    fn save_tab_as_host(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.workbench.read(cx).active_tab() else {
+            return;
+        };
+        let Some(ht) = self.host_tabs.get(&tab) else {
+            return;
+        };
+        let Some(host) = self.quick_hosts.get(&ht.host).cloned() else {
+            return;
+        };
+        let (data, modals, ws) = (self.data.clone(), self.modals.clone(), ht.workspace);
+        let view = cx.new(|cx| opnterm_ui::HostEditor::from_quick(data, modals, ws, &host, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     /// Shows the Discovery tab (one per window); Add as host puts new
@@ -2060,6 +2097,7 @@ impl Shell {
             .read(cx)
             .snapshot(workspace)
             .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .or_else(|| self.quick_hosts.get(&host))
             .map(|h| h.name.clone());
         let Some(name) = name else { return };
         let mut tab = None;
@@ -2875,6 +2913,9 @@ impl Render for Shell {
                 }))
                 .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
                     this.open_server(cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::SaveTabAsHost, _, cx| {
+                    this.save_tab_as_host(cx);
                 }))
                 .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
                     this.update(cx, |w| {

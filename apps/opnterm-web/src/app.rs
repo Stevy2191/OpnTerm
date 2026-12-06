@@ -227,6 +227,10 @@ pub(crate) struct Ctx {
     pub(crate) update: RwSignal<Option<opnterm_web_core::proto::UpdateStatus>>,
     /// What runs and is kept on the server for this account (#76).
     pub(crate) on_server: crate::server_page::OnServer,
+    /// Hosts opened with quick connect (`user@host:port` in the search),
+    /// not saved: their tabs' connections are planned from here.
+    pub(crate) quick:
+        RwSignal<std::collections::HashMap<HostId, opnterm_web_core::core::model::Host>>,
 }
 
 impl Ctx {
@@ -314,6 +318,7 @@ impl Ctx {
             metrics_tabs: RwSignal::new(Vec::new()),
             disc: crate::discovery::Disc::new(),
             on_server: crate::server_page::OnServer::new(),
+            quick: RwSignal::new(std::collections::HashMap::new()),
             admin_notice: RwSignal::new(None),
             update: RwSignal::new(None),
         }
@@ -387,6 +392,7 @@ impl Ctx {
         self.metrics_tabs.set(Vec::new());
         self.disc.reset();
         self.on_server.clear();
+        self.quick.set(std::collections::HashMap::new());
         self.dialogs.set(Vec::new());
         crate::modal::dismiss_question();
         self.selected.set(None);

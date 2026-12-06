@@ -69,6 +69,9 @@ pub enum SidebarEvent {
     /// Show the Discovery tab; Add as host puts new hosts in this
     /// workspace and folder first.
     OpenDiscovery(Option<(WorkspaceId, Option<FolderId>)>),
+    /// Quick connect: the search reads as an address (`user@host:port`);
+    /// open a terminal on it in this workspace without saving a host.
+    QuickConnect(WorkspaceId, opnterm_core::quick::QuickTarget),
 }
 
 /// What the sidebar shows about a host's tunnel.
@@ -320,7 +323,22 @@ impl SidebarView {
         if let Some((w, id)) = hit {
             self.selected = Some((w, NodeRef::Host(id)));
             cx.emit(SidebarEvent::OpenHost(w, id));
+            return;
         }
+        // No host matches an address: quick connect to it.
+        self.quick_connect(cx);
+    }
+
+    /// Quick connect to the search's address, in the current workspace.
+    fn quick_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = opnterm_core::quick::parse(&self.filter(cx)) else {
+            return;
+        };
+        let Some(w) = self.current_workspace(cx) else {
+            return;
+        };
+        self.search.update(cx, |f, cx| f.set_text("", cx));
+        cx.emit(SidebarEvent::QuickConnect(w, t));
     }
 
     // ----- keyboard -----
@@ -1848,6 +1866,49 @@ impl Render for SidebarView {
                     }
                 }),
             );
+
+        // Quick connect: the search reads as an address.
+        if let Some(t) = opnterm_core::quick::parse(&self.filter(cx))
+            .filter(|_| self.current_workspace(cx).is_some())
+        {
+            list = list.child(
+                div()
+                    .id("quick-connect")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .my(px(4.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme.accent)
+                    .text_size(px(12.5))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(theme.bg_input))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(11.0))
+                            .text_color(theme.accent)
+                            .child(">_"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Connect to {}", t.text())),
+                    )
+                    .tooltip(tooltip(
+                        "Connect without saving a host first (Enter). File \u{203a} Save Tab as \
+                         Host keeps it.",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.quick_connect(cx))),
+            );
+        }
 
         // This Mac: a local shell.
         list = list

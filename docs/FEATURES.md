@@ -10,6 +10,16 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   right-click opens a menu with Copy, Paste and Open files here
 - Dragging a selection past the top or bottom edge scrolls the terminal (faster the
   further you go), so long output can be selected without the scroll wheel
+- **Quick connect:** type an address in the host search (`user@host:port`,
+  `nas.lan`, `telnet://switch:23`) and press Enter, or click **Connect to ...**, to
+  open a terminal without saving a host first. The password is asked for, with the
+  user filled in. **Save Tab as Host** (File menu; **Save as host...** in the tab's
+  menu on the web page) keeps it.
+- The **Server** tab (View > Server; the **Server** button on the web page) lists
+  what runs and is kept on the OpnTerm server for you: running sessions (Attach,
+  End), kept hosts with their tunnels, and scheduled snippets.
+- The sidebar's switch shows All, one server account or This computer; a search
+  that finds hosts in the hidden workspaces says how many, with **Show all**.
 - Mouse support for programs that ask for it (tmux, vim, htop, mc): clicks, drags and
   the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
   may copy to the clipboard (OSC 52) but can never read it.
@@ -47,6 +57,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   which is the one that warns when it passes 90 %. Filter it (⌘F), show only hosts that need attention, group by folder, sort,
   or switch to compact rows. Double-click a host for a terminal; right-click for files,
   copying the address or turning its metrics off.
+  A narrow window drops columns; the header's **+N** names them and each host's
+  tooltip shows their values. The web page shows a card per host (or a table that
+  scrolls sideways, the host column pinned).
 - Every host gets a quick up/down check (30 s by default). SSH hosts also run one
   read-only command every 60 s that reads CPU, memory, disks and Docker containers;
   it never uses sudo and changes nothing. Turn this off per host or folder (host

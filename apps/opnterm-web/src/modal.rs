@@ -41,6 +41,9 @@ pub(crate) enum Dialog {
     Rename(Renaming),
     /// Duplicate…: the host editor with a copy of this host.
     Duplicate(HostId),
+    /// Save as host… from a quick-connect tab: the host editor with that
+    /// host, saved under the same id so the tab keeps working.
+    SaveQuick(HostId),
     /// Import SSH config…, into the workspace or a folder of it.
     ImportSsh(Option<FolderId>),
     /// Import… (an `.opnterm` file), into the workspace or a folder of it.

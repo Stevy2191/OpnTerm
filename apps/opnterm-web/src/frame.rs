@@ -584,6 +584,21 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             out.push(act("Pick for snippets (Ctrl-click)", move || {
                 terms.toggle_selected(id)
             }));
+            // A quick-connect tab whose host is not saved yet.
+            let quick = terms
+                .tabs
+                .with_untracked(|t| t.iter().find(|t| t.id == id).map(|t| (t.workspace, t.host)))
+                .filter(|(ws, h)| {
+                    ctx.quick.with_untracked(|q| q.contains_key(h))
+                        && ctx
+                            .with_workspace(*ws, |w| w.host(*h).is_none())
+                            .unwrap_or(false)
+                });
+            if let Some((ws, h)) = quick {
+                out.push(act("Save as host\u{2026}", move || {
+                    open_in(ctx, ws, Dialog::SaveQuick(h))
+                }));
+            }
             out.push(Item::Line);
             out.push(act("Close", move || terms.close(id)));
             out
@@ -805,6 +820,22 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </div>
             <div class="side-tree" role="tree">
                 {move || {
+                    quick_target(ctx).filter(|_| terminals()).map(|t| {
+                        let text = t.text();
+                        view! {
+                            <button
+                                type="button"
+                                class="quick-connect"
+                                title="Connect without saving a host first (Enter). Save as host, in the tab\u{2019}s menu, keeps it."
+                                on:click=move |_| quick_connect_typed(ctx)
+                            >
+                                <span class="mono">">_"</span>
+                                {format!("Connect to {text}")}
+                            </button>
+                        }
+                    })
+                }}
+                {move || {
                     let terminals = terminals();
                     sections()
                         .into_iter()
@@ -914,7 +945,30 @@ fn open_first_match(ctx: Ctx) {
     });
     if let Some((ws, h)) = first {
         open_terminal(ctx, ws, h);
+        return;
     }
+    // No host matches an address: quick connect to it.
+    quick_connect_typed(ctx);
+}
+
+/// What the search would quick-connect to, if it reads as an address.
+fn quick_target(ctx: Ctx) -> Option<opnterm_web_core::core::quick::QuickTarget> {
+    opnterm_web_core::core::quick::parse(&ctx.filter.get())
+}
+
+/// Quick connect to the search's address, in the sidebar's workspace.
+fn quick_connect_typed(ctx: Ctx) {
+    let Some(t) = opnterm_web_core::core::quick::parse(&ctx.filter.get_untracked()) else {
+        return;
+    };
+    let Some(ws) = ctx.workspace_id() else { return };
+    if !ctx.server.get_untracked().browser_terminals() {
+        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+        return;
+    }
+    ctx.filter.set(String::new());
+    crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);
+    leave_drawer(ctx);
 }
 
 fn indent(depth: u8) -> String {

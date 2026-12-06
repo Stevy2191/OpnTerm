@@ -255,6 +255,22 @@ fn hop(ws: &WorkspaceView, host: &Host, ssh: bool, direct: bool) -> Result<Hop, 
     })
 }
 
+/// The plan for a quick-connect host (not saved): as [`plan`], with
+/// `host` in a copy of the workspace for the planning only. A host that
+/// has since been saved plans as itself.
+pub fn plan_quick(
+    ws: &WorkspaceView,
+    host: &Host,
+    open_sessions: &[&str],
+) -> Result<ConnectPlan, PlanError> {
+    if ws.host(host.id).is_some() {
+        return plan(ws, host.id, open_sessions);
+    }
+    let mut copy = ws.clone();
+    copy.hosts.push(host.clone());
+    plan(&copy, host.id, open_sessions)
+}
+
 /// The plan for opening `id`. `open_sessions` are the tmux session names
 /// the page's other tabs use (a new tab gets its own).
 pub fn plan(
@@ -432,6 +448,25 @@ mod tests {
         let id = h.id;
         w.hosts.push(h);
         id
+    }
+
+    #[test]
+    fn a_quick_host_is_planned_without_being_saved() {
+        let w = ws();
+        let t = opnterm_core::quick::parse("root@10.0.0.5:2222").unwrap();
+        let h = opnterm_core::quick::quick_host(&t, w.id());
+        let p = plan_quick(&w, &h, &[]).unwrap();
+        assert_eq!(p.host, h.id);
+        assert_eq!(
+            (p.target.address.as_str(), p.target.port),
+            ("10.0.0.5", 2222)
+        );
+        assert!(matches!(&p.target.login, Login::Ask { username: Some(u) } if u == "root"));
+        assert!(w.hosts.is_empty(), "the workspace is not changed");
+        // A saved host plans as itself, even when asked as a quick one.
+        let mut w = w;
+        w.hosts.push(h.clone());
+        assert_eq!(plan_quick(&w, &h, &[]).unwrap().host, h.id);
     }
 
     fn host_mut(w: &mut WorkspaceView, id: HostId) -> &mut Host {

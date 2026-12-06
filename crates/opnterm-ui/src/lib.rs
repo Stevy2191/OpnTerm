@@ -173,6 +173,8 @@ gpui::actions!(
         OpenDashboard,
         /// Show the Discovery tab (opens it if closed).
         OpenDiscovery,
+        /// Save the active quick-connect tab's host in its workspace.
+        SaveTabAsHost,
         /// Show the Server tab (opens it if closed): sessions, kept hosts
         /// and scheduled snippets on the OpnTerm servers (#86).
         OpenServer,

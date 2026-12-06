@@ -98,7 +98,7 @@ mod tests {
                 kept: false
             })
         );
-        assert!(m.get(&HostId(uuid::Uuid::from_u128(2))).is_none());
+        assert!(!m.contains_key(&HostId(uuid::Uuid::from_u128(2))));
     }
 
     #[test]

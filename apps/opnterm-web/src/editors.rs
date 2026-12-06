@@ -56,6 +56,7 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
         Dialog::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
         Dialog::Rename(r) => view! { <Rename what=r /> }.into_any(),
         Dialog::Duplicate(of) => view! { <HostEditor id=None folder=None copy=of /> }.into_any(),
+        Dialog::SaveQuick(of) => view! { <HostEditor id=None folder=None quick=of /> }.into_any(),
         Dialog::ImportSsh(folder) => {
             view! { <crate::importing::SshConfigDialog folder=folder /> }.into_any()
         }
@@ -993,12 +994,23 @@ fn HostEditor(
     /// Duplicate…: a new host copying this one.
     #[prop(optional)]
     copy: Option<HostId>,
+    /// Save as host…: a quick-connect host, saved under its own id.
+    #[prop(optional)]
+    quick: Option<HostId>,
 ) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let me = match copy {
-        Some(of) => Dialog::Duplicate(of),
-        None => Dialog::Host { id, folder },
+    let me = match (copy, quick) {
+        (Some(of), _) => Dialog::Duplicate(of),
+        (None, Some(q)) => Dialog::SaveQuick(q),
+        (None, None) => Dialog::Host { id, folder },
     };
+    let quick_host = quick.and_then(|q| {
+        ctx.quick
+            .with_untracked(|m| m.get(&q).map(opnterm_web_core::core::quick::saved_form))
+    });
+    if quick.is_some() && quick_host.is_none() {
+        return gone(me, "host");
+    }
     let Some((ws, base, copied)) = ctx.with_ws(|w| {
         (
             w.id(),
@@ -1011,12 +1023,16 @@ fn HostEditor(
     if (id.is_some() && base.is_none()) || (copy.is_some() && copied.is_none()) {
         return gone(me, "host");
     }
-    let form = match (&base, copied) {
-        (_, Some(f)) => f,
-        (Some(b), None) => HostForm::from_host(b),
-        (None, None) => HostForm::new_in(folder),
+    let form = match (&base, copied, &quick_host) {
+        (_, Some(f), _) => f,
+        (Some(b), None, _) => HostForm::from_host(b),
+        (None, None, Some(q)) => HostForm::from_host(q),
+        (None, None, None) => HostForm::new_in(folder),
     };
-    let host_id = base.as_ref().map_or_else(HostId::new, |b| b.id);
+    let host_id = base
+        .as_ref()
+        .or(quick_host.as_ref())
+        .map_or_else(HostId::new, |b| b.id);
     let name = RwSignal::new(form.name.clone());
     let address = RwSignal::new(form.address.clone());
     let port = RwSignal::new(form.port.clone());

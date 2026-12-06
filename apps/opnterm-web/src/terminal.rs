@@ -17,7 +17,7 @@ use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
-use opnterm_web_core::connect::{ConnectPlan, plan};
+use opnterm_web_core::connect::{ConnectPlan, PlanError, plan, plan_quick};
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::repo::KnownHostEntry;
 use opnterm_web_core::core::secret::Secret;
@@ -31,6 +31,7 @@ use opnterm_web_core::server::{self, StartOutcome};
 use opnterm_web_core::session::{self, Ask, ChangedKey, Event, Net, Session};
 use opnterm_web_core::ssh::known_hosts::HostKeyStatus;
 use opnterm_web_core::sync::server_run::fallback_note;
+use opnterm_web_core::view::WorkspaceView;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -572,6 +573,35 @@ impl Ask for PageAsk {
 }
 
 /// Opens `host` of `workspace` in a new tab, where `place` says.
+/// The plan for `host`: a saved host's, or a quick-connect host's.
+fn plan_for(
+    ctx: Ctx,
+    w: &WorkspaceView,
+    host: HostId,
+    open_sessions: &[&str],
+) -> Result<ConnectPlan, PlanError> {
+    match ctx.quick.with_untracked(|q| q.get(&host).cloned()) {
+        Some(h) => plan_quick(w, &h, open_sessions),
+        None => plan(w, host, open_sessions),
+    }
+}
+
+/// Quick connect (`user@host:port` typed in the search): a terminal on a
+/// host that is not saved, in workspace `ws`; Save as host keeps it.
+pub fn quick_connect(
+    ctx: Ctx,
+    terms: Terms,
+    ws: WorkspaceId,
+    t: &opnterm_web_core::core::quick::QuickTarget,
+) {
+    let h = opnterm_web_core::core::quick::quick_host(t, ws);
+    let id = h.id;
+    ctx.quick.update(|q| {
+        q.insert(id, h);
+    });
+    open_host(ctx, terms, ws, id, Place::Here);
+}
+
 pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
     if !ctx.server.get_untracked().browser_terminals() {
         ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
@@ -585,7 +615,7 @@ pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, p
         .filter_map(|t| t.tmux.clone())
         .collect();
     let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
-    let planned = ctx.with_workspace(workspace, |w| plan(w, host, &refs));
+    let planned = ctx.with_workspace(workspace, |w| plan_for(ctx, w, host, &refs));
     let p = match planned {
         Some(Ok(p)) => p,
         Some(Err(e)) => {
@@ -839,7 +869,7 @@ pub fn attach_running(
     host: HostId,
     session: uuid::Uuid,
 ) {
-    let planned = ctx.with_workspace(workspace, |w| plan(w, host, &[]));
+    let planned = ctx.with_workspace(workspace, |w| plan_for(ctx, w, host, &[]));
     let p = match planned {
         Some(Ok(p)) => p,
         Some(Err(e)) => {
@@ -893,7 +923,7 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
         .filter_map(|t| t.tmux.clone())
         .collect();
     let refs: Vec<&str> = others.iter().map(String::as_str).collect();
-    let planned = ctx.with_workspace(tab.workspace, |w| plan(w, tab.host, &refs));
+    let planned = ctx.with_workspace(tab.workspace, |w| plan_for(ctx, w, tab.host, &refs));
     match planned {
         Some(Ok(mut p)) => {
             // Back to the same tmux session.

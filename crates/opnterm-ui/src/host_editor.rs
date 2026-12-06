@@ -172,6 +172,19 @@ impl HostEditor {
         Self::with_form(data, modals, workspace, None, form, cx)
     }
 
+    /// Save Tab as Host: the editor with a quick-connect host (an unsaved
+    /// password becomes Ask every time).
+    pub fn from_quick(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        host: &Host,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let form = HostForm::from_host(&opnterm_core::quick::saved_form(host));
+        Self::with_form(data, modals, workspace, None, form, cx)
+    }
+
     fn with_form(
         data: Entity<AppData>,
         modals: Entity<ModalLayer>,
