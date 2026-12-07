@@ -695,6 +695,21 @@ impl<T: Transport> ServerClient<T> {
         .await
     }
 
+    pub async fn server_session_exec(
+        &self,
+        access: &str,
+        id: uuid::Uuid,
+        req: &ss::ExecRequest,
+    ) -> Result<ss::ExecResponse, SyncError> {
+        self.call(
+            Method::Post,
+            &paths::server_session_exec(id),
+            Some(to_value(req)?),
+            Some(access),
+        )
+        .await
+    }
+
     pub async fn admin_set_server_sessions(
         &self,
         access: &str,

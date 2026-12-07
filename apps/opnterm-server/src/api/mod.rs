@@ -152,6 +152,10 @@ pub fn router(state: State) -> Router {
             post(sessions::attach::ticket),
         )
         .route(
+            "/v1/server-sessions/running/{id}/exec",
+            post(sessions::attach::exec),
+        )
+        .route(
             paths::SERVER_SESSIONS_ATTACH,
             get(sessions::attach::connect),
         )

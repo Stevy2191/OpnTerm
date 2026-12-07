@@ -274,6 +274,12 @@ pub mod paths {
         format!("/v1/server-sessions/running/{id}/ticket")
     }
 
+    /// `POST` a [`super::server_sessions::ExecRequest`]: run one command
+    /// on a running session's SSH connection (the tmux browser).
+    pub fn server_session_exec(id: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/running/{id}/exec")
+    }
+
     /// `DELETE`: withdraw a handoff no session has used.
     pub fn server_sessions_handoff(id: impl std::fmt::Display) -> String {
         format!("/v1/server-sessions/handoff/{id}")

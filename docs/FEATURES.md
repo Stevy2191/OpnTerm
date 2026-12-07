@@ -264,6 +264,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   live preview of the selected pane. Create, rename, split and kill sessions, windows
   and panes, and **Attach** opens a terminal tab in that session at the window and pane
   you picked.
+  For a host that runs on the server (Server sessions on), the list and its commands
+  run there too, so a host only the server can reach works; if the server can't run
+  it, OpnTerm connects itself and says why (the server must be 0.4.10 or later).
 - On Android, a host's **Start in tmux** switch (host editor) and **tmux sessions** on
   its long-press menu work as on the web page: the list of the host's sessions with
   Connect, Rename and End and New session, shown first when sessions are running.

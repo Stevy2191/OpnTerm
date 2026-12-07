@@ -331,6 +331,27 @@ pub struct TicketRequest {
     pub size: Option<Size>,
 }
 
+/// `POST /v1/server-sessions/running/{id}/exec`: runs one command on the
+/// session's SSH connection, without a terminal, and waits for it (the
+/// tmux browser of a host that runs on the server). Servers before 0.4.10
+/// answer 404.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecRequest {
+    pub command: String,
+}
+
+/// The most bytes of a command [`ExecRequest`] takes.
+pub const EXEC_COMMAND_MAX: usize = 16 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecResponse {
+    /// Its output (lossy UTF-8), at most what the server keeps.
+    pub stdout: String,
+    /// Its exit status, if it sent one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u32>,
+}
+
 /// A one-time ticket for `GET /v1/server-sessions/attach?ticket=`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketResponse {

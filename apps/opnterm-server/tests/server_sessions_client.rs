@@ -457,6 +457,117 @@ fn level_2_end_to_end_with_the_apps_client() {
     assert!(files_with(dir.path(), b"\"opnterm\"").is_empty());
 }
 
+/// The tmux browser of a host that runs on the server: commands run on a
+/// Files session's SSH connection, one request each; another account's
+/// session can't be used, and a Telnet session has no SSH to run them on.
+#[test]
+#[ignore = "needs docker"]
+fn commands_run_on_a_files_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = b64(&KEY);
+    let s = Server::start_with(
+        dir.path(),
+        &random_secret(),
+        &[
+            ("OPNTERM_SESSIONS_KEY", key.as_str()),
+            ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32"),
+        ],
+    );
+    let port = line_server();
+    runtime().block_on(async {
+        let (c, shared, me) = sign_up(&s).await;
+        set_levels(&c, &shared, true, false).await;
+        admin_set_server_sessions(&c, &shared, me, true)
+            .await
+            .unwrap();
+        let pinned = ss::public_key(&KEY);
+        let go = |target: Target, kind: Kind| {
+            let (c, shared, pinned) = (&c, &shared, &pinned);
+            async move {
+                start(
+                    c,
+                    shared,
+                    Start {
+                        pinned: Some(pinned),
+                        user: me,
+                        host: Uuid::new_v4(),
+                        target: &target,
+                        kind,
+                        size: None,
+                        command: None,
+                        level: Level::PerSession,
+                        metrics: false,
+                    },
+                )
+                .await
+            }
+        };
+        let mut ssh = Target {
+            protocol: Protocol::Ssh,
+            address: "127.0.0.1".into(),
+            port: 2222,
+            username: "opnterm".into(),
+            secret: Secret::Password {
+                password: zeroize::Zeroizing::new("opnterm".into()),
+            },
+            known_hosts: vec![],
+            jump: None,
+            algorithms: vec![],
+        };
+        if let Err(StartError::HostKeyUnknown {
+            host,
+            port,
+            algorithm,
+            fingerprint,
+            ..
+        }) = go(ssh.clone(), Kind::Files).await
+        {
+            ssh.known_hosts = vec![ss::KnownKey {
+                host,
+                port,
+                algorithm,
+                fingerprint_sha256: fingerprint,
+            }];
+        }
+        let files = go(ssh, Kind::Files).await.unwrap();
+
+        let out = server_session_exec(&c, &shared, files.id, "echo hi-$((40+2)); exit 3")
+            .await
+            .unwrap();
+        assert_eq!((out.stdout.as_str(), out.status), ("hi-42\n", Some(3)));
+        let list = server_session_exec(
+            &c,
+            &shared,
+            files.id,
+            &opnterm_core::tmux::tmux_list_command(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(list.status, Some(0), "{list:?}");
+
+        // Nothing to run it on: an unknown session, an empty command, a
+        // Telnet session.
+        assert!(
+            server_session_exec(&c, &shared, Uuid::new_v4(), "true")
+                .await
+                .is_err()
+        );
+        assert!(
+            server_session_exec(&c, &shared, files.id, "")
+                .await
+                .is_err()
+        );
+        let telnet = go(telnet(port), Kind::Terminal).await.unwrap();
+        assert!(
+            server_session_exec(&c, &shared, telnet.id, "true")
+                .await
+                .is_err()
+        );
+        end_server_session(&c, &shared, telnet.id).await.unwrap();
+        end_server_session(&c, &shared, files.id).await.unwrap();
+    });
+}
+
 /// Files under `dir` (recursively) holding `needle`.
 fn files_with(dir: &std::path::Path, needle: &[u8]) -> Vec<String> {
     let mut hits = Vec::new();

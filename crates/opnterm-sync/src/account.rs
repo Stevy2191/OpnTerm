@@ -606,6 +606,21 @@ pub async fn server_session_ticket<T: Transport>(
     shared.note(client.server_session_ticket(access.expose(), id, req).await)
 }
 
+/// Runs `command` on running session `id`'s SSH connection (no terminal)
+/// and returns its output and exit status.
+pub async fn server_session_exec<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: uuid::Uuid,
+    command: &str,
+) -> Result<opnterm_proto::server_sessions::ExecResponse, SyncError> {
+    let access = fresh_access(client, shared).await?;
+    let req = opnterm_proto::server_sessions::ExecRequest {
+        command: command.to_string(),
+    };
+    shared.note(client.server_session_exec(access.expose(), id, &req).await)
+}
+
 /// Withdraws a handoff no session has used yet.
 pub async fn withdraw_handoff<T: Transport>(
     client: &ServerClient<T>,

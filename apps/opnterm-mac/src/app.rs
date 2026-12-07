@@ -2133,13 +2133,60 @@ impl Shell {
             None,
             opnterm_ui::networks::dialer(self.data.read(cx), &plan),
         );
+        // A host that runs on the server: its tmux commands run there too
+        // (on a Files session), so a host only the server reaches works.
+        // This computer connects itself when the server can't, saying why.
+        let server = plan
+            .settings
+            .server_sessions
+            .value
+            .is_on()
+            .then(|| self.server_route_for_files(&plan, cx));
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
-                async move { opnterm_connect::open_client(&target, prompter).await },
-                move |result, cx| {
+                async move {
+                    let why = match server {
+                        None | Some(Ok(None)) => None,
+                        Some(Err(why)) => Some(why),
+                        Some(Ok(Some(route))) => {
+                            match route
+                                .start(opnterm_proto::server_sessions::Kind::Files, None)
+                                .await
+                            {
+                                Ok(running) => {
+                                    return TmuxOpened::Server(crate::tmux::ServerTmux {
+                                        client: route.client.clone(),
+                                        shared: route.shared.clone(),
+                                        session: running.id,
+                                    });
+                                }
+                                Err(why) => Some(why),
+                            }
+                        }
+                    };
+                    TmuxOpened::Direct(opnterm_connect::open_client(&target, prompter).await, why)
+                },
+                move |opened, cx| {
+                    let (result, why) = match opened {
+                        TmuxOpened::Server(remote) => {
+                            let _ = this.update(cx, |shell, cx| {
+                                let view = shell.content.tmux.get(&tab).cloned();
+                                match view {
+                                    Some(view) if shell.workbench.read(cx).tab(tab).is_some() => {
+                                        view.update(cx, |v, cx| v.connected(Rc::new(remote), cx));
+                                        shell.set_status(tab, TabStatus::Connected, cx);
+                                    }
+                                    // Closed meanwhile: end it on the server.
+                                    _ => opnterm_ui::RemoteTmux::close(&remote, cx),
+                                }
+                            });
+                            return;
+                        }
+                        TmuxOpened::Direct(result, why) => (result, why),
+                    };
                     let _ = this.update(cx, |shell, cx| {
                         save_trusted_key(
                             &shell.data,
@@ -2163,7 +2210,12 @@ impl Shell {
                                 shell.set_status(tab, TabStatus::Connected, cx);
                             }
                             Err(e) => {
-                                let text = error_text(&e);
+                                let mut text = error_text(&e);
+                                if let Some(why) = &why {
+                                    text = format!(
+                                        "{text} (it couldn\u{2019}t run on the server: {why})"
+                                    );
+                                }
                                 view.update(cx, |v, cx| v.failed(text.clone(), cx));
                                 shell.set_status(tab, TabStatus::Disconnected(text), cx);
                             }
@@ -3391,4 +3443,22 @@ fn connection_line(plan: &ConnectPlan, via: &[String]) -> String {
         0,
     )
     .connection
+}
+
+/// How a tmux tab got its connection: on the server, or from this computer
+/// (with why the server couldn't run it, if it was asked to). Made once per
+/// tab, so the size difference doesn't matter.
+#[allow(clippy::large_enum_variant)]
+enum TmuxOpened {
+    Server(crate::tmux::ServerTmux),
+    Direct(
+        Result<
+            (
+                opnterm_connect::Client,
+                Option<opnterm_core::repo::KnownHostEntry>,
+            ),
+            opnterm_connect::ConnectError,
+        >,
+        Option<String>,
+    ),
 }

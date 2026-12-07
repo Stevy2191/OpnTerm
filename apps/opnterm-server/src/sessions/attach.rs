@@ -26,7 +26,8 @@ use opnterm_core::session::SessionInput;
 use opnterm_proto::ErrorCode;
 use opnterm_proto::relay::CLOSE_REFUSED;
 use opnterm_proto::server_sessions::{
-    Control, Notice, Purpose, Size, TICKET_TTL_SECS, TicketRequest, TicketResponse, close,
+    Control, EXEC_COMMAND_MAX, ExecRequest, ExecResponse, Notice, Purpose, Size, TICKET_TTL_SECS,
+    TicketRequest, TicketResponse, close,
 };
 use rusqlite::OptionalExtension;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -130,6 +131,43 @@ pub async fn ticket(
     Ok(Json(TicketResponse {
         ticket: token,
         expires_in: TICKET_TTL_SECS,
+    }))
+}
+
+/// How long [`exec`] waits for a command (the SSH client's own limit is
+/// shorter).
+const EXEC_WAIT: Duration = Duration::from_secs(30);
+
+/// `POST /v1/server-sessions/running/{id}/exec`: runs one command on the
+/// session's SSH connection, as the session's own user, and returns its
+/// output. It counts as the session being used (a Files session stays up
+/// while a tmux browser on it refreshes).
+pub async fn exec(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<ExecRequest>,
+) -> Result<Json<ExecResponse>, AppError> {
+    let id = Uuid::parse_str(&id).map_err(|_| AppError::code(ErrorCode::NotFound))?;
+    if req.command.is_empty() || req.command.len() > EXEC_COMMAND_MAX {
+        return Err(AppError::bad_request("the command is empty or too long"));
+    }
+    let r = state
+        .live
+        .get(&user.uid, id)
+        .ok_or(AppError::code(ErrorCode::NotFound))?;
+    let Some(ssh) = r.ssh.clone() else {
+        return Err(AppError::bad_request("commands need an SSH host"));
+    };
+    r.touch();
+    let out = tokio::time::timeout(EXEC_WAIT, ssh.exec_output(&req.command))
+        .await
+        .map_err(|_| AppError::bad_request("the command did not finish"))?
+        .map_err(|e| AppError::Told(ErrorCode::BadRequest, format!("the command failed: {e}")))?;
+    r.touch();
+    Ok(Json(ExecResponse {
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        status: out.status,
     }))
 }
 

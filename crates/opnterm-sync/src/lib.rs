@@ -36,9 +36,9 @@ pub use account::{
     admin_set_server_sessions, admin_set_settings, admin_settings, admin_update_run,
     admin_update_status, admin_users, change_password, confirm_two_factor, disable_two_factor,
     end_server_session, enroll_recovery_key, fresh_access, hand_off, pull_items, push_items,
-    relay_ticket, remember, running_server_sessions, server_session_ticket, server_sessions,
-    set_account_preferences, set_username, sign_out, start_server_session, start_two_factor,
-    withdraw_handoff,
+    relay_ticket, remember, running_server_sessions, server_session_exec, server_session_ticket,
+    server_sessions, set_account_preferences, set_username, sign_out, start_server_session,
+    start_two_factor, withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use admin_recovery::{
