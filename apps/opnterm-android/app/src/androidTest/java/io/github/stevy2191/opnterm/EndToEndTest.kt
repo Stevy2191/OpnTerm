@@ -221,8 +221,11 @@ class EndToEndTest {
         rule.onNodeWithText("Servers").performClick()
         rule.onNodeWithTag("link-server").performClick()
         waitForText("Scan QR code")
-        rule.onNodeWithText("Scan QR code").performClick()
         val instr = InstrumentationRegistry.getInstrumentation()
+        // Counts start attempts without blocking them.
+        val starts = instr.addMonitor(com.journeyapps.barcodescanner.CaptureActivity::class.java.name, null, false)
+        shot("5a-link")
+        rule.onNodeWithText("Scan QR code").performClick()
         val scanner = {
             var found = false
             instr.runOnMainSync {
@@ -234,7 +237,16 @@ class EndToEndTest {
         }
         val end = System.currentTimeMillis() + 20_000
         while (!scanner()) {
-            assertTrue("the QR scanner never opened", System.currentTimeMillis() < end)
+            if (System.currentTimeMillis() >= end) {
+                shot("5b-no-scanner")
+                var top = ""
+                instr.runOnMainSync {
+                    top = Stage.values().joinToString { st ->
+                        "$st=" + ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(st).joinToString { it.javaClass.simpleName }
+                    }
+                }
+                throw AssertionError("the QR scanner never opened: start attempts=${starts.hits}; activities: $top")
+            }
             Thread.sleep(200)
         }
         Thread.sleep(1_000)
