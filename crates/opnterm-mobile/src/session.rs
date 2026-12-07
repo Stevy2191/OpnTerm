@@ -160,12 +160,41 @@ struct State {
     closed: bool,
     pending: HashMap<u64, Pending>,
     next_prompt: u64,
-    /// A command connection (the tmux list): the signed-in client and the
-    /// runtime its commands run on.
-    client: Option<(Arc<opnterm_connect::Client>, tokio::runtime::Handle)>,
+    /// A command connection (the tmux list): where its commands run, and
+    /// the runtime they run on.
+    client: Option<(Commands, tokio::runtime::Handle)>,
     /// Where a terminal connected, for pasting images (#94): SFTP to the
     /// same host, its questions asked as the terminal's.
     origin: Option<Origin>,
+}
+
+/// Where a command connection's commands run.
+#[derive(Clone)]
+enum Commands {
+    /// On the phone's own SSH connection.
+    Direct(Arc<opnterm_connect::Client>),
+    /// On a Files session the server keeps for it (a host that runs on the
+    /// server); ended when the connection is.
+    Server {
+        client: Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
+        shared: opnterm_sync::SharedSession,
+        session: uuid::Uuid,
+    },
+}
+
+impl Commands {
+    async fn close(self) {
+        match self {
+            Commands::Direct(client) => client.close().await,
+            Commands::Server {
+                client,
+                shared,
+                session,
+            } => {
+                let _ = opnterm_sync::end_server_session(&client, &shared, session).await;
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -262,12 +291,16 @@ impl Session {
 
     /// Signs in to run commands on the host (no terminal): the tmux list.
     /// Questions come as for a terminal; `on_connected` once signed in.
+    /// With a `route`, the commands run on the server (a Files session);
+    /// the phone connects itself when the server can't, saying why if that
+    /// fails too.
     pub(crate) fn start_commands(
         core: Arc<Core>,
         workspace: WorkspaceId,
         target: Target,
         username_hint: Option<String>,
         listener: Arc<dyn SessionListener>,
+        route: ServerRouteChoice,
     ) -> Arc<Session> {
         let session = Self::start_idle(listener);
         let prompter = Arc::new(MobilePrompter {
@@ -279,28 +312,61 @@ impl Session {
         let task = session.clone();
         let handle = core.runtime.handle().clone();
         core.runtime.spawn(async move {
+            let why = match route {
+                Ok(None) => None,
+                Err(why) => Some(why),
+                Ok(Some(route)) => match route
+                    .start(opnterm_proto::server_sessions::Kind::Files, None)
+                    .await
+                {
+                    Ok(running) => {
+                        task.on_server
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        task.commands_ready(
+                            Commands::Server {
+                                client: route.client.clone(),
+                                shared: route.shared.clone(),
+                                session: running.id,
+                            },
+                            handle,
+                        )
+                        .await;
+                        return;
+                    }
+                    Err(why) => Some(why),
+                },
+            };
             match opnterm_connect::open_client(&target, prompter).await {
                 Ok((client, _)) => {
-                    let client = Arc::new(client);
-                    let kept = {
-                        let mut st = task.state();
-                        if st.closed {
-                            false
-                        } else {
-                            st.client = Some((client.clone(), handle));
-                            true
-                        }
-                    };
-                    if kept {
-                        task.listener.on_connected();
-                    } else {
-                        client.close().await;
-                    }
+                    task.commands_ready(Commands::Direct(Arc::new(client)), handle)
+                        .await;
                 }
-                Err(e) => task.finish(e.to_string()),
+                Err(e) => task.finish(match why {
+                    Some(why) => format!("{e} (it couldn\u{2019}t run on the server: {why})"),
+                    None => e.to_string(),
+                }),
             }
         });
         session
+    }
+
+    /// Keeps a command connection that just opened, or ends it when the
+    /// session was disconnected meanwhile.
+    async fn commands_ready(&self, commands: Commands, handle: tokio::runtime::Handle) {
+        let kept = {
+            let mut st = self.state();
+            if st.closed {
+                false
+            } else {
+                st.client = Some((commands.clone(), handle));
+                true
+            }
+        };
+        if kept {
+            self.listener.on_connected();
+        } else {
+            commands.close().await;
+        }
     }
 
     fn start_idle(listener: Arc<dyn SessionListener>) -> Arc<Session> {
@@ -329,12 +395,28 @@ impl Session {
             .client
             .clone()
             .ok_or_else(|| MobileError::Invalid("Not connected".into()))?;
-        let out = handle
-            .block_on(client.exec_output(command))
-            .map_err(|e| MobileError::Invalid(e.to_string()))?;
-        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&out.stderr));
-        Ok((text, out.status))
+        match client {
+            Commands::Direct(client) => {
+                let out = handle
+                    .block_on(client.exec_output(command))
+                    .map_err(|e| MobileError::Invalid(e.to_string()))?;
+                let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+                Ok((text, out.status))
+            }
+            Commands::Server {
+                client,
+                shared,
+                session,
+            } => {
+                let out = handle
+                    .block_on(opnterm_sync::server_session_exec(
+                        &client, &shared, session, command,
+                    ))
+                    .map_err(|e| MobileError::Invalid(e.user_message()))?;
+                Ok((out.stdout, out.status))
+            }
+        }
     }
 
     async fn run(
@@ -606,8 +688,8 @@ impl Session {
         if let Some(tx) = input {
             let _ = tx.try_send(SessionInput::Close);
         }
-        if let Some((client, handle)) = client {
-            handle.spawn(async move { client.close().await });
+        if let Some((commands, handle)) = client {
+            handle.spawn(commands.close());
         }
     }
 }
@@ -730,6 +812,12 @@ impl Session {
     fn tmux_op(&self, op: TmuxOp) -> Result<(), MobileError> {
         match self.exec(&tmux_op_command(&op))? {
             (_, Some(0) | None) => Ok(()),
+            // The server gives only standard output, so the text may be
+            // empty.
+            (text, status) if text.trim().is_empty() => Err(MobileError::Invalid(format!(
+                "tmux failed (exit status {})",
+                status.unwrap_or_default()
+            ))),
             (text, _) => Err(MobileError::Invalid(text.trim().to_string())),
         }
     }

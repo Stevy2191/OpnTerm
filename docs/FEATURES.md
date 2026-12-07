@@ -276,6 +276,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - On Android, a host's **Start in tmux** switch (host editor) and **tmux sessions** on
   its long-press menu work as on the web page: the list of the host's sessions with
   Connect, Rename and End and New session, shown first when sessions are running.
+  For a host that runs on the server, the list runs there too, as on the desktop.
 - On the server's web page, an SSH host's tmux button (⧉, next to **>_** and the
   folder; or tmux sessions on its menu) opens a tab listing the host's tmux sessions,
   with **Connect**, **Rename** and **End** for each and **New session**. With Start in

@@ -649,12 +649,16 @@ impl Core {
                 "tmux sessions need an SSH host".into(),
             ));
         }
+        // A host that runs on the server: its tmux commands run there too
+        // (on a Files session), so a host only the server reaches works.
+        let route = self.server_route_with(&host_id, None, true);
         Ok(Session::start_commands(
             self,
             ws,
             target,
             username_hint,
             listener,
+            route,
         ))
     }
 }
@@ -668,16 +672,31 @@ impl Core {
         host_id: &str,
         command: Option<String>,
     ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
+        self.server_route_with(host_id, command, false)
+    }
+
+    /// [`Self::server_route`]; `files`: for a Files session (the tmux
+    /// list), which never attaches to a terminal's session again, so it
+    /// goes through the server only with server sessions on for the host.
+    pub(crate) fn server_route_with(
+        &self,
+        host_id: &str,
+        command: Option<String>,
+        files: bool,
+    ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
         use opnterm_state::server_route::{ServerRoute, level_of, server_target};
         if host_id.starts_with(QUICK) {
             return Ok(None);
         }
-        let attached = self
-            .on_server
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(host_id)
-            .copied();
+        let attached = if files {
+            None
+        } else {
+            self.on_server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(host_id)
+                .copied()
+        };
         let data = self.data();
         let Ok(uuid) = parse_id(host_id) else {
             return Ok(None);
