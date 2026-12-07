@@ -172,6 +172,15 @@ class EndToEndTest {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("snippet-ok") }
         }
 
+        // Files, from the terminal's menu, lists the home folder.
+        session.sendText("mkdir -p ~/phone-files-test\n")
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Files").performClick()
+        waitForText("phone-files-test")
+        shot("3b-files")
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitFor { rule.onAllNodes(hasText("phone-files-test")).fetchSemanticsNodes().isEmpty() }
+
         // Back: Home lists the open session.
         rule.onNodeWithContentDescription("Back").performClick()
         // Section titles are drawn in capitals.

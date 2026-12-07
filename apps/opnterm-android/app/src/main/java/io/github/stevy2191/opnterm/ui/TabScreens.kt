@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -43,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
 import io.github.stevy2191.opnterm.BuildConfig
 import io.github.stevy2191.opnterm.Screen
+import io.github.stevy2191.opnterm.session.SessionStatus
 
 /** A row of a tab's list: icon, title, a line under it. */
 @Composable
@@ -86,18 +88,47 @@ fun SessionsScreen(state: AppState) {
     }
 }
 
-/** Tools: snippets, networks (and, later, files and keys). */
+/** Tools: files, snippets, networks. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolsScreen(state: AppState) {
     val networksLine by state.networksLine.collectAsStateWithLifecycle()
+    val open by state.sessions.sessions.collectAsStateWithLifecycle()
+    var picking by remember { mutableStateOf<List<io.github.stevy2191.opnterm.session.OpenSession>>(emptyList()) }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     LaunchedEffect(Unit) { state.reloadNetworksLine() }
     Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
+            Row(Icons.Filled.Folder, "Files", "Browse, upload and download a host's files (SFTP)") {
+                val ssh = open.filter { it.host.protocol.equals("ssh", ignoreCase = true) && it.status.value == SessionStatus.Connected }
+                when (ssh.size) {
+                    0 -> state.toast("Connect to an SSH host first: Files opens on an open session.")
+                    1 -> state.go(Screen.Files(ssh[0].id, fromTools = true))
+                    else -> picking = ssh
+                }
+            }
             Row(Icons.Filled.Code, "Snippets", "Commands to send to a session in one tap") { state.go(Screen.Snippets) }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
         }
+    }
+    if (picking.isNotEmpty()) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { picking = emptyList() },
+            title = { Text("Files of which host?") },
+            text = {
+                Column {
+                    for (o in picking) {
+                        ListItem(
+                            headlineContent = { Text(o.host.name) },
+                            supportingContent = { Text(o.host.address) },
+                            modifier = Modifier.clickable { picking = emptyList(); state.go(Screen.Files(o.id, fromTools = true)) },
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { picking = emptyList() }) { Text("Cancel") } },
+        )
     }
 }
 

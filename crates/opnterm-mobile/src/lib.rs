@@ -8,6 +8,7 @@
 
 mod core;
 mod error;
+mod files;
 mod networks;
 mod screen;
 mod server;
@@ -17,6 +18,7 @@ mod update;
 
 pub use crate::core::{Core, HostInfo, HostInput};
 pub use error::MobileError;
+pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
 pub use networks::{
     AddedNetwork, ConfPreview, DeviceSheet, NetworkChoice, NetworkFormInput, NetworkHost,
     NetworkInfo, NetworkPick, NetworkTone, QrCode, TestStepInfo, UseChoice, network_use_choices,

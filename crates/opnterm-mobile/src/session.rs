@@ -159,15 +159,15 @@ struct State {
 }
 
 #[derive(Clone)]
-struct Origin {
+pub(crate) struct Origin {
     core: Weak<Core>,
     workspace: WorkspaceId,
     /// The host, set by [`Core`]'s connect: the target is made again at each
     /// paste, with the host keys trusted since.
     host_id: Option<String>,
-    target: Target,
+    pub(crate) target: Target,
     username_hint: Option<String>,
-    handle: tokio::runtime::Handle,
+    pub(crate) handle: tokio::runtime::Handle,
 }
 
 /// An image to paste: its MIME type, file name (either may be empty) and
@@ -599,36 +599,10 @@ impl Session {
                 "That isn't an image OpnTerm can paste (PNG, JPEG, GIF or WebP).".into(),
             ));
         }
-        let origin = {
-            let st = self.state();
-            if st.closed || st.input.is_none() {
-                return Err(MobileError::Invalid(
-                    "Connect first: the image is copied to the host.".into(),
-                ));
-            }
-            st.origin.clone()
-        }
-        .ok_or_else(|| MobileError::Invalid("Pasting images works in SSH sessions.".into()))?;
-        let fresh = match (&origin.host_id, origin.core.upgrade()) {
-            (Some(id), Some(core)) => Some(core.target(id, None)?.0),
-            _ => None,
-        };
-        let origin = Origin {
-            target: fresh.unwrap_or(origin.target.clone()),
-            ..origin
-        };
-        if !matches!(&origin.target, Target::Remote { host, .. } if host.protocol == opnterm_core::model::Protocol::Ssh)
-        {
-            return Err(MobileError::Invalid(
-                "Pasting images needs SSH: the image is copied to the host over SFTP.".into(),
-            ));
-        }
-        let prompter = Arc::new(MobilePrompter {
-            session: Arc::downgrade(&self),
-            core: origin.core.clone(),
-            workspace: origin.workspace,
-            username_hint: origin.username_hint.clone(),
-        });
+        let (origin, prompter) = self.sftp_origin(
+            "Connect first: the image is copied to the host.",
+            "Pasting images needs SSH: the image is copied to the host over SFTP.",
+        )?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -691,7 +665,7 @@ impl Session {
 }
 
 /// Turns the connection's questions into [`Prompt`]s.
-struct MobilePrompter {
+pub(crate) struct MobilePrompter {
     session: Weak<Session>,
     core: Weak<Core>,
     /// Where the host is: its known host keys are saved there.
@@ -770,5 +744,44 @@ impl CredentialPrompter for MobilePrompter {
             username,
         });
         Box::pin(async move { rx.await.ok().flatten() })
+    }
+}
+
+impl Session {
+    /// The host this SSH session is on, made again with the host keys
+    /// trusted since, for a second connection (SFTP) that asks its questions
+    /// as the terminal's.
+    pub(crate) fn sftp_origin(
+        self: &Arc<Self>,
+        not_connected: &str,
+        not_ssh: &str,
+    ) -> Result<(Origin, Arc<MobilePrompter>), MobileError> {
+        let origin = {
+            let st = self.state();
+            if st.closed || st.input.is_none() {
+                return Err(MobileError::Invalid(not_connected.into()));
+            }
+            st.origin.clone()
+        }
+        .ok_or_else(|| MobileError::Invalid(not_ssh.into()))?;
+        let fresh = match (&origin.host_id, origin.core.upgrade()) {
+            (Some(id), Some(core)) => Some(core.target(id, None)?.0),
+            _ => None,
+        };
+        let origin = Origin {
+            target: fresh.unwrap_or(origin.target.clone()),
+            ..origin
+        };
+        if !matches!(&origin.target, Target::Remote { host, .. } if host.protocol == opnterm_core::model::Protocol::Ssh)
+        {
+            return Err(MobileError::Invalid(not_ssh.into()));
+        }
+        let prompter = Arc::new(MobilePrompter {
+            session: Arc::downgrade(self),
+            core: origin.core.clone(),
+            workspace: origin.workspace,
+            username_hint: origin.username_hint.clone(),
+        });
+        Ok((origin, prompter))
     }
 }

@@ -175,6 +175,12 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                             Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
                         )
                     })
+                    if (open.host.protocol.equals("ssh", ignoreCase = true) && status == SessionStatus.Connected) {
+                        DropdownMenuItem(text = { Text("Files") }, onClick = {
+                            menu = false
+                            state.go(Screen.Files(open.id, fromTools = false))
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Bigger text") }, onClick = { menu = false; view.zoom(1) })
                     DropdownMenuItem(text = { Text("Smaller text") }, onClick = { menu = false; view.zoom(-1) })
                     if (status is SessionStatus.Closed) {

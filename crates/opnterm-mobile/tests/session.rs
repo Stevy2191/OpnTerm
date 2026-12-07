@@ -358,3 +358,73 @@ fn pasting_an_image_copies_it_and_types_its_path() {
     );
     term.disconnect();
 }
+
+struct Progress(std::sync::Mutex<u64>);
+impl opnterm_mobile::TransferListener for Progress {
+    fn on_progress(&self, done: u64) {
+        *self.0.lock().unwrap() = done;
+    }
+}
+
+#[test]
+fn files_lists_copies_renames_and_deletes() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("opnterm"));
+    let (listener, events) = Listener::new();
+    let term = core.clone().connect(id, 120, 24, listener).unwrap();
+    connect(&term, &events, None);
+    wait_for(&term, &events, "$");
+
+    let files = term.clone().open_files().unwrap();
+    let home = files.home().unwrap();
+    let work = format!("files-test-{}", std::process::id());
+    files.new_folder(home.clone(), work.clone()).unwrap();
+    let folder = format!("{home}/{work}");
+    assert!(files.is_folder(folder.clone()).unwrap());
+    let listed = files.list(home.clone()).unwrap();
+    assert!(
+        listed.iter().any(|f| f.name == work && f.folder),
+        "{listed:?}"
+    );
+
+    // Up and back down.
+    let local = dir.path().join("up.txt");
+    std::fs::write(&local, b"hello files").unwrap();
+    let progress = Arc::new(Progress(std::sync::Mutex::new(0)));
+    let remote = files
+        .upload(
+            local.to_string_lossy().into_owned(),
+            folder.clone(),
+            "up.txt".into(),
+            progress.clone(),
+        )
+        .unwrap();
+    assert_eq!(remote, format!("{folder}/up.txt"));
+    assert_eq!(*progress.0.lock().unwrap(), 11);
+    let back = dir.path().join("back.txt");
+    let n = files
+        .download(
+            remote.clone(),
+            back.to_string_lossy().into_owned(),
+            progress,
+        )
+        .unwrap();
+    assert_eq!(n, 11);
+    assert_eq!(std::fs::read(&back).unwrap(), b"hello files");
+
+    files.rename(remote, "renamed.txt".into()).unwrap();
+    let inside = files.list(folder.clone()).unwrap();
+    assert_eq!(
+        inside.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["renamed.txt"]
+    );
+    assert_eq!(inside[0].size, Some(11));
+    assert!(files.rename(inside[0].path.clone(), "a/b".into()).is_err());
+
+    files.delete(folder.clone(), true).unwrap();
+    assert!(!files.list(home).unwrap().iter().any(|f| f.name == work));
+    files.disconnect();
+    term.disconnect();
+}

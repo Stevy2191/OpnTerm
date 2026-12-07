@@ -294,6 +294,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   rename, delete (with a confirmation), hidden files. Upload picks files with the
   Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
   side-by-side view with your Mac's folders (remembered).
+- **On Android**, **Files** is on the terminal's menu, and under **Tools** (pick an open
+  SSH session). It signs in like the terminal (a password asked every time comes up
+  here too). Tap a folder to open it and a file to save it on the phone; long-press for
+  Rename and Delete; **Upload** copies a file from the phone into the folder shown, and
+  **New folder** makes one. Copies show their progress and can be cancelled.
 - **Edit on my Mac**: double-click a server file (or right-click it) to open it in its
   Mac app. Every save uploads it back to the server, and if someone changed the file on
   the server since you opened it, OpnTerm asks before replacing their change. The Mac

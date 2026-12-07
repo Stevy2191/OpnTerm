@@ -48,6 +48,15 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
                     LaunchedEffect(Unit) { state.go(Screen.Home) }
                 }
             }
+            is Screen.Files -> {
+                val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
+                val open = sessions.find { it.id == screen.sessionId }
+                if (open != null) {
+                    FilesScreen(state, open, screen.fromTools)
+                } else {
+                    LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Tools else Screen.Unlock) }
+                }
+            }
             is Screen.Terminal -> {
                 val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
                 val open = sessions.find { it.id == screen.sessionId }

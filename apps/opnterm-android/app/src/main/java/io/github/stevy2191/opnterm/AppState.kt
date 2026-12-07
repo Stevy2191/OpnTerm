@@ -45,6 +45,8 @@ sealed interface Screen {
     data object Sessions : Screen
     data object Tools : Screen
     data object Settings : Screen
+    /** A host's files, over the SFTP of an open SSH session; Back returns to Tools or the terminal. */
+    data class Files(val sessionId: Long, val fromTools: Boolean) : Screen
     data class Terminal(val sessionId: Long) : Screen
     /**
      * The host's tmux sessions. `pick`: shown before a terminal (Connect
@@ -221,7 +223,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun toast(text: String) {
+    fun toast(text: String) {
         Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
     }
 
