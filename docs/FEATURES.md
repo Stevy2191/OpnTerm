@@ -309,6 +309,14 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   attaches to it. The terminal's title says **On the server**. When the server can't
   run it (sessions off there, a password asked every time), the phone connects itself
   and says why.
+- **Closing a tab that runs on the server** (desktop, web page and Android): Settings >
+  Terminal > **When I close a server tab** is **End the session** (the default),
+  **Keep it running** (to attach to again; it counts toward your sessions on the
+  server) or **Ask each time** (with **Don't ask again**). Quitting the app (Android:
+  **Disconnect all**), closing the web page or signing out there does the same, except
+  that Ask keeps them then. A session that runs tmux (Start in tmux) keeps running and
+  the app says so, with **End it**. A tab's right-click menu (Android: the terminal's
+  menu) has **Close and end session** and **Close, keep running**.
 - **Jump host** in a host's editor on Android: connect through another SSH host of the
   same workspace (which can have its own jump host), as on the desktop.
 

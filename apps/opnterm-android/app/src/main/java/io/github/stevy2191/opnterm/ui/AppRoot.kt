@@ -24,6 +24,7 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
         if (pick != null && pick.hostId == null && state.core.isUnlocked()) {
             ShareDialog(state)
         }
+        ServerCloseDialogs(state)
         // The bottom bar's screens draw above it.
         if (isTab(screen)) {
             androidx.compose.material3.Scaffold(bottomBar = { TabBar(state, screen) }) { pad ->

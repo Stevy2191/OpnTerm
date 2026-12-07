@@ -581,3 +581,38 @@ fn connects_through_a_jump_host() {
         .unwrap();
     assert_eq!(h.jump_host_id, None);
 }
+
+#[test]
+fn closing_a_server_tab_follows_the_setting() {
+    use opnterm_mobile::{
+        ServerCloseAction, server_close_action, server_close_choices, server_close_texts,
+    };
+    let keys: Vec<String> = server_close_choices()
+        .into_iter()
+        .map(|c| c[0].clone())
+        .collect();
+    assert_eq!(keys, ["end", "keep", "ask"]);
+    assert_eq!(
+        server_close_action("end".into(), false),
+        ServerCloseAction::End
+    );
+    assert_eq!(
+        server_close_action("end".into(), true),
+        ServerCloseAction::KeepTmux
+    );
+    assert_eq!(
+        server_close_action("keep".into(), false),
+        ServerCloseAction::Keep
+    );
+    assert_eq!(
+        server_close_action("ask".into(), true),
+        ServerCloseAction::Ask
+    );
+    assert_eq!(
+        server_close_action("".into(), false),
+        ServerCloseAction::End
+    );
+    let t = server_close_texts("Media Server".into());
+    assert!(t.ask_title.contains("Media Server"));
+    assert!(t.kept_tmux.contains("tmux"));
+}

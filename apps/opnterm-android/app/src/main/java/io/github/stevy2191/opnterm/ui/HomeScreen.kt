@@ -374,7 +374,7 @@ fun SessionCard(state: AppState, s: io.github.stevy2191.opnterm.session.OpenSess
                     )
                 }
             }
-            TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
+            TextButton(onClick = { state.sessions.closeByUser(s.id) }) { Text("Close") }
         }
     }
 }

@@ -166,6 +166,22 @@ struct State {
     /// Where a terminal connected, for pasting images (#94): SFTP to the
     /// same host, its questions asked as the terminal's.
     origin: Option<Origin>,
+    /// The session on the server a terminal is attached to.
+    server: Option<OnServer>,
+}
+
+/// A terminal's session on the server, to end it when its tab closes
+/// (#116).
+#[derive(Clone)]
+struct OnServer {
+    client: Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
+    shared: opnterm_sync::SharedSession,
+    id: uuid::Uuid,
+    host_id: String,
+    /// It runs tmux (Start in tmux): closing keeps it running.
+    tmux: bool,
+    core: Weak<Core>,
+    handle: tokio::runtime::Handle,
 }
 
 /// Where a command connection's commands run.
@@ -271,6 +287,7 @@ impl Session {
                     username_hint: username_hint.clone(),
                     handle: core.runtime.handle().clone(),
                 }),
+                server: None,
             }),
             listener,
             on_server: Default::default(),
@@ -382,6 +399,7 @@ impl Session {
                 next_prompt: 1,
                 client: None,
                 origin: None,
+                server: None,
             }),
             listener,
             on_server: Default::default(),
@@ -434,23 +452,36 @@ impl Session {
         let note = match route {
             Ok(None) => None,
             Err(why) => Some(why),
-            Ok(Some(route)) => match route.open(size).await {
-                Ok((id, handle)) => {
-                    if let Some(core) = core.upgrade() {
-                        core.note_on_server(&host_id, Some(id));
+            Ok(Some(route)) => {
+                let (client, shared) = (route.client.clone(), route.shared.clone());
+                let tmux = route.command.is_some();
+                match route.open(size).await {
+                    Ok((id, handle)) => {
+                        if let Some(core) = core.upgrade() {
+                            core.note_on_server(&host_id, Some(id));
+                        }
+                        self.state().server = Some(OnServer {
+                            client,
+                            shared,
+                            id,
+                            host_id: host_id.clone(),
+                            tmux,
+                            core: core.clone(),
+                            handle: tokio::runtime::Handle::current(),
+                        });
+                        self.on_server
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.attached(handle, size).await;
+                        return;
                     }
-                    self.on_server
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    self.attached(handle, size).await;
-                    return;
-                }
-                Err(why) => {
-                    if let Some(core) = core.upgrade() {
-                        core.note_on_server(&host_id, None);
+                    Err(why) => {
+                        if let Some(core) = core.upgrade() {
+                            core.note_on_server(&host_id, None);
+                        }
+                        Some(why)
                     }
-                    Some(why)
                 }
-            },
+            }
         };
         let opened = match opnterm_connect::open(&target, size, prompter).await {
             Ok(o) => o,
@@ -673,7 +704,29 @@ impl Session {
         drop(self.take_pending(id));
     }
 
-    /// Ends the session (or the connection attempt).
+    /// The session on the server runs tmux (Start in tmux): closing its
+    /// tab keeps it running when the setting ends sessions (#116).
+    pub fn runs_tmux_on_server(&self) -> bool {
+        self.state().server.as_ref().is_some_and(|s| s.tmux)
+    }
+
+    /// Ends the session on the server too (a closed tab whose setting, or
+    /// choice, ends it), besides [`Self::disconnect`]. Nothing for a
+    /// session that doesn't run on the server.
+    pub fn end_on_server(&self) {
+        let server = self.state().server.take();
+        self.disconnect();
+        let Some(s) = server else { return };
+        if let Some(core) = s.core.upgrade() {
+            core.note_on_server(&s.host_id, None);
+        }
+        s.handle.spawn(async move {
+            let _ = opnterm_sync::end_server_session(&s.client, &s.shared, s.id).await;
+        });
+    }
+
+    /// Ends the session (or the connection attempt). One on the server
+    /// keeps running there, to attach to again.
     pub fn disconnect(&self) {
         let (input, pending, client) = {
             let mut st = self.state();
@@ -942,5 +995,63 @@ impl Session {
             username_hint: origin.username_hint.clone(),
         });
         Ok((origin, prompter))
+    }
+}
+
+/// What closing a tab that runs on the server does (#116), from Settings >
+/// Terminal > "When I close a server tab".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ServerCloseAction {
+    /// End the session there ([`Session::end_on_server`]).
+    End,
+    /// Keep it running ([`Session::disconnect`]).
+    Keep,
+    /// Keep it, though the setting ends sessions: it runs tmux. Say so
+    /// ([`ServerCloseTexts::kept_tmux`]), offering to end it.
+    KeepTmux,
+    /// Ask ([`ServerCloseTexts::ask_title`]), with "Don't ask again".
+    Ask,
+}
+
+/// The words for closing a server tab, the same as on the desktop and the
+/// web page.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerCloseTexts {
+    pub ask_title: String,
+    pub ask_body: String,
+    pub kept_tmux: String,
+}
+
+/// The setting's choices: `(key, label)`, in order; the first is the
+/// default.
+#[uniffi::export]
+pub fn server_close_choices() -> Vec<Vec<String>> {
+    opnterm_sync::server_tabs::CloseServerTab::ALL
+        .into_iter()
+        .map(|c| vec![c.key().to_string(), c.label().to_string()])
+        .collect()
+}
+
+/// What closing a tab does, for `setting` (a key from
+/// [`server_close_choices`]; unknown: the default) and a session that
+/// runs tmux or not.
+#[uniffi::export]
+pub fn server_close_action(setting: String, tmux: bool) -> ServerCloseAction {
+    use opnterm_sync::server_tabs::{CloseServerTab, OnClose, on_close};
+    match on_close(CloseServerTab::from_key(&setting), tmux) {
+        OnClose::End => ServerCloseAction::End,
+        OnClose::Keep => ServerCloseAction::Keep,
+        OnClose::KeepTmux => ServerCloseAction::KeepTmux,
+        OnClose::Ask => ServerCloseAction::Ask,
+    }
+}
+
+#[uniffi::export]
+pub fn server_close_texts(host: String) -> ServerCloseTexts {
+    let (ask_title, ask_body) = opnterm_sync::server_tabs::ask_text(&host);
+    ServerCloseTexts {
+        ask_title,
+        ask_body,
+        kept_tmux: opnterm_sync::server_tabs::kept_tmux_text(&host),
     }
 }

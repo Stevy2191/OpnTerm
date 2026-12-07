@@ -11,8 +11,10 @@ import kotlinx.coroutines.flow.update
 import uniffi.opnterm_mobile.Core
 import uniffi.opnterm_mobile.HostInfo
 import uniffi.opnterm_mobile.Prompt
+import uniffi.opnterm_mobile.ServerCloseAction
 import uniffi.opnterm_mobile.Session
 import uniffi.opnterm_mobile.SessionListener
+import uniffi.opnterm_mobile.serverCloseAction
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface SessionStatus {
@@ -72,8 +74,37 @@ class OpenSession(val id: Long, val host: HostInfo, private val onEnded: (OpenSe
     val isOpen: Boolean get() = _status.value !is SessionStatus.Closed
 }
 
+/**
+ * A closed tab's session on the server waiting for the user (#116): the
+ * question when the setting is Ask each time, or the note that a session
+ * running tmux kept running.
+ */
+sealed interface ServerCloseNote {
+    val session: Session
+    val host: String
+
+    data class Ask(override val session: Session, override val host: String) : ServerCloseNote
+    data class KeptTmux(override val session: Session, override val host: String) : ServerCloseNote
+}
+
 /** The open sessions, and the foreground service that keeps them alive. */
 class SessionManager(private val context: Context, private val core: Core) {
+    private val prefs = context.getSharedPreferences("ui", Context.MODE_PRIVATE)
+
+    /** Settings > Terminal > "When I close a server tab" (a key: end, keep, ask). */
+    val closeServerTab: String get() = prefs.getString(KEY_CLOSE_SERVER_TAB, "end") ?: "end"
+
+    fun setCloseServerTab(key: String) {
+        prefs.edit().putString(KEY_CLOSE_SERVER_TAB, key).apply()
+        _closeSetting.value = key
+    }
+
+    private val _closeSetting = MutableStateFlow(closeServerTab)
+    val closeSetting: StateFlow<String> = _closeSetting.asStateFlow()
+
+    private val _closeNote = MutableStateFlow<ServerCloseNote?>(null)
+    val closeNote: StateFlow<ServerCloseNote?> = _closeNote.asStateFlow()
+
     private val nextId = AtomicLong(1)
     private val _sessions = MutableStateFlow<List<OpenSession>>(emptyList())
     val sessions: StateFlow<List<OpenSession>> = _sessions.asStateFlow()
@@ -126,11 +157,59 @@ class SessionManager(private val context: Context, private val core: Core) {
         updateService()
     }
 
+    /**
+     * The user closes session `id`. One that runs on the server ends there,
+     * keeps running or asks, as set (#116); `end` chooses for this one
+     * (the menu's Close and end session / Close, keep running).
+     */
+    fun closeByUser(id: Long, end: Boolean? = null) {
+        val s = get(id) ?: return
+        val rs = s.session
+        if (rs == null || !rs.onServer()) {
+            close(id)
+            return
+        }
+        val action = when (end) {
+            true -> ServerCloseAction.END
+            false -> ServerCloseAction.KEEP
+            null -> serverCloseAction(closeServerTab, rs.runsTmuxOnServer())
+        }
+        close(id)
+        when (action) {
+            ServerCloseAction.END -> rs.endOnServer()
+            ServerCloseAction.KEEP -> {}
+            ServerCloseAction.KEEP_TMUX -> _closeNote.value = ServerCloseNote.KeptTmux(rs, s.host.name)
+            ServerCloseAction.ASK -> _closeNote.value = ServerCloseNote.Ask(rs, s.host.name)
+        }
+    }
+
+    /** The answer to [closeNote]: end the session on the server or not; `remember` makes it the setting. */
+    fun answerCloseNote(end: Boolean, remember: Boolean = false) {
+        val note = _closeNote.value ?: return
+        _closeNote.value = null
+        if (end) note.session.endOnServer()
+        if (remember) setCloseServerTab(if (end) "end" else "keep")
+    }
+
+    /**
+     * Disconnect all (quitting): sessions on the server end as set, except
+     * those running tmux; Ask each time keeps them, as nobody can be asked.
+     */
     fun closeAll() {
-        _sessions.value.forEach { close(it.id) }
+        _sessions.value.forEach { s ->
+            val rs = s.session
+            val end = rs != null && rs.onServer() &&
+                serverCloseAction(closeServerTab, rs.runsTmuxOnServer()) == ServerCloseAction.END
+            close(s.id)
+            if (end) rs?.endOnServer()
+        }
     }
 
     val openCount: Int get() = _sessions.value.count { it.isOpen }
+
+    private companion object {
+        const val KEY_CLOSE_SERVER_TAB = "close_server_tab"
+    }
 
     private fun updateService() {
         val count = openCount

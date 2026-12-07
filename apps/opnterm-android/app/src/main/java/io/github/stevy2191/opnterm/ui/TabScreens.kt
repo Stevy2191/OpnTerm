@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
@@ -139,6 +140,8 @@ fun SettingsScreen(state: AppState) {
     val servers by state.servers.collectAsStateWithLifecycle()
     val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
     val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
+    val closeServerTab by state.sessions.closeSetting.collectAsStateWithLifecycle()
+    var choosingCloseServerTab by remember { mutableStateOf(false) }
     val update by state.updater.state.collectAsStateWithLifecycle()
     var choosingAutoLock by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
@@ -168,6 +171,11 @@ fun SettingsScreen(state: AppState) {
                     trailing = { Switch(checked = pasteImages, onCheckedChange = { state.setPasteImages(it) }) },
                 ) { state.setPasteImages(!pasteImages) }
             }
+            item {
+                Row(Icons.Filled.CloudOff, "When I close a server tab", closeServerTabLabel(closeServerTab)) {
+                    choosingCloseServerTab = true
+                }
+            }
             item { Section("About") }
             if (state.updater.supported) {
                 item { Row(Icons.Filled.SystemUpdate, "Check for updates") { state.checkForUpdates(force = true) } }
@@ -176,6 +184,12 @@ fun SettingsScreen(state: AppState) {
                 Row(Icons.Filled.Info, "OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "")
             }
         }
+    }
+    if (choosingCloseServerTab) {
+        CloseServerTabDialog(
+            closeServerTab,
+            onChoose = { state.sessions.setCloseServerTab(it); choosingCloseServerTab = false },
+        ) { choosingCloseServerTab = false }
     }
     if (choosingAutoLock) {
         AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }

@@ -715,10 +715,12 @@ project's own.
   account or turning a level off forgets what was handed over at once.
 - **Running sessions.** The server connects to the host itself (SSH, also through
   jump hosts, or Telnet) and keeps each terminal's screen and scrollback in memory.
-  Closing a tab or the app leaves the session running; the **Server** page (the
+  Closing a tab or the app ends the session, keeps it running or asks, as set in
+  Settings > Terminal > **When I close a server tab** (a session that runs tmux keeps
+  running). The **Server** page (the
   web page's title bar **Server** button, which counts the running sessions;
-  the **Server** tab in the apps, from the tab bar or View > Server) lists it
-  under **Running sessions** with **Attach** and **End**, and a host with a
+  the **Server** tab in the apps, from the tab bar or View > Server) lists a
+  session kept running under **Running sessions** with **Attach** and **End**, and a host with a
   session running shows a dot in the web page's sidebar and **Attach to the
   session on the server** in its menu. Several devices can be attached to one
   session at once; the last one to resize sets its size. The Files tab of an

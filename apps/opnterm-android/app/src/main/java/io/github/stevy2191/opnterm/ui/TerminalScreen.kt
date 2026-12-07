@@ -191,11 +191,30 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                             state.connect(open.host)
                         })
                     }
-                    DropdownMenuItem(text = { Text("Disconnect") }, onClick = {
-                        menu = false
-                        state.sessions.close(open.id)
-                        state.go(Screen.Home)
-                    })
+                    if (open.session?.onServer() == true) {
+                        // As set (#116), or chosen for this one.
+                        DropdownMenuItem(text = { Text("Close") }, onClick = {
+                            menu = false
+                            state.sessions.closeByUser(open.id)
+                            state.go(Screen.Home)
+                        })
+                        DropdownMenuItem(text = { Text("Close and end session") }, onClick = {
+                            menu = false
+                            state.sessions.closeByUser(open.id, end = true)
+                            state.go(Screen.Home)
+                        })
+                        DropdownMenuItem(text = { Text("Close, keep running") }, onClick = {
+                            menu = false
+                            state.sessions.closeByUser(open.id, end = false)
+                            state.go(Screen.Home)
+                        })
+                    } else {
+                        DropdownMenuItem(text = { Text("Disconnect") }, onClick = {
+                            menu = false
+                            state.sessions.closeByUser(open.id)
+                            state.go(Screen.Home)
+                        })
+                    }
                 }
             }
         }
