@@ -792,14 +792,14 @@ pub fn read_pair_code(text: String) -> Option<PairInfo> {
 /// Whether passkeys for site `rp_id` belong to the server at `base`: its
 /// host name, or a domain it is under (as browsers allow).
 fn rp_id_fits(rp_id: &str, base: &str) -> bool {
-    let host = base
-        .split_once("://")
-        .map_or(base, |(_, rest)| rest)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    let host = host.split(':').next().unwrap_or("");
+    // Read as the HTTP client reads it; passkeys are for names, never for
+    // IP addresses.
+    let Ok(url) = url::Url::parse(base) else {
+        return false;
+    };
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return false;
+    };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let rp = rp_id.trim_end_matches('.').to_ascii_lowercase();
     // A parent domain needs a dot in it: never a bare top-level domain.
@@ -867,6 +867,8 @@ mod passkey_tests {
         assert!(!rp_id_fits("com", "https://opnterm.example.com"));
         assert!(!rp_id_fits("le.com", "https://example.com"));
         assert!(!rp_id_fits("", "https://example.com"));
+        assert!(!rp_id_fits("10.0.0.5", "https://10.0.0.5"));
+        assert!(!rp_id_fits("example.com", "not a url"));
     }
 
     #[test]

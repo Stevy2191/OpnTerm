@@ -5397,6 +5397,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uniffi",
+ "url",
  "uuid",
 ]
 
