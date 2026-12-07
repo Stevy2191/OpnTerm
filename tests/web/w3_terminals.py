@@ -58,6 +58,23 @@ with Browser(1300, 800) as b:
     print("2 host key checked; command ran; stty size", big)
     b.shot("w3-terminal.png")
 
+    # #94: an image pasted into the terminal is copied to the host and its
+    # path typed at the cursor.
+    b.type("wc -c ", enter=False)
+    b.js("""(() => {
+        const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+        const dt = new DataTransfer();
+        dt.items.add(new File([png], 'shot.png', { type: 'image/png' }));
+        const ta = %s[0].querySelector('textarea');
+        ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    })()""" % VISIBLE)
+    wait_screen(".cache/opnterm/paste/", "the pasted image's path", 30)
+    notice = b.wait("document.querySelector('.term-notice')?.innerText.startsWith('Image pasted as') "
+                    "&& document.querySelector('.term-notice').innerText", "the pasted note", 10)
+    b.type("")
+    wait_screen("70 /", "the image on the host (70 bytes)")
+    print("2b pasted an image:", notice)
+
     # The PTY follows the window.
     b.call("Emulation.setDeviceMetricsOverride", width=900, height=600, deviceScaleFactor=1, mobile=False)
     time.sleep(0.8)

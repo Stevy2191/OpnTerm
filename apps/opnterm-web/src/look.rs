@@ -23,6 +23,8 @@ const TERM_FONT: &str = "opnterm.terminal-font";
 const SCROLLBACK: &str = "opnterm.terminal-scrollback";
 const CURSOR: &str = "opnterm.terminal-cursor";
 const BLINK: &str = "opnterm.terminal-cursor-blink";
+const PASTE_IMAGES: &str = "opnterm.paste-images";
+const PASTE_FOLDER: &str = "opnterm.paste-folder";
 
 /// The size the page's CSS is written at, in px (`--z` scales from it);
 /// a skin's own size is the default in Settings.
@@ -60,6 +62,11 @@ pub struct TermPrefs {
     pub scrollback: u32,
     pub cursor: &'static str,
     pub blink: bool,
+    /// Pasting or dropping an image copies it to the host and types its
+    /// path (#94).
+    pub paste_images: bool,
+    /// Where on the host; blank: the default folder.
+    pub paste_folder: String,
 }
 
 impl Default for TermPrefs {
@@ -69,6 +76,8 @@ impl Default for TermPrefs {
             scrollback: SCROLLBACK_DEFAULT,
             cursor: CURSOR_DEFAULT,
             blink: true,
+            paste_images: true,
+            paste_folder: String::new(),
         }
     }
 }
@@ -86,6 +95,8 @@ impl TermPrefs {
                 .and_then(|c| CURSORS.iter().find(|(v, _)| *v == c).map(|(v, _)| *v))
                 .unwrap_or(CURSOR_DEFAULT),
             blink: get(BLINK).is_none_or(|v| v != "0"),
+            paste_images: get(PASTE_IMAGES).is_none_or(|v| v != "0"),
+            paste_folder: get(PASTE_FOLDER).unwrap_or_default(),
         }
     }
 
@@ -100,6 +111,11 @@ impl TermPrefs {
             (self.cursor != CURSOR_DEFAULT).then(|| self.cursor.to_string()),
         );
         keep(BLINK, (!self.blink).then(|| "0".to_string()));
+        keep(PASTE_IMAGES, (!self.paste_images).then(|| "0".to_string()));
+        keep(
+            PASTE_FOLDER,
+            (!self.paste_folder.trim().is_empty()).then(|| self.paste_folder.trim().to_string()),
+        );
     }
 }
 

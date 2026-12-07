@@ -28,6 +28,7 @@ pub mod moving;
 pub mod network;
 pub mod order;
 pub mod palette;
+pub mod paste;
 pub mod proxy;
 pub mod quick;
 pub mod reconnect;

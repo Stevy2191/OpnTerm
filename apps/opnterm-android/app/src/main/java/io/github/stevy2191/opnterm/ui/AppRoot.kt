@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.fragment.app.FragmentActivity
@@ -16,6 +17,11 @@ import io.github.stevy2191.opnterm.Screen
 @Composable
 fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        val shared by state.shared.collectAsStateWithLifecycle()
+        val pick = shared
+        if (pick != null && pick.hostId == null && state.core.isUnlocked()) {
+            ShareDialog(state)
+        }
         when (screen) {
             Screen.Setup -> SetupScreen(state)
             is Screen.Recovery -> RecoveryScreen(state, screen, activity)
@@ -47,4 +53,39 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
             }
         }
     }
+}
+
+/** "Paste into which host?" for images shared to OpnTerm (#94). */
+@Composable
+private fun ShareDialog(state: AppState) {
+    val hosts by state.hosts.collectAsStateWithLifecycle()
+    val open by state.sessions.sessions.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { state.reloadHosts() }
+    val openIds = open.map { it.host.id }.toSet()
+    val ssh = hosts.filter { it.protocol.equals("ssh", ignoreCase = true) }
+        .sortedBy { if (it.id in openIds) 0 else 1 }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { state.dropShared() },
+        title = { androidx.compose.material3.Text("Paste in which host?") },
+        text = {
+            androidx.compose.foundation.lazy.LazyColumn {
+                items(ssh.size) { i ->
+                    val h = ssh[i]
+                    androidx.compose.material3.ListItem(
+                        headlineContent = { androidx.compose.material3.Text(h.name) },
+                        supportingContent = {
+                            androidx.compose.material3.Text(if (h.id in openIds) "Open" else h.address)
+                        },
+                        modifier = Modifier.clickable { state.shareTo(h) },
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = { state.dropShared() }) {
+                androidx.compose.material3.Text("Cancel")
+            }
+        },
+    )
 }

@@ -490,6 +490,39 @@ fn Appearance() -> impl IntoView {
                 move |on| look.set_term(|t| t.blink = on),
             ),
         )}
+        {row(
+            "Paste images",
+            Some(
+                "Pasting or dropping an image on an SSH terminal copies it to the host and types \
+                 its path, for tools such as Claude Code. Week-old images there are deleted."
+                    .to_string(),
+            ),
+            toggle(
+                "paste-images",
+                "Paste images",
+                move || look.term.get().paste_images,
+                move |on| look.set_term(|t| t.paste_images = on),
+            ),
+        )}
+        <Show when=move || look.term.get().paste_images>
+            {row(
+                "Folder on the host",
+                None,
+                view! {
+                    <input
+                        type="text"
+                        id="paste-folder"
+                        aria-label="Folder on the host"
+                        placeholder=opnterm_web_core::core::paste::DEFAULT_FOLDER
+                        prop:value=move || look.term.get().paste_folder
+                        on:change=move |ev| {
+                            let v = event_target_value(&ev);
+                            look.set_term(|t| t.paste_folder = v.trim().to_string());
+                        }
+                    />
+                },
+            )}
+        </Show>
         {group("Signing in")}
         <crate::welcome::SigninAnimationSetting />
     }

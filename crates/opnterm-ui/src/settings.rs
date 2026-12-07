@@ -1170,6 +1170,14 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row(
+                "Paste images",
+                Some("Pasting or dropping an image on an SSH terminal copies it to the host (~/.cache/opnterm/paste) and types its path, for tools such as Claude Code. Week-old images there are deleted."),
+                switch("paste-images", s.paste_images, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.paste_images = !s.paste_images),
+                )),
+                theme,
+            ))
+            .child(Self::row(
                 "Scroll bar",
                 Some("When scrolling: shows while you scroll or point at the right edge. Hidden in full-screen programs such as vim and less."),
                 scroll_bar,

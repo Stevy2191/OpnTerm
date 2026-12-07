@@ -241,6 +241,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Connect**, **Rename** and **End** for each and **New session**. With Start in
   tmux on, opening a host that already runs tmux sessions shows that list first: pick
   a session to attach to it, or start a new one. GNU screen isn't supported yet.
+- **Paste images** (Settings > Terminal; on by default): paste an image (a screenshot,
+  a copied image) into an SSH terminal, or drop image files on it, and OpnTerm copies it
+  to the host over SFTP, in `~/.cache/opnterm/paste` (or the folder you set), and types
+  its path at the cursor, for tools such as Claude Code that take an image path. Several
+  images: all their paths, separated by spaces. It goes the way the terminal does
+  (directly, through the server or a WireGuard network), and images pasted more than a
+  week ago are deleted at the next paste. Text pastes as before. PNG, JPEG, GIF and
+  WebP; Telnet tabs say it needs SSH. On the web page it works with Ctrl+V, the menu's
+  Paste and drag and drop; on Android with Paste on the long-press menu, the **Image**
+  key (the clipboard's image, else one picked from the phone) and Share > OpnTerm
+  (pick the host). The phone's switch is Paste images on the Hosts menu.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

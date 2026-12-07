@@ -216,6 +216,65 @@ function clipboardWhy(e, what) {
     : 'This browser can’t copy to the clipboard here.';
 }
 
+// Images pasted or dropped on the terminal (#94): handed to the page,
+// which copies them to the host and types their paths. Only when the
+// clipboard holds no text: a text paste is unchanged.
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+function imageFiles(list) {
+  return Array.from(list || []).filter((f) => IMAGE_TYPES.includes(f.type)
+    || /\.(png|jpe?g|gif|webp)$/i.test(f.name || ''));
+}
+
+// [{ type, name, bytes: Uint8Array }] from Files or Blobs.
+function readImages(files) {
+  return Promise.all(files.map((f) => f.arrayBuffer().then((b) => ({
+    type: f.type || '',
+    name: f.name || '',
+    bytes: new Uint8Array(b),
+  }))));
+}
+
+function images(el, clip) {
+  // The paste event, before xterm.js takes it (capture, on its parent).
+  el.addEventListener('paste', (ev) => {
+    const data = ev.clipboardData;
+    if (!clip.onImages || !data || data.getData('text/plain')) {
+      return;
+    }
+    const files = imageFiles(Array.from(data.items || [])
+      .filter((i) => i.kind === 'file')
+      .map((i) => i.getAsFile())
+      .filter(Boolean));
+    if (files.length === 0) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    readImages(files).then((list) => clip.onImages(list));
+  }, true);
+  const hasFiles = (ev) => clip.onImages && Array.from(ev.dataTransfer?.types || []).includes('Files');
+  el.addEventListener('dragover', (ev) => {
+    if (hasFiles(ev)) {
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'copy';
+    }
+  });
+  el.addEventListener('drop', (ev) => {
+    if (!hasFiles(ev)) {
+      return;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const files = imageFiles(ev.dataTransfer.files);
+    if (files.length === 0) {
+      notice(el, 'Only images can be dropped on a terminal (PNG, JPEG, GIF or WebP).');
+      return;
+    }
+    readImages(files).then((list) => clip.onImages(list));
+  });
+}
+
 function clipboard(term, el) {
   let warned = false;
   const copy = () => {
@@ -232,8 +291,25 @@ function clipboard(term, el) {
       (e) => notice(el, clipboardWhy(e, 'copy')),
     );
   };
-  // The menu's Paste: the clipboard API (it may ask for permission).
+  // The menu's Paste: the clipboard API (it may ask for permission). An
+  // image with no text in the clipboard is pasted as an image.
   const read = () => {
+    if (api.onImages && navigator.clipboard?.read) {
+      navigator.clipboard.read().then((items) => {
+        const text = items.some((i) => i.types.includes('text/plain'));
+        const kinds = items.flatMap((i) => i.types.filter((t) => IMAGE_TYPES.includes(t)).map((t) => [i, t]));
+        if (text || kinds.length === 0) {
+          return readText();
+        }
+        return Promise.all(kinds.map(([i, t]) => i.getType(t)))
+          .then((blobs) => readImages(blobs))
+          .then((list) => api.onImages(list));
+      }, () => readText());
+      return;
+    }
+    readText();
+  };
+  const readText = () => {
     if (!navigator.clipboard?.readText) {
       notice(el, clipboardWhy(null, 'paste'));
       return;
@@ -261,7 +337,8 @@ function clipboard(term, el) {
       }
     }, 250);
   };
-  return { copy, read, pasteKey };
+  const api = { copy, read, pasteKey, onImages: null };
+  return api;
 }
 
 function keys(term, clip) {
@@ -385,6 +462,7 @@ globalThis.opntermTerm = {
     term.loadAddon(fit);
     term.open(el);
     const clip = clipboard(term, el);
+    images(el, clip);
     keys(term, clip);
     const closeMenu = contextMenu(term, el, clip);
     const hl = highlighter(term);
@@ -445,6 +523,9 @@ globalThis.opntermTerm = {
       setHighlighter(fn) { hl.set(fn); hl.all(); },
       rehighlight() { hl.all(); },
       appCursor() { return term.modes.applicationCursorKeysMode; },
+      // fn([{ type, name, bytes }]) for pasted or dropped images; null: off.
+      setImageHandler(fn) { clip.onImages = fn; },
+      notice(text) { notice(el, text); },
       fit() { if (el.offsetParent !== null) { fit.fit(); } },
       focus() { term.focus(); },
       cols() { return term.cols; },

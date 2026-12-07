@@ -25,6 +25,10 @@ import uniffi.opnterm_mobile.LinkCheck
 import uniffi.opnterm_mobile.LinkStep
 import uniffi.opnterm_mobile.ServerInfo
 import uniffi.opnterm_mobile.WorkspaceInfo
+import uniffi.opnterm_mobile.PastedImage
+import io.github.stevy2191.opnterm.session.OpenSession
+import android.net.Uri
+import android.widget.Toast
 
 sealed interface Screen {
     data object Setup : Screen
@@ -106,6 +110,114 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** Pasting an image copies it to the host and types its path (#94). */
+    private val _pasteImages = MutableStateFlow(uiPrefs.getBoolean(KEY_PASTE_IMAGES, true))
+    val pasteImages: StateFlow<Boolean> = _pasteImages.asStateFlow()
+
+    fun setPasteImages(on: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_PASTE_IMAGES, on).apply()
+        _pasteImages.value = on
+    }
+
+    /**
+     * Images shared to OpnTerm ("Share > OpnTerm"), waiting to be pasted.
+     * `hostId` null: the host isn't chosen yet; else the terminal of that
+     * host pastes them once it is connected.
+     */
+    data class Shared(val images: List<PastedImage>, val hostId: String? = null)
+
+    private val _shared = MutableStateFlow<Shared?>(null)
+    val shared: StateFlow<Shared?> = _shared.asStateFlow()
+
+    /** Reads images shared to OpenTerm (off the main thread). */
+    fun receiveShare(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val images = withContext(Dispatchers.IO) { readImages(uris) }
+            if (images.isEmpty()) {
+                toast("Only images can be shared to OpnTerm (PNG, JPEG, GIF or WebP).")
+            } else {
+                _shared.value = Shared(images)
+            }
+        }
+    }
+
+    /** Images on the clipboard or picked: pasted into `open`. */
+    fun pasteUris(open: OpenSession, uris: List<Uri>) {
+        viewModelScope.launch {
+            val images = withContext(Dispatchers.IO) { readImages(uris) }
+            if (images.isEmpty()) {
+                toast("That isn't an image OpnTerm can paste (PNG, JPEG, GIF or WebP).")
+            } else {
+                pasteImages(open, images)
+            }
+        }
+    }
+
+    private fun readImages(uris: List<Uri>): List<PastedImage> {
+        val resolver = getApplication<Application>().contentResolver
+        return uris.mapNotNull { uri ->
+            runCatching {
+                val mime = resolver.getType(uri) ?: ""
+                val name = uri.lastPathSegment ?: ""
+                val bytes = resolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > MAX_IMAGE_BYTES) return@runCatching null
+                    }
+                    out.toByteArray()
+                } ?: return@runCatching null
+                PastedImage(mime, name, bytes)
+            }.getOrNull()
+        }
+    }
+
+    /** The shared images go to `host`: its open terminal, or a new one. */
+    fun shareTo(host: HostInfo) {
+        val s = _shared.value ?: return
+        _shared.value = s.copy(hostId = host.id)
+        val open = sessions.sessions.value.lastOrNull { it.host.id == host.id }
+        if (open != null && open.status.value !is io.github.stevy2191.opnterm.session.SessionStatus.Closed) {
+            go(Screen.Terminal(open.id))
+        } else {
+            connect(host)
+        }
+    }
+
+    fun dropShared() {
+        _shared.value = null
+    }
+
+    /** Called by a connected terminal: pastes the images shared to its host. */
+    fun takeShared(open: OpenSession) {
+        val s = _shared.value ?: return
+        if (s.hostId != open.host.id) return
+        _shared.value = null
+        pasteImages(open, s.images)
+    }
+
+    /** Copies `images` to `open`'s host and types their paths. */
+    fun pasteImages(open: OpenSession, images: List<PastedImage>) {
+        if (!_pasteImages.value) {
+            toast("Pasting images is off (Hosts, menu).")
+            return
+        }
+        val session = open.session ?: return
+        toast(if (images.size == 1) "Copying the image to the host…" else "Copying the images to the host…")
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { session.pasteImages(images, "") } }
+            toast(r.getOrElse { it.message ?: it.toString() })
+        }
+    }
+
+    private fun toast(text: String) {
+        Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
+    }
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -437,6 +549,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
+        private const val KEY_PASTE_IMAGES = "paste_images"
+        private const val MAX_IMAGE_BYTES = 50 * 1024 * 1024
         private const val SYNC_EVERY_MS = 60_000L
         const val DEFAULT_AUTO_LOCK = 5
 

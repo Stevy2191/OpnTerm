@@ -1881,6 +1881,7 @@ impl Shell {
         match ev {
             TerminalEvent::Connected => self.set_status(tab, TabStatus::Connected, cx),
             TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
+            TerminalEvent::PasteImages(images) => self.paste_images(tab, images.clone(), cx),
             // The status bar and Snippets panel show the device type.
             TerminalEvent::ProfileChanged => cx.notify(),
             // Marks the tab until it is looked at (unless it is in front).
@@ -2249,6 +2250,124 @@ impl Shell {
 
     /// Opens the Files tab for an SSH tab's host, at the folder its shell
     /// is in (or home when that cannot be told).
+    /// Pastes images into host tab `tab` (#94): copies them to the host
+    /// over SFTP (through the server when the host runs there) and types
+    /// their paths in the terminal.
+    fn paste_images(
+        &mut self,
+        tab: TabId,
+        images: Vec<(&'static str, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.content.terminals.get(&tab).cloned() else {
+            return;
+        };
+        let say = move |text: &str, cx: &mut App| {
+            let text = text.to_string();
+            view.update(cx, |v, cx| v.pasted(String::new(), text, cx));
+        };
+        let settings = AppSettings::get(cx);
+        if !settings.paste_images {
+            return say("Pasting images is off (Settings > Terminal).", cx);
+        }
+        let folder = settings.paste_folder.clone();
+        let Some(ht) = self.host_tabs.get(&tab).cloned() else {
+            return say(
+                "Pasting images works in SSH tabs: the image is copied to the host.",
+                cx,
+            );
+        };
+        let plan = match self.plan_for(ht.workspace, ht.host, cx) {
+            Ok(p) => p,
+            Err(e) => return say(&e, cx),
+        };
+        if plan.host.protocol != Protocol::Ssh {
+            return say(
+                "Pasting images needs SSH: the image is copied to the host over SFTP.",
+                cx,
+            );
+        }
+        let prompter = Arc::new(GpuiPrompter::new(
+            self.prompts.clone(),
+            plan.host.name.clone(),
+            plan.username_hint.clone(),
+        ));
+        let server = if plan.settings.server_sessions.value.is_on() {
+            self.server_route_for_files(&plan, cx)
+        } else {
+            Ok(None)
+        };
+        let target = target(
+            &plan,
+            None,
+            opnterm_ui::networks::dialer(self.data.read(cx), &plan),
+        );
+        say(
+            if images.len() == 1 {
+                "Copying the image to the host\u{2026}"
+            } else {
+                "Copying the images to the host\u{2026}"
+            },
+            cx,
+        );
+        let this = cx.weak_entity();
+        let verified = prompter.clone();
+        let workspace = ht.workspace;
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move {
+                    let sftp = match server {
+                        Ok(Some(route)) => match route.open_files().await {
+                            Ok(s) => s,
+                            Err(_) => {
+                                opnterm_connect::open_sftp(&target, prompter)
+                                    .await
+                                    .map_err(|e| error_text(&e))?
+                                    .0
+                            }
+                        },
+                        _ => {
+                            opnterm_connect::open_sftp(&target, prompter)
+                                .await
+                                .map_err(|e| error_text(&e))?
+                                .0
+                        }
+                    };
+                    let list: Vec<(&str, &[u8])> =
+                        images.iter().map(|(e, b)| (*e, b.as_slice())).collect();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let r = sftp.paste_images(&folder, &list, now).await;
+                    sftp.close().await;
+                    r.map_err(|e| e.to_string())
+                },
+                move |result: Result<Vec<String>, String>, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        save_trusted_key(&shell.data, workspace, verified.take_trusted_keys(), cx);
+                        let Some(view) = shell.content.terminals.get(&tab).cloned() else {
+                            return;
+                        };
+                        view.update(cx, |v, cx| match result {
+                            Ok(paths) => v.pasted(
+                                opnterm_core::paste::typed(&paths),
+                                opnterm_core::paste::pasted_note(&paths),
+                                cx,
+                            ),
+                            Err(e) => v.pasted(
+                                String::new(),
+                                format!("The image wasn\u{2019}t pasted: {e}"),
+                                cx,
+                            ),
+                        });
+                    });
+                },
+            )
+            .detach();
+    }
+
     fn open_files_here(&mut self, tab: TabId, cx: &mut Context<Self>) {
         let Some(ht) = self.host_tabs.get(&tab).cloned() else {
             return;

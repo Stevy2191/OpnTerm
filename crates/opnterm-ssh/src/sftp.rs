@@ -267,6 +267,64 @@ impl Remote {
             .map_err(|e| err("Could not create", path, e))
     }
 
+    /// Pastes images (#94): makes `folder` (blank: the default; `~` is the
+    /// home folder), deletes images pasted there more than a week ago,
+    /// writes each `(extension, bytes)` under a dated name and returns
+    /// their absolute paths, to type at the cursor. `now`: seconds since
+    /// the Unix epoch.
+    pub async fn paste_images(
+        &self,
+        folder: &str,
+        images: &[(&str, &[u8])],
+        now: u64,
+    ) -> Result<Vec<String>, SftpError> {
+        use opnterm_core::paste;
+        if let Some((_, big)) = images.iter().find(|(_, b)| b.len() > paste::MAX_BYTES) {
+            return Err(SftpError(format!(
+                "That image is {} MB; images up to {} MB are pasted.",
+                big.len() / (1024 * 1024),
+                paste::MAX_BYTES / (1024 * 1024)
+            )));
+        }
+        let home = self.home().await?;
+        let dir = paste::resolve_folder(folder, &home);
+        for d in paste::folder_chain(&dir) {
+            if self.session.metadata(d.clone()).await.is_err() {
+                self.mkdir(&d).await?;
+            }
+        }
+        let present = self.list(&dir).await?;
+        for e in &present {
+            if e.kind == FileKind::File
+                && paste::is_pasted_name(&e.name)
+                && paste::is_stale(e.modified, now)
+            {
+                let _ = self.session.remove_file(join(&dir, &e.name)).await;
+            }
+        }
+        let taken: Vec<String> = present.into_iter().map(|e| e.name).collect();
+        let exts: Vec<&str> = images.iter().map(|(e, _)| *e).collect();
+        let names = paste::file_names(now, &exts, &taken);
+        let mut paths = Vec::new();
+        for ((_, bytes), name) in images.iter().zip(names) {
+            let path = join(&dir, &name);
+            let mut f = self.open_write(&path).await?;
+            let written = async {
+                for chunk in bytes.chunks(CHUNK) {
+                    f.write_all(chunk).await?;
+                }
+                f.shutdown().await
+            }
+            .await;
+            if let Err(e) = written {
+                self.discard(&path).await;
+                return Err(err("Could not write", &path, e));
+            }
+            paths.push(path);
+        }
+        Ok(paths)
+    }
+
     /// Removes a partly written file after a failed or cancelled upload.
     pub async fn discard(&self, path: &str) {
         let _ = self.session.remove_file(path).await;

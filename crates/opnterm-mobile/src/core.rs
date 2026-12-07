@@ -436,7 +436,7 @@ impl Core {
         listener: Arc<dyn SessionListener>,
     ) -> Result<Arc<Session>, MobileError> {
         let (target, username_hint, scrollback, ws) = self.target(&host_id, None)?;
-        Ok(Session::start(
+        let session = Session::start(
             self,
             ws,
             target,
@@ -445,7 +445,9 @@ impl Core {
             cols,
             rows,
             listener,
-        ))
+        );
+        session.set_host(&host_id);
+        Ok(session)
     }
 
     /// A terminal in tmux session `session` (attached, or made), or in a
@@ -479,7 +481,7 @@ impl Core {
         };
         let command = opnterm_core::tmux::tmux_command(&name);
         let (target, username_hint, scrollback, ws) = self.target(&host_id, Some(command))?;
-        Ok(Session::start(
+        let session = Session::start(
             self,
             ws,
             target,
@@ -488,7 +490,9 @@ impl Core {
             cols,
             rows,
             listener,
-        ))
+        );
+        session.set_host(&host_id);
+        Ok(session)
     }
 
     /// Signs in to the host to list, rename and end its tmux sessions
@@ -517,7 +521,7 @@ impl Core {
 impl Core {
     /// What connecting to host `host_id` opens, running `command` instead
     /// of the login shell (SSH).
-    fn target(
+    pub(crate) fn target(
         &self,
         host_id: &str,
         command: Option<String>,

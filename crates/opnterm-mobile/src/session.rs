@@ -153,6 +153,30 @@ struct State {
     /// A command connection (the tmux list): the signed-in client and the
     /// runtime its commands run on.
     client: Option<(Arc<opnterm_connect::Client>, tokio::runtime::Handle)>,
+    /// Where a terminal connected, for pasting images (#94): SFTP to the
+    /// same host, its questions asked as the terminal's.
+    origin: Option<Origin>,
+}
+
+#[derive(Clone)]
+struct Origin {
+    core: Weak<Core>,
+    workspace: WorkspaceId,
+    /// The host, set by [`Core`]'s connect: the target is made again at each
+    /// paste, with the host keys trusted since.
+    host_id: Option<String>,
+    target: Target,
+    username_hint: Option<String>,
+    handle: tokio::runtime::Handle,
+}
+
+/// An image to paste: its MIME type, file name (either may be empty) and
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PastedImage {
+    pub mime: String,
+    pub name: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(uniffi::Object)]
@@ -197,6 +221,14 @@ impl Session {
                 pending: HashMap::new(),
                 next_prompt: 1,
                 client: None,
+                origin: Some(Origin {
+                    core: Arc::downgrade(&core),
+                    workspace,
+                    host_id: None,
+                    target: target.clone(),
+                    username_hint: username_hint.clone(),
+                    handle: core.runtime.handle().clone(),
+                }),
             }),
             listener,
         });
@@ -268,6 +300,7 @@ impl Session {
                 pending: HashMap::new(),
                 next_prompt: 1,
                 client: None,
+                origin: None,
             }),
             listener,
         })
@@ -528,6 +561,91 @@ pub enum TmuxListing {
     Sessions {
         list: Vec<TmuxInfo>,
     },
+}
+
+impl Session {
+    /// The host this terminal is for, so a paste connects with what is
+    /// known about it then.
+    pub(crate) fn set_host(&self, host_id: &str) {
+        if let Some(o) = self.state().origin.as_mut() {
+            o.host_id = Some(host_id.to_string());
+        }
+    }
+}
+
+/// Pasting images into a terminal (#94). Blocking: call it off the main
+/// thread.
+#[uniffi::export]
+impl Session {
+    /// Copies `images` to the host over SFTP (into `folder`, blank: the
+    /// default) and types their paths at the cursor; returns the note to
+    /// show ("Image pasted as …"). Questions (a password asked every time)
+    /// come as the terminal's.
+    pub fn paste_images(
+        self: Arc<Self>,
+        images: Vec<PastedImage>,
+        folder: String,
+    ) -> Result<String, MobileError> {
+        use opnterm_core::paste;
+        let list: Vec<(&'static str, Vec<u8>)> = images
+            .into_iter()
+            .filter_map(|i| {
+                let name = (!i.name.is_empty()).then_some(i.name.as_str());
+                Some((paste::extension(&i.mime, name)?, i.bytes))
+            })
+            .collect();
+        if list.is_empty() {
+            return Err(MobileError::Invalid(
+                "That isn't an image OpnTerm can paste (PNG, JPEG, GIF or WebP).".into(),
+            ));
+        }
+        let origin = {
+            let st = self.state();
+            if st.closed || st.input.is_none() {
+                return Err(MobileError::Invalid(
+                    "Connect first: the image is copied to the host.".into(),
+                ));
+            }
+            st.origin.clone()
+        }
+        .ok_or_else(|| MobileError::Invalid("Pasting images works in SSH sessions.".into()))?;
+        let fresh = match (&origin.host_id, origin.core.upgrade()) {
+            (Some(id), Some(core)) => Some(core.target(id, None)?.0),
+            _ => None,
+        };
+        let origin = Origin {
+            target: fresh.unwrap_or(origin.target.clone()),
+            ..origin
+        };
+        if !matches!(&origin.target, Target::Remote { host, .. } if host.protocol == opnterm_core::model::Protocol::Ssh)
+        {
+            return Err(MobileError::Invalid(
+                "Pasting images needs SSH: the image is copied to the host over SFTP.".into(),
+            ));
+        }
+        let prompter = Arc::new(MobilePrompter {
+            session: Arc::downgrade(&self),
+            core: origin.core.clone(),
+            workspace: origin.workspace,
+            username_hint: origin.username_hint.clone(),
+        });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let fail = |e: String| MobileError::Invalid(format!("The image wasn't pasted: {e}"));
+        let paths = origin.handle.block_on(async {
+            let (sftp, _) = opnterm_connect::open_sftp(&origin.target, prompter)
+                .await
+                .map_err(|e| fail(e.to_string()))?;
+            let refs: Vec<(&str, &[u8])> = list.iter().map(|(e, b)| (*e, b.as_slice())).collect();
+            let r = sftp.paste_images(&folder, &refs, now).await;
+            sftp.close().await;
+            r.map_err(|e| fail(e.to_string()))
+        })?;
+        self.send_bytes(paste::typed(&paths).into_bytes());
+        Ok(paste::pasted_note(&paths))
+    }
 }
 
 /// The tmux list of a command connection ([`Core::open_tmux`]). Blocking:

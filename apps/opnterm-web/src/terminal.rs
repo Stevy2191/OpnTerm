@@ -72,6 +72,13 @@ extern "C" {
     /// Whether the terminal is in application cursor mode.
     #[wasm_bindgen(method, js_name = appCursor)]
     fn app_cursor(this: &Term) -> bool;
+    /// `f([{ type, name, bytes }])` gets pasted or dropped images; `null`
+    /// leaves them to the browser.
+    #[wasm_bindgen(method, js_name = setImageHandler)]
+    fn set_image_handler(this: &Term, f: &JsValue);
+    /// A short message over the terminal.
+    #[wasm_bindgen(method)]
+    fn notice(this: &Term, text: &str);
 }
 
 impl Term {
@@ -127,6 +134,7 @@ pub struct Tab {
 type OnData = Closure<dyn FnMut(js_sys::Uint8Array)>;
 type OnResize = Closure<dyn FnMut(u16, u16)>;
 type OnStyle = Closure<dyn FnMut(f64, String) -> js_sys::Float64Array>;
+type OnImages = Closure<dyn FnMut(js_sys::Array)>;
 
 /// What a tab holds besides what the page shows.
 struct Live {
@@ -135,7 +143,7 @@ struct Live {
     /// The session's highlighting (set when it connects).
     lines: Rc<RefCell<Option<Lines>>>,
     /// The terminal's callbacks: kept as long as it is.
-    _callbacks: (OnData, OnResize, OnStyle),
+    _callbacks: (OnData, OnResize, OnStyle, OnImages),
 }
 
 /// Where a new tab goes.
@@ -742,6 +750,91 @@ fn open_host_as(
     });
 }
 
+/// `[{ type, name, bytes }]` from term.js as (extension, bytes); others
+/// (not an image this pastes) are left out.
+fn images_from_js(list: &js_sys::Array) -> Vec<(&'static str, Vec<u8>)> {
+    let get = |o: &JsValue, k: &str| js_sys::Reflect::get(o, &JsValue::from_str(k)).ok();
+    list.iter()
+        .filter_map(|o| {
+            let mime = get(&o, "type")?.as_string().unwrap_or_default();
+            let name = get(&o, "name")?.as_string();
+            let ext = opnterm_web_core::core::paste::extension(&mime, name.as_deref())?;
+            let bytes = js_sys::Uint8Array::new(&get(&o, "bytes")?).to_vec();
+            Some((ext, bytes))
+        })
+        .collect()
+}
+
+/// Pastes images into terminal tab `id` (#94): copies them to the host
+/// over SFTP (on its own connection, or through the server when the host
+/// runs there) and types their paths at the cursor.
+fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'static str, Vec<u8>)>) {
+    use opnterm_web_core::core::paste::{pasted_note, typed};
+    let say = move |text: &str| terms.with_term(id, |t| t.notice(text));
+    let prefs = look.term.get_untracked();
+    if images.is_empty() {
+        return;
+    }
+    if !prefs.paste_images {
+        return say("Pasting images is off (Settings, Terminal).");
+    }
+    let Some(tab) = terms.tabs.get_untracked().into_iter().find(|t| t.id == id) else {
+        return;
+    };
+    if !terms.has_session(id) {
+        return say("Connect first: the image is copied to the host.");
+    }
+    let planned = ctx.with_workspace(tab.workspace, |w| plan_for(ctx, w, tab.host, &[]));
+    let p = match planned {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => return say(&e.to_string()),
+        None => return say("The vault is busy. Try again in a moment."),
+    };
+    if p.protocol != opnterm_web_core::proto::RelayProtocol::Ssh {
+        return say("Pasting images needs SSH: the image is copied to the host over SFTP.");
+    }
+    let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) else {
+        return say("The vault is busy. Try again in a moment.");
+    };
+    let net = Net {
+        client: Rc::new(crate::app::client()),
+        shared,
+    };
+    let ask = page_ask(ctx, terms, tab.workspace, id);
+    let n = images.len();
+    say(if n == 1 {
+        "Copying the image to the host\u{2026}"
+    } else {
+        "Copying the images to the host\u{2026}"
+    });
+    leptos::task::spawn_local(async move {
+        let opened = if p.server_sessions.is_on() {
+            match server::open_sftp(&net, &p, ask.clone()).await {
+                Ok(Ok(c)) => Ok(c),
+                Ok(Err(_)) => session::open_sftp(&net, &p, ask).await,
+                Err(e) => Err(e),
+            }
+        } else {
+            session::open_sftp(&net, &p, ask).await
+        };
+        let c = match opened {
+            Ok(c) => c,
+            Err(e) => return say(&format!("The image wasn't pasted: {e}")),
+        };
+        let list: Vec<(&str, &[u8])> = images.iter().map(|(e, b)| (*e, b.as_slice())).collect();
+        let now = u64::try_from(browser::unix_ms() / 1000).unwrap_or(0);
+        let r = c.remote.paste_images(&prefs.paste_folder, &list, now).await;
+        c.close().await;
+        match r {
+            Ok(paths) => {
+                terms.send_to(id, typed(&paths).as_bytes());
+                say(&pasted_note(&paths));
+            }
+            Err(e) => say(&format!("The image wasn't pasted: {e}")),
+        }
+    });
+}
+
 thread_local! {
     /// Plans of tabs whose terminal is not on the page yet.
     static PENDING: std::cell::RefCell<HashMap<u32, ConnectPlan>> =
@@ -1106,6 +1199,7 @@ pub fn Bench() -> impl IntoView {
 fn TerminalView(id: u32) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let terms = expect_context::<Terms>();
+    let look = expect_context::<Look>();
     let el: NodeRef<leptos::html::Div> = NodeRef::new();
     // Ctrl and Alt from the extra-keys row, for what is typed next.
     let mods = RwSignal::new(Mods::default());
@@ -1170,6 +1264,10 @@ fn TerminalView(id: u32) -> impl IntoView {
             &term_theme(&palette()),
         );
         term.set_highlighter(on_style.as_ref().unchecked_ref());
+        let on_images = OnImages::new(move |list: js_sys::Array| {
+            paste_images(ctx, terms, look, id, images_from_js(&list));
+        });
+        term.set_image_handler(on_images.as_ref());
         term.focus();
         terms.live.update_value(|l| {
             l.insert(
@@ -1178,7 +1276,7 @@ fn TerminalView(id: u32) -> impl IntoView {
                     term,
                     session: None,
                     lines,
-                    _callbacks: (on_data, on_resize, on_style),
+                    _callbacks: (on_data, on_resize, on_style, on_images),
                 },
             );
         });

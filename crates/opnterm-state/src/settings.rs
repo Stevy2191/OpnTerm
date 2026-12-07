@@ -143,6 +143,11 @@ pub struct Settings {
     pub copy_on_select: bool,
     /// A right-click in a terminal pastes instead of opening the menu.
     pub right_click_paste: bool,
+    /// Pasting or dropping an image on an SSH terminal copies it to the
+    /// host and types its path (#94).
+    pub paste_images: bool,
+    /// Where pasted images go on the host; blank: the default folder.
+    pub paste_folder: String,
     /// The Files tab shows this Mac next to the server (side by side).
     pub files_show_mac: bool,
     /// The Files tab shows the server as a grid of icons (else a list).
@@ -191,6 +196,8 @@ impl Default for Settings {
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
             copy_on_select: false,
             right_click_paste: false,
+            paste_images: true,
+            paste_folder: String::new(),
             files_show_mac: false,
             files_grid: true,
             snippets_open: false,
@@ -264,6 +271,8 @@ const KNOWN: &[&str] = &[
     "option_as_meta",
     "copy_on_select",
     "right_click_paste",
+    "paste_images",
+    "paste_folder",
     "files_show_mac",
     "files_grid",
     "snippets_open",
@@ -331,6 +340,13 @@ impl SettingsFile {
             option_as_meta: flag("option_as_meta", d.option_as_meta),
             copy_on_select: flag("copy_on_select", d.copy_on_select),
             right_click_paste: flag("right_click_paste", d.right_click_paste),
+            paste_images: flag("paste_images", d.paste_images),
+            paste_folder: get("paste_folder")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|f| f.len() <= 1024)
+                .unwrap_or_default()
+                .to_string(),
             files_show_mac: flag("files_show_mac", d.files_show_mac),
             files_grid: flag("files_grid", d.files_grid),
             snippets_open: flag("snippets_open", d.snippets_open),
@@ -398,6 +414,8 @@ impl SettingsFile {
             "option_as_meta": s.option_as_meta,
             "copy_on_select": s.copy_on_select,
             "right_click_paste": s.right_click_paste,
+            "paste_images": s.paste_images,
+            "paste_folder": s.paste_folder,
             "files_show_mac": s.files_show_mac,
             "files_grid": s.files_grid,
             "snippets_open": s.snippets_open,

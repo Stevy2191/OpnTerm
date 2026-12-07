@@ -7,9 +7,10 @@
 use bytes::Bytes;
 use gpui::{
     App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred, div, px,
+    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
+    div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -95,6 +96,10 @@ pub enum TerminalEvent {
     ProfileChanged,
     /// An alert the user asked for fired ("New output", "Quiet for 30 s").
     Attention(String),
+    /// Images pasted or dropped (#94), as (extension, bytes): the host
+    /// copies them to the server and types their paths
+    /// ([`TerminalView::pasted`]).
+    PasteImages(Vec<(&'static str, Vec<u8>)>),
 }
 
 /// How long a tab must be quiet before "Alert when quiet" fires.
@@ -1504,7 +1509,20 @@ impl TerminalView {
         if self.closed.is_some() {
             return;
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        // An image (a screenshot, a copied image file) with no text: copied
+        // to the host and its path typed (#94). Text pastes as text.
+        let text = item.text().filter(|t| !t.is_empty());
+        if text.is_none() {
+            let images = clipboard_images(&item);
+            if !images.is_empty() {
+                cx.emit(TerminalEvent::PasteImages(images));
+                return;
+            }
+        }
+        let Some(text) = text else {
             return;
         };
         if paste_needs_warning(&text) {
@@ -1513,6 +1531,33 @@ impl TerminalView {
         } else {
             self.do_paste(&text, cx);
         }
+    }
+
+    /// Images were copied to the host: types their paths (`typed`) and
+    /// says so (`note`); or says why not (`typed` empty).
+    pub fn pasted(&mut self, typed: String, note: String, cx: &mut Context<Self>) {
+        if !typed.is_empty() && self.closed.is_none() {
+            self.selection = None;
+            self.model.scroll_to_bottom();
+            self.send_bytes(typed.into_bytes());
+        }
+        self.show_note(note, cx);
+    }
+
+    /// Image files dropped on the terminal (#94).
+    fn dropped(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        if self.closed.is_some() {
+            return;
+        }
+        let images = image_files(paths.paths());
+        if images.is_empty() {
+            self.show_note(
+                "Only images can be dropped on a terminal (PNG, JPEG, GIF or WebP).".into(),
+                cx,
+            );
+            return;
+        }
+        cx.emit(TerminalEvent::PasteImages(images));
     }
 
     fn do_paste(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -1604,6 +1649,7 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths, cx)))
             .on_action(cx.listener(Self::find))
             .on_action(
                 cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom_steps + 1, cx)),
@@ -2096,4 +2142,45 @@ fn move_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
     }
     std::fs::copy(from, to)?;
     std::fs::remove_file(from)
+}
+
+/// The images in a clipboard item, as (extension, bytes): image data
+/// (a screenshot), or copied image files.
+fn clipboard_images(item: &gpui::ClipboardItem) -> Vec<(&'static str, Vec<u8>)> {
+    let mut out = Vec::new();
+    for e in item.entries() {
+        match e {
+            gpui::ClipboardEntry::Image(img) => {
+                let ext = match img.format {
+                    gpui::ImageFormat::Png => Some("png"),
+                    gpui::ImageFormat::Jpeg => Some("jpg"),
+                    gpui::ImageFormat::Gif => Some("gif"),
+                    gpui::ImageFormat::Webp => Some("webp"),
+                    _ => None,
+                };
+                if let Some(ext) = ext {
+                    out.push((ext, img.bytes.clone()));
+                }
+            }
+            gpui::ClipboardEntry::ExternalPaths(p) => out.extend(image_files(p.paths())),
+            gpui::ClipboardEntry::String(_) => {}
+        }
+    }
+    out
+}
+
+/// The image files among `paths`, read, as (extension, bytes). Files too
+/// big to paste are left out.
+fn image_files(paths: &[std::path::PathBuf]) -> Vec<(&'static str, Vec<u8>)> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            let ext = opnterm_core::paste::extension("", p.file_name()?.to_str())?;
+            let len = std::fs::metadata(p).ok()?.len();
+            if len as usize > opnterm_core::paste::MAX_BYTES {
+                return None;
+            }
+            Some((ext, std::fs::read(p).ok()?))
+        })
+        .collect()
 }

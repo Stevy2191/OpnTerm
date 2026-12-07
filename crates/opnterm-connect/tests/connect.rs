@@ -527,3 +527,87 @@ async fn tmux_session_starts_and_survives_disconnect() {
     .await;
     let _ = plain.session.input.send(SessionInput::Close).await;
 }
+
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn pasted_images_land_in_their_folder_and_old_ones_go() {
+    let (sftp, _) = open_sftp(&pw_target(2222, "opnterm"), FakePrompter::new(None))
+        .await
+        .unwrap();
+    let folder = format!("~/opnterm-paste-test-{}/shots", std::process::id());
+    let home = sftp.home().await.unwrap();
+    let dir = format!("{home}/opnterm-paste-test-{}/shots", std::process::id());
+    let png = [0x89u8, b'P', b'N', b'G', 1, 2, 3];
+    let jpg = vec![7u8; 300_000];
+
+    // Pasted now; the next paste is "8 days later" (the host's clock
+    // says when a file was written, so the later paste moves instead).
+    let real_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let now = real_now + opnterm_core::paste::KEEP_SECS + 24 * 3600;
+    let stamp = opnterm_core::paste::stamp(now);
+    let first = sftp
+        .paste_images(&folder, &[("png", &png[..])], real_now)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].starts_with(&format!("{dir}/")), "{first:?}");
+
+    // Made the folders; two at once get two names; a file of ours from
+    // over a week ago is deleted, someone else's file is left.
+    sftp.create_file(&format!("{dir}/keep-me.png"))
+        .await
+        .unwrap();
+    let paths = sftp
+        .paste_images(&folder, &[("png", &png[..]), ("jpg", &jpg[..])], now)
+        .await
+        .unwrap();
+    assert_eq!(
+        paths,
+        [format!("{dir}/{stamp}.png"), format!("{dir}/{stamp}.jpg")]
+    );
+    let mut names: Vec<String> = sftp
+        .list(&dir)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            format!("{stamp}.jpg"),
+            format!("{stamp}.png"),
+            "keep-me.png".into()
+        ]
+    );
+    assert_eq!(
+        sftp.stat(&paths[1]).await.unwrap().size,
+        Some(jpg.len() as u64)
+    );
+
+    // The same second again: a new name, nothing overwritten.
+    let again = sftp
+        .paste_images(&folder, &[("png", &png[..])], now)
+        .await
+        .unwrap();
+    assert_eq!(again, [format!("{dir}/{stamp}-2.png")]);
+
+    // Too big: refused before anything is written.
+    let huge = vec![0u8; opnterm_core::paste::MAX_BYTES + 1];
+    assert!(
+        sftp.paste_images(&folder, &[("png", &huge[..])], now)
+            .await
+            .is_err()
+    );
+
+    sftp.remove(
+        &format!("{home}/opnterm-paste-test-{}", std::process::id()),
+        true,
+    )
+    .await
+    .unwrap();
+}

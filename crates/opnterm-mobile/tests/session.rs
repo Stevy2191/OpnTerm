@@ -314,3 +314,47 @@ fn tmux_list_rename_attach_and_end() {
     assert!(!names(&list).contains(&"phone work".to_string()));
     list.disconnect();
 }
+
+#[test]
+#[ignore = "needs docker"]
+fn pasting_an_image_copies_it_and_types_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("opnterm"));
+    let (listener, events) = Listener::new();
+    let term = core.clone().connect(id, 120, 24, listener).unwrap();
+    connect(&term, &events, None);
+    wait_for(&term, &events, "$");
+    term.send_text("wc -c ".into());
+    let png = vec![0x89u8, b'P', b'N', b'G', 0, 1, 2, 3, 4, 5, 6, 7];
+    let note = term
+        .clone()
+        .paste_images(
+            vec![opnterm_mobile::PastedImage {
+                mime: "image/png".into(),
+                name: String::new(),
+                bytes: png,
+            }],
+            String::new(),
+        )
+        .unwrap();
+    assert!(note.starts_with("Image pasted as /"), "{note}");
+    assert!(note.contains("/.cache/opnterm/paste/"), "{note}");
+    term.send_text("\n".into());
+    wait_for(&term, &events, "12 /");
+    // Not an image: refused, nothing typed.
+    assert!(
+        term.clone()
+            .paste_images(
+                vec![opnterm_mobile::PastedImage {
+                    mime: "text/plain".into(),
+                    name: "a.txt".into(),
+                    bytes: b"x".to_vec(),
+                }],
+                String::new(),
+            )
+            .is_err()
+    );
+    term.disconnect();
+}

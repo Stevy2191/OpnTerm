@@ -65,6 +65,10 @@ import io.github.stevy2191.opnterm.session.OpenSession
 import io.github.stevy2191.opnterm.session.SessionStatus
 import io.github.stevy2191.opnterm.term.Modifiers
 import io.github.stevy2191.opnterm.term.TerminalView
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import uniffi.opnterm_mobile.KeyCode
 import uniffi.opnterm_mobile.Prompt
 
@@ -91,6 +95,29 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     LaunchedEffect(revision) { view.refresh() }
     LaunchedEffect(modifiers) { view.modifiers = modifiers }
     LaunchedEffect(status) { if (status == SessionStatus.Connected) view.showKeyboard() }
+    // Images shared to OpnTerm for this host: pasted once connected (#94).
+    val shared by state.shared.collectAsStateWithLifecycle()
+    LaunchedEffect(status, shared) {
+        if (status == SessionStatus.Connected && shared?.hostId == open.host.id) state.takeShared(open)
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isNotEmpty()) state.pasteUris(open, uris)
+    }
+    /** The clipboard's images (no text), if any. */
+    fun clipboardImages(): List<Uri> {
+        val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return emptyList()
+        if (!clip.description.hasMimeType("image/*")) return emptyList()
+        return (0 until clip.itemCount).mapNotNull { i -> clip.getItemAt(i).uri }
+    }
+    /** "Image" key: the clipboard's image, else one picked from the phone. */
+    val pasteImage = {
+        val clip = clipboardImages()
+        if (clip.isNotEmpty()) {
+            state.pasteUris(open, clip)
+        } else {
+            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+    }
 
     BackHandler { state.go(Screen.Hosts) }
 
@@ -127,8 +154,13 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Paste") }, onClick = {
                         menu = false
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { open.session?.paste(it) }
+                        val images = clipboardImages()
+                        if (images.isNotEmpty()) {
+                            state.pasteUris(open, images)
+                        } else {
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { open.session?.paste(it) }
+                        }
                     })
                     DropdownMenuItem(text = { Text("Copy all text") }, onClick = {
                         menu = false
@@ -206,7 +238,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 }
             }
         }
-        ExtraKeys(view, modifiers) { modifiers = it }
+        ExtraKeys(view, modifiers, onImage = pasteImage) { modifiers = it }
     }
 
     prompts.firstOrNull()?.let { p -> PromptDialog(open, p) }
@@ -215,7 +247,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
 
 /** Esc, Ctrl, Alt, Tab, arrows and symbols that soft keyboards hide. */
 @Composable
-private fun ExtraKeys(view: TerminalView, modifiers: Modifiers, setModifiers: (Modifiers) -> Unit) {
+private fun ExtraKeys(view: TerminalView, modifiers: Modifiers, onImage: () -> Unit, setModifiers: (Modifiers) -> Unit) {
     @Composable
     fun KeyButton(label: String, active: Boolean = false, onClick: () -> Unit) {
         Box(
@@ -263,6 +295,8 @@ private fun ExtraKeys(view: TerminalView, modifiers: Modifiers, setModifiers: (M
         KeyButton("End") { view.key(KeyCode.End) }
         KeyButton("PgUp") { view.key(KeyCode.PageUp) }
         KeyButton("PgDn") { view.key(KeyCode.PageDown) }
+        // Pastes the clipboard's image, or one picked from the phone (#94).
+        KeyButton("Image") { onImage() }
     }
 }
 

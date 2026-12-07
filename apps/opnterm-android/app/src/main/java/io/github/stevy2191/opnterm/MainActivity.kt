@@ -2,6 +2,8 @@
 package io.github.stevy2191.opnterm
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -40,12 +42,39 @@ class MainActivity : FragmentActivity() {
                 }
             },
         )
+        if (savedInstanceState == null) receive(intent)
         setContent {
             OpnTermTheme {
                 val screen by state.screen.collectAsStateWithLifecycle()
                 AppRoot(state, screen, this)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    /** Images shared to OpnTerm: pasted into a host's terminal (#94). */
+    private fun receive(intent: Intent?) {
+        val uris: List<Uri> = when (intent?.action) {
+            Intent.ACTION_SEND -> listOfNotNull(
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                },
+            )
+            Intent.ACTION_SEND_MULTIPLE ->
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION") intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                } ?: emptyList()
+            else -> emptyList()
+        }
+        state.receiveShare(uris)
     }
 
     /** The "sessions open" notification needs this on Android 13+. */

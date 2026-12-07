@@ -95,6 +95,7 @@ fun HostsScreen(state: AppState) {
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     var choosingAutoLock by remember { mutableStateOf(false) }
     val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
+    val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
     val update by state.updater.state.collectAsStateWithLifecycle()
     val networksLine by state.networksLine.collectAsStateWithLifecycle()
     val servers by state.servers.collectAsStateWithLifecycle()
@@ -140,6 +141,10 @@ fun HostsScreen(state: AppState) {
                             DropdownMenuItem(
                                 text = { Text("Auto-lock: " + AppState.autoLockLabel(autoLock).lowercase()) },
                                 onClick = { overflow = false; choosingAutoLock = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Paste images: " + if (pasteImages) "on" else "off") },
+                                onClick = { overflow = false; state.setPasteImages(!pasteImages) },
                             )
                             HorizontalDivider()
                             if (state.updater.supported) {
