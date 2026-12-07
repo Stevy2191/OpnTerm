@@ -80,6 +80,23 @@ async fn pinned_or_pin(net: &Net) -> Option<[u8; 32]> {
     pinned(net).await
 }
 
+/// Keeps `plan`'s host's credential on the server, so the server checks
+/// the host, without opening a session.
+pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String> {
+    let pinned = pinned_or_pin(net).await;
+    let target = plan.server_target()?;
+    server_run::keep(
+        &net.client,
+        &net.shared,
+        pinned.as_ref(),
+        net.shared.user().id,
+        plan.host.0,
+        &target,
+        true,
+    )
+    .await
+}
+
 /// Hands `plan`'s host to the server and starts a session of `kind` there.
 /// A host key the server saw for the first time is asked about here, as
 /// when connecting from the tab, and the start tried once more with it.

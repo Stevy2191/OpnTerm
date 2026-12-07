@@ -83,8 +83,14 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   row in All workspaces, marked "also in ...", counted once, and checked over one
   connection; each workspace on its own still lists its copy.
   A narrow window drops columns; the header's **+N** names them and each host's
-  tooltip shows their values. The web page shows a card per host (or a table that
-  scrolls sideways, the host column pinned).
+  tooltip shows their values.
+- On the server's web page the Dashboard is two cards (hosts, with how many are online
+  and not checked, and how many need attention) and then a card per host (or a table
+  that scrolls sideways, the host column pinned). A host that needs attention says why
+  on its own card, and its dot in the sidebar turns orange. Hosts the server can't
+  check yet say why; when it is only because the server doesn't have their login,
+  **Let the server check them…** hands it over for all of them at once (as level 2,
+  "Credential kept on the server", would at the next session).
 - Every host gets a quick up/down check (30 s by default). SSH hosts also run one
   read-only command every 60 s that reads CPU, memory, disks and Docker containers;
   it never uses sudo and changes nothing. Turn this off per host or folder (host
@@ -222,10 +228,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   live preview of the selected pane. Create, rename, split and kill sessions, windows
   and panes, and **Attach** opens a terminal tab in that session at the window and pane
   you picked.
-- On the server's web page, **tmux sessions** on an SSH host's menu opens a terminal
-  tab with tmux's own tree of every session, window and pane, previewed: Enter
-  attaches, `x` kills, and once attached prefix-`$` renames. GNU screen isn't
-  supported yet.
+- On the server's web page, an SSH host's tmux button (⧉, next to **>_** and the
+  folder; or tmux sessions on its menu) opens a tab listing the host's tmux sessions,
+  with **Connect**, **Rename** and **End** for each and **New session**. With Start in
+  tmux on, opening a host that already runs tmux sessions shows that list first: pick
+  a session to attach to it, or start a new one. GNU screen isn't supported yet.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

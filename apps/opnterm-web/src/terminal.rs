@@ -117,6 +117,8 @@ pub struct Tab {
     pub tmux: Option<String>,
     /// A Files tab (SFTP) rather than a terminal.
     pub files: bool,
+    /// A tab listing the host's tmux sessions rather than a terminal.
+    pub tmux_list: Option<crate::tmux::Mode>,
     /// The session on the server this tab is attached to (server
     /// sessions). Closing the tab leaves it running there.
     pub server: Option<uuid::Uuid>,
@@ -270,6 +272,8 @@ impl Terms {
     pub(crate) fn add_tab(&self, mut tab: Tab, place: Place, ready: impl FnOnce(u32)) -> u32 {
         let kind = if tab.files {
             TabKind::Files(tab.host)
+        } else if tab.tmux_list.is_some() {
+            TabKind::Tmux(tab.host)
         } else {
             TabKind::Host(tab.host)
         };
@@ -361,6 +365,7 @@ impl Terms {
     /// Ends a tab's session and removes it.
     pub fn close(&self, id: u32) {
         crate::files::close(id);
+        crate::tmux::close(id);
         if let Some(l) = self.live.try_update_value(|l| l.remove(&id)).flatten() {
             if let Some(s) = &l.session {
                 s.close();
@@ -602,14 +607,51 @@ pub fn quick_connect(
     open_host(ctx, terms, ws, id, Place::Here);
 }
 
+/// Opens a terminal to `host`. With "Start in tmux" on, the host's running
+/// tmux sessions are shown first (when there are any) to pick one or start
+/// a new one.
 pub fn open_host(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
-    open_host_as(ctx, terms, workspace, host, place, false);
+    open_host_as(ctx, terms, workspace, host, place, Start::Pick);
 }
 
-/// A tab that browses the host's tmux sessions (#85): tmux's own tree of
-/// sessions, windows and panes.
-pub fn open_tmux_browser(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId) {
-    open_host_as(ctx, terms, workspace, host, Place::Here, true);
+/// Opens a terminal attached to the tmux session `session`, or to a new one
+/// (named apart from `existing`, the sessions already running).
+pub fn open_host_in_tmux(
+    ctx: Ctx,
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    place: Place,
+    session: Option<String>,
+    existing: Vec<String>,
+) {
+    open_host_as(
+        ctx,
+        terms,
+        workspace,
+        host,
+        place,
+        Start::Tmux { session, existing },
+    );
+}
+
+/// How a terminal starts.
+enum Start {
+    /// As the host's settings say; with tmux on, pick a session first.
+    Pick,
+    /// In this tmux session, or a new one apart from `existing`.
+    Tmux {
+        session: Option<String>,
+        existing: Vec<String>,
+    },
+}
+
+/// Whether connecting asks for a login (then the session list is skipped,
+/// so the login is not asked twice).
+fn asks_login(p: &ConnectPlan) -> bool {
+    std::iter::once(&p.target)
+        .chain(p.jumps.iter())
+        .any(|h| matches!(h.login, opnterm_web_core::connect::Login::Ask { .. }))
 }
 
 fn open_host_as(
@@ -618,24 +660,47 @@ fn open_host_as(
     workspace: WorkspaceId,
     host: HostId,
     place: Place,
-    browse: bool,
+    start: Start,
 ) {
     if !ctx.server.get_untracked().browser_terminals() {
         ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
         return;
     }
-    let taken: Vec<String> = terms
+    let mut taken: Vec<String> = terms
         .tabs
         .get_untracked()
         .iter()
         .filter(|t| t.host == host)
         .filter_map(|t| t.tmux.clone())
         .collect();
+    if let Start::Tmux { existing, .. } = &start {
+        taken.extend(existing.iter().cloned());
+    }
     let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
     let planned = ctx.with_workspace(workspace, |w| plan_for(ctx, w, host, &refs));
     let p = match planned {
-        Some(Ok(p)) if browse => p.browsing_tmux(),
-        Some(Ok(p)) => p,
+        Some(Ok(mut p)) => {
+            match start {
+                Start::Pick if p.tmux_session.is_some() && !asks_login(&p) => {
+                    crate::tmux::open(ctx, terms, workspace, host, crate::tmux::Mode::Pick, place);
+                    return;
+                }
+                Start::Tmux {
+                    session: Some(name),
+                    ..
+                } => p.tmux_session = Some(name),
+                // New session, from the tmux tab: in tmux even when the
+                // host does not start in it.
+                Start::Tmux { session: None, .. } if p.tmux_session.is_none() => {
+                    p.tmux_session = Some(opnterm_web_core::core::tmux::tmux_session_name(
+                        &p.target.name,
+                        &refs,
+                    ));
+                }
+                _ => {}
+            }
+            p
+        }
         Some(Err(e)) => {
             ctx.plan_error(workspace, &e);
             return;
@@ -661,16 +726,13 @@ fn open_host_as(
         }
         let tab = Tab {
             id: 0,
-            title: if browse {
-                format!("tmux: {}", p.target.name)
-            } else {
-                p.target.name.clone()
-            },
+            title: p.target.name.clone(),
             workspace,
             host,
             state: TabState::Connecting,
             tmux: p.tmux_session.clone(),
             files: false,
+            tmux_list: None,
             server: None,
         };
         // The terminal view starts the connection once it is on the page.
@@ -924,6 +986,7 @@ pub fn attach_running(
         state: TabState::Connecting,
         tmux: None,
         files: false,
+        tmux_list: None,
         server: Some(session),
     };
     terms.add_tab(tab, Place::Here, |id| {
@@ -1025,6 +1088,8 @@ pub fn Bench() -> impl IntoView {
                         >
                             {if t.files {
                                 view! { <FilesView id=id workspace=t.workspace host=t.host /> }.into_any()
+                            } else if let Some(mode) = t.tmux_list {
+                                view! { <crate::tmux::TmuxView id=id workspace=t.workspace host=t.host mode=mode /> }.into_any()
                             } else {
                                 view! { <TerminalView id=id /> }.into_any()
                             }}

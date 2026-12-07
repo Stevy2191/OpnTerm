@@ -213,11 +213,12 @@ with Browser(1300, 900) as b:
     # The Server page (#76): the sidebar shows only hosts, each with a marker
     # when something of it runs or is kept on the server; the title bar's
     # Server button counts the running sessions and opens the page, with
+    # (one dot per host row: its status; nothing more),
     # Running sessions, Kept hosts and Scheduled snippets.
     b.wait("!!document.querySelector('.server-toggle .server-count')", "the running count", 45)
     assert b.js("document.querySelector('.server-toggle .server-count').innerText.trim()") == "1"
     assert not b.js("!!document.querySelector('.sidebar .running-list')"), "lists left in the sidebar"
-    b.wait("!!window.__row('cred-gone').querySelector('.on-server.running')", "the host's marker", 45)
+    assert not b.js("!!window.__row('cred-gone').querySelector('.on-server')"), "a second dot on the row"
     b.js("window.__context(window.__row('cred-gone'))")
     items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the host menu")
     assert "Attach to the session on the server" in items, items
@@ -231,7 +232,7 @@ with Browser(1300, 900) as b:
     assert b.js("!!document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')")
     assert b.js("document.querySelector('.server-toggle').getAttribute('aria-pressed')") == "true"
     b.shot("w17-6-server.png")
-    print("6b the Server page: running, kept and scheduled, out of the sidebar; marker and Attach")
+    print("6b the Server page: running, kept and scheduled, out of the sidebar; Attach")
 
     b.sync_now()
     b.assert_clean("7")

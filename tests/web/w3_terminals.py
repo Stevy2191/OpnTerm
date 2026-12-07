@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Terminals (phase W3): SSH with a saved password and a saved key, the host
 key question, keyboard-interactive sign-in, Telnet direct (with its warning)
-and through a jump host, tmux surviving a reconnect and its sessions' tree, the PTY following the
+and through a jump host, tmux surviving a reconnect, its sessions' list (rename, connect) and
+the list shown before connecting, the PTY following the
 window size, locking with sessions open, closing and signing out."""
 import json
 import os
@@ -111,9 +112,17 @@ with Browser(1300, 800) as b:
     wait_screen("login:", "the Telnet login through the jump host", 30)
     print("7 Telnet through a jump host, no warning")
 
-    # tmux: the session survives a dropped connection.
+    # tmux: the session survives a dropped connection. When the host
+    # already runs one, the list comes first: Connect attaches to it.
+    tmux_tab = ".tabview:not(.hidden) .tmux-tab"
+    names = "[...document.querySelectorAll('%s .tmux-name')].map(n => n.innerText.trim())" % tmux_tab
     hosts()
     connect("tmux-box")
+    b.wait("!!document.querySelector('%s .tmux-connect') || !!" % tmux_tab
+           + ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes('$')", "the list or the shell", 30)
+    if b.js("!!document.querySelector('%s .tmux-connect')" % tmux_tab):
+        b.js("document.querySelector('%s .tmux-connect').click()" % tmux_tab)
+    wait_screen("$", "the tmux shell", 30)
     time.sleep(3)
     b.type("export MARK=kept-$((40+2))")
     time.sleep(0.5)
@@ -126,15 +135,39 @@ with Browser(1300, 800) as b:
     wait_screen("kept-42", "the same tmux session")
     print("8 reconnected to the same tmux session")
 
-    # #85: the host's tmux sessions, in tmux's own tree (windows and panes).
-    b.row_menu("tmux-box", "tmux sessions")
+    # The host's tmux button: its sessions, each with Connect, Rename, End.
+    hosts()
+    b.js("window.__row('tmux-box').querySelector('.tmux-btn').click()")
     b.wait("[...document.querySelectorAll('.tabstrip .tab-title')].some(t => t.innerText.trim() == 'tmux: tmux-box')",
            "the tmux sessions tab", 20)
-    wait_screen("windows", "the session tree", 30)
-    tree = b.js(ACTIVE + ".querySelector('.xterm-rows').innerText")
-    assert "opnterm-tmux-box" in tree, tree
+    b.wait(names + ".includes('opnterm-tmux-box')", "the session in the list", 30)
     b.shot("w3-8b-tmux-sessions.png")
-    print("8b tmux sessions: the tree lists opnterm-tmux-box")
+    b.js("[...document.querySelectorAll('%s .tmux-session')].find(r => r.querySelector('.tmux-name').innerText.trim() == 'opnterm-tmux-box')"
+         ".querySelector('.tmux-rename-btn').click()" % tmux_tab)
+    b.wait("!!document.querySelector('%s .tmux-rename input')" % tmux_tab, "the rename field")
+    b.js("""(() => { const i = document.querySelector('%s .tmux-rename input');
+        i.value = 'work'; i.dispatchEvent(new Event('input', {bubbles: true}));
+        i.form.requestSubmit(); })()""" % tmux_tab)
+    b.wait(names + ".includes('work') && !" + names + ".includes('opnterm-tmux-box')", "the renamed session", 20)
+    print("8b tmux button: lists opnterm-tmux-box, renamed it to work")
+
+    # Opening the host again with a session running: the list comes first;
+    # Connect attaches to it (the mark is still there).
+    hosts()
+    connect("tmux-box")
+    b.wait(names + ".includes('work')", "the running sessions before the terminal", 30)
+    assert b.js("!!document.querySelector('%s .tmux-new')" % tmux_tab)
+    b.shot("w3-8c-tmux-pick.png")
+    b.js("[...document.querySelectorAll('%s .tmux-session')].find(r => r.querySelector('.tmux-name').innerText.trim() == 'work')"
+         ".querySelector('.tmux-connect').click()" % tmux_tab)
+    wait_screen("$", "the attached session", 30)
+    time.sleep(3)
+    b.type("echo $MARK-again")
+    wait_screen("kept-42-again", "the same session, picked from the list")
+    # The fixture outlives the run: leave no session behind.
+    b.type("tmux kill-server")
+    time.sleep(1)
+    print("8c connecting with a session running: picked it from the list, attached")
 
     # Locked: terminals hidden, still running after unlocking.
     b.settings("Lock")

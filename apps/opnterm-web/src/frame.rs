@@ -366,6 +366,16 @@ fn split(ctx: Ctx, id: u32, dir: SplitDir) {
     };
     if t.files {
         crate::files::open_files(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
+    } else if t.tmux_list.is_some() {
+        let mode = crate::tmux::Mode::Monitor;
+        crate::tmux::open(
+            ctx,
+            terms,
+            t.workspace,
+            t.host,
+            mode,
+            Place::Split(pane, dir),
+        );
     } else {
         open_host(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
     }
@@ -417,7 +427,8 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 out.push(act("tmux sessions", move || {
                     ctx.workspace.set(Some(ws));
                     ctx.selected.set(Some(Sel::Host(h)));
-                    crate::terminal::open_tmux_browser(ctx, ctx.terms, ws, h);
+                    let mode = crate::tmux::Mode::Monitor;
+                    crate::tmux::open(ctx, ctx.terms, ws, h, mode, Place::Here);
                     leave_drawer(ctx);
                 }));
             }
@@ -714,7 +725,13 @@ fn host_tones(ctx: Ctx, monitor: Monitor) -> HashMap<HostId, &'static str> {
                 v.workspaces
                     .iter()
                     .flat_map(|w| metrics::dashboard(w, m, "", now).rows)
-                    .map(|r| (r.host, if r.stale { "warn" } else { r.badge.tone() }))
+                    .map(|r| {
+                        let tone = match r.badge.tone() {
+                            "ok" if r.stale || !r.attention.is_empty() => "warn",
+                            t => t,
+                        };
+                        (r.host, tone)
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -750,13 +767,6 @@ pub(crate) fn Sidebar() -> impl IntoView {
         .unwrap_or_default()
     };
     let tones = Memo::new(move |_| host_tones(ctx, monitor));
-    let on_server = Memo::new(move |_| {
-        let on = ctx.on_server;
-        on.running.with(|r| {
-            on.kept
-                .with(|k| crate::server_page::marks(r.as_ref(), k.as_ref().map(|k| &k.stored)))
-        })
-    });
     let notes = move || {
         ctx.with_vault(|v| {
             let mut n = notices(v.unreadable, v.newer);
@@ -833,7 +843,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     sections()
                         .into_iter()
                         .map(|(ws, name, rows)| {
-                            section(ctx, ws, name, rows, tones, on_server, terminals)
+                            section(ctx, ws, name, rows, tones, terminals)
                         })
                         .collect_view()
                 }}
@@ -975,7 +985,6 @@ fn section(
     name: String,
     rows: Vec<Row>,
     tones: Memo<HashMap<HostId, &'static str>>,
-    on_server: Memo<HashMap<HostId, crate::server_page::Marks>>,
     terminals: bool,
 ) -> impl IntoView {
     let menu = context_menu(ctx, Target::Workspace(ws));
@@ -1001,8 +1010,7 @@ fn section(
                         folder_row(ctx, ws, id, depth, name, expanded, sort).into_any()
                     }
                     Row::Host { id, depth, name, address, protocol, badge } => host_row(
-                        ctx, ws, id, depth, name, address, protocol, badge, tones, on_server,
-                        terminals,
+                        ctx, ws, id, depth, name, address, protocol, badge, tones, terminals,
                     )
                     .into_any(),
                 })
@@ -1105,7 +1113,6 @@ fn host_row(
     protocol: &'static str,
     badge: Option<&'static str>,
     tones: Memo<HashMap<HostId, &'static str>>,
-    on_server: Memo<HashMap<HostId, crate::server_page::Marks>>,
     terminals: bool,
 ) -> impl IntoView {
     let menu = context_menu(ctx, Target::Host(ws, id));
@@ -1113,10 +1120,17 @@ fn host_row(
     let connectable = terminals && (protocol == "SSH" || protocol == "Telnet");
     let files = terminals && protocol == "SSH";
     let monitored = move || tones.with(|t| t.contains_key(&id));
+    // One dot: the server's view of the host (amber when it needs
+    // attention). What runs on the server is on the Server page.
     let dot = move || {
-        tones
-            .with(|t| t.get(&id).copied())
-            .map(|tone| view! { <span class=format!("dot {tone}")></span> })
+        tones.with(|t| t.get(&id).copied()).map(|tone| {
+            let title = match tone {
+                "ok" => "Online",
+                "err" => "Down, or its host key changed",
+                _ => "Needs attention: open its metrics",
+            };
+            view! { <span class=format!("dot {tone}") title=title aria-label=title></span> }
+        })
     };
     let title = format!("{name}\n{address}");
     view! {
@@ -1157,23 +1171,6 @@ fn host_row(
                     </span>
                 })}
                 <span class="proto">{protocol}</span>
-                {move || {
-                    on_server
-                        .with(|m| m.get(&id).copied())
-                        .and_then(|m| m.title().map(|t| (m, t)))
-                        .map(|(m, t)| view! {
-                            <span
-                                class="on-server"
-                                class:running=m.running
-                                title=t
-                                aria-label=t
-                                on:click=move |ev| {
-                                    ev.stop_propagation();
-                                    crate::server_page::open(ctx);
-                                }
-                            ></span>
-                        })
-                }}
                 {dot}
             </div>
             <div class="line sub">
@@ -1207,6 +1204,22 @@ fn host_row(
                             }
                         >
                             <span class="glyph-folder"></span>
+                        </button>
+                    })}
+                    {files.then(|| view! {
+                        <button
+                            type="button"
+                            class="rb tmux-btn"
+                            tabindex="-1"
+                            title="tmux sessions"
+                            aria-label="tmux sessions"
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                let mode = crate::tmux::Mode::Monitor;
+                                crate::tmux::open(ctx, ctx.terms, ws, id, mode, Place::Here);
+                            }
+                        >
+                            "\u{29c9}"
                         </button>
                     })}
                     <Show when=monitored>
@@ -1487,6 +1500,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) ->
                 <span class=dot></span>
                 <span class="tab-title">{t.title.clone()}</span>
                 {t.files.then(|| view! { <span class="tab-badge">"FILES"</span> })}
+                {t.tmux_list.is_some().then(|| view! { <span class="tab-badge">"TMUX"</span> })}
                 {t.server.is_some().then(|| view! {
                     <span
                         class="tag-server"
@@ -1579,7 +1593,13 @@ pub(crate) fn StatusBar() -> impl IntoView {
             })
             .flatten();
         let (proto, address) = host.unwrap_or(("", String::new()));
-        let kind = if t.files { "SFTP" } else { proto };
+        let kind = if t.files {
+            "SFTP"
+        } else if t.tmux_list.is_some() {
+            "tmux sessions"
+        } else {
+            proto
+        };
         let mut s = if address.is_empty() {
             kind.to_string()
         } else {
@@ -1602,7 +1622,7 @@ pub(crate) fn StatusBar() -> impl IntoView {
     };
     let size = move || {
         let id = terms.active.get()?;
-        if tab().is_some_and(|t| t.files) {
+        if tab().is_some_and(|t| t.files || t.tmux_list.is_some()) {
             return None;
         }
         terms

@@ -260,13 +260,6 @@ button:disabled { opacity: 0.6; cursor: default; }
   background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat;
 }
 .server-count { background: var(--accent); }
-/* A host with a session running, or kept, on the server: a small ring
-   (filled while a session runs). Clicking it opens the Server page. */
-.on-server {
-  width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; margin-left: 6px;
-  border: 1.5px solid var(--accent); cursor: pointer;
-}
-.on-server.running { background: var(--accent); }
 .server-page { display: flex; flex-direction: column; gap: 16px; }
 .server-page > h1, .server-page > p, .server-page .card { margin: 0; }
 .server-page .running-list { margin-top: 0; border-top: 0; padding-top: 0; }
@@ -335,7 +328,24 @@ button:disabled { opacity: 0.6; cursor: default; }
 .split-page > .card { margin: 0; }
 .dashboard-page { display: flex; flex-direction: column; gap: 12px; }
 .dashboard-page h1 { margin: 0; }
-.dashboard-page .dash-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dashboard-page .dash-cards { grid-template-columns: repeat(2, minmax(0, 260px)); }
+.dash-card.warn { border-color: var(--warn); }
+.dash-card.warn .num { color: var(--warn); }
+/* Hosts whose logins the server lacks: one line and one button. */
+.dash-keep {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--border);
+  border-left: 3px solid var(--warn); border-radius: 8px; background: var(--card);
+}
+.dash-keep p { margin: 0; }
+.dash-keep .actions { justify-content: flex-start; }
+.dash-keep .keep-failed { margin: 0; padding-left: 18px; }
+.dash-keep .keep-failed:empty { display: none; }
+.hc-attention { color: var(--warn); font-weight: 500; }
+.host-card.unchecked-row { cursor: default; opacity: .8; }
+.host-card.unchecked-row:hover { background: inherit; }
+.host-card.unchecked-row .why { line-height: 1.35; }
+.host-card.unchecked-row button { align-self: flex-start; }
+.dash-head .dash-updated { flex: 1; }
 .dashboard-page > .card { width: 100%; margin: 0; }
 .dash-hosts { padding: 12px 16px; }
 /* The Dashboard's Cards or Table switch, and a card per host (#67). */
@@ -1425,3 +1435,18 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .palette-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .palette-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .palette-none { padding: 10px 14px; margin: 0; }
+
+/* The tmux tab (tmux.rs): the host's sessions, each with Connect, Rename, End. */
+.tmux-tab { height: 100%; overflow: auto; padding: 16px 20px; box-sizing: border-box; background: var(--bg); }
+.tmux-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.tmux-head h2 { margin: 0; font-size: 1.05rem; }
+.tmux-head .spacer { flex: 1; }
+.tmux-sessions { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-width: 760px; }
+.tmux-session { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.tmux-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tmux-name { font-weight: 600; font-family: var(--mono, monospace); }
+.tmux-windows { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tmux-session .actions { display: flex; gap: 6px; flex: none; }
+.tmux-rename { display: flex; gap: 6px; align-items: center; }
+.tmux-rename input { min-width: 0; width: 200px; }
+.rb.tmux-btn { font-size: 13px; }

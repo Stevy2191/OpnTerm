@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
-pub(crate) use opnterm_web_core::on_server::{Marks, marks, running_terminal};
+pub(crate) use opnterm_web_core::on_server::running_terminal;
 use opnterm_web_core::proto::server_sessions::RunningList;
 use opnterm_web_core::server::{self, Kept};
 use opnterm_web_core::session::Net;

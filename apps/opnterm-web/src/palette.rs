@@ -43,7 +43,13 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         target,
     };
     for t in ctx.terms.tabs.get_untracked() {
-        let what = if t.files { "Files" } else { "Terminal" };
+        let what = if t.files {
+            "Files"
+        } else if t.tmux_list.is_some() {
+            "tmux sessions"
+        } else {
+            "Terminal"
+        };
         v.push(tab(&t.title, what.to_string(), Target::Tab(t.id)));
     }
     ctx.with_vault(|vault| {

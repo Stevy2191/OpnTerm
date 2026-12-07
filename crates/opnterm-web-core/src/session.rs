@@ -628,6 +628,103 @@ pub async fn open_sftp(
     })
 }
 
+/// The most output kept from one command.
+const COMMAND_MAX_BYTES: usize = 1 << 20;
+/// How long a command may run.
+const COMMAND_TIMEOUT_MS: u32 = 20_000;
+
+/// Signs in to the target of `plan` (SSH only) to run commands on it, for
+/// the tmux tab: listing, renaming and ending tmux sessions. Its own
+/// connection, as the Files tab's.
+pub async fn open_commands(
+    net: &Net,
+    plan: &ConnectPlan,
+    ask: Rc<dyn Ask>,
+) -> Result<CommandConn, String> {
+    if plan.protocol != RelayProtocol::Ssh {
+        return Err(format!(
+            "{} is a Telnet host. tmux sessions need SSH.",
+            plan.target.name
+        ));
+    }
+    let (qtx, qrx) = mpsc::unbounded();
+    answer_questions(ask.clone(), qrx);
+    let (stream, hops, _note) = reach(net, plan, &ask, &qtx).await?;
+    let conn = Rc::new(sign_in(stream, &plan.target, &plan.known_hosts, &ask, &qtx, hops).await?);
+    keepalive(&conn, plan.target.keepalive_secs);
+    Ok(CommandConn {
+        conn,
+        name: plan.target.name.clone(),
+    })
+}
+
+/// An SSH connection that runs one command at a time (no terminal).
+pub struct CommandConn {
+    conn: Rc<Conn>,
+    name: String,
+}
+
+impl CommandConn {
+    /// Runs `command`; its output (stdout then stderr) and exit status.
+    pub async fn run(&self, command: &str) -> Result<(String, Option<u32>), String> {
+        let fail = |e: russh::Error| ssh_error(&self.name, e.into());
+        let mut ch = self
+            .conn
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(fail)?;
+        ch.exec(true, command.as_bytes()).await.map_err(fail)?;
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut status = None;
+        let no_prompt = AtomicUsize::new(0);
+        let done = deadline(
+            async {
+                while let Some(msg) = ch.wait().await {
+                    match msg {
+                        ChannelMsg::Data { data } if out.len() < COMMAND_MAX_BYTES => {
+                            out.extend_from_slice(&data)
+                        }
+                        ChannelMsg::ExtendedData { data, .. } if err.len() < COMMAND_MAX_BYTES => {
+                            err.extend_from_slice(&data)
+                        }
+                        ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                        ChannelMsg::Failure => {
+                            return Err(format!("{} refused to run the command.", self.name));
+                        }
+                        ChannelMsg::Close => break,
+                        _ => {}
+                    }
+                }
+                Ok(())
+            },
+            COMMAND_TIMEOUT_MS,
+            &no_prompt,
+        )
+        .await;
+        match done {
+            Some(Ok(())) => {}
+            Some(Err(e)) => return Err(e),
+            None => {
+                let _ = ch.close().await;
+                return Err(format!("{} did not answer in time.", self.name));
+            }
+        }
+        out.extend_from_slice(&err);
+        Ok((String::from_utf8_lossy(&out).into_owned(), status))
+    }
+
+    /// Whether the connection is gone.
+    pub fn closed(&self) -> bool {
+        self.conn.handle.is_closed()
+    }
+
+    pub async fn close(&self) {
+        self.conn.close().await;
+    }
+}
+
 /// SFTP for the Files tab: on its own SSH connection from the tab (see
 /// [`open_sftp`]), or on a session the server runs
 /// ([`crate::server::open_sftp`]).

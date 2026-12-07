@@ -155,6 +155,43 @@ pub async fn start<T: Transport>(
     }
 }
 
+/// Keeps the host's credential on the server (level 2) without starting a
+/// session, so the server can check the host ("Let the server check these
+/// hosts" on the Dashboard). Errors are ready to show.
+#[allow(clippy::too_many_arguments)]
+pub async fn keep<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    pinned: Option<&[u8; 32]>,
+    user: Uuid,
+    host: Uuid,
+    target: &Target,
+    metrics: bool,
+) -> Result<(), String> {
+    let status = crate::server_sessions(client, shared)
+        .await
+        .map_err(|e| e.user_message())?;
+    if effective_level(&status, Level::Stored) != Some(Level::Stored) {
+        return Err("The server does not keep credentials for your account.".into());
+    }
+    let bundle = pin::seal_for(
+        pinned,
+        status.key.as_ref().map(|k| k.as_bytes()),
+        user,
+        host,
+        Level::Stored,
+        crate::unix_now() as i64,
+        target,
+    )
+    .map_err(|e| match e {
+        SyncError::SessionsKey(p) => p.user_message(),
+        e => e.user_message(),
+    })?;
+    crate::store_credential(client, shared, host, &StoreRequest { bundle, metrics })
+        .await
+        .map_err(|e| e.user_message())
+}
+
 /// The level a start uses: the host's, or level 1 for a level 2 host while
 /// the server keeps no credentials. `None`: not on for this account.
 pub fn effective_level(status: &Status, wanted: Level) -> Option<Level> {

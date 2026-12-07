@@ -31,14 +31,12 @@ const GRAPH_H: f64 = 100.0;
 pub(crate) struct Monitor {
     /// `None` before the first answer.
     pub(crate) data: RwSignal<Option<Result<ServerMetrics, String>>>,
-    pub(crate) filter: RwSignal<String>,
 }
 
 impl Monitor {
     pub(crate) fn new() -> Self {
         Monitor {
             data: RwSignal::new(None),
-            filter: RwSignal::new(String::new()),
         }
     }
 }
@@ -88,13 +86,13 @@ pub(crate) fn poll(ctx: Ctx, monitor: Monitor) {
     }
 }
 
-/// The Dashboard of the shown workspace, its rows filtered by `filter`.
-fn model(ctx: Ctx, monitor: Monitor, filter: &str) -> Option<Result<Dashboard, String>> {
+/// The Dashboard of the shown workspace.
+fn model(ctx: Ctx, monitor: Monitor) -> Option<Result<Dashboard, String>> {
     let now = browser::unix_ms();
     monitor.data.with(|d| {
         d.as_ref().map(|r| match r {
             Ok(m) => Ok(ctx
-                .with_ws_tracked(|w| metrics::dashboard(w, m, filter, now))
+                .with_ws_tracked(|w| metrics::dashboard(w, m, "", now))
                 .unwrap_or_default()),
             Err(e) => Err(e.clone()),
         })
@@ -128,124 +126,137 @@ fn meter(pct: Option<u8>) -> impl IntoView {
     }
 }
 
-/// The Dashboard's side: the totals and what needs attention.
+/// The Dashboard's top: how many hosts and how many need attention, and,
+/// when the server lacks some hosts' logins, the way to hand them over.
 #[component]
 pub(crate) fn DashboardSide() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let monitor = expect_context::<Monitor>();
-    let dash = move || model(ctx, monitor, &monitor.filter.get()).and_then(Result::ok);
-    let card = move |label: &'static str, value: Box<dyn Fn() -> String + Send + Sync>| {
-        view! {
-            <div class="dash-card">
-                <span class="num">{value}</span>
-                <span class="muted small">{label}</span>
-            </div>
-        }
-    };
+    let dash = move || model(ctx, monitor).and_then(Result::ok);
     view! {
         <div class="dash-cards">
-            {card("online", Box::new(move || {
-                dash().map_or("\u{2014}".into(), |d| format!("{} / {}", d.online, d.rows.len()))
-            }))}
-            {card("need attention", Box::new(move || {
-                dash().map_or("\u{2014}".into(), |d| d.attention.to_string())
-            }))}
+            <div class="dash-card" id="dash-hosts-total">
+                <span class="num">{move || dash().map_or("\u{2014}".into(), |d| {
+                    (d.rows.len() + d.not_checked).to_string()
+                })}</span>
+                <span class="muted small">{move || dash().map_or(String::new(), |d| {
+                    let mut t = format!("hosts \u{b7} {} online", d.online);
+                    if d.not_checked > 0 {
+                        t.push_str(&format!(" \u{b7} {} not checked", d.not_checked));
+                    }
+                    t
+                })}</span>
+            </div>
+            <div
+                class="dash-card"
+                id="dash-attention"
+                class:warn=move || dash().is_some_and(|d| d.attention > 0)
+            >
+                <span class="num">{move || dash().map_or("\u{2014}".into(), |d| d.attention.to_string())}</span>
+                <span class="muted small">"need attention"</span>
+            </div>
         </div>
-        <input
-            type="search"
-            placeholder="Search hosts"
-            aria-label="Search hosts"
-            prop:value=move || monitor.filter.get()
-            on:input=move |ev| monitor.filter.set(event_target_value(&ev))
-        />
-        <h3 class="small">"Needs attention"</h3>
-        <ul class="rows">
-            {move || {
-                dash()
-                    .map(|d| d.rows)
-                    .unwrap_or_default()
+        <KeepLogins />
+    }
+}
+
+/// "N hosts aren't checked: the server doesn't have their logins" and the
+/// one button that keeps them there (after saying so), instead of opening
+/// a session to each.
+#[component]
+fn KeepLogins() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let monitor = expect_context::<Monitor>();
+    let waiting = move || {
+        model(ctx, monitor)
+            .and_then(Result::ok)
+            .map(|d| {
+                d.unchecked
                     .into_iter()
-                    .filter(|r| !r.attention.is_empty())
-                    .map(|r| {
-                        let id = r.host;
-                        let since = r
-                            .alert_since_ms
-                            .map(|t| format!(" \u{b7} {}", age_text(browser::unix_ms() - t)))
-                            .unwrap_or_default();
-                        view! {
-                            <li>
-                                <button class="row host" on:click=move |_| ctx.show_metrics(id)>
-                                    <span class="name">{r.name}</span>
-                                    <span class="err small">{format!("{}{since}", r.attention.join(", "))}</span>
-                                </button>
-                            </li>
-                        }
+                    .filter(|(_, _, why)| *why == Unchecked::NoCredential)
+                    .map(|(id, name, _)| (id, name))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let asking = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let failed = RwSignal::new(Vec::<String>::new());
+    let go = move |_| {
+        let hosts = waiting();
+        let Some(net) = net(ctx) else { return };
+        busy.set(true);
+        failed.set(Vec::new());
+        leptos::task::spawn_local(async move {
+            let mut bad = Vec::new();
+            for (id, name) in hosts {
+                let plan = ctx
+                    .with_ws(|w| opnterm_web_core::connect::plan(w, id, &[]))
+                    .ok_or_else(|| "the workspace is locked".to_string())
+                    .and_then(|p| p.map_err(|e| e.to_string()));
+                let r = match plan {
+                    Ok(plan) => opnterm_web_core::server::keep_for_checks(&net, &plan).await,
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = r {
+                    bad.push(format!("{name}: {e}"));
+                }
+            }
+            // The server lists them as waiting for their first check now.
+            let r = opnterm_web_core::server::metrics(&net)
+                .await
+                .map_err(error_text);
+            let _ = monitor.data.try_set(Some(r));
+            let _ = failed.try_set(bad);
+            let _ = busy.try_set(false);
+            let _ = asking.try_set(false);
+        });
+    };
+    view! {
+        <Show when=move || !waiting().is_empty() || !failed.with(Vec::is_empty)>
+            <div class="dash-keep" id="dash-keep">
+                {move || {
+                    let n = waiting().len();
+                    (n > 0).then(|| view! {
+                        <p class="small">
+                            {format!(
+                                "{n} {} checked: the server doesn\u{2019}t have {} login yet.",
+                                if n == 1 { "host isn\u{2019}t" } else { "hosts aren\u{2019}t" },
+                                if n == 1 { "its" } else { "their" },
+                            )}
+                        </p>
                     })
-                    .collect_view()
-            }}
-        </ul>
-        <Show when=move || dash().is_some_and(|d| d.attention == 0)>
-            <p class="muted small empty">"Nothing needs attention."</p>
-        </Show>
-        <Show when=move || dash().is_some_and(|d| d.not_checked > 0)>
-            <p class="muted small">
-                {move || {
-                    let n = dash().map_or(0, |d| d.not_checked);
-                    format!(
-                        "{n} {} not checked by the server:",
-                        if n == 1 { "host is" } else { "hosts are" }
-                    )
                 }}
-            </p>
-            <ul class="rows unchecked">
-                {move || {
-                    dash()
-                        .map(|d| d.unchecked)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|(id, name, why)| {
-                            let button = match why {
-                                Unchecked::Settings | Unchecked::Refused(_) => Some(view! {
-                                    <button
-                                        type="button"
-                                        class="secondary small"
-                                        title="Open the host editor at Collect metrics"
-                                        on:click=move |_| {
-                                            ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
-                                        }
-                                    >
-                                        {if why == Unchecked::Settings { "Set up\u{2026}" } else { "Edit\u{2026}" }}
-                                    </button>
-                                }.into_any()),
-                                Unchecked::NoCredential => Some(view! {
-                                    <button
-                                        type="button"
-                                        class="secondary small"
-                                        title="Open a terminal, which hands the credential to the server"
-                                        on:click=move |_| {
-                                            if let Some(ws) = ctx.workspace_id() {
-                                                crate::frame::open_terminal(ctx, ws, id);
-                                            }
-                                        }
-                                    >
-                                        "Connect"
-                                    </button>
-                                }.into_any()),
-                                Unchecked::Server(_)
-                                | Unchecked::MonitoringOff
-                                | Unchecked::FirstCheck => None,
-                            };
-                            view! {
-                                <li class="row host unchecked-row">
-                                    <span class="name">{name}</span>
-                                    <span class="why muted small">{why.text()}</span>
-                                    {button}
-                                </li>
-                            }
-                        })
-                        .collect_view()
-                }}
-            </ul>
+                <Show when=move || asking.get()>
+                    <p class="small muted">
+                        "Their logins are kept on the server, sealed to its key, so it can sign \
+                         in and check them every minute. Each host\u{2019}s settings can stop \
+                         this again (Run sessions on the server)."
+                    </p>
+                </Show>
+                <div class="actions">
+                    <Show
+                        when=move || asking.get()
+                        fallback=move || view! {
+                            <Show when=move || !waiting().is_empty()>
+                                <button type="button" class="keep-logins" on:click=move |_| asking.set(true)>
+                                    "Let the server check them\u{2026}"
+                                </button>
+                            </Show>
+                        }
+                    >
+                        <button type="button" class="keep-logins-yes" disabled=move || busy.get() on:click=go>
+                            {move || if busy.get() { "Handing over\u{2026}" } else { "Keep their logins on the server" }}
+                        </button>
+                        <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| asking.set(false)>
+                            "Cancel"
+                        </button>
+                    </Show>
+                </div>
+                <ul class="err small keep-failed">
+                    {move || failed.get().into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}
+                </ul>
+            </div>
         </Show>
     }
 }
@@ -269,17 +280,24 @@ fn card_meter(label: &'static str, pct: Option<u8>, text: Option<String>) -> imp
 }
 
 /// One host's card (#67, as in the app): its status, CPU, memory and disk,
-/// the fullest disk, Docker and uptime. A click opens its Metrics.
+/// the fullest disk, Docker and uptime; what needs attention on top. A
+/// click opens its Metrics.
 fn host_card(ctx: Ctx, r: Row) -> impl IntoView {
     let id = r.host;
     let fullest = r.fullest.clone();
     let docker = r.docker.map(|(ok, all)| format!("{ok}/{all} healthy"));
     let uptime = r.uptime_secs.map(uptime_text);
     let note = r.issue.map(str::to_string);
-    let tone = r.badge.tone();
+    let attention = (!r.attention.is_empty()).then(|| r.attention.join(", "));
+    let needs = attention.is_some();
+    let tone = match r.badge.tone() {
+        "ok" if attention.is_some() => "warn",
+        t => t,
+    };
     view! {
         <article
             class=format!("host-card {tone}")
+            class:attention=needs
             tabindex="0"
             on:click=move |_| ctx.show_metrics(id)
             on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { ctx.show_metrics(id) }
@@ -289,6 +307,7 @@ fn host_card(ctx: Ctx, r: Row) -> impl IntoView {
                 {badge_view(r.badge, r.stale, r.at_ms)}
             </header>
             <div class="muted small mono hc-addr">{r.address.clone()}</div>
+            {attention.map(|a| view! { <div class="hc-attention small" role="status">{format!("\u{26a0} {a}")}</div> })}
             {note.map(|n| view! { <div class="muted small">{n}</div> })}
             {card_meter("CPU", r.cpu.map(|c| c.clamp(0.0, 100.0) as u8), None)}
             {card_meter("Memory", r.mem, None)}
@@ -305,8 +324,62 @@ fn host_card(ctx: Ctx, r: Row) -> impl IntoView {
     }
 }
 
-/// The Dashboard's main part: every checked host with its figures, as
-/// cards (the default, as in the app) or a table.
+/// What a host the server doesn't check offers: its editor (settings or
+/// network rules), or a terminal (which hands its login over too).
+fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
+    match why {
+        Unchecked::Settings | Unchecked::Refused(_) => Some(
+            view! {
+                <button
+                    type="button"
+                    class="secondary small"
+                    title="Open the host editor at Collect metrics"
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
+                    }
+                >
+                    {if *why == Unchecked::Settings { "Set up\u{2026}" } else { "Edit\u{2026}" }}
+                </button>
+            }
+            .into_any(),
+        ),
+        Unchecked::NoCredential
+        | Unchecked::Server(_)
+        | Unchecked::MonitoringOff
+        | Unchecked::FirstCheck => None,
+    }
+}
+
+/// The card of a host the server doesn't check: its name and why.
+fn unchecked_card(
+    ctx: Ctx,
+    id: HostId,
+    name: String,
+    address: String,
+    why: Unchecked,
+) -> impl IntoView {
+    let action = unchecked_action(ctx, id, &why);
+    let pill = if why == Unchecked::FirstCheck {
+        "Checking soon"
+    } else {
+        "Not checked"
+    };
+    view! {
+        <article class="host-card off unchecked-row">
+            <header>
+                <span class="hc-name name">{name}</span>
+                <span class="pill">{pill}</span>
+            </header>
+            <div class="muted small mono hc-addr">{address}</div>
+            <div class="why muted small">{why.text()}</div>
+            {action}
+        </article>
+    }
+}
+
+/// The Dashboard's hosts: every host of the workspace, as cards (the
+/// default, as in the app) or a table; those the server checks first.
 #[component]
 pub(crate) fn DashboardTable() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -323,9 +396,16 @@ pub(crate) fn DashboardTable() -> impl IntoView {
             let _ = s.set_item(LAYOUT_KEY, if as_cards { "cards" } else { "table" });
         }
     };
+    let address_of = move |id: HostId| {
+        ctx.with_ws(|w| w.host(id).map(|h| h.address.clone()))
+            .flatten()
+            .unwrap_or_default()
+    };
     let row_view = move |r: Row| {
         let id = r.host;
         let docker = r.docker.map(|(ok, all)| format!("{ok}/{all}"));
+        let attention = (!r.attention.is_empty()).then(|| r.attention.join(", "));
+        let needs = attention.is_some();
         let note = r.issue.map(str::to_string).or_else(|| {
             r.fullest
                 .as_ref()
@@ -333,12 +413,13 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                 .map(|(m, p)| format!("Fullest: {m} {p} %"))
         });
         view! {
-            <tr class="dash-row" on:click=move |_| ctx.show_metrics(id)>
+            <tr class="dash-row" class:attention=needs on:click=move |_| ctx.show_metrics(id)>
                 <td>
                     <button class="link" on:click=move |_| ctx.show_metrics(id)>
                         {r.name.clone()}
                     </button>
                     <div class="muted small">{r.address.clone()}</div>
+                    {attention.map(|a| view! { <div class="hc-attention small">{format!("\u{26a0} {a}")}</div> })}
                     {note.map(|n| view! { <div class="muted small">{n}</div> })}
                 </td>
                 <td>{badge_view(r.badge, r.stale, r.at_ms)}</td>
@@ -352,9 +433,28 @@ pub(crate) fn DashboardTable() -> impl IntoView {
             </tr>
         }
     };
+    let unchecked_row = move |id: HostId, name: String, why: Unchecked| {
+        let action = unchecked_action(ctx, id, &why);
+        view! {
+            <tr class="dash-row unchecked-row">
+                <td>
+                    <span class="name">{name}</span>
+                    <div class="muted small">{address_of(id)}</div>
+                </td>
+                <td><span class="pill">"Not checked"</span></td>
+                <td colspan="4" class="muted small"><span class="why">{why.text()}</span> {action}</td>
+            </tr>
+        }
+    };
     view! {
         <div class="dash-head">
-            <h2>"Dashboard"</h2>
+            <span class="muted small dash-updated">{move || {
+                model(ctx, monitor)
+                    .and_then(Result::ok)
+                    .and_then(|d| d.last_ms)
+                    .map(|t| format!("Updated {}", age_text(browser::unix_ms() - t)))
+                    .unwrap_or_default()
+            }}</span>
             <div class="segs dash-layout" role="group" aria-label="Show the hosts as">
                 <button
                     type="button"
@@ -376,15 +476,13 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                 </button>
             </div>
         </div>
-        {move || match model(ctx, monitor, &monitor.filter.get()) {
+        {move || match model(ctx, monitor) {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
             Some(Err(e)) => view! { <p class="err">{e}</p> }.into_any(),
-            Some(Ok(d)) if d.rows.is_empty() => {
+            Some(Ok(d)) if d.rows.is_empty() && d.unchecked.is_empty() => {
                 // A workspace with no hosts at all: where to start.
-                let filtered = !monitor.filter.get_untracked().trim().is_empty();
-                let no_hosts = ctx.with_ws_tracked(|w| (w.id(), w.hosts.is_empty()));
-                if let Some((ws, true)) = no_hosts.filter(|_| !filtered) {
-                    return view! {
+                match ctx.workspace_id() {
+                    Some(ws) => view! {
                         <div class="dash-empty">
                             <p class="muted">
                                 "No hosts in this workspace yet. Add one, bring them in from \
@@ -393,31 +491,24 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                             {crate::frame::getting_started(ctx, ws)}
                         </div>
                     }
-                    .into_any();
+                    .into_any(),
+                    None => ().into_any(),
                 }
-                let text = if monitor.filter.get_untracked().trim().is_empty() {
-                    "The server checks none of this workspace\u{2019}s hosts yet."
-                } else {
-                    "No hosts match."
-                };
-                view! { <p class="muted">{text}</p> }.into_any()
             }
             Some(Ok(d)) => {
-                let updated = d
-                    .last_ms
-                    .map(|t| format!("Updated {}", age_text(browser::unix_ms() - t)))
-                    .unwrap_or_default();
                 if cards.get() {
                     return view! {
-                        <p class="muted small">{updated}</p>
                         <div class="host-cards">
                             {d.rows.into_iter().map(|r| host_card(ctx, r)).collect_view()}
+                            {d.unchecked
+                                .into_iter()
+                                .map(|(id, name, why)| unchecked_card(ctx, id, name, address_of(id), why))
+                                .collect_view()}
                         </div>
                     }
                     .into_any();
                 }
                 view! {
-                    <p class="muted small">{updated}</p>
                     <div class="table-wrap">
                         <table class="dash-table">
                             <thead>
@@ -430,7 +521,13 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                                     <th>"Uptime"</th>
                                 </tr>
                             </thead>
-                            <tbody>{d.rows.into_iter().map(row_view).collect_view()}</tbody>
+                            <tbody>
+                                {d.rows.into_iter().map(row_view).collect_view()}
+                                {d.unchecked
+                                    .into_iter()
+                                    .map(|(id, name, why)| unchecked_row(id, name, why))
+                                    .collect_view()}
+                            </tbody>
                         </table>
                     </div>
                 }
@@ -567,7 +664,7 @@ pub(crate) fn HostMetrics(id: HostId) -> impl IntoView {
     };
     // The host's row, or why the server does not check it.
     let row = move || -> Option<Result<Result<Row, String>, String>> {
-        model(ctx, monitor, "").map(|r| {
+        model(ctx, monitor).map(|r| {
             r.map(|d| match d.rows.into_iter().find(|r| r.host == id) {
                 Some(r) => Ok(r),
                 None => Err(d
