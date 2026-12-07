@@ -29,6 +29,9 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,24 +74,32 @@ import io.github.stevy2191.opnterm.session.SessionStatus
 private val tabs: List<Triple<Screen, String, ImageVector>> = listOf(
     Triple(Screen.Home, "Home", Icons.Filled.Home),
     Triple(Screen.Hosts, "Hosts", Icons.AutoMirrored.Filled.List),
-    Triple(Screen.Snippets, "Snippets", Icons.Filled.Code),
-    Triple(Screen.Networks, "Networks", Icons.Filled.Share),
-    Triple(Screen.Servers, "Servers", Icons.Filled.Cloud),
+    Triple(Screen.Sessions, "Sessions", Icons.Filled.Terminal),
+    Triple(Screen.Tools, "Tools", Icons.Filled.Build),
+    Triple(Screen.Settings, "Settings", Icons.Filled.Settings),
 )
 
-/** Whether `screen` is one of the bottom bar's. */
-fun isTab(screen: Screen) = tabs.any { it.first == screen }
+/** The tab a screen belongs to: Snippets and Networks are Tools', Servers is Settings'. */
+fun tabOf(screen: Screen): Screen? = when (screen) {
+    Screen.Snippets, Screen.Networks -> Screen.Tools
+    Screen.Servers -> Screen.Settings
+    else -> tabs.firstOrNull { it.first == screen }?.first
+}
 
-/** The bottom bar: Home, Hosts, Snippets, Networks, Servers. */
+/** Whether `screen` is drawn above the bottom bar. */
+fun isTab(screen: Screen) = tabOf(screen) != null
+
+/** The bottom bar: Home, Hosts, Sessions, Tools, Settings. */
 @Composable
 fun TabBar(state: AppState, screen: Screen) {
+    val current = tabOf(screen)
     NavigationBar {
         for ((tab, label, icon) in tabs) {
             NavigationBarItem(
-                selected = screen == tab,
+                selected = current == tab,
                 onClick = { if (screen != tab) state.go(tab) },
                 icon = { Icon(icon, null) },
-                label = { Text(label) },
+                label = { Text(label, maxLines = 1) },
             )
         }
     }
@@ -133,45 +144,10 @@ fun ScopeSwitch(state: AppState) {
     }
 }
 
-/** Lock, and the menu with the phone's settings (Home and Hosts). */
+/** Lock the vault now (open sessions keep running). */
 @Composable
-fun AppMenu(state: AppState) {
-    var overflow by remember { mutableStateOf(false) }
-    var choosingAutoLock by remember { mutableStateOf(false) }
-    val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
-    val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
+fun LockButton(state: AppState) {
     IconButton(onClick = { state.lock() }) { Icon(Icons.Filled.Lock, "Lock") }
-    Box {
-        IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
-        DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
-            DropdownMenuItem(text = { Text("Lock now") }, onClick = {
-                overflow = false
-                state.lock()
-            })
-            DropdownMenuItem(
-                text = { Text("Auto-lock: " + AppState.autoLockLabel(autoLock).lowercase()) },
-                onClick = { overflow = false; choosingAutoLock = true },
-            )
-            DropdownMenuItem(
-                text = { Text("Paste images: " + if (pasteImages) "on" else "off") },
-                onClick = { overflow = false; state.setPasteImages(!pasteImages) },
-            )
-            HorizontalDivider()
-            if (state.updater.supported) {
-                DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
-                    overflow = false
-                    state.checkForUpdates(force = true)
-                })
-            }
-            DropdownMenuItem(
-                text = { Text("OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "") },
-                onClick = { overflow = false },
-            )
-        }
-    }
-    if (choosingAutoLock) {
-        AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
-    }
 }
 
 /**
@@ -215,7 +191,7 @@ fun HomeScreen(state: AppState) {
                 },
                 actions = {
                     ScopeSwitch(state)
-                    AppMenu(state)
+                    LockButton(state)
                 },
             )
         },
@@ -287,46 +263,7 @@ fun HomeScreen(state: AppState) {
             }
             if (open.isNotEmpty()) {
                 item { Section("Open sessions") }
-                items(open, key = { "s${it.id}" }) { s ->
-                    val status by s.status.collectAsStateWithLifecycle()
-                    Card(
-                        onClick = { state.go(Screen.Terminal(s.id)) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            HostAvatar(s.host.name, 36.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusDot(
-                                        when (status) {
-                                            SessionStatus.Connected -> Connected
-                                            SessionStatus.Connecting -> Connecting
-                                            is SessionStatus.Closed -> ClosedGrey
-                                        },
-                                    )
-                                    Text(
-                                        when (val st = status) {
-                                            SessionStatus.Connecting -> "Connecting\u2026"
-                                            SessionStatus.Connected -> "Connected"
-                                            is SessionStatus.Closed -> st.reason
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
-                        }
-                    }
-                }
+                items(open, key = { "s${it.id}" }) { s -> SessionCard(state, s) }
                 item { Spacer(Modifier.height(4.dp)) }
             }
             if (pins.isNotEmpty()) {
@@ -364,6 +301,49 @@ fun HomeScreen(state: AppState) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** An open session: its host, its state, Close. Tap to show it. */
+@Composable
+fun SessionCard(state: AppState, s: io.github.stevy2191.opnterm.session.OpenSession) {
+    val status by s.status.collectAsStateWithLifecycle()
+    Card(
+        onClick = { state.go(Screen.Terminal(s.id)) },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HostAvatar(s.host.name, 36.dp)
+            Column(Modifier.weight(1f)) {
+                Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(
+                        when (status) {
+                            SessionStatus.Connected -> Connected
+                            SessionStatus.Connecting -> Connecting
+                            is SessionStatus.Closed -> ClosedGrey
+                        },
+                    )
+                    Text(
+                        when (val st = status) {
+                            SessionStatus.Connecting -> "Connecting\u2026"
+                            SessionStatus.Connected -> "Connected"
+                            is SessionStatus.Closed -> st.reason
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
         }
     }
 }

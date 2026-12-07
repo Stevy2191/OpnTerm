@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.stevy2191.opnterm.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.BuildConfig
+import io.github.stevy2191.opnterm.Screen
+
+/** A row of a tab's list: icon, title, a line under it. */
+@Composable
+private fun Row(icon: ImageVector, title: String, detail: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null) {
+    ListItem(
+        leadingContent = { Icon(icon, null) },
+        headlineContent = { Text(title) },
+        supportingContent = detail?.let { { Text(it) } },
+        trailingContent = trailing,
+        modifier = if (onClick != null) Modifier.clickableRow(onClick) else Modifier,
+    )
+}
+
+private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
+
+/** Sessions: every open session, whichever host or server it is on. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SessionsScreen(state: AppState) {
+    val open by state.sessions.sessions.collectAsStateWithLifecycle()
+    androidx.activity.compose.BackHandler { state.go(Screen.Home) }
+    Scaffold(topBar = { TopAppBar(title = { Text("Sessions") }, actions = { LockButton(state) }) }) { pad ->
+        if (open.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(pad).padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "No open sessions. Open a host from Hosts, or type an address on Home.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                TextButton(onClick = { state.go(Screen.Hosts) }) { Text("Hosts") }
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(vertical = 8.dp)) {
+                items(open, key = { it.id }) { s -> SessionCard(state, s) }
+            }
+        }
+    }
+}
+
+/** Tools: snippets, networks (and, later, files and keys). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ToolsScreen(state: AppState) {
+    val networksLine by state.networksLine.collectAsStateWithLifecycle()
+    androidx.activity.compose.BackHandler { state.go(Screen.Home) }
+    LaunchedEffect(Unit) { state.reloadNetworksLine() }
+    Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            Row(Icons.Filled.Code, "Snippets", "Commands to send to a session in one tap") { state.go(Screen.Snippets) }
+            Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
+        }
+    }
+}
+
+/** Settings: linked servers and the phone's own settings. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(state: AppState) {
+    val servers by state.servers.collectAsStateWithLifecycle()
+    val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
+    val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
+    val update by state.updater.state.collectAsStateWithLifecycle()
+    var choosingAutoLock by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler { state.go(Screen.Home) }
+    Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
+            item { UpdateBanner(state, update) }
+            item {
+                Row(
+                    Icons.Filled.Cloud,
+                    "Servers",
+                    when (servers.size) {
+                        0 -> "Sync hosts and snippets with an OpnTerm server"
+                        1 -> AppState.serverLabel(servers[0])
+                        else -> "${servers.size} servers"
+                    },
+                ) { state.go(Screen.Servers) }
+            }
+            item { Section("Security") }
+            item { Row(Icons.Filled.Lock, "Lock now", "Open sessions keep running") { state.lock() } }
+            item { Row(Icons.Filled.Timer, "Auto-lock", AppState.autoLockLabel(autoLock)) { choosingAutoLock = true } }
+            item { Section("Terminal") }
+            item {
+                Row(
+                    Icons.Filled.ContentPaste,
+                    "Paste images",
+                    "Copy a pasted or shared image to the host and type its path",
+                    trailing = { Switch(checked = pasteImages, onCheckedChange = { state.setPasteImages(it) }) },
+                ) { state.setPasteImages(!pasteImages) }
+            }
+            item { Section("About") }
+            if (state.updater.supported) {
+                item { Row(Icons.Filled.SystemUpdate, "Check for updates") { state.checkForUpdates(force = true) } }
+            }
+            item {
+                Row(Icons.Filled.Info, "OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "")
+            }
+        }
+    }
+    if (choosingAutoLock) {
+        AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
+    }
+}

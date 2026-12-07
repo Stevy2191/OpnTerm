@@ -37,7 +37,8 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
             Screen.Setup -> SetupScreen(state)
             is Screen.Recovery -> RecoveryScreen(state, screen, activity)
             Screen.Unlock -> UnlockScreen(state, activity)
-            Screen.Home, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers -> {}
+            Screen.Home, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers,
+            Screen.Sessions, Screen.Tools, Screen.Settings -> {}
             is Screen.Tmux -> {
                 val hosts by state.hosts.collectAsStateWithLifecycle()
                 val host = hosts.find { it.id == screen.hostId }
@@ -74,6 +75,9 @@ private fun Tab(state: AppState, screen: Screen) {
         Screen.Snippets -> SnippetsScreen(state)
         Screen.Networks -> NetworksScreen(state)
         Screen.Servers -> ServersScreen(state)
+        Screen.Sessions -> SessionsScreen(state)
+        Screen.Tools -> ToolsScreen(state)
+        Screen.Settings -> SettingsScreen(state)
         else -> {}
     }
 }

@@ -90,14 +90,14 @@ fun SnippetsScreen(state: AppState) {
     var adding by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
     LaunchedEffect(Unit) { state.reloadSnippets() }
-    BackHandler { state.go(Screen.Home) }
+    BackHandler { state.go(Screen.Tools) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Snippets") },
                 navigationIcon = {
-                    IconButton(onClick = { state.go(Screen.Home) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    IconButton(onClick = { state.go(Screen.Tools) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = { ScopeSwitch(state) },
             )

@@ -103,7 +103,7 @@ fun HostsScreen(state: AppState) {
                 title = { Text("Hosts") },
                 actions = {
                     ScopeSwitch(state)
-                    AppMenu(state)
+                    LockButton(state)
                 },
             )
         },

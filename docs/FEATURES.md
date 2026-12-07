@@ -24,7 +24,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   End), kept hosts with their tunnels, and scheduled snippets.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
-- **On Android**, **Servers** (bottom bar) > **Link a server** signs the phone in to your
+- **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after
   each change, every minute and with **Sync now**. A new host chooses its workspace.
@@ -44,13 +44,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   the app signed with another key aren't listed there.
   Snippets sync the same way: the Snippets screen and a terminal's </> panel list
   them by workspace, and a new snippet chooses its workspace.
-- The Android app's bottom bar has **Home**, **Hosts**, **Snippets**, **Networks** and
-  **Servers**. Home has **Quick connect** (type `user@host:port`, or
+- The Android app's bottom bar has **Home**, **Hosts**, **Sessions**, **Tools**
+  (Snippets, Networks) and **Settings** (Servers, lock, paste images, updates). Home has **Quick connect** (type `user@host:port`, or
   `telnet://switch`, to connect without saving the host), the open sessions, the hosts
   you pinned (long-press a host, **Pin to Home**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
-- Several servers on one phone (work and home, say): link each from **Servers**. Each
+- Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each
   account's workspaces are sections of the host list, named with the server once there
   are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
   phone** or one server, as the desktop's sidebar does; open sessions keep running
@@ -273,7 +273,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   WebP; Telnet tabs say it needs SSH. On the web page it works with Ctrl+V, the menu's
   Paste and drag and drop; on Android with Paste on the long-press menu, the **Image**
   key (the clipboard's image, else one picked from the phone) and Share > OpnTerm
-  (pick the host). The phone's switch is Paste images on the Hosts menu.
+  (pick the host). The phone's switch is Paste images in Settings.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
@@ -346,7 +346,7 @@ connections go through the tunnel. Your browser, other apps and DNS are not affe
 and two networks with the same addresses (Home and Work both on 192.168.1.0/24) work
 side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side.
 
-- **Add a network** in Settings > Networks (on Android: **Networks** on the bottom bar). **Import .conf**
+- **Add a network** in Settings > Networks (on Android: **Tools** > **Networks**). **Import .conf**
   takes the file your router gives you, or its text pasted in; on Android you can also
   scan the router's QR code with the camera. OpnTerm shows the endpoint, what the
   network reaches and any lines it does not use (`PostUp`, `Table` and the like are

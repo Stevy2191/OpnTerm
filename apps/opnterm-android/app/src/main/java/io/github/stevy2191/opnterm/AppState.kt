@@ -41,6 +41,9 @@ sealed interface Screen {
     data object Snippets : Screen
     data object Networks : Screen
     data object Servers : Screen
+    data object Sessions : Screen
+    data object Tools : Screen
+    data object Settings : Screen
     data class Terminal(val sessionId: Long) : Screen
     /**
      * The host's tmux sessions. `pick`: shown before a terminal (Connect

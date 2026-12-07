@@ -178,6 +178,18 @@ class EndToEndTest {
         waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
         shot("4-home")
 
+        // The bottom bar: Sessions lists it too; Snippets is under Tools,
+        // Servers under Settings.
+        rule.onNodeWithText("Sessions").performClick()
+        waitForText("Close")
+        rule.onNodeWithText("Tools").performClick()
+        rule.onNodeWithText("Snippets").performClick()
+        waitForText("Say")
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.onNodeWithText("Settings").performClick()
+        waitForText("Servers")
+        shot("5-settings")
+
         // The vault locks, the session keeps running.
         app.core.lock()
         assertTrue(session.isConnected())

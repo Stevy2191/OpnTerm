@@ -120,7 +120,7 @@ fun NetworksScreen(state: AppState) {
     var deleting by remember { mutableStateOf<NetworkInfo?>(null) }
     // The sheet opens by itself once for a network this device has no key for.
     var offered by rememberSaveable { mutableStateOf(setOf<String>()) }
-    BackHandler { state.go(Screen.Home) }
+    BackHandler { state.go(Screen.Tools) }
     // Status and "last handshake" move on by themselves.
     LaunchedEffect(Unit) {
         while (true) {
@@ -141,7 +141,7 @@ fun NetworksScreen(state: AppState) {
             TopAppBar(
                 title = { Text("Networks") },
                 navigationIcon = {
-                    IconButton(onClick = { state.go(Screen.Home) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    IconButton(onClick = { state.go(Screen.Tools) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
             )
         },
