@@ -343,6 +343,9 @@ pub struct HostRow {
     /// (a switch or router CLI, a refused command…): it is then shown as
     /// up/down only, and this is the row's quiet explanation.
     pub issue: Option<MetricsIssue>,
+    /// What is shown is the server's sample (it checks the host; this
+    /// computer can't reach it, or hasn't checked it lately).
+    pub from_server: bool,
     /// Index in sidebar order.
     order: usize,
 }
@@ -376,6 +379,9 @@ impl HostRow {
             (Badge::NotSupported, None) => {
                 Some("No metrics for this host. Up/down is still checked.")
             }
+            _ if self.from_server => Some(
+                "From your server: it checks this host. This computer can\u{2019}t reach it, or hasn\u{2019}t checked it lately.",
+            ),
             _ => None,
         }
     }
@@ -617,6 +623,29 @@ pub fn use_server_sample(
                     || now_ms - s.at_ms > OWN_SAMPLE_WINS_MS)
         }
     }
+}
+
+/// How recent the server's sample of a host must be to stand in for the
+/// app's failed check ([`server_vouches`]): a few of its polls.
+pub const SERVER_VOUCHES_MS: i64 = 10 * 60_000;
+
+/// Whether the server's sample stands in for `own`, the app's check of a
+/// host that runs on the server (#98): the app found it down (from here it
+/// may be out of reach, such as a private address seen from outside the
+/// home network), while the server reached it lately. The server's sample
+/// is then shown, and the app's failure is neither saved nor counted as
+/// down.
+pub fn server_vouches(
+    own: &opnterm_metrics::HostSample,
+    server: Option<&opnterm_metrics::HostSample>,
+    now_ms: i64,
+) -> bool {
+    own.status == HostStatus::Down
+        && server.is_some_and(|s| {
+            s.status != HostStatus::Down
+                && s.status != HostStatus::Unknown
+                && now_ms - s.at_ms <= SERVER_VOUCHES_MS
+        })
 }
 
 /// How far apart the failures of one round may begin: an up/down interval,
@@ -988,6 +1017,9 @@ pub fn build_from_history(
                 .unwrap_or_default(),
             attention: Vec::new(),
             issue: issue.filter(|_| h.coverage == Coverage::Metrics),
+            from_server: !last_known
+                && s.sample
+                    .is_some_and(|x| x.source == opnterm_metrics::SampleSource::Server),
             order: *order,
         };
         if coverage != Coverage::NotChecked
@@ -1649,5 +1681,40 @@ mod tests {
         let shown = at(now - 30_000, SampleSource::Server);
         assert!(use_server_sample(Some(&shown), &server, now));
         assert!(!use_server_sample(Some(&server), &shown, now));
+    }
+
+    /// #98: a host that runs on the server, checked from outside its
+    /// network: the app's Down gives way to the server's recent Up.
+    #[test]
+    fn the_server_vouches_for_a_host_the_app_cannot_reach() {
+        use opnterm_metrics::{HostSample, HostStatus, SampleSource};
+        let at = |at_ms, source, status| HostSample {
+            host: HostId::new(),
+            at_ms,
+            source,
+            status,
+            rtt_ms: None,
+            probe: None,
+            refused: false,
+            issue: None,
+        };
+        let now = 10_000_000;
+        let down = at(now, SampleSource::App, HostStatus::Down);
+        let up = at(now - 60_000, SampleSource::Server, HostStatus::Up);
+        assert!(server_vouches(&down, Some(&up), now));
+        // Nothing to go on: no sample, an old one, or the server can't
+        // reach it either.
+        assert!(!server_vouches(&down, None, now));
+        let old = at(
+            now - SERVER_VOUCHES_MS - 1,
+            SampleSource::Server,
+            HostStatus::Up,
+        );
+        assert!(!server_vouches(&down, Some(&old), now));
+        let server_down = at(now - 1000, SampleSource::Server, HostStatus::Down);
+        assert!(!server_vouches(&down, Some(&server_down), now));
+        // The app reached it: its own sample stays.
+        let own_up = at(now, SampleSource::App, HostStatus::Up);
+        assert!(!server_vouches(&own_up, Some(&up), now));
     }
 }

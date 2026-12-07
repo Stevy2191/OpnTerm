@@ -182,6 +182,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   needs a sign-in shows why instead, and is not signed in to again.
 - Metrics, history and logins stay on this computer: never synced, sent or logged.
   The server's samples are fetched for the page and kept in memory only.
+- A host that runs on the server (Server sessions on) and that this computer can't
+  reach, such as a private address while you're away from home: when the server
+  checked it in the last 10 minutes and found it up, the Dashboard and Metrics show the
+  server's status and figures instead of Down, the row's tooltip says they come from
+  the server, and no Down is logged. This needs the server to monitor the host
+  (credential kept on the server, Collect metrics on).
 
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send

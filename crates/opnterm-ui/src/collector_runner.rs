@@ -93,7 +93,9 @@ use opnterm_metrics::{
 };
 use opnterm_state::approvals::Approvals;
 use opnterm_state::collector::METRICS_RETRY_MS;
-use opnterm_state::dashboard::{Liveness, device_offline, offline_window_ms, use_server_sample};
+use opnterm_state::dashboard::{
+    Liveness, device_offline, offline_window_ms, server_vouches, use_server_sample,
+};
 use opnterm_state::metrics_page::{
     DetailBlock, DetailInputs, DetailScheduler, LivePoint, LiveRing, SAVE_DETAIL_EVERY_MS,
     detail_block, interval_cpu,
@@ -151,6 +153,9 @@ struct Watched {
     /// The first connection goes through a WireGuard network: the up/down
     /// check goes through it too.
     network: bool,
+    /// Its sessions run on the server (Server sessions on): the server's
+    /// recent sample stands in when the app can't reach it (#98).
+    on_server: bool,
 }
 
 /// The SSH connections kept between probes, shared with the probes.
@@ -279,6 +284,8 @@ pub struct CollectorRunner {
     built_from: Option<(u64, Vec<(WorkspaceId, u64)>)>,
     kept: SharedKept,
     latest: HashMap<HostId, HostSample>,
+    /// The server's newest sample of each host (shown only, never stored).
+    server_latest: HashMap<HostId, HostSample>,
     /// When the stored sample of each host was taken.
     saved_at: HashMap<HostId, i64>,
     /// Samples to store at the next tick, with the unlock they belong to.
@@ -392,6 +399,7 @@ impl Default for CollectorRunner {
             built_from: None,
             kept: SharedKept::default(),
             latest: HashMap::new(),
+            server_latest: HashMap::new(),
             saved_at: HashMap::new(),
             dirty: HashMap::new(),
             down: HashMap::new(),
@@ -536,6 +544,7 @@ impl CollectorRunner {
                     broken_route: plan.jumps.is_err(),
                     protocol: h.protocol,
                     network: plan.network().is_some(),
+                    on_server: plan.settings.server_sessions.value.is_on(),
                 };
                 if self
                     .hosts
@@ -1218,7 +1227,14 @@ pub fn merge_server(ws: WorkspaceId, samples: Vec<HostSample>, cx: &mut App) {
             continue;
         }
         s.source = SampleSource::Server;
-        if !use_server_sample(r.latest.get(&s.host), &s, now) {
+        r.server_latest.insert(s.host, s.clone());
+        // A host that runs on the server and that the app found down
+        // (out of its reach): the server's sample shows at once (#98).
+        let vouched = r.hosts.get(&s.host).is_some_and(|w| w.on_server)
+            && r.latest.get(&s.host).is_some_and(|own| {
+                own.source == SampleSource::App && server_vouches(own, Some(&s), now)
+            });
+        if !vouched && !use_server_sample(r.latest.get(&s.host), &s, now) {
             continue;
         }
         r.latest.insert(s.host, s.clone());
@@ -1761,6 +1777,37 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
         if decision == Keep::Drop {
             return;
         }
+        // A host that runs on the server, out of this computer's reach
+        // (a private address seen from outside its network), that the
+        // server reached lately: the server's sample is shown instead, and
+        // this failure is neither saved nor counted as down (#98).
+        if w.on_server
+            && let Some(server) = r
+                .server_latest
+                .get(&host)
+                .filter(|s| server_vouches(&sample, Some(s), now))
+                .cloned()
+        {
+            if let Some(st) = r.down.get_mut(&host) {
+                st.streak = 0;
+                // A "host_down" logged before the server's sample came: it
+                // is up, as for a host coming back.
+                if st.logged {
+                    st.logged = false;
+                    if r.pending_down.remove(&host).is_none() {
+                        r.pending_up.push((w.workspace, w.generation, host));
+                    }
+                }
+            }
+            r.latest.insert(host, server.clone());
+            let update = HostUpdate {
+                workspace: w.workspace,
+                sample: server,
+            };
+            r.subscribers
+                .retain(|s| s.force_send(update.clone()).is_ok());
+            return;
+        }
         if decision == Keep::Save {
             r.dirty.insert(host, (w.workspace, w.generation));
         }
@@ -2234,6 +2281,7 @@ mod tests {
             broken_route: false,
             protocol: Protocol::Ssh,
             network: false,
+            on_server: false,
         }
     }
 
