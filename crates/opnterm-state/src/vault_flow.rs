@@ -5,6 +5,7 @@
 
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::model::{Workspace, WorkspaceKind};
+use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_vault::{RecoveryKey, VaultError};
 
 use crate::unlock::{PasswordIssue, check_new_password};
@@ -14,16 +15,63 @@ use crate::unlock::{PasswordIssue, check_new_password};
 pub enum Startup {
     /// No workspace yet: create the Local workspace and its vault.
     FirstRun,
-    /// Ask for the master password of this workspace (Local first).
+    /// The only workspace: ask for its master password.
     Unlock(WorkspaceId),
+    /// Several workspaces: nothing is asked; the Dashboard lists them
+    /// ([`workspace_choices`]) and the user picks the one to unlock.
+    Choose,
 }
 
 pub fn startup(workspaces: &[Workspace]) -> Startup {
-    workspaces
+    match workspaces {
+        [] => Startup::FirstRun,
+        [only] => Startup::Unlock(only.id),
+        _ => Startup::Choose,
+    }
+}
+
+/// One workspace as the Dashboard offers it while every workspace is
+/// locked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceChoice {
+    pub id: WorkspaceId,
+    pub name: String,
+    /// Where it lives: "This computer", or "you@example.com · server.example".
+    pub place: String,
+    pub unlocked: bool,
+}
+
+/// The workspaces to choose from, in the sidebar's order: this
+/// computer's first, then each server account's.
+pub fn workspace_choices(data: &crate::appdata::AppData) -> Vec<WorkspaceChoice> {
+    let mut out: Vec<WorkspaceChoice> = data
+        .workspaces()
         .iter()
-        .find(|w| w.kind == WorkspaceKind::Local)
-        .or_else(|| workspaces.first())
-        .map_or(Startup::FirstRun, |w| Startup::Unlock(w.id))
+        .map(|w| {
+            let place = match &w.kind {
+                WorkspaceKind::Local => THIS_COMPUTER_TITLE.to_string(),
+                WorkspaceKind::Server { url } => {
+                    let host = crate::sidebar::server_host(url);
+                    match data.account_of(w.id).and_then(|a| data.account(a)) {
+                        Some(a) => format!("{} \u{b7} {host}", a.email),
+                        None => host,
+                    }
+                }
+            };
+            WorkspaceChoice {
+                id: w.id,
+                name: w.name.clone(),
+                place,
+                unlocked: data.is_unlocked(w.id),
+            }
+        })
+        .collect();
+    // Stable: the store's order within each group.
+    out.sort_by_key(|c| {
+        data.workspace(c.id)
+            .is_some_and(|w| !matches!(w.kind, WorkspaceKind::Local))
+    });
+    out
 }
 
 /// Locking (⌘L or the auto-lock) does nothing while first-run setup is

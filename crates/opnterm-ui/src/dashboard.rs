@@ -1451,6 +1451,85 @@ impl DashboardView {
             .child(compact)
     }
 
+    /// While every workspace is locked: the workspaces to choose from
+    /// (nothing is unlocked at start-up when there are several). Choosing
+    /// one opens its unlock dialog.
+    fn workspace_chooser(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let choices = opnterm_state::workspace_choices(self.data.read(cx));
+        let mut list = div().flex().flex_col().gap(px(8.0)).w(px(440.0));
+        for (i, c) in choices.into_iter().enumerate() {
+            let ws = c.id;
+            list = list.child(
+                div()
+                    .id(("choose-workspace", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.bg_panel)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(theme.accent).bg(theme.bg_input))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_color(theme.text)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(c.name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(c.place),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.accent)
+                            .child(theme.strings.get("unlock", false).to_string()),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Unlock(ws)))),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .p(px(24.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .text_color(theme.text)
+                    .child("Choose a workspace"),
+            )
+            .child(
+                div()
+                    .text_color(theme.text_muted)
+                    .child("Unlock one to see its hosts here."),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
     fn host_list(
         &self,
         p: &DashboardPrefs,
@@ -1473,7 +1552,7 @@ impl DashboardView {
         if m.no_hosts {
             let locked = !self.data.read(cx).any_unlocked();
             if locked {
-                return empty("Unlock a workspace to see its hosts here");
+                return self.workspace_chooser(theme, cx);
             }
             // A starting point, as on the web page.
             let start = |id: &'static str, label: &str, kind, action: Box<dyn gpui::Action>| {

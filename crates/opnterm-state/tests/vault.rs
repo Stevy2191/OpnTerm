@@ -394,3 +394,42 @@ fn rusqlite_set_version(path: &std::path::Path, v: u32) {
         .pragma_update(None, "user_version", v)
         .unwrap();
 }
+
+#[test]
+fn several_workspaces_are_chosen_on_the_dashboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join(DB_FILE);
+    let (home, lab) = {
+        let mut data = AppData::open(&db).unwrap();
+        let (home, _) = data
+            .create_workspace("Home", WorkspaceKind::Local, PW, SMALL_KDF)
+            .unwrap();
+        let (lab, _) = data
+            .create_workspace("Lab", WorkspaceKind::Local, PW, SMALL_KDF)
+            .unwrap();
+        (home, lab)
+    };
+
+    // Restart: nothing is asked; both are offered, locked.
+    let mut data = AppData::open(&db).unwrap();
+    assert_eq!(startup(data.workspaces()), Startup::Choose);
+    let choices = workspace_choices(&data);
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| (c.id, c.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(home, "Home"), (lab, "Lab")]
+    );
+    assert!(choices.iter().all(|c| !c.unlocked));
+    assert!(
+        choices
+            .iter()
+            .all(|c| c.place == opnterm_core::words::THIS_COMPUTER_TITLE)
+    );
+
+    let header = data.header(lab).unwrap().clone();
+    data.unlock_with(lab, header.unlock(PW).unwrap()).unwrap();
+    let choices = workspace_choices(&data);
+    assert!(!choices[0].unlocked && choices[1].unlocked);
+}

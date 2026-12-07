@@ -808,6 +808,11 @@ impl Shell {
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
             Startup::Unlock(ws) => self.show_unlock(ws, cx),
+            // Several workspaces: the Dashboard lists them, and the user
+            // picks the one to unlock there (or in the sidebar).
+            Startup::Choose => self.update(cx, |w| {
+                w.open_dashboard();
+            }),
         }
     }
 
