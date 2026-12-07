@@ -923,7 +923,7 @@ impl AppData {
     /// selection) into server workspace `target`, with their folders,
     /// credentials (secrets included), snippets and host keys. New ids;
     /// references follow; a host that clashes with one already there is
-    /// kept as a second one. Nothing is written to disk and `source` is
+    /// left out (the one there stays). Nothing is written to disk and `source` is
     /// left as it is.
     pub fn copy_from_local(
         &mut self,
@@ -938,7 +938,9 @@ impl AppData {
         }
         let snap = self.snapshot(source).ok_or(DataError::Locked)?;
         let bundle = export_bundle(snap, selection, true);
-        self.import(target, bundle, None, ConflictPolicy::KeepBoth, true)
+        // A host with the same name and address is the same machine: the
+        // one already there stays, rather than a second "(imported)" copy.
+        self.import(target, bundle, None, ConflictPolicy::Skip, true)
     }
 
     /// Moves the hosts and folders of `selection` (everything when empty)
@@ -963,7 +965,8 @@ impl AppData {
         let snap = self.snapshot(source).ok_or(DataError::Locked)?;
         let plan =
             opnterm_core::moving::plan_move(&ws, snap, selection).map_err(DataError::Invalid)?;
-        self.import(target, plan.bundle, into, ConflictPolicy::KeepBoth, true)?;
+        // As copy_from_local: the same host already there is kept, not doubled.
+        self.import(target, plan.bundle, into, ConflictPolicy::Skip, true)?;
         self.write(source, |r| {
             for h in &plan.hosts {
                 r.delete(h.0)?;

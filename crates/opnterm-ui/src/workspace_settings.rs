@@ -1615,9 +1615,14 @@ impl WorkspacesPane {
                     .unwrap_or_default(),
             )
         };
+        let already = match preview.conflicts.len() {
+            0 => String::new(),
+            1 => format!(" 1 host is in {target_name} already and stays as it is."),
+            n => format!(" {n} hosts are in {target_name} already and stay as they are."),
+        };
         let body = format!(
             "{} folder{}, {} host{}, {} credential{} and {} snippet{} from {name} into \
-             {target_name}. {name} is left as it is; delete it when you are happy.",
+             {target_name}.{already} {name} is left as it is; delete it when you are happy.",
             preview.folders,
             plural(preview.folders),
             preview.hosts,

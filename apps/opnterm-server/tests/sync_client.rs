@@ -493,6 +493,16 @@ fn copy_from_local_then_sync() {
         );
         let copied = a.hosts(ws);
         assert_eq!(copied.len(), 1);
+        // Copying again (or from a second device with the same hosts) keeps
+        // the host already there: no second "(imported)" copy.
+        let again = a
+            .data
+            .copy_from_local(local, ws, &Selection::default())
+            .unwrap();
+        assert_eq!(again.conflicts.len(), 1);
+        let hosts = a.hosts(ws);
+        assert_eq!(hosts.len(), 1, "{hosts:?}");
+        assert!(!hosts[0].name.contains("(imported)"));
         assert_ne!(
             copied[0].id,
             before.as_ref().unwrap().hosts[0].id,
