@@ -174,7 +174,8 @@ class EndToEndTest {
 
         // Back: Home lists the open session.
         rule.onNodeWithContentDescription("Back").performClick()
-        waitForText("Open sessions")
+        // Section titles are drawn in capitals.
+        waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
         shot("4-home")
 
         // The vault locks, the session keeps running.
