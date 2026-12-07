@@ -292,6 +292,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Import file** or **Paste** (OpenSSH, PEM or PKCS#8, with its passphrase). The
   key is kept in your vault with the host, and syncs like its password. Editing the host
   keeps its key (one made on the desktop or the web too) unless you choose Password.
+- **Jump host** in a host's editor on Android: connect through another SSH host of the
+  same workspace (which can have its own jump host), as on the desktop.
 
 **Files (SFTP)**
 - Every SSH host in the sidebar has a **>_** button (terminal) and a folder button

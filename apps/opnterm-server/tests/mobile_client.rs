@@ -45,6 +45,7 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         tmux: None,
         private_key: None,
         key_passphrase: None,
+        jump_host_id: None,
     }
 }
 

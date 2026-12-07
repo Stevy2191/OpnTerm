@@ -54,6 +54,8 @@ pub struct HostInfo {
     pub tmux: bool,
     /// The public key of the host's own SSH key, when it signs in with one.
     pub public_key: Option<String>,
+    /// The host's own jump host (SSH), when it sets one.
+    pub jump_host_id: Option<String>,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
@@ -84,6 +86,10 @@ pub struct HostInput {
     /// The key's passphrase: `None` keeps the saved one, `Some("")` none.
     #[uniffi(default = None)]
     pub key_passphrase: Option<String>,
+    /// Connect through another SSH host of the same workspace: `None`
+    /// leaves the setting, `Some("")` connects directly.
+    #[uniffi(default = None)]
+    pub jump_host_id: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -226,6 +232,10 @@ impl Core {
                         }
                         _ => None,
                     },
+                    _ => None,
+                },
+                jump_host_id: match h.settings.jump_host {
+                    opnterm_core::model::Inheritable::Value(Some(j)) => Some(j.0.to_string()),
                     _ => None,
                 },
             })
@@ -373,6 +383,7 @@ impl Core {
             synced: false,
             tmux: false,
             public_key: None,
+            jump_host_id: None,
         })
     }
 
@@ -433,6 +444,24 @@ impl Core {
         // An unchanged setting is kept even when its network was deleted.
         if let Some(on) = input.tmux {
             host.settings.tmux = opnterm_core::model::Inheritable::Value(on);
+        }
+        if let Some(j) = &input.jump_host_id {
+            host.settings.jump_host = opnterm_core::model::Inheritable::Value(if j.is_empty() {
+                None
+            } else {
+                let jid = HostId(parse_id(j)?);
+                let ok = jid != host.id
+                    && snap
+                        .hosts
+                        .iter()
+                        .any(|h| h.id == jid && h.protocol == Protocol::Ssh);
+                if !ok {
+                    return Err(MobileError::Invalid(
+                        "A jump host is another SSH host of the same workspace.".into(),
+                    ));
+                }
+                Some(jid)
+            });
         }
         if host_choice(&host) != input.network || existing.is_none() {
             host.settings.network = setting_of(&input.network, &snap.networks)?;
@@ -686,6 +715,7 @@ mod tests {
             tmux: None,
             private_key: None,
             key_passphrase: None,
+            jump_host_id: None,
         }
     }
 

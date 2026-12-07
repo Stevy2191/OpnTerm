@@ -330,6 +330,8 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
         }
     }
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
+    var jump by rememberSaveable { mutableStateOf(host?.jumpHostId ?: "") }
+    val allHosts by state.hosts.collectAsStateWithLifecycle()
     var tmux by rememberSaveable { mutableStateOf(host?.tmux ?: false) }
     var tmuxChanged by rememberSaveable { mutableStateOf(false) }
     var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
@@ -451,6 +453,16 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             )
                         }
                     }
+                    // Through another SSH host of the same workspace.
+                    val ws = host?.workspaceId ?: workspaceId
+                    val jumps = allHosts.filter { it.workspaceId == ws && it.id != host?.id && it.protocol == "ssh" }
+                    if (jumps.isNotEmpty() || jump.isNotEmpty()) {
+                        Text("Jump host", style = MaterialTheme.typography.labelMedium)
+                        Picker(
+                            jumps.firstOrNull { it.id == jump }?.name ?: if (jump.isEmpty()) "None (connect directly)" else "a deleted host",
+                            listOf("None (connect directly)" to "") + jumps.map { it.name to it.id },
+                        ) { jump = it }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Start in tmux")
@@ -501,6 +513,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                                 else -> null
                             },
                             keyPassphrase = if (useKey && newKey != null) passphrase else null,
+                            jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
                             network = network,
                             workspaceId = if (host == null) workspaceId else null,
                             tmux = if (tmuxChanged && protocol == "ssh") tmux else null,

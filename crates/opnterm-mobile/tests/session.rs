@@ -122,6 +122,7 @@ fn host(core: &Core, password: Option<&str>) -> String {
         tmux: None,
         private_key: None,
         key_passphrase: None,
+        jump_host_id: None,
     })
     .unwrap()
 }
@@ -460,6 +461,7 @@ fn signs_in_with_an_ssh_key_and_keeps_it_on_edit() {
         tmux: None,
         private_key,
         key_passphrase: None,
+        jump_host_id: None,
     };
     // A wrong passphrase is refused when saving.
     let mut wrong = input(None, Some(key.clone()));
@@ -501,4 +503,77 @@ fn signs_in_with_an_ssh_key_and_keeps_it_on_edit() {
         .find(|h| h.id == id)
         .unwrap();
     assert_eq!(h.public_key, None);
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn connects_through_a_jump_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let jump = host(&core, Some("opnterm"));
+    // From inside the fixture, the target is the fixture itself.
+    let target = core
+        .save_host(HostInput {
+            id: None,
+            name: "behind the jump host".into(),
+            address: "127.0.0.1".into(),
+            port: Some(2222),
+            protocol: "ssh".into(),
+            username: "opnterm".into(),
+            password: Some("opnterm".into()),
+            network: NetworkChoice::Inherit,
+            workspace_id: None,
+            tmux: None,
+            private_key: None,
+            key_passphrase: None,
+            jump_host_id: Some(jump.clone()),
+        })
+        .unwrap();
+    let h = core
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == target)
+        .unwrap();
+    assert_eq!(h.jump_host_id.as_deref(), Some(jump.as_str()));
+
+    let (listener, events) = Listener::new();
+    let term = core
+        .clone()
+        .connect(target.clone(), 120, 24, listener)
+        .unwrap();
+    connect(&term, &events, None);
+    wait_for(&term, &events, "$");
+    // Through the jump host, the target sees a connection from itself.
+    term.send_text("echo from-$SSH_CLIENT\n".into());
+    wait_for(&term, &events, "from-127.0.0.1 ");
+    term.disconnect();
+
+    // Not itself, and not a host that isn't there.
+    let mut bad = HostInput {
+        id: Some(target.clone()),
+        name: "behind the jump host".into(),
+        address: "127.0.0.1".into(),
+        port: Some(2222),
+        protocol: "ssh".into(),
+        username: "opnterm".into(),
+        password: None,
+        network: NetworkChoice::Inherit,
+        workspace_id: None,
+        tmux: None,
+        private_key: None,
+        key_passphrase: None,
+        jump_host_id: Some(target.clone()),
+    };
+    assert!(core.save_host(bad.clone()).is_err());
+    bad.jump_host_id = Some(String::new());
+    core.save_host(bad).unwrap();
+    let h = core
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == target)
+        .unwrap();
+    assert_eq!(h.jump_host_id, None);
 }

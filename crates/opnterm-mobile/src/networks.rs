@@ -766,6 +766,7 @@ mod tests {
             tmux: None,
             private_key: None,
             key_passphrase: None,
+            jump_host_id: None,
         })
         .unwrap()
     }
