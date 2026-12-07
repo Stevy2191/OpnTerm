@@ -199,9 +199,15 @@ jobs:
         run: ./gradlew --no-daemon connectedDebugAndroidTest
       - name: Thread dump and logcat after a failure
         if: failure()
+        # Without an emulator (the build failed first) adb waits forever.
+        timeout-minutes: 5
         run: |
           adb="$ANDROID_HOME/platform-tools/adb"
           out="$RUNNER_TEMP/android-diag"; mkdir -p "$out"
+          if ! "$adb" devices | grep -q 'device$'; then
+            echo "No emulator is running: nothing to collect."
+            exit 0
+          fi
           pid="$("$adb" shell pidof io.github.stevy2191.opnterm.debug | tr -d '\r' || true)"
           if [ -n "$pid" ]; then
             "$adb" shell kill -3 "$pid" || true
