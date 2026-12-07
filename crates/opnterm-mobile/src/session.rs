@@ -32,6 +32,16 @@ use crate::core::Core;
 use crate::error::MobileError;
 use crate::screen::{Screen, snapshot};
 
+/// How a session reaches its host through the server, if it does
+/// ([`Core::server_route`]).
+pub(crate) type ServerRouteChoice =
+    Result<Option<opnterm_state::server_route::ServerRoute>, String>;
+
+/// A session's two halves (as `opnterm_connect::Opened` holds them).
+struct Opened {
+    session: opnterm_core::session::SessionHandle,
+}
+
 /// Receives what happens in a session. Implemented in Kotlin.
 #[uniffi::export(with_foreign)]
 pub trait SessionListener: Send + Sync {
@@ -183,6 +193,8 @@ pub struct PastedImage {
 pub struct Session {
     state: Mutex<State>,
     listener: Arc<dyn SessionListener>,
+    /// Runs on the server (server sessions), not from the phone.
+    on_server: std::sync::atomic::AtomicBool,
 }
 
 fn size(cols: u16, rows: u16) -> TermSize {
@@ -209,6 +221,7 @@ impl Session {
         cols: u16,
         rows: u16,
         listener: Arc<dyn SessionListener>,
+        server: (String, ServerRouteChoice),
     ) -> Arc<Session> {
         let size = size(cols, rows);
         let session = Arc::new(Session {
@@ -231,6 +244,7 @@ impl Session {
                 }),
             }),
             listener,
+            on_server: Default::default(),
         });
         let prompter = Arc::new(MobilePrompter {
             session: Arc::downgrade(&session),
@@ -239,8 +253,9 @@ impl Session {
             username_hint,
         });
         let task = session.clone();
+        let weak = Arc::downgrade(&core);
         core.runtime.spawn(async move {
-            task.run(target, size, prompter).await;
+            task.run(target, size, prompter, server, weak).await;
         });
         session
     }
@@ -303,6 +318,7 @@ impl Session {
                 origin: None,
             }),
             listener,
+            on_server: Default::default(),
         })
     }
 
@@ -321,7 +337,39 @@ impl Session {
         Ok((text, out.status))
     }
 
-    async fn run(self: Arc<Self>, target: Target, size: TermSize, prompter: Arc<MobilePrompter>) {
+    async fn run(
+        self: Arc<Self>,
+        target: Target,
+        size: TermSize,
+        prompter: Arc<MobilePrompter>,
+        (host_id, route): (String, ServerRouteChoice),
+        core: Weak<Core>,
+    ) {
+        use opnterm_state::server_route::with_note;
+        // The server first, for a host set to server sessions (it keeps
+        // running while the phone sleeps); the phone itself when it can't,
+        // saying why.
+        let note = match route {
+            Ok(None) => None,
+            Err(why) => Some(why),
+            Ok(Some(route)) => match route.open(size).await {
+                Ok((id, handle)) => {
+                    if let Some(core) = core.upgrade() {
+                        core.note_on_server(&host_id, Some(id));
+                    }
+                    self.on_server
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.attached(handle, size).await;
+                    return;
+                }
+                Err(why) => {
+                    if let Some(core) = core.upgrade() {
+                        core.note_on_server(&host_id, None);
+                    }
+                    Some(why)
+                }
+            },
+        };
         let opened = match opnterm_connect::open(&target, size, prompter).await {
             Ok(o) => o,
             Err(e) => {
@@ -329,6 +377,23 @@ impl Session {
                 return;
             }
         };
+        let handle = match note {
+            Some(why) => with_note(
+                opened.session,
+                opnterm_sync::server_run::fallback_note(&why),
+            ),
+            None => opened.session,
+        };
+        self.attached(handle, size).await;
+    }
+
+    /// Runs an open session until it ends.
+    async fn attached(
+        self: Arc<Self>,
+        session: opnterm_core::session::SessionHandle,
+        size: TermSize,
+    ) {
+        let opened = Opened { session };
         let mut events = opened.session.events;
         {
             let mut st = self.state();
@@ -437,6 +502,12 @@ impl Session {
     }
 
     /// Text from the keyboard (IME). A newline is sent as Enter.
+    /// The session runs on the server (server sessions): it keeps going
+    /// while the phone sleeps, and connecting again attaches to it.
+    pub fn on_server(&self) -> bool {
+        self.on_server.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn send_text(&self, text: String) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         self.send(text.into_bytes());

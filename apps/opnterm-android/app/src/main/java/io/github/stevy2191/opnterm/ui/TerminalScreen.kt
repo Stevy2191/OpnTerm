@@ -143,7 +143,8 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 }
                 val sub = when (val s = status) {
                     SessionStatus.Connecting -> "Connecting…"
-                    SessionStatus.Connected -> null
+                    // Runs on the server: it keeps going while the phone sleeps.
+                    SessionStatus.Connected -> if (open.session?.onServer() == true) "On the server" else null
                     is SessionStatus.Closed -> s.reason
                 }
                 sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }

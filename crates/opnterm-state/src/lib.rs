@@ -9,6 +9,7 @@ pub mod collector;
 pub mod copied_note;
 pub use opnterm_core::credentials;
 pub mod dashboard;
+pub mod server_route;
 pub use opnterm_discovery::device_kind;
 pub use opnterm_discovery::discovery;
 pub mod files;

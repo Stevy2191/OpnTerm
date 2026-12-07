@@ -46,6 +46,7 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
+        on_server: None,
     }
 }
 
@@ -340,4 +341,225 @@ fn one_phone_links_two_servers() {
     assert_eq!(left, vec!["home-nas".to_string()]);
     phone_a.sync_servers();
     assert_eq!(phone_a.linked_servers()[0].status, "signed_in");
+}
+
+/// Says `ready`, then answers each line with `> line`.
+fn line_server() -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { break };
+            std::thread::spawn(move || {
+                let _ = c.write_all(b"ready\r\n");
+                let mut line = Vec::new();
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = c.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    for &b in &buf[..n] {
+                        if b == b'\r' {
+                            let out = format!("> {}\r\n", String::from_utf8_lossy(&line));
+                            line.clear();
+                            if c.write_all(out.as_bytes()).is_err() {
+                                return;
+                            }
+                        } else if (0x20..0x7f).contains(&b) {
+                            line.push(b);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+struct Quiet;
+impl opnterm_mobile::SessionListener for Quiet {
+    fn on_screen_changed(&self) {}
+    fn on_prompt(&self, p: opnterm_mobile::Prompt) {
+        panic!("unexpected question: {p:?}");
+    }
+    fn on_connected(&self) {}
+    fn on_closed(&self, _reason: String) {}
+}
+
+fn screen_text(s: &opnterm_mobile::Session) -> String {
+    s.screen()
+        .lines
+        .iter()
+        .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn wait_screen(s: &opnterm_mobile::Session, want: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let text = screen_text(s);
+        if text.contains(want) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "never saw {want:?}:\n{text}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
+    use opnterm_proto::server_sessions::Policy;
+    let dir = tempfile::tempdir().unwrap();
+    let key = b64(&[5u8; 32]);
+    let server = Server::start_with(
+        dir.path(),
+        &random_secret(),
+        &[
+            ("OPNTERM_SESSIONS_KEY", key.as_str()),
+            ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32"),
+        ],
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let addr = ServerAddress::parse(&server.base).unwrap();
+    let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+    let shared = rt.block_on(async {
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        let out = create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+        let SignInOutcome::SignedIn(admin) = out.next else {
+            panic!("signed in")
+        };
+        let me = admin.session.user.id;
+        let shared = SharedSession::new(admin.session);
+        admin_set_settings(
+            &c,
+            &shared,
+            &opnterm_proto::AdminSettings {
+                account_unlock: None,
+                registration_open: false,
+                require_2fa: false,
+                web_client: None,
+                server_sessions: Some(Policy {
+                    per_session: true,
+                    stored: false,
+                }),
+                signin_animation: None,
+                update_check: None,
+                server_sessions_new_accounts: None,
+                discovery: None,
+                remember_days: None,
+                monitoring: None,
+                device_unlock: None,
+            },
+        )
+        .await
+        .unwrap();
+        admin_set_server_sessions(&c, &shared, me, true)
+            .await
+            .unwrap();
+        shared
+    });
+    let running = |rt: &tokio::runtime::Runtime| {
+        rt.block_on(running_server_sessions(&c, &shared))
+            .unwrap()
+            .sessions
+            .len()
+    };
+
+    let (_d, phone) = phone();
+    let ws = link(&phone, &server.base, "Phone");
+    let port = line_server();
+    let id = phone
+        .save_host(HostInput {
+            id: None,
+            name: "switch".into(),
+            address: "127.0.0.1".into(),
+            port: Some(port),
+            protocol: "telnet".into(),
+            username: String::new(),
+            password: None,
+            network: NetworkChoice::Inherit,
+            workspace_id: Some(ws),
+            tmux: None,
+            private_key: None,
+            key_passphrase: None,
+            jump_host_id: None,
+            on_server: Some(true),
+        })
+        .unwrap();
+    let h = phone
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == id)
+        .unwrap();
+    assert!(h.on_server);
+
+    let term = phone
+        .clone()
+        .connect(id.clone(), 80, 24, std::sync::Arc::new(Quiet))
+        .unwrap();
+    wait_screen(&term, "ready");
+    assert!(term.on_server());
+    term.send_text("hello\r".into());
+    wait_screen(&term, "> hello");
+    assert_eq!(running(&rt), 1);
+
+    // The phone lets go (asleep, out of signal): the session keeps running
+    // there, and connecting again attaches to it rather than starting one.
+    term.disconnect();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(running(&rt), 1);
+    let again = phone
+        .clone()
+        .connect(id.clone(), 80, 24, std::sync::Arc::new(Quiet))
+        .unwrap();
+    wait_screen(&again, "> hello");
+    assert!(again.on_server());
+    again.send_text("again\r".into());
+    wait_screen(&again, "> again");
+    assert_eq!(running(&rt), 1);
+    again.disconnect();
+
+    // Off: the phone connects itself, starting nothing on the server.
+    phone
+        .save_host(HostInput {
+            id: Some(id.clone()),
+            name: "switch".into(),
+            address: "127.0.0.1".into(),
+            port: Some(port),
+            protocol: "telnet".into(),
+            username: String::new(),
+            password: None,
+            network: NetworkChoice::Inherit,
+            workspace_id: None,
+            tmux: None,
+            private_key: None,
+            key_passphrase: None,
+            jump_host_id: None,
+            on_server: Some(false),
+        })
+        .unwrap();
+    rt.block_on(async {
+        for s in running_server_sessions(&c, &shared).await.unwrap().sessions {
+            end_server_session(&c, &shared, s.id).await.unwrap();
+        }
+    });
+    let direct = phone
+        .clone()
+        .connect(id, 80, 24, std::sync::Arc::new(Quiet))
+        .unwrap();
+    wait_screen(&direct, "ready");
+    assert!(!direct.on_server());
+    assert_eq!(running(&rt), 0);
+    direct.disconnect();
 }

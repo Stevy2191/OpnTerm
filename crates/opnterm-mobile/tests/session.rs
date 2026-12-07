@@ -123,6 +123,7 @@ fn host(core: &Core, password: Option<&str>) -> String {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
+        on_server: None,
     })
     .unwrap()
 }
@@ -462,6 +463,7 @@ fn signs_in_with_an_ssh_key_and_keeps_it_on_edit() {
         private_key,
         key_passphrase: None,
         jump_host_id: None,
+        on_server: None,
     };
     // A wrong passphrase is refused when saving.
     let mut wrong = input(None, Some(key.clone()));
@@ -528,6 +530,7 @@ fn connects_through_a_jump_host() {
             private_key: None,
             key_passphrase: None,
             jump_host_id: Some(jump.clone()),
+            on_server: None,
         })
         .unwrap();
     let h = core
@@ -565,6 +568,7 @@ fn connects_through_a_jump_host() {
         private_key: None,
         key_passphrase: None,
         jump_host_id: Some(target.clone()),
+        on_server: None,
     };
     assert!(core.save_host(bad.clone()).is_err());
     bad.jump_host_id = Some(String::new());

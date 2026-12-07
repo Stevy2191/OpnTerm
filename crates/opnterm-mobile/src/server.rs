@@ -55,6 +55,15 @@ pub(crate) struct Servers {
     last: HashMap<AccountId, Last>,
 }
 
+impl Servers {
+    /// The signed-in client of account `a`, if this phone has one now.
+    pub(crate) fn live_client(&self, a: AccountId) -> Option<(Arc<Client>, SharedSession)> {
+        self.live
+            .get(&a)
+            .map(|l| (l.client.clone(), l.shared.clone()))
+    }
+}
+
 /// The address after a check.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LinkCheck {

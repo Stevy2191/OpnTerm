@@ -56,6 +56,10 @@ pub struct HostInfo {
     pub public_key: Option<String>,
     /// The host's own jump host (SSH), when it sets one.
     pub jump_host_id: Option<String>,
+    /// Server sessions are on for the host (its own setting or its
+    /// folder's): it runs on its server, which keeps it going while the
+    /// phone sleeps.
+    pub on_server: bool,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
@@ -90,6 +94,10 @@ pub struct HostInput {
     /// leaves the setting, `Some("")` connects directly.
     #[uniffi(default = None)]
     pub jump_host_id: Option<String>,
+    /// Run the host's sessions on its server (a synced workspace): `None`
+    /// leaves the setting.
+    #[uniffi(default = None)]
+    pub on_server: Option<bool>,
 }
 
 #[derive(uniffi::Object)]
@@ -102,6 +110,9 @@ pub struct Core {
     /// Linked servers: live sessions and a sign-in in progress.
     pub(crate) servers: Mutex<crate::server::Servers>,
     pub(crate) server_work: Mutex<()>,
+    /// The server session each host last ran in (server sessions), to
+    /// attach to it again when reconnecting.
+    pub(crate) on_server: Mutex<HashMap<String, uuid::Uuid>>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -234,6 +245,11 @@ impl Core {
                     },
                     _ => None,
                 },
+                on_server: connect_plan(h, snap, space)
+                    .settings
+                    .server_sessions
+                    .value
+                    .is_on(),
                 jump_host_id: match h.settings.jump_host {
                     opnterm_core::model::Inheritable::Value(Some(j)) => Some(j.0.to_string()),
                     _ => None,
@@ -275,6 +291,7 @@ impl Core {
             pending_keys: Mutex::default(),
             servers: Mutex::default(),
             server_work: Mutex::default(),
+            on_server: Mutex::default(),
         }))
     }
 
@@ -384,6 +401,7 @@ impl Core {
             tmux: false,
             public_key: None,
             jump_host_id: None,
+            on_server: false,
         })
     }
 
@@ -444,6 +462,18 @@ impl Core {
         // An unchanged setting is kept even when its network was deleted.
         if let Some(on) = input.tmux {
             host.settings.tmux = opnterm_core::model::Inheritable::Value(on);
+        }
+        if let Some(on) = input.on_server {
+            if on && data.account_of(ws).is_none() {
+                return Err(MobileError::Invalid(
+                    "Sessions run on a server for hosts in a server's workspace.".into(),
+                ));
+            }
+            host.settings.server_sessions = opnterm_core::model::Inheritable::Value(if on {
+                opnterm_core::model::ServerSessions::PerSession
+            } else {
+                opnterm_core::model::ServerSessions::Off
+            });
         }
         if let Some(j) = &input.jump_host_id {
             host.settings.jump_host = opnterm_core::model::Inheritable::Value(if j.is_empty() {
@@ -540,6 +570,7 @@ impl Core {
         listener: Arc<dyn SessionListener>,
     ) -> Result<Arc<Session>, MobileError> {
         let (target, username_hint, scrollback, ws) = self.target(&host_id, None)?;
+        let route = self.server_route(&host_id, None);
         let session = Session::start(
             self,
             ws,
@@ -549,6 +580,7 @@ impl Core {
             cols,
             rows,
             listener,
+            (host_id.clone(), route),
         );
         session.set_host(&host_id);
         Ok(session)
@@ -586,7 +618,9 @@ impl Core {
             }
         };
         let command = opnterm_core::tmux::tmux_command(&name);
-        let (target, username_hint, scrollback, ws) = self.target(&host_id, Some(command))?;
+        let (target, username_hint, scrollback, ws) =
+            self.target(&host_id, Some(command.clone()))?;
+        let route = self.server_route(&host_id, Some(command));
         let session = Session::start(
             self,
             ws,
@@ -596,6 +630,7 @@ impl Core {
             cols,
             rows,
             listener,
+            (host_id.clone(), route),
         );
         session.set_host(&host_id);
         Ok(session)
@@ -625,6 +660,80 @@ impl Core {
 }
 
 impl Core {
+    /// How host `host_id` is reached through its server (server sessions):
+    /// `Ok(None)` when it isn't (off for the host, nothing to attach to
+    /// again), `Err` why it can't be now (the phone connects itself then).
+    pub(crate) fn server_route(
+        &self,
+        host_id: &str,
+        command: Option<String>,
+    ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
+        use opnterm_state::server_route::{ServerRoute, level_of, server_target};
+        if host_id.starts_with(QUICK) {
+            return Ok(None);
+        }
+        let attached = self
+            .on_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host_id)
+            .copied();
+        let data = self.data();
+        let Ok(uuid) = parse_id(host_id) else {
+            return Ok(None);
+        };
+        let Ok(ws_id) = Self::host_workspace(&data, uuid) else {
+            return Ok(None);
+        };
+        let (Some(ws), Some(snap)) = (data.workspace(ws_id), data.snapshot(ws_id)) else {
+            return Ok(None);
+        };
+        let Some(host) = snap.hosts.iter().find(|h| h.id.0 == uuid) else {
+            return Ok(None);
+        };
+        let plan = connect_plan(host, snap, ws);
+        let on = plan.settings.server_sessions.value.is_on();
+        if !on && attached.is_none() {
+            return Ok(None);
+        }
+        let live = data
+            .account_of(ws_id)
+            .and_then(|a| self.servers().live_client(a));
+        let Some((client, shared)) = live else {
+            return Err("this workspace isn\u{2019}t signed in to its server".into());
+        };
+        let pinned = data
+            .server_session(ws_id)
+            .ok()
+            .flatten()
+            .and_then(|r| r.sessions_key);
+        let target = if on {
+            server_target(&plan, false)
+        } else {
+            Err("server sessions are off for this host".into())
+        };
+        Ok(Some(ServerRoute {
+            client,
+            shared,
+            pinned,
+            host: uuid,
+            target,
+            command: command.filter(|_| host.protocol == Protocol::Ssh),
+            attached,
+            level: level_of(plan.settings.server_sessions.value),
+            metrics: plan.metrics,
+        }))
+    }
+
+    /// Notes (or forgets) the server session host `host_id` runs in.
+    pub(crate) fn note_on_server(&self, host_id: &str, id: Option<uuid::Uuid>) {
+        let mut m = self.on_server.lock().unwrap_or_else(|e| e.into_inner());
+        match id {
+            Some(id) => m.insert(host_id.to_string(), id),
+            None => m.remove(host_id),
+        };
+    }
+
     /// What connecting to host `host_id` opens, running `command` instead
     /// of the login shell (SSH).
     pub(crate) fn target(
@@ -716,6 +825,7 @@ mod tests {
             private_key: None,
             key_passphrase: None,
             jump_host_id: None,
+            on_server: None,
         }
     }
 

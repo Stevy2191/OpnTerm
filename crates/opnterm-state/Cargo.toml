@@ -23,6 +23,9 @@ opnterm-skin = { path = "../opnterm-skin" }
 # The two-factor setup QR code.
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
 uuid.workspace = true
+zeroize.workspace = true
+# Server sessions: a note shown before a session's output.
+tokio = { workspace = true, features = ["sync", "rt"] }
 serde.workspace = true
 serde_json.workspace = true
 semver = "1"

@@ -331,6 +331,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
     }
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
     var jump by rememberSaveable { mutableStateOf(host?.jumpHostId ?: "") }
+    var onServer by rememberSaveable { mutableStateOf(host?.onServer ?: false) }
     val allHosts by state.hosts.collectAsStateWithLifecycle()
     var tmux by rememberSaveable { mutableStateOf(host?.tmux ?: false) }
     var tmuxChanged by rememberSaveable { mutableStateOf(false) }
@@ -453,6 +454,21 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             )
                         }
                     }
+                    // A host in a server's workspace can run there.
+                    val synced = workspaces.firstOrNull { it.id == (host?.workspaceId ?: workspaceId) }?.server != null
+                    if (synced || onServer) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Run on the server")
+                                Text(
+                                    "Sessions keep going while the phone sleeps or changes network; the server signs in with the saved password or key.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = onServer, onCheckedChange = { onServer = it })
+                        }
+                    }
                     // Through another SSH host of the same workspace.
                     val ws = host?.workspaceId ?: workspaceId
                     val jumps = allHosts.filter { it.workspaceId == ws && it.id != host?.id && it.protocol == "ssh" }
@@ -514,6 +530,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             },
                             keyPassphrase = if (useKey && newKey != null) passphrase else null,
                             jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
+                            onServer = if (onServer != (host?.onServer ?: false)) onServer else null,
                             network = network,
                             workspaceId = if (host == null) workspaceId else null,
                             tmux = if (tmuxChanged && protocol == "ssh") tmux else null,

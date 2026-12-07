@@ -292,6 +292,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Import file** or **Paste** (OpenSSH, PEM or PKCS#8, with its passphrase). The
   key is kept in your vault with the host, and syncs like its password. Editing the host
   keeps its key (one made on the desktop or the web too) unless you choose Password.
+- **Run on the server** on Android, for a host in a server's workspace (the same setting
+  as the desktop's Server sessions): the session runs on the server, which keeps it
+  going while the phone sleeps or changes network, and connecting again (Reconnect)
+  attaches to it. The terminal's title says **On the server**. When the server can't
+  run it (sessions off there, a password asked every time), the phone connects itself
+  and says why.
 - **Jump host** in a host's editor on Android: connect through another SSH host of the
   same workspace (which can have its own jump host), as on the desktop.
 

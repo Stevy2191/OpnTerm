@@ -2318,7 +2318,7 @@ impl Shell {
                 cx,
                 async move {
                     let sftp = match server {
-                        Ok(Some(route)) => match route.open_files().await {
+                        Ok(Some(route)) => match crate::connect::open_files(route).await {
                             Ok(s) => s,
                             Err(_) => {
                                 opnterm_connect::open_sftp(&target, prompter)
@@ -2472,7 +2472,7 @@ impl Shell {
                 cx,
                 async move {
                     if let Ok(Some(route)) = server
-                        && let Ok(sftp) = route.open_files().await
+                        && let Ok(sftp) = crate::connect::open_files(route).await
                     {
                         return Ok((sftp, None));
                     }
