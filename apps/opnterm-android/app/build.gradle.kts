@@ -146,6 +146,8 @@ dependencies {
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     // Scans a WireGuard .conf from the router's QR code. Apache-2.0, no Play services.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // Passkey sign-in to a server (Android 14+: the system's passkey providers, no Play services).
+    implementation("androidx.credentials:credentials:1.5.0")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

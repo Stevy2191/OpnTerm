@@ -5380,16 +5380,19 @@ dependencies = [
 name = "opnterm-mobile"
 version = "0.4.8"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "futures",
  "opnterm-connect",
  "opnterm-core",
+ "opnterm-proto",
  "opnterm-ssh",
  "opnterm-state",
  "opnterm-sync",
  "opnterm-term",
  "opnterm-vault",
  "opnterm-wg",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
  "tokio",

@@ -269,6 +269,7 @@ private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, on
     }
     // The server's Settings > Account and security > Link a phone code.
     var scanProblem by remember { mutableStateOf<String?>(null) }
+    val activity = androidx.activity.compose.LocalActivity.current
     val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
         val text = result.contents ?: return@rememberLauncherForActivityResult
         val pair = readPairCode(text)
@@ -349,6 +350,19 @@ private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, on
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        // A passkey in place of the two-factor code (Android 14+:
+                        // the system's passkey providers).
+                        if (android.os.Build.VERSION.SDK_INT >= 34 && activity != null) {
+                            OutlinedButton(
+                                enabled = !busy && password.isNotEmpty(),
+                                onClick = { state.linkPasskey(activity, password, done) },
+                            ) { Text("Sign in with a passkey") }
+                            Text(
+                                "A passkey you added on the server's web page replaces the two-factor code. The password still opens the vault.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     LinkStage.Code -> {
                         Text("Enter the code from your authenticator app, or a recovery code.")

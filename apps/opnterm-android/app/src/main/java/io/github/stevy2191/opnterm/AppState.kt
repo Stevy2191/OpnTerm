@@ -389,6 +389,34 @@ class AppState(app: Application) : AndroidViewModel(app) {
         linked(step, done)
     }
 
+    /**
+     * Signs in to the checked server with a passkey (Android 14+) in place
+     * of the two-factor code; `password` still opens the account's vault.
+     * `activity`: Credential Manager shows its sheet over it.
+     */
+    fun linkPasskey(activity: android.app.Activity, password: String, done: (Boolean) -> Unit) = run {
+        val request = withContext(Dispatchers.IO) { core.linkPasskeyStart() }
+        val manager = androidx.credentials.CredentialManager.create(activity)
+        val answer = try {
+            manager.getCredential(
+                activity,
+                androidx.credentials.GetCredentialRequest(
+                    listOf(androidx.credentials.GetPublicKeyCredentialOption(request)),
+                ),
+            ).credential
+        } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
+            return@run
+        } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+            throw IllegalStateException(
+                "No passkey for this server on the phone. Add one in a passkey manager, or sign in with the code.",
+            )
+        }
+        val json = (answer as? androidx.credentials.PublicKeyCredential)?.authenticationResponseJson
+            ?: throw IllegalStateException("That isn't a passkey.")
+        val step = withContext(Dispatchers.IO) { core.linkPasskey(json, password, deviceName()) }
+        linked(step, done)
+    }
+
     fun linkCode(code: String, done: (Boolean) -> Unit) = run {
         val step = withContext(Dispatchers.IO) { core.linkCode(code) }
         linked(step, done)

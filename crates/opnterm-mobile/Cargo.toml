@@ -23,6 +23,7 @@ opnterm-vault = { path = "../opnterm-vault" }
 opnterm-state = { path = "../opnterm-state" }
 # Linking a server and syncing its workspaces.
 opnterm-sync = { path = "../opnterm-sync", features = ["store"] }
+opnterm-proto = { path = "../opnterm-proto" }
 opnterm-term = { path = "../opnterm-term" }
 opnterm-connect = { path = "../opnterm-connect" }
 opnterm-ssh = { path = "../opnterm-ssh" }
@@ -33,6 +34,9 @@ futures = "0.3"
 bytes.workspace = true
 uuid.workspace = true
 sha2 = "0.11.2"
+# Passkey sign-in: Android's Credential Manager speaks WebAuthn JSON.
+serde_json.workspace = true
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile = "3"

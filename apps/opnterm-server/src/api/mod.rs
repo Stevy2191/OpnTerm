@@ -254,6 +254,15 @@ pub fn router(state: State) -> Router {
                 .layer(DefaultBodyLimit::max(sync_limits::PUSH_BODY_LIMIT)),
         )
         .route(paths::HEALTHZ, get(|| async { "ok" }))
+        .route(
+            "/.well-known/assetlinks.json",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    crate::webauthn::assetlinks_json(),
+                )
+            }),
+        )
         .route("/setup/{token}", get(pages::setup))
         .route("/invite/{token}", get(pages::invite))
         .route("/", get(web::root))

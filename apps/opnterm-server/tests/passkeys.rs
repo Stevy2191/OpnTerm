@@ -190,6 +190,41 @@ fn a_passkey_signs_in_without_the_password_or_a_code() {
 }
 
 #[test]
+fn the_android_app_signs_in_with_the_sites_passkeys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, v) = with_admin(dir.path());
+    let token = access(&v);
+    let mut pk = Passkey::new();
+    add_passkey(&s, &token, &admin, &pk, "Phone");
+    // Android lets the app use the site's passkeys because of this file.
+    let (st, links) = s.get("/.well-known/assetlinks.json");
+    assert_eq!(st, 200, "{links}");
+    assert_eq!(
+        links[0]["target"]["package_name"],
+        "io.github.stevy2191.opnterm"
+    );
+    assert_eq!(
+        links[0]["relation"],
+        json!(["delegate_permission/common.get_login_creds"])
+    );
+    // Credential Manager's origin for the app: accepted.
+    let app = "android:apk-key-hash:K_pIvvaWKo5Zf0SSVDytVdjMB5fWGS2Q6nPOn_A4h3I";
+    let opts = start(&s);
+    let (st, v) = s.post("/v1/login/passkey", &pk.get_with(&opts, UP_UV, RP_ID, app));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["status"], "ok");
+    // Another app: refused.
+    let other = "android:apk-key-hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let opts = start(&s);
+    let (st, _) = s.post(
+        "/v1/login/passkey",
+        &pk.get_with(&opts, UP_UV, RP_ID, other),
+    );
+    assert_eq!(st, 401);
+    s.stop();
+}
+
+#[test]
 fn wrong_site_origin_signature_or_verification_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (s, admin, v) = with_admin(dir.path());

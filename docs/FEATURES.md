@@ -35,6 +35,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   on the server's web page and tap **Scan QR code** on the phone (or scan it with the
   camera app): the address and your sign-in name are filled in. The code holds no
   password or token.
+  On Android 14 and later, **Sign in with a passkey** (after the password) uses a
+  passkey you added on the server's web page in place of the two-factor code, from
+  the phone's passkey manager (Google Password Manager, Bitwarden, 1Password and
+  others). The password still opens the vault. It needs the server on HTTPS with a
+  name (as for passkeys in the browser); the server publishes
+  `/.well-known/assetlinks.json` so Android lets the OpnTerm app use them. Builds of
+  the app signed with another key aren't listed there.
   Snippets sync the same way: the Snippets screen and a terminal's </> panel list
   them by workspace, and a new snippet chooses its workspace.
 - The Android app's bottom bar has **Home**, **Hosts**, **Snippets**, **Networks** and

@@ -528,6 +528,84 @@ impl Core {
         }
     }
 
+    /// The request for Android's Credential Manager (WebAuthn JSON) to sign
+    /// in to the checked server with a passkey, instead of the two-factor
+    /// code. Then [`Core::link_passkey`].
+    pub fn link_passkey_start(&self) -> Result<String, MobileError> {
+        let _work = self.server_work();
+        let client = self
+            .servers()
+            .link
+            .as_ref()
+            .map(|l| l.client.clone())
+            .ok_or(MobileError::Invalid(
+                "Check the server address first.".into(),
+            ))?;
+        let o = self
+            .runtime
+            .block_on(opnterm_sync::passkey::passkey_sign_in_start(&client))
+            .map_err(server_err)?;
+        Ok(passkey_request_json(&o))
+    }
+
+    /// Signs in with the passkey's answer (Credential Manager's
+    /// `authenticationResponseJson`); `password` (the master password)
+    /// opens the account's vault, as a passkey proves only who signs in.
+    pub fn link_passkey(
+        &self,
+        response_json: String,
+        password: String,
+        device: String,
+    ) -> Result<LinkStep, MobileError> {
+        let _work = self.server_work();
+        let mut link = self.servers().link.take().ok_or(MobileError::Invalid(
+            "Check the server address first.".into(),
+        ))?;
+        link.device = if device.trim().is_empty() {
+            "Android".into()
+        } else {
+            device.trim().to_string()
+        };
+        let answer = match passkey_answer(&response_json) {
+            Some(a) => a,
+            None => {
+                self.servers().link = Some(link);
+                return Err(MobileError::Invalid(
+                    "The passkey's answer couldn't be read.".into(),
+                ));
+            }
+        };
+        let r = self.runtime.block_on(async {
+            let out =
+                opnterm_sync::passkey::passkey_sign_in(&link.client, answer, &link.device, None)
+                    .await?;
+            match out.header.unlock(&password) {
+                Ok(vault) => Ok(Ok(SignedIn {
+                    vault,
+                    header: out.header,
+                    session: out.session,
+                })),
+                Err(_) => {
+                    // Signed in, but the password doesn't open the vault: end
+                    // that session again.
+                    let _ = logout(&link.client, &out.session).await;
+                    Ok(Err(MobileError::WrongPassword))
+                }
+            }
+        });
+        match r {
+            Ok(Ok(s)) => self.save_sign_in(link, s),
+            Ok(Err(e)) => {
+                self.servers().link = Some(link);
+                Err(e)
+            }
+            Err(e) => {
+                self.servers().link = Some(link);
+                Err(server_err(e))
+            }
+        }
+    }
+
     /// Stops a sign-in in progress.
     pub fn link_cancel(&self) {
         self.servers().link = None;
@@ -700,4 +778,67 @@ pub fn read_pair_code(text: String) -> Option<PairInfo> {
         server: c.server,
         login: c.login,
     })
+}
+
+/// The server's passkey challenge as Credential Manager's request JSON
+/// (`PublicKeyCredentialRequestOptions`, binary fields in base64url): any
+/// of the account's passkeys for the site, the person verified.
+fn passkey_request_json(o: &opnterm_proto::PasskeyLoginOptions) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    serde_json::json!({
+        "challenge": b64.encode(&o.challenge.0),
+        "rpId": o.rp_id,
+        "timeout": o.timeout_ms,
+        "allowCredentials": [],
+        "userVerification": "required",
+    })
+    .to_string()
+}
+
+/// Credential Manager's `authenticationResponseJson` (a WebAuthn
+/// `PublicKeyCredential` as JSON) as the passkey's answer.
+fn passkey_answer(json: &str) -> Option<opnterm_sync::passkey::PasskeyAssertion> {
+    use base64::Engine;
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let field = |s: &serde_json::Value| -> Option<Vec<u8>> {
+        let t = s.as_str()?.trim_end_matches('=');
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(t)
+            .ok()
+    };
+    let r = v.get("response")?;
+    Some(opnterm_sync::passkey::PasskeyAssertion {
+        credential_id: field(v.get("rawId").or(v.get("id"))?)?,
+        client_data_json: field(r.get("clientDataJSON")?)?,
+        authenticator_data: field(r.get("authenticatorData")?)?,
+        signature: field(r.get("signature")?)?,
+    })
+}
+
+#[cfg(test)]
+mod passkey_tests {
+    use super::*;
+
+    #[test]
+    fn credential_manager_json_both_ways() {
+        let o = opnterm_proto::PasskeyLoginOptions {
+            challenge: opnterm_proto::B64(vec![1, 2, 3, 250]),
+            rp_id: "opnterm.example.com".into(),
+            timeout_ms: 60_000,
+        };
+        let req: serde_json::Value = serde_json::from_str(&passkey_request_json(&o)).unwrap();
+        assert_eq!(req["challenge"], "AQID-g");
+        assert_eq!(req["rpId"], "opnterm.example.com");
+        assert_eq!(req["userVerification"], "required");
+        let answer = passkey_answer(
+            r#"{"id":"AAE","rawId":"AAE","type":"public-key","response":{"clientDataJSON":"eyJ9","authenticatorData":"AQI=","signature":"MEU","userHandle":"dQ"}}"#,
+        )
+        .unwrap();
+        assert_eq!(answer.credential_id, vec![0, 1]);
+        assert_eq!(answer.client_data_json, b"{\"}".to_vec());
+        assert_eq!(answer.authenticator_data, vec![1, 2]);
+        assert_eq!(answer.signature, vec![0x30, 0x45]);
+        assert!(passkey_answer("{}").is_none());
+    }
 }

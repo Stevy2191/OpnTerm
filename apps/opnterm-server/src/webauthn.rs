@@ -26,6 +26,31 @@ fn bad<T>(what: &'static str) -> R<T> {
     Err(Refused::Format(what))
 }
 
+/// The OpnTerm Android app (release builds), as Android's Credential
+/// Manager reports it in a sign-in's client data: the SHA-256 of the
+/// app's signing certificate. The phone signs in with the account's
+/// passkeys only where the server lists the app ([`assetlinks_json`]).
+pub const ANDROID_APP_ORIGIN: &str =
+    "android:apk-key-hash:K_pIvvaWKo5Zf0SSVDytVdjMB5fWGS2Q6nPOn_A4h3I";
+
+/// The app's package and certificate for `/.well-known/assetlinks.json`.
+const ANDROID_PACKAGE: &str = "io.github.stevy2191.opnterm";
+const ANDROID_CERT_SHA256: &str = "2B:FA:48:BE:F6:96:2A:8E:59:7F:44:92:54:3C:AD:55:D8:CC:07:97:D6:19:2D:90:EA:73:CE:9F:F0:38:87:72";
+
+/// `/.well-known/assetlinks.json`: lets the OpnTerm Android app use this
+/// site's passkeys to sign in (nothing else: links stay the browser's).
+pub fn assetlinks_json() -> String {
+    serde_json::json!([{
+        "relation": ["delegate_permission/common.get_login_creds"],
+        "target": {
+            "namespace": "android_app",
+            "package_name": ANDROID_PACKAGE,
+            "sha256_cert_fingerprints": [ANDROID_CERT_SHA256],
+        },
+    }])
+    .to_string()
+}
+
 /// The site passkeys are made for: the server's public address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {
@@ -83,7 +108,9 @@ pub fn client_data_challenge(json: &[u8], kind: &str, site: &Site) -> R<Vec<u8>>
     if cd.kind != kind {
         return Err(Refused::Check("client data type"));
     }
-    if cd.origin != site.origin || cd.cross_origin {
+    // The Android app signs in (only) with the site's passkeys.
+    let app = kind == "webauthn.get" && cd.origin == ANDROID_APP_ORIGIN;
+    if (cd.origin != site.origin && !app) || cd.cross_origin {
         return Err(Refused::Check("origin"));
     }
     URL_SAFE_NO_PAD
@@ -383,6 +410,38 @@ mod tests {
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn the_android_app_signs_in_but_makes_no_passkeys() {
+        let s = site();
+        let cd = client_data("webauthn.get", b"0123456789abcdef", ANDROID_APP_ORIGIN);
+        assert_eq!(
+            client_data_challenge(&cd, "webauthn.get", &s),
+            Ok(b"0123456789abcdef".to_vec())
+        );
+        let cd = client_data("webauthn.create", b"0123456789abcdef", ANDROID_APP_ORIGIN);
+        assert_eq!(
+            client_data_challenge(&cd, "webauthn.create", &s),
+            Err(Refused::Check("origin"))
+        );
+        let other = "android:apk-key-hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let cd = client_data("webauthn.get", b"0123456789abcdef", other);
+        assert_eq!(
+            client_data_challenge(&cd, "webauthn.get", &s),
+            Err(Refused::Check("origin"))
+        );
+        // The listed certificate is the origin's.
+        let hex: String = ANDROID_CERT_SHA256.split(':').collect();
+        let bytes: Vec<u8> = (0..32)
+            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+            .collect();
+        assert_eq!(
+            ANDROID_APP_ORIGIN,
+            format!("android:apk-key-hash:{}", URL_SAFE_NO_PAD.encode(bytes))
+        );
+        let links: serde_json::Value = serde_json::from_str(&assetlinks_json()).unwrap();
+        assert_eq!(links[0]["target"]["package_name"], ANDROID_PACKAGE);
+    }
 
     fn site() -> Site {
         Site::from_public_url("https://opnterm.example.net").unwrap()
