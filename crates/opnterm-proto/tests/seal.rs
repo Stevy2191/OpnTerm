@@ -11,7 +11,7 @@ fn target() -> Target {
         protocol: Protocol::Ssh,
         address: "10.0.0.5".into(),
         port: 22,
-        username: "ops".into(),
+        username: "ops.admin".into(),
         secret: Secret::Password {
             password: Zeroizing::new("hunter2".into()),
         },
@@ -39,8 +39,9 @@ fn only_the_servers_key_opens_a_bundle() {
     );
     assert_eq!(open(&sk, &b).unwrap(), target());
     // Nothing secret is in the clear.
+    // (The username has a "." so random base64 ciphertext never matches it.)
     let json = serde_json::to_string(&b).unwrap();
-    assert!(!json.contains("hunter2") && !json.contains("10.0.0.5") && !json.contains("ops"));
+    assert!(!json.contains("hunter2") && !json.contains("10.0.0.5") && !json.contains("ops.admin"));
 
     let other = generate_secret();
     assert_eq!(open(&other, &b), Err(SealError::Unreadable));
