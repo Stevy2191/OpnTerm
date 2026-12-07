@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Closing a tab that runs on the server (#116): the question asked when
+//! Settings > Terminal > "When I close a server tab" is Ask each time, and
+//! the short note shown at the bottom of the window ([`Toast`]), with an
+//! action such as "End it" or "Undo".
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
+    Window, div, px,
+};
+
+use crate::dialogs::Dismissed;
+use crate::theme::Theme;
+use crate::widgets::{ButtonKind, backdrop, button, checkbox, modal_footer, modal_panel};
+
+type Choose = Box<dyn Fn(bool, bool, &mut App)>;
+
+/// A tab's menu chose how to close it: `(tab, end its session)`, taken by
+/// the app on [`crate::CloseTabChoosing`].
+#[derive(Default)]
+pub struct CloseChoice(Option<(opnterm_state::TabId, bool)>);
+
+impl Global for CloseChoice {}
+
+impl CloseChoice {
+    pub fn set(tab: opnterm_state::TabId, end: bool, cx: &mut App) {
+        cx.default_global::<CloseChoice>().0 = Some((tab, end));
+    }
+
+    pub fn take(cx: &mut App) -> Option<(opnterm_state::TabId, bool)> {
+        cx.default_global::<CloseChoice>().0.take()
+    }
+}
+
+/// "End the session of … on the server?" with Keep running / End session
+/// and "Don't ask again".
+pub struct ServerCloseDialog {
+    title: SharedString,
+    body: SharedString,
+    keep_label: SharedString,
+    end_label: SharedString,
+    remember: bool,
+    /// `(end, remember)`.
+    on_choice: Choose,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<Dismissed> for ServerCloseDialog {}
+
+impl Focusable for ServerCloseDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ServerCloseDialog {
+    /// `on_choice(end, remember)`: `end` ends the session; `remember`
+    /// ("Don't ask again") makes that the setting.
+    pub fn new(
+        host: &str,
+        on_choice: impl Fn(bool, bool, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (title, body) = opnterm_sync::server_tabs::ask_text(host);
+        ServerCloseDialog {
+            title: title.into(),
+            body: body.into(),
+            keep_label: "Keep running".into(),
+            end_label: "End session".into(),
+            remember: false,
+            on_choice: Box::new(on_choice),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// Other words: the question asked when quitting.
+    pub fn with_text(
+        mut self,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        keep: impl Into<SharedString>,
+        end: impl Into<SharedString>,
+    ) -> Self {
+        self.title = title.into();
+        self.body = body.into();
+        self.keep_label = keep.into();
+        self.end_label = end.into();
+        self
+    }
+
+    fn choose(&mut self, end: bool, cx: &mut Context<Self>) {
+        (self.on_choice)(end, self.remember, cx);
+        cx.emit(Dismissed);
+    }
+}
+
+impl Render for ServerCloseDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        backdrop().child(
+            modal_panel(420.0, &theme)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    match e.keystroke.key.as_str() {
+                        // Escape keeps it running: nothing is lost.
+                        "escape" => this.choose(false, cx),
+                        "enter" => this.choose(true, cx),
+                        _ => {}
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .p(px(20.0))
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(self.title.clone()),
+                        )
+                        .child(div().text_color(theme.text_muted).child(self.body.clone()))
+                        .child(
+                            checkbox(
+                                "server-close-remember",
+                                self.remember,
+                                true,
+                                div().child("Don\u{2019}t ask again"),
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remember = !this.remember;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    modal_footer(&theme)
+                        .child(div().flex_1())
+                        .child(
+                            button(
+                                "server-close-keep",
+                                self.keep_label.clone(),
+                                ButtonKind::Secondary,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.choose(false, cx))),
+                        )
+                        .child(
+                            button(
+                                "server-close-end",
+                                self.end_label.clone(),
+                                ButtonKind::Danger,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.choose(true, cx))),
+                        ),
+                ),
+        )
+    }
+}
+
+/// How long a note stays.
+const TOAST_FOR: Duration = Duration::from_secs(6);
+
+type Action = Rc<dyn Fn(&mut App)>;
+/// The text, its action, and when it was shown.
+type Shown = (SharedString, Option<(SharedString, Action)>, Instant);
+
+/// A short note at the bottom of the window, with an optional action
+/// ("End it", "Undo"). A new one replaces the last.
+#[derive(Default)]
+pub struct Toast {
+    shown: Option<Shown>,
+    _timer: Option<Task<()>>,
+}
+
+impl Toast {
+    pub fn show(
+        &mut self,
+        text: impl Into<SharedString>,
+        action: Option<(&str, Action)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shown = Some((
+            text.into(),
+            action.map(|(l, f)| (SharedString::from(l.to_string()), f)),
+            Instant::now(),
+        ));
+        self._timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_FOR).await;
+            let _ = this.update(cx, |t, cx| {
+                if t.shown.as_ref().is_some_and(|s| s.2.elapsed() >= TOAST_FOR) {
+                    t.shown = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn hide(&mut self, cx: &mut Context<Self>) {
+        self.shown = None;
+        cx.notify();
+    }
+}
+
+impl Render for Toast {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let Some((text, action, _)) = self.shown.clone() else {
+            return div();
+        };
+        div()
+            .absolute()
+            .bottom(px(40.0))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(9.0))
+                    .bg(theme.bg_panel)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .text_size(px(13.0))
+                    .child(text)
+                    .children(action.map(|(label, f)| {
+                        div()
+                            .id("toast-action")
+                            .cursor_pointer()
+                            .text_color(theme.accent)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(label)
+                            .on_click(cx.listener(move |t, _, _, cx| {
+                                t.hide(cx);
+                                f(cx);
+                            }))
+                    })),
+            )
+    }
+}

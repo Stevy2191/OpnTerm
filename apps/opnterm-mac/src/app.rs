@@ -54,6 +54,7 @@ use crate::connect::{
 use crate::install;
 use crate::menus;
 
+mod server_tabs;
 mod tunnels;
 use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
@@ -531,6 +532,11 @@ struct Shell {
     connected_tabs: HashSet<TabId>,
     /// The unlock animation while it plays (above everything).
     unlock_overlay: Option<Entity<opnterm_ui::UnlockOverlay>>,
+    /// A short note at the bottom of the window ("… keeps running on the
+    /// server: it runs tmux. End it").
+    toast: Entity<opnterm_ui::server_close::Toast>,
+    /// Closing tabs that run on the server (#116).
+    server_tabs: server_tabs::ServerTabs,
 }
 
 /// Dragged by the sidebar's edge to resize it.
@@ -762,6 +768,8 @@ impl Shell {
             networks_line: None,
             connected_tabs: HashSet::new(),
             unlock_overlay: None,
+            toast: cx.new(|_| opnterm_ui::server_close::Toast::default()),
+            server_tabs: Default::default(),
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -1830,7 +1838,17 @@ impl Shell {
         self.files_tabs.retain(|t, _| open.contains(t));
         self.subscriptions.retain(|t, _| open.contains(t));
         self.starting.retain(|t| open.contains(t));
+        // A closed tab's session on the server ends, keeps running or asks.
+        let closed_hosts: Vec<(TabId, HostTab)> = self
+            .host_tabs
+            .iter()
+            .filter(|(t, _)| !open.contains(t))
+            .map(|(t, h)| (*t, h.clone()))
+            .collect();
         self.host_tabs.retain(|t, _| open.contains(t));
+        if !closed_hosts.is_empty() {
+            self.server_tabs_closed(closed_hosts, cx);
+        }
         // A closed tab's session ends, which stops its forwards; stop
         // following them now.
         self.forward_runs.retain(|t, _| open.contains(t));
@@ -3267,6 +3285,13 @@ impl Render for Shell {
                         w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
                     });
                 }))
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::CloseTabChoosing, _, cx| {
+                        if let Some((tab, end)) = opnterm_ui::server_close::CloseChoice::take(cx) {
+                            this.close_tab_choosing(tab, end, cx);
+                        }
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                     // A tab with running forwards asks first.
                     this.update(cx, Workbench::request_close_active);
@@ -3370,6 +3395,7 @@ impl Render for Shell {
                         .when(snippets_open, |d| d.child(self.snippets.clone())),
                 )
                 .children(opnterm_ui::chrome::frame_overlay(&theme))
+                .child(self.toast.clone())
                 .child(self.modals.clone())
                 .children(self.unlock_overlay.clone());
         opnterm_ui::chrome::window_frame(root, &theme)

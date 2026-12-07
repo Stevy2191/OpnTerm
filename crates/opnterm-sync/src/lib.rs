@@ -25,6 +25,7 @@ pub mod passkey;
 pub mod pin;
 mod recover;
 pub mod server_run;
+pub mod server_tabs;
 #[cfg(feature = "test-util")]
 pub mod testing;
 mod transport;

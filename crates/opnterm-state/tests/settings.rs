@@ -353,3 +353,30 @@ fn unlock_animation_saved_and_read_leniently() {
         assert_eq!(f.settings.auto_lock_minutes, 5);
     }
 }
+
+#[test]
+fn close_server_tab_defaults_to_end_and_round_trips() {
+    assert_eq!(Settings::default().close_server_tab, CloseServerTab::End);
+    assert_eq!(
+        SettingsFile::parse(r#"{"version":1}"#)
+            .settings
+            .close_server_tab,
+        CloseServerTab::End
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    for c in CloseServerTab::ALL {
+        let s = Settings {
+            close_server_tab: c,
+            ..Settings::default()
+        };
+        SettingsFile::new(s.clone()).save(&path).unwrap();
+        assert_eq!(SettingsFile::load(&path).settings.close_server_tab, c);
+    }
+    assert_eq!(
+        SettingsFile::parse(r#"{"version":1,"close_server_tab":"someday"}"#)
+            .settings
+            .close_server_tab,
+        CloseServerTab::End
+    );
+}

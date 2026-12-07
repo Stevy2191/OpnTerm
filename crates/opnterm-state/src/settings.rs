@@ -20,6 +20,7 @@ use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
 use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
 use opnterm_skin::UnlockAnimation;
+pub use opnterm_sync::server_tabs::CloseServerTab;
 
 /// Version written by this build.
 pub const SETTINGS_VERSION: u64 = 1;
@@ -161,6 +162,10 @@ pub struct Settings {
     /// SSH tabs show the host's CPU, memory and `/` in the status bar
     /// (Settings > Terminal).
     pub host_stats: bool,
+    /// Settings > Terminal > "When I close a server tab" (#116): closing a
+    /// tab that runs on the server ends its session there, keeps it, or
+    /// asks. Quitting follows it too.
+    pub close_server_tab: CloseServerTab,
     /// Sidebar width in points (`None`: the default).
     pub sidebar_width: Option<f32>,
     /// The sidebar is hidden.
@@ -207,6 +212,7 @@ impl Default for Settings {
             log_timestamps: false,
             scroll_bar: TerminalPrefs::DEFAULT.scroll_bar,
             host_stats: TerminalPrefs::DEFAULT.host_stats,
+            close_server_tab: CloseServerTab::End,
             sidebar_width: None,
             sidebar_collapsed: false,
             sidebar_scope: SidebarScope::All,
@@ -284,6 +290,7 @@ const KNOWN: &[&str] = &[
     "log_timestamps",
     "scroll_bar",
     "host_stats",
+    "close_server_tab",
     "sidebar_width",
     "sidebar_collapsed",
     "sidebar_scope",
@@ -361,6 +368,9 @@ impl SettingsFile {
                 .and_then(Value::as_str)
                 .map_or(d.scroll_bar, ScrollBarMode::from_key),
             host_stats: flag("host_stats", d.host_stats),
+            close_server_tab: get("close_server_tab")
+                .and_then(Value::as_str)
+                .map_or(d.close_server_tab, CloseServerTab::from_key),
             sidebar_width: get("sidebar_width")
                 .and_then(Value::as_f64)
                 .map(|w| clamp_sidebar_width(w as f32)),
@@ -429,6 +439,7 @@ impl SettingsFile {
             "log_timestamps": s.log_timestamps,
             "scroll_bar": s.scroll_bar.key(),
             "host_stats": s.host_stats,
+            "close_server_tab": s.close_server_tab.key(),
             "sidebar_width": s.sidebar_width,
             "sidebar_collapsed": s.sidebar_collapsed,
             "sidebar_scope": s.sidebar_scope.key(),

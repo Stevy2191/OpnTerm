@@ -32,6 +32,7 @@ pub mod panes;
 pub mod profiles;
 pub mod recover_dialog;
 pub mod scan;
+pub mod server_close;
 pub mod server_dialogs;
 pub mod server_sessions;
 pub mod settings;
@@ -126,6 +127,9 @@ gpui::actions!(
         /// Open a tab attached to the session on the server that
         /// [`server_sessions::AttachRequest`] holds.
         AttachServerSession,
+        /// Close the tab [`server_close::CloseChoice`] holds, ending its
+        /// session on the server or keeping it (a tab's menu).
+        CloseTabChoosing,
         /// Lock every vault now.
         LockVault,
         /// Import hosts from an `.opnterm` file.

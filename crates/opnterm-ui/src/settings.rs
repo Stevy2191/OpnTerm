@@ -1150,6 +1150,22 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.scroll_bar = mode))),
             );
         }
+        let mut close_server = segments(theme);
+        for (i, choice) in opnterm_state::CloseServerTab::ALL.into_iter().enumerate() {
+            close_server =
+                close_server.child(
+                    segment(
+                        ("close-server-tab", i),
+                        choice.label(),
+                        s.close_server_tab == choice,
+                        true,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set(cx, |s| s.close_server_tab = choice)
+                    })),
+                );
+        }
         div()
             .flex()
             .flex_col()
@@ -1189,6 +1205,12 @@ impl SettingsView {
                 switch("host-stats", s.host_stats, true, theme).on_click(cx.listener(
                     |this, _, _, cx| this.set(cx, |s| s.host_stats = !s.host_stats),
                 )),
+                theme,
+            ))
+            .child(Self::row(
+                opnterm_sync::server_tabs::CLOSE_SETTING_TITLE,
+                Some("For a host that runs on the server: closing its tab ends the session there, keeps it running to attach to again (it counts toward your sessions on the server), or asks. Quitting does the same. A session that runs tmux keeps running. Right-click a tab to choose for that tab."),
+                close_server,
                 theme,
             ))
             .child(Self::row(

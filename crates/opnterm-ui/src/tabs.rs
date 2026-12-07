@@ -3,8 +3,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, CursorStyle, Div, Entity, FontWeight, Global, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use opnterm_skin::TabShape;
 use opnterm_state::{ForwardMark, Tab, TabKind, TabStatus, Workbench};
@@ -16,6 +17,89 @@ use crate::theme::{Theme, metrics as m};
 const DISCOVERY_GLYPH: &str = "\u{25ce}";
 /// The Server tab's mark: stacked boxes.
 const SERVER_GLYPH: &str = "\u{2630}";
+
+/// The tab whose right-click menu is open, and where.
+#[derive(Default)]
+struct TabMenu(Option<(opnterm_state::TabId, Point<Pixels>)>);
+
+impl Global for TabMenu {}
+
+/// A tab's right-click menu: Close tab, and for a tab that runs on the
+/// server, Close and end session / Close, keep running (#116).
+fn tab_menu(
+    tab: &Tab,
+    at: Point<Pixels>,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> AnyElement {
+    #[derive(Clone, Copy)]
+    enum Item {
+        Close,
+        CloseEnding,
+        CloseKeeping,
+    }
+    let mut items = vec![(Item::Close, "Close tab")];
+    if tab.on_server {
+        items.push((Item::CloseEnding, "Close and end session"));
+        items.push((Item::CloseKeeping, "Close, keep running"));
+    }
+    let id = tab.id;
+    let mut list = div()
+        .id("tab-menu")
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(190.0))
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .bg(theme.bg_panel)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .text_color(theme.text)
+        .font_family(theme.ui_font.clone())
+        .text_size(theme.ui_size)
+        .on_mouse_down_out(|_, window, cx| {
+            cx.set_global(TabMenu(None));
+            window.refresh();
+        });
+    for (i, (item, label)) in items.into_iter().enumerate() {
+        let workbench = workbench.clone();
+        list = list.child(
+            div()
+                .id(("tab-menu-item", i))
+                .flex()
+                .items_center()
+                .h(px(28.0))
+                .px(px(10.0))
+                .rounded(px(5.0))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.accent_soft))
+                .child(label)
+                .on_click(move |_, window, cx| {
+                    cx.set_global(TabMenu(None));
+                    match item {
+                        Item::Close => workbench.update(cx, |w, cx| {
+                            w.request_close(id);
+                            cx.notify();
+                        }),
+                        Item::CloseEnding | Item::CloseKeeping => {
+                            crate::server_close::CloseChoice::set(
+                                id,
+                                matches!(item, Item::CloseEnding),
+                                cx,
+                            );
+                            window.dispatch_action(Box::new(crate::CloseTabChoosing), cx);
+                        }
+                    }
+                    window.refresh();
+                }),
+        );
+    }
+    deferred(anchored().position(at).snap_to_window().child(list))
+        .with_priority(1)
+        .into_any_element()
+}
 
 /// Renders the tabs of the focused pane of a [`Workbench`], plus a "new tab"
 /// button.
@@ -218,7 +302,7 @@ fn tab_element(
                 .text_color(ink(theme.accent))
                 .child("SERVER")
                 .tooltip(crate::widgets::tooltip(
-                    "Runs on the server: closing this tab leaves it running",
+                    "Runs on the server. Right-click the tab to close it ending the session there or keeping it running",
                 )),
         );
     }
@@ -300,6 +384,11 @@ impl RenderOnce for TabStrip {
                     &theme,
                 )
                 .id(("tab", id.0))
+                .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                    cx.stop_propagation();
+                    cx.set_global(TabMenu(Some((id, e.position))));
+                    window.refresh();
+                })
                 .on_click(move |e, _, cx| {
                     cx.stop_propagation();
                     // ⌘-click (Ctrl-click on Linux) picks tabs for snippets.
@@ -314,6 +403,14 @@ impl RenderOnce for TabStrip {
                     });
                 }),
             );
+        }
+        // A tab's right-click menu, while open and its tab still is.
+        let menu = cx
+            .try_global::<TabMenu>()
+            .and_then(|m| m.0)
+            .and_then(|(t, at)| tabs.iter().find(|x| x.id == t).map(|t| (t.clone(), at)));
+        if let Some((tab, at)) = menu {
+            strip = strip.child(tab_menu(&tab, at, &self.workbench, &theme));
         }
         // Opens the snippets panel on the right (also View › Snippets,
         // ⌥⌘S / Ctrl+Alt+S).

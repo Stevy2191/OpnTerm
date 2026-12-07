@@ -462,7 +462,7 @@ impl Shell {
     pub(super) fn request_quit(&mut self, cx: &mut Context<Self>) {
         match self.quit_question() {
             Some(q) if !self.tunnels.quit_confirmed => self.confirm_quit(q, cx),
-            _ => cx.quit(),
+            _ => self.quit_now(cx),
         }
     }
 
@@ -474,7 +474,8 @@ impl Shell {
                 self.confirm_quit(q, cx);
                 false
             }
-            _ => true,
+            // The open tabs' sessions on the server end (or it asks).
+            _ => self.server_sessions_before_quit(cx),
         }
     }
 
@@ -486,8 +487,10 @@ impl Shell {
                 body,
                 "Quit",
                 move |cx| {
-                    let _ = this.update(cx, |shell, _| shell.tunnels.quit_confirmed = true);
-                    cx.quit();
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.tunnels.quit_confirmed = true;
+                        shell.quit_now(cx);
+                    });
                     Ok(())
                 },
                 cx,
