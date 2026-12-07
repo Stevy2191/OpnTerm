@@ -76,6 +76,7 @@ import uniffi.opnterm_mobile.HostInput
 import uniffi.opnterm_mobile.NetworkChoice
 import uniffi.opnterm_mobile.NetworkPick
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -302,6 +303,32 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
     var port by rememberSaveable { mutableStateOf(host?.port?.toString() ?: "") }
     var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
+    // Sign in with a password or an SSH key (made here, or imported).
+    var useKey by rememberSaveable { mutableStateOf(host?.publicKey != null) }
+    var newKey by remember { mutableStateOf<String?>(null) }
+    var shownKey by remember { mutableStateOf(host?.publicKey) }
+    var passphrase by remember { mutableStateOf("") }
+    var keyNote by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun takeKey(text: String) {
+        val r = runCatching { uniffi.opnterm_mobile.checkSshKey(text, passphrase.ifEmpty { null }) }
+        newKey = text
+        r.onSuccess { shownKey = it; keyNote = "Key imported." }
+            .onFailure { shownKey = null; keyNote = it.message }
+    }
+    val importKey = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().take(64 * 1024).toByteArray().decodeToString() } }
+                }
+                text.onSuccess { takeKey(it) }.onFailure { keyNote = it.message }
+            }
+        }
+    }
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
     var tmux by rememberSaveable { mutableStateOf(host?.tmux ?: false) }
     var tmuxChanged by rememberSaveable { mutableStateOf(false) }
@@ -354,12 +381,76 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                 )
                 if (protocol == "ssh") {
                     OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    PasswordField(password, if (host == null) "Password (optional)" else "New password (blank keeps it)", { password = it })
-                    Text(
-                        "Without a password you're asked each time you connect.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf(false to "Password", true to "SSH key").forEachIndexed { i, (key, label) ->
+                            SegmentedButton(
+                                selected = useKey == key,
+                                onClick = { useKey = key },
+                                shape = SegmentedButtonDefaults.itemShape(i, 2),
+                            ) { Text(label) }
+                        }
+                    }
+                    if (!useKey) {
+                        PasswordField(
+                            password,
+                            if (host == null || host.publicKey != null) "Password (optional)" else "New password (blank keeps it)",
+                            { password = it },
+                        )
+                        Text(
+                            "Without a password you're asked each time you connect.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        shownKey?.let { pub ->
+                            Text(
+                                pub,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                maxLines = 3,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            TextButton(onClick = {
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("Public key", pub))
+                                state.toast("Public key copied: add it to the host's ~/.ssh/authorized_keys")
+                            }) { Text("Copy public key") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                runCatching { uniffi.opnterm_mobile.generateSshKey("${username.ifBlank { "me" }}@phone") }
+                                    .onSuccess {
+                                        newKey = it.privateKey
+                                        shownKey = it.publicKey
+                                        passphrase = ""
+                                        keyNote = "New key made. Copy its public key to the host's ~/.ssh/authorized_keys, then save."
+                                    }
+                                    .onFailure { keyNote = it.message }
+                            }) { Text(if (shownKey == null) "Make a key" else "New key") }
+                            TextButton(onClick = { importKey.launch(arrayOf("*/*")) }) { Text("Import file") }
+                            TextButton(onClick = {
+                                val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                                if (text.isNullOrBlank()) keyNote = "Copy a private key first." else takeKey(text)
+                            }) { Text("Paste") }
+                        }
+                        if (newKey != null && keyNote != null && !keyNote!!.startsWith("New key")) {
+                            PasswordField(passphrase, "Key passphrase (if it has one)", {
+                                passphrase = it
+                                newKey?.let { k -> takeKey(k) }
+                            })
+                        }
+                        keyNote?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = if (shownKey == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (shownKey == null && newKey == null) {
+                            Text(
+                                "Make a key here, or import one (OpenSSH or PEM). It is kept in your vault.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Start in tmux")
@@ -388,7 +479,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
         },
         confirmButton = {
             TextButton(
-                enabled = address.isNotBlank(),
+                enabled = address.isNotBlank() && (protocol != "ssh" || !useKey || shownKey != null),
                 onClick = {
                     onSave(
                         HostInput(
@@ -398,7 +489,18 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             port = port.toIntOrNull()?.takeIf { it in 1..65535 }?.toUShort(),
                             protocol = protocol,
                             username = username,
-                            password = if (host == null) password else password.ifEmpty { null },
+                            password = when {
+                                protocol == "ssh" && useKey -> null
+                                host == null || host.publicKey != null -> password
+                                else -> password.ifEmpty { null }
+                            },
+                            privateKey = when {
+                                protocol != "ssh" -> null
+                                useKey -> newKey
+                                host?.publicKey != null -> ""
+                                else -> null
+                            },
+                            keyPassphrase = if (useKey && newKey != null) passphrase else null,
                             network = network,
                             workspaceId = if (host == null) workspaceId else null,
                             tmux = if (tmuxChanged && protocol == "ssh") tmux else null,

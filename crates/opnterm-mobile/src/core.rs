@@ -52,10 +52,13 @@ pub struct HostInfo {
     /// "Start in tmux" (its own or inherited from its folder; SSH only):
     /// its running tmux sessions are offered before a terminal opens.
     pub tmux: bool,
+    /// The public key of the host's own SSH key, when it signs in with one.
+    pub public_key: Option<String>,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
-/// the password when given, otherwise "ask every time".
+/// its SSH key when it has one, otherwise the password when given,
+/// otherwise "ask every time".
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostInput {
     pub id: Option<String>,
@@ -74,6 +77,13 @@ pub struct HostInput {
     pub workspace_id: Option<String>,
     /// Turn "Start in tmux" on or off for the host; `None` leaves it.
     pub tmux: Option<bool>,
+    /// SSH key to sign in with, instead of a password: `None` keeps the
+    /// host's key (if any), `Some("")` removes it.
+    #[uniffi(default = None)]
+    pub private_key: Option<String>,
+    /// The key's passphrase: `None` keeps the saved one, `Some("")` none.
+    #[uniffi(default = None)]
+    pub key_passphrase: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -209,6 +219,15 @@ impl Core {
                 workspace_id: ws.0.to_string(),
                 workspace: name.to_string(),
                 synced: data.account_of(ws).is_some(),
+                public_key: match &h.settings.credential {
+                    CredentialChoice::Own(c) => match &c.kind {
+                        CredentialKind::VaultKey { private_key, .. } => {
+                            opnterm_ssh::keys::public_key_shown(private_key.expose())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                },
             })
             .collect();
         list.sort_by(|a, b| {
@@ -353,6 +372,7 @@ impl Core {
             workspace: name,
             synced: false,
             tmux: false,
+            public_key: None,
         })
     }
 
@@ -418,12 +438,31 @@ impl Core {
             host.settings.network = setting_of(&input.network, &snap.networks)?;
         }
         if protocol == Protocol::Ssh {
-            let old_password = match &host.settings.credential {
+            let (old_password, old_key) = match &host.settings.credential {
                 CredentialChoice::Own(c) => match &c.kind {
-                    CredentialKind::VaultPassword { password } => Some(password.clone()),
-                    _ => None,
+                    CredentialKind::VaultPassword { password } => (Some(password.clone()), None),
+                    CredentialKind::VaultKey {
+                        private_key,
+                        passphrase,
+                    } => (None, Some((private_key.clone(), passphrase.clone()))),
+                    _ => (None, None),
                 },
-                _ => None,
+                _ => (None, None),
+            };
+            let new_passphrase = input
+                .key_passphrase
+                .as_ref()
+                .map(|p| (!p.is_empty()).then(|| Secret::from(p.clone())));
+            let key = match &input.private_key {
+                Some(k) if k.trim().is_empty() => None,
+                Some(k) => {
+                    let k = k.trim().to_string();
+                    let pass = new_passphrase.clone().flatten();
+                    opnterm_ssh::keys::public_key_of(&k, pass.as_ref().map(|p| p.expose()))
+                        .map_err(crate::keys::key_error)?;
+                    Some((Secret::from(k), pass))
+                }
+                None => old_key.map(|(k, p)| (k, new_passphrase.clone().unwrap_or(p))),
             };
             let password = match input.password {
                 Some(p) if p.is_empty() => None,
@@ -440,9 +479,13 @@ impl Core {
                 name: format!("{} login", host.name),
                 username: input.username.trim().to_string(),
                 domain: None,
-                kind: match password {
-                    Some(password) => CredentialKind::VaultPassword { password },
-                    None => CredentialKind::AskEveryTime,
+                kind: match (key, password) {
+                    (Some((private_key, passphrase)), _) => CredentialKind::VaultKey {
+                        private_key,
+                        passphrase,
+                    },
+                    (None, Some(password)) => CredentialKind::VaultPassword { password },
+                    (None, None) => CredentialKind::AskEveryTime,
                 },
             }));
         }
@@ -641,6 +684,8 @@ mod tests {
             network: NetworkChoice::Inherit,
             workspace_id: None,
             tmux: None,
+            private_key: None,
+            key_passphrase: None,
         }
     }
 

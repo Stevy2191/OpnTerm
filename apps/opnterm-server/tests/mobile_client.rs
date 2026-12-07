@@ -43,6 +43,8 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         network: NetworkChoice::Inherit,
         workspace_id,
         tmux: None,
+        private_key: None,
+        key_passphrase: None,
     }
 }
 

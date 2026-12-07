@@ -38,6 +38,8 @@ sha2 = "0.11.2"
 serde_json.workspace = true
 base64 = "0.22"
 url = "2"
+# New SSH keys.
+getrandom = "0.3"
 # The server status card: its monitored hosts and alerts.
 opnterm-metrics = { path = "../opnterm-metrics" }
 

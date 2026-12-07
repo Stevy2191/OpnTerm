@@ -283,6 +283,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
 
+**SSH keys on Android**
+- In a host's editor, **SSH key** instead of Password: **Make a key** (Ed25519) and
+  **Copy public key** to add it to the host's `~/.ssh/authorized_keys`, or bring your own
+  with **Import file** or **Paste** (OpenSSH, PEM or PKCS#8, with its passphrase). The
+  key is kept in your vault with the host, and syncs like its password. Editing the host
+  keeps its key (one made on the desktop or the web too) unless you choose Password.
+
 **Files (SFTP)**
 - Every SSH host in the sidebar has a **>_** button (terminal) and a folder button
   (files). The Files tab is a file manager for the server: a folder tree, Back /

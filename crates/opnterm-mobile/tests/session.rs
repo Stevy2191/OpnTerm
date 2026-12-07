@@ -120,6 +120,8 @@ fn host(core: &Core, password: Option<&str>) -> String {
         network: NetworkChoice::Inherit,
         workspace_id: None,
         tmux: None,
+        private_key: None,
+        key_passphrase: None,
     })
     .unwrap()
 }
@@ -367,6 +369,7 @@ impl opnterm_mobile::TransferListener for Progress {
 }
 
 #[test]
+#[ignore = "needs docker"]
 fn files_lists_copies_renames_and_deletes() {
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
@@ -427,4 +430,75 @@ fn files_lists_copies_renames_and_deletes() {
     assert!(!files.list(home).unwrap().iter().any(|f| f.name == work));
     files.disconnect();
     term.disconnect();
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn signs_in_with_an_ssh_key_and_keeps_it_on_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let key = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/keys/id_ed25519"
+    ))
+    .unwrap();
+    // The test key has a passphrase.
+    assert!(opnterm_mobile::check_ssh_key(key.clone(), None).is_err());
+    assert!(opnterm_mobile::check_ssh_key(key.clone(), Some("nope".into())).is_err());
+    let public = opnterm_mobile::check_ssh_key(key.clone(), Some("opnterm".into())).unwrap();
+    let input = |id: Option<String>, private_key: Option<String>| HostInput {
+        id,
+        name: "test sshd".into(),
+        address: "127.0.0.1".into(),
+        port: Some(2222),
+        protocol: "ssh".into(),
+        username: "opnterm".into(),
+        password: None,
+        network: NetworkChoice::Inherit,
+        workspace_id: None,
+        tmux: None,
+        private_key,
+        key_passphrase: None,
+    };
+    // A wrong passphrase is refused when saving.
+    let mut wrong = input(None, Some(key.clone()));
+    wrong.key_passphrase = Some("nope".into());
+    assert!(core.save_host(wrong).is_err());
+    let mut first = input(None, Some(key));
+    first.key_passphrase = Some("opnterm".into());
+    let id = core.save_host(first).unwrap();
+    // An edit that doesn't touch the key keeps it.
+    core.save_host(input(Some(id.clone()), None)).unwrap();
+    let h = core
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == id)
+        .unwrap();
+    // Shown from the key's clear part (without its comment).
+    let shown = h.public_key.unwrap();
+    assert!(public.starts_with(&shown), "{shown} / {public}");
+
+    // Signs in with the key: no password asked.
+    let (listener, events) = Listener::new();
+    let term = core.clone().connect(id.clone(), 120, 24, listener).unwrap();
+    let asked = connect(&term, &events, None);
+    assert!(
+        asked.iter().all(|p| matches!(p, Prompt::HostKey { .. })),
+        "{asked:?}"
+    );
+    wait_for(&term, &events, "$");
+    term.disconnect();
+
+    // Removed: back to asking every time.
+    core.save_host(input(Some(id.clone()), Some(String::new())))
+        .unwrap();
+    let h = core
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .find(|h| h.id == id)
+        .unwrap();
+    assert_eq!(h.public_key, None);
 }
