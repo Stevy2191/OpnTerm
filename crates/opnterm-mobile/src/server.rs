@@ -533,11 +533,11 @@ impl Core {
     /// code. Then [`Core::link_passkey`].
     pub fn link_passkey_start(&self) -> Result<String, MobileError> {
         let _work = self.server_work();
-        let client = self
+        let (client, base) = self
             .servers()
             .link
             .as_ref()
-            .map(|l| l.client.clone())
+            .map(|l| (l.client.clone(), l.base.clone()))
             .ok_or(MobileError::Invalid(
                 "Check the server address first.".into(),
             ))?;
@@ -545,6 +545,15 @@ impl Core {
             .runtime
             .block_on(opnterm_sync::passkey::passkey_sign_in_start(&client))
             .map_err(server_err)?;
+        // The app's passkey answers carry no web address, so the site must
+        // be checked here: a server naming another site's passkeys could
+        // pass their answers on and sign in there.
+        if !rp_id_fits(&o.rp_id, &base) {
+            return Err(MobileError::Invalid(
+                "The server asked for another site's passkey. Sign in with the code instead."
+                    .into(),
+            ));
+        }
         Ok(passkey_request_json(&o))
     }
 
@@ -780,6 +789,25 @@ pub fn read_pair_code(text: String) -> Option<PairInfo> {
     })
 }
 
+/// Whether passkeys for site `rp_id` belong to the server at `base`: its
+/// host name, or a domain it is under (as browsers allow).
+fn rp_id_fits(rp_id: &str, base: &str) -> bool {
+    let host = base
+        .split_once("://")
+        .map_or(base, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or("");
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let rp = rp_id.trim_end_matches('.').to_ascii_lowercase();
+    // A parent domain needs a dot in it: never a bare top-level domain.
+    !rp.is_empty()
+        && !host.is_empty()
+        && (host == rp || (rp.contains('.') && host.ends_with(&format!(".{rp}"))))
+}
+
 /// The server's passkey challenge as Credential Manager's request JSON
 /// (`PublicKeyCredentialRequestOptions`, binary fields in base64url): any
 /// of the account's passkeys for the site, the person verified.
@@ -819,6 +847,27 @@ fn passkey_answer(json: &str) -> Option<opnterm_sync::passkey::PasskeyAssertion>
 #[cfg(test)]
 mod passkey_tests {
     use super::*;
+
+    #[test]
+    fn only_the_servers_own_site_is_asked_for() {
+        assert!(rp_id_fits(
+            "opnterm.example.com",
+            "https://opnterm.example.com"
+        ));
+        assert!(rp_id_fits(
+            "opnterm.example.com",
+            "https://OpnTerm.example.com:8443/"
+        ));
+        assert!(rp_id_fits("example.com", "https://opnterm.example.com"));
+        assert!(!rp_id_fits("bank.example", "https://opnterm.example.com"));
+        assert!(!rp_id_fits(
+            "opnterm.example.com",
+            "https://evil-opnterm.example.com.attacker.net"
+        ));
+        assert!(!rp_id_fits("com", "https://opnterm.example.com"));
+        assert!(!rp_id_fits("le.com", "https://example.com"));
+        assert!(!rp_id_fits("", "https://example.com"));
+    }
 
     #[test]
     fn credential_manager_json_both_ways() {

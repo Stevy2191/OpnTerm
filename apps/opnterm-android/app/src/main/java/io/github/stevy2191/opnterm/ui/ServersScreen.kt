@@ -282,8 +282,8 @@ private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, on
             check(false)
         }
     }
-    // Opened from a scanned link: go on to sign in.
-    LaunchedEffect(Unit) { if (startUrl.isNotBlank() && startLogin.isNotBlank() && stage == LinkStage.Address) check(false) }
+    // Opened from a link: the address is shown filled in, and nothing is
+    // contacted until the user taps Next.
     val done = { linked: Boolean ->
         password = ""
         code = ""
