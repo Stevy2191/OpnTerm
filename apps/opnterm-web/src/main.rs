@@ -53,6 +53,8 @@ mod text;
 #[cfg(target_arch = "wasm32")]
 mod tmux;
 #[cfg(target_arch = "wasm32")]
+mod toast;
+#[cfg(target_arch = "wasm32")]
 mod topology;
 #[cfg(target_arch = "wasm32")]
 mod welcome;

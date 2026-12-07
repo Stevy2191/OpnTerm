@@ -523,6 +523,39 @@ fn Appearance() -> impl IntoView {
                 },
             )}
         </Show>
+        {row(
+            opnterm_web_core::sync::server_tabs::CLOSE_SETTING_TITLE,
+            Some(
+                "For a host that runs on the server: closing its tab, or this page, ends the \
+                 session there, keeps it running to attach to again (it counts toward your \
+                 sessions on the server), or asks (closing the page then keeps it). A session \
+                 that runs tmux keeps running. Right-click a tab to choose for that tab."
+                    .to_string(),
+            ),
+            view! {
+                <div class="segments" role="radiogroup" aria-label="When I close a server tab">
+                    {opnterm_web_core::sync::server_tabs::CloseServerTab::ALL
+                        .into_iter()
+                        .map(|c| {
+                            let on = move || look.term.get().close_server_tab == c;
+                            view! {
+                                <button
+                                    type="button"
+                                    class="segment"
+                                    id=format!("close-server-tab-{}", c.key())
+                                    class:current=on
+                                    role="radio"
+                                    aria-checked=move || on().to_string()
+                                    on:click=move |_| look.set_term(|t| t.close_server_tab = c)
+                                >
+                                    {c.label()}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            },
+        )}
         {group("Signing in")}
         <crate::welcome::SigninAnimationSetting />
     }

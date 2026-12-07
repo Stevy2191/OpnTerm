@@ -7,6 +7,7 @@
 //! attributes on the page's root for the CSS, its fonts and size are CSS
 //! variables, and its wording is [`Look::word`].
 
+use opnterm_web_core::sync::server_tabs::CloseServerTab;
 use std::cell::RefCell;
 
 use leptos::prelude::*;
@@ -25,6 +26,7 @@ const CURSOR: &str = "opnterm.terminal-cursor";
 const BLINK: &str = "opnterm.terminal-cursor-blink";
 const PASTE_IMAGES: &str = "opnterm.paste-images";
 const PASTE_FOLDER: &str = "opnterm.paste-folder";
+const CLOSE_SERVER_TAB: &str = "opnterm.close-server-tab";
 
 /// The size the page's CSS is written at, in px (`--z` scales from it);
 /// a skin's own size is the default in Settings.
@@ -67,6 +69,8 @@ pub struct TermPrefs {
     pub paste_images: bool,
     /// Where on the host; blank: the default folder.
     pub paste_folder: String,
+    /// "When I close a server tab" (#116).
+    pub close_server_tab: CloseServerTab,
 }
 
 impl Default for TermPrefs {
@@ -78,6 +82,7 @@ impl Default for TermPrefs {
             blink: true,
             paste_images: true,
             paste_folder: String::new(),
+            close_server_tab: CloseServerTab::End,
         }
     }
 }
@@ -97,6 +102,8 @@ impl TermPrefs {
             blink: get(BLINK).is_none_or(|v| v != "0"),
             paste_images: get(PASTE_IMAGES).is_none_or(|v| v != "0"),
             paste_folder: get(PASTE_FOLDER).unwrap_or_default(),
+            close_server_tab: get(CLOSE_SERVER_TAB)
+                .map_or(CloseServerTab::End, |v| CloseServerTab::from_key(&v)),
         }
     }
 
@@ -116,6 +123,11 @@ impl TermPrefs {
             PASTE_FOLDER,
             (!self.paste_folder.trim().is_empty()).then(|| self.paste_folder.trim().to_string()),
         );
+        keep(
+            CLOSE_SERVER_TAB,
+            (self.close_server_tab != CloseServerTab::End)
+                .then(|| self.close_server_tab.key().to_string()),
+        );
     }
 }
 
@@ -124,6 +136,11 @@ thread_local! {
     static TERM_PX: std::cell::Cell<u32> = const { std::cell::Cell::new(TERM_DEFAULT) };
     static PLAIN_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TERM_PREFS: RefCell<TermPrefs> = RefCell::new(TermPrefs::default());
+}
+
+/// Settings > Terminal > "When I close a server tab", as set now.
+pub fn close_server_tab() -> CloseServerTab {
+    TERM_PREFS.with(|t| t.borrow().close_server_tab)
 }
 
 /// "15 minutes", "1 hour".

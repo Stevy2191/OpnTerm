@@ -31,6 +31,9 @@ use opnterm_web_core::server::{self, StartOutcome};
 use opnterm_web_core::session::{self, Ask, ChangedKey, Event, Net, Session};
 use opnterm_web_core::ssh::known_hosts::HostKeyStatus;
 use opnterm_web_core::sync::server_run::fallback_note;
+use opnterm_web_core::sync::server_tabs::{
+    CloseServerTab, OnClose, ask_text, kept_tmux_text, on_close,
+};
 use opnterm_web_core::view::WorkspaceView;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -370,8 +373,49 @@ impl Terms {
             .unwrap_or(Rect::FULL)
     }
 
-    /// Ends a tab's session and removes it.
+    /// Ends a tab's session and removes it. A tab attached to a session on
+    /// the server ends it there, keeps it or asks, as set (#116).
     pub fn close(&self, id: u32) {
+        self.close_choosing(id, None);
+    }
+
+    /// [`Self::close`]; `end`: a tab's menu chose to end its session on
+    /// the server (true) or keep it (false), whatever the setting.
+    pub fn close_choosing(&self, id: u32, end: Option<bool>) {
+        let on_server = self.server_session(id);
+        self.remove(id);
+        if let Some((sid, tmux, name)) = on_server {
+            closed_on_server(sid, tmux, name, end);
+        }
+    }
+
+    /// Tab `id`'s session on the server (a terminal), whether it runs tmux,
+    /// and its title.
+    fn server_session(&self, id: u32) -> Option<(uuid::Uuid, bool, String)> {
+        self.tabs.with_untracked(|ts| {
+            ts.iter()
+                .find(|t| t.id == id && !t.files && t.tmux_list.is_none())
+                .and_then(|t| t.server.map(|s| (s, t.tmux.is_some(), t.title.clone())))
+        })
+    }
+
+    /// The sessions on the server that closing the page (or signing out)
+    /// ends, as set: Ask each time keeps them (the page can't ask then),
+    /// and so does tmux.
+    pub fn ending_with_page(&self) -> Vec<uuid::Uuid> {
+        let setting = crate::look::close_server_tab();
+        self.tabs.with_untracked(|ts| {
+            ts.iter()
+                .filter(|t| !t.files && t.tmux_list.is_none())
+                .filter_map(|t| {
+                    let sid = t.server?;
+                    (on_close(setting, t.tmux.is_some()) == OnClose::End).then_some(sid)
+                })
+                .collect()
+        })
+    }
+
+    fn remove(&self, id: u32) {
         crate::files::close(id);
         crate::tmux::close(id);
         if let Some(l) = self.live.try_update_value(|l| l.remove(&id)).flatten() {
@@ -393,10 +437,14 @@ impl Terms {
         }
     }
 
-    /// Ends every session (sign-out).
-    pub fn close_all(&self) {
+    /// Ends every session (sign-out): those on the server end as set, at
+    /// once (the account goes next).
+    pub fn close_all(&self, net: Option<&Net>) {
+        if let Some(net) = net {
+            server::end_on_unload(net, &self.ending_with_page());
+        }
         for t in self.tabs.get_untracked() {
-            self.close(t.id);
+            self.remove(t.id);
         }
         for (_, r) in self
             .replies
@@ -976,6 +1024,61 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             }
         }
     });
+}
+
+/// A closed tab's session `sid` on the server: ends it, keeps it, or asks,
+/// as set (`end`: chosen from the tab's menu). One that runs tmux keeps
+/// running, with a note offering to end it.
+fn closed_on_server(sid: uuid::Uuid, tmux: bool, name: String, end: Option<bool>) {
+    let Some(ctx) = use_context::<Ctx>() else {
+        return;
+    };
+    let look = use_context::<Look>();
+    let end_it = move || {
+        let Some(net) = crate::server_page::net(ctx) else {
+            return;
+        };
+        leptos::task::spawn_local(async move {
+            if let Err(e) = server::end(&net, sid).await {
+                crate::toast::show(format!("The session couldn’t be ended: {e}"), None);
+            }
+            crate::server_page::load_running(ctx);
+        });
+    };
+    let what = match end {
+        Some(true) => OnClose::End,
+        Some(false) => OnClose::Keep,
+        None => on_close(crate::look::close_server_tab(), tmux),
+    };
+    match what {
+        OnClose::End => end_it(),
+        OnClose::Keep => crate::server_page::load_running(ctx),
+        OnClose::KeepTmux => {
+            crate::server_page::load_running(ctx);
+            crate::toast::show(kept_tmux_text(&name), Some(("End it", Rc::new(end_it))));
+        }
+        OnClose::Ask => {
+            let (title, body) = ask_text(&name);
+            let q = crate::modal::Ask::new(&title, &body, "End session", true).no("Keep running");
+            leptos::task::spawn_local(async move {
+                let (yes, remember) = crate::modal::ask_remembering(q).await;
+                if yes {
+                    end_it();
+                } else {
+                    crate::server_page::load_running(ctx);
+                }
+                if remember && let Some(look) = look {
+                    look.set_term(|t| {
+                        t.close_server_tab = if yes {
+                            CloseServerTab::End
+                        } else {
+                            CloseServerTab::Keep
+                        }
+                    });
+                }
+            });
+        }
+    }
 }
 
 fn set_server(terms: Terms, id: u32, server: Option<uuid::Uuid>) {

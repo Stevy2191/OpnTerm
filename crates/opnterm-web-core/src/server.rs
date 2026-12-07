@@ -424,6 +424,22 @@ pub async fn running(net: &Net) -> Result<RunningList, String> {
         .map_err(|e| e.user_message())
 }
 
+/// Ends sessions `ids` on the server as the page closes: the requests are
+/// sent at once, with the access token as it is, and outlive the page.
+pub fn end_on_unload(net: &Net, ids: &[Uuid]) {
+    if ids.is_empty() || net.shared.is_signed_out() {
+        return;
+    }
+    let access = net.shared.session().access_token;
+    for id in ids {
+        crate::fetch::send_on_unload(
+            opnterm_sync::Method::Delete,
+            &paths::server_session(*id),
+            access.expose(),
+        );
+    }
+}
+
 /// Ends session `id` on the server.
 pub async fn end(net: &Net, id: Uuid) -> Result<(), String> {
     opnterm_sync::end_server_session(&net.client, &net.shared, id)

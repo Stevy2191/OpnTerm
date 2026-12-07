@@ -691,7 +691,7 @@ impl Ctx {
     /// Drops the account and its stored items, and ends every session.
     async fn forget(self, a: Account) {
         self.shown.set_value(None);
-        self.terms.close_all();
+        self.terms.close_all(crate::server_page::net(self).as_ref());
         browser::remove(&cache_key(a.user().id)).await;
         drop(a);
         self.clear_clipboard_now();
@@ -800,6 +800,19 @@ fn watch_activity(ctx: Ctx) {
     );
 }
 
+/// Closing the page ends its tabs' sessions on the server, as set (#116).
+/// A page kept in the browser's back-forward cache isn't closed.
+fn watch_page_close(ctx: Ctx) {
+    window_event_listener(leptos::ev::pagehide, move |ev| {
+        if ev.persisted() {
+            return;
+        }
+        if let Some(net) = crate::server_page::net(ctx) {
+            opnterm_web_core::server::end_on_unload(&net, &ctx.terms.ending_with_page());
+        }
+    });
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let ctx = Ctx::new();
@@ -809,6 +822,7 @@ pub fn App() -> impl IntoView {
     provide_context(crate::look::Look::new());
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
+    watch_page_close(ctx);
     crate::welcome::watch_keys(ctx);
     watch_shortcuts(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
@@ -897,6 +911,7 @@ pub fn App() -> impl IntoView {
                 </div>
             </Show>
             <crate::modal::Dialogs />
+            <crate::toast::Toast />
             <crate::frame::MenuView />
             <Questions />
             <crate::join::TwoFactorDialog />

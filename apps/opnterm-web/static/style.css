@@ -1450,3 +1450,18 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .tmux-rename { display: flex; gap: 6px; align-items: center; }
 .tmux-rename input { min-width: 0; width: 200px; }
 .rb.tmux-btn { font-size: 13px; }
+
+/* A short note at the bottom of the page ("… keeps running on the server.
+   End it", "Ended … Undo"). */
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 60;
+  display: flex; align-items: center; gap: 16px; max-width: calc(100vw - 32px);
+  padding: 10px 14px; border-radius: 10px; background: var(--card);
+  border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: calc(13px * var(--z));
+}
+.toast-action {
+  border: 0; background: transparent; color: var(--accent); font-weight: 600;
+  cursor: pointer; padding: 4px 2px; font: inherit; font-weight: 600;
+}
+.confirm-remember { margin-top: 6px; }

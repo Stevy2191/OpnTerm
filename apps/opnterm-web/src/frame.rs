@@ -618,6 +618,19 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             }
             out.push(Item::Line);
             out.push(act("Close", move || terms.close(id)));
+            // A tab that runs on the server (#116).
+            let on_server = terms.tabs.with_untracked(|t| {
+                t.iter()
+                    .any(|t| t.id == id && t.server.is_some() && !t.files && t.tmux_list.is_none())
+            });
+            if on_server {
+                out.push(act("Close and end session", move || {
+                    terms.close_choosing(id, Some(true))
+                }));
+                out.push(act("Close, keep running", move || {
+                    terms.close_choosing(id, Some(false))
+                }));
+            }
             out
         }
         Target::Settings => vec![
@@ -1504,7 +1517,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) ->
                 {t.server.is_some().then(|| view! {
                     <span
                         class="tag-server"
-                        title="Runs on the server: closing this tab leaves it running"
+                        title="Runs on the server. Right-click the tab to close it ending the session there or keeping it running"
                     >
                         "Server"
                     </span>

@@ -80,6 +80,10 @@ pub(crate) struct Ask {
     pub(crate) action: String,
     /// The yes button is red (it destroys something).
     pub(crate) danger: bool,
+    /// The no button's label (default "Cancel").
+    pub(crate) no: Option<String>,
+    /// Offer "Don't ask again" ([`ask_remembering`]).
+    pub(crate) remember: bool,
 }
 
 impl Ask {
@@ -87,12 +91,7 @@ impl Ask {
     /// paragraph is the title, the rest the body).
     pub(crate) fn text(text: &str, action: &str, danger: bool) -> Ask {
         let (title, body) = text.split_once("\n\n").unwrap_or((text, ""));
-        Ask {
-            title: title.to_string(),
-            body: body.to_string(),
-            action: action.to_string(),
-            danger,
-        }
+        Ask::new(title, body, action, danger)
     }
 
     pub(crate) fn new(title: &str, body: &str, action: &str, danger: bool) -> Ask {
@@ -101,7 +100,15 @@ impl Ask {
             body: body.to_string(),
             action: action.to_string(),
             danger,
+            no: None,
+            remember: false,
         }
+    }
+
+    /// The no button says `label` (an answer, not a way out).
+    pub(crate) fn no(mut self, label: &str) -> Ask {
+        self.no = Some(label.to_string());
+        self
     }
 }
 
@@ -109,6 +116,8 @@ impl Ask {
 #[derive(Clone, Copy)]
 struct Asker {
     shown: RwSignal<Option<Ask>>,
+    /// "Don't ask again" is ticked.
+    remembered: RwSignal<bool>,
     reply: StoredValue<Option<futures::channel::oneshot::Sender<bool>>, LocalStorage>,
 }
 
@@ -130,6 +139,17 @@ pub(crate) async fn ask(q: Ask) -> bool {
     }
     let _ = a.shown.try_set(Some(q));
     rx.await.unwrap_or(false)
+}
+
+/// Asks `q` with "Don't ask again": the answer, and whether it was ticked.
+pub(crate) async fn ask_remembering(mut q: Ask) -> (bool, bool) {
+    q.remember = true;
+    if let Some(a) = asker() {
+        let _ = a.remembered.try_set(false);
+    }
+    let yes = ask(q).await;
+    let remembered = asker().is_some_and(|a| a.remembered.try_get_untracked() == Some(true));
+    (yes, remembered)
 }
 
 /// Asks `q`, then runs `then` if the answer was yes.
@@ -384,9 +404,11 @@ fn focus_first(root: &web_sys::HtmlFormElement) {
 pub(crate) fn Dialogs() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let shown = RwSignal::new(None::<Ask>);
+    let remembered = RwSignal::new(false);
     ASKER.with(|a| {
         a.set(Some(Asker {
             shown,
+            remembered,
             reply: StoredValue::new_local(None),
         }))
     });
@@ -411,12 +433,12 @@ pub(crate) fn Dialogs() -> impl IntoView {
             key=|d| *d
             children=move |d| crate::editors::dialog_view(d)
         />
-        {move || shown.get().map(question)}
+        {move || shown.get().map(|q| question(q, remembered))}
     }
 }
 
 /// The apps' confirm dialog: the question, Cancel and the action.
-fn question(q: Ask) -> impl IntoView {
+fn question(q: Ask, remembered: RwSignal<bool>) -> impl IntoView {
     let yes: NodeRef<leptos::html::Button> = NodeRef::new();
     Effect::new(move |_| {
         if let Some(b) = yes.get() {
@@ -444,11 +466,21 @@ fn question(q: Ask) -> impl IntoView {
                 <div class="confirm-text">
                     <span class="modal-title">{q.title}</span>
                     {(!q.body.is_empty()).then(|| view! { <p class="confirm-body">{q.body}</p> })}
+                    {q.remember.then(|| view! {
+                        <label class="check confirm-remember">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || remembered.get()
+                                on:change=move |ev| remembered.set(event_target_checked(&ev))
+                            />
+                            "Don’t ask again"
+                        </label>
+                    })}
                 </div>
                 <div class="modal-foot">
                     <span class="spacer"></span>
                     <button type="button" class="secondary confirm-no" on:click=move |_| answer(false)>
-                        "Cancel"
+                        {q.no.unwrap_or_else(|| "Cancel".to_string())}
                     </button>
                     <button
                         type="submit"

@@ -127,3 +127,34 @@ async fn send(
     };
     Ok((status, value))
 }
+
+/// Sends a request that outlives the page (`keepalive`), with the access
+/// token as it is now, and doesn't wait for the answer: for the page
+/// closing (#116: its tabs' sessions on the server end). Best effort: an
+/// expired token is refused, and the server ends the session later.
+pub fn send_on_unload(method: Method, path: &str, bearer: &str) {
+    let Ok(headers) = Headers::new() else { return };
+    if needs_version_header(path) {
+        let _ = headers.set(API_VERSION_HEADER, &API_VERSION.to_string());
+    }
+    let _ = headers.set("Authorization", &format!("Bearer {bearer}"));
+    let init = RequestInit::new();
+    init.set_method(match method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+        Method::Put => "PUT",
+        Method::Delete => "DELETE",
+    });
+    init.set_redirect(RequestRedirect::Error);
+    // `keepalive` (the request outlives the page); web-sys has it only
+    // behind its unstable flag.
+    let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &JsValue::TRUE);
+    init.set_headers(&headers);
+    let Ok(request) = Request::new_with_str_and_init(path, &init) else {
+        return;
+    };
+    if let Some(window) = web_sys::window() {
+        // The promise is dropped: the page is going away.
+        let _ = window.fetch_with_request(&request);
+    }
+}
