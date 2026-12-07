@@ -290,9 +290,10 @@ mod android_roots_tests {
 
     #[test]
     fn reads_a_ca_folder() {
-        // This machine's CA folder has the same one-PEM-per-file layout.
-        let n = roots_in(std::path::Path::new("/etc/ssl/certs"));
-        if std::path::Path::new("/etc/ssl/certs").is_dir() {
+        // Linux's CA folder has the same one-PEM-per-file layout (macOS
+        // keeps its CAs in the keychain, its folder is empty).
+        if cfg!(target_os = "linux") && std::path::Path::new("/etc/ssl/certs").is_dir() {
+            let n = roots_in(std::path::Path::new("/etc/ssl/certs"));
             assert!(n.len() > 10, "{}", n.len());
         }
         assert!(roots_in(std::path::Path::new("/no/such/folder")).is_empty());
