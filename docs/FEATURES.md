@@ -50,6 +50,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   you pinned (long-press a host, **Pin to Home**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
+- Several servers on one phone (work and home, say): link each from **Servers**. Each
+  account's workspaces are sections of the host list, named with the server once there
+  are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
+  phone** or one server, as the desktop's sidebar does; open sessions keep running
+  whatever is shown, and a new host or snippet goes to the shown server.
 - **Move to workspace...** and **Copy from Local** leave a host that is already in the
   target (same name and address) as it is, rather than adding a second copy marked
   "(imported)". Importing a file still asks what to do with such hosts.

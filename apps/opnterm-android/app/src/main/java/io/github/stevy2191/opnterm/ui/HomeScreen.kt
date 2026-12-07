@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
@@ -91,6 +94,45 @@ fun TabBar(state: AppState, screen: Screen) {
     }
 }
 
+/**
+ * What is shown, once a server is linked: All, This phone, or one server
+ * (Home's pins, Hosts and Snippets). Open sessions keep running.
+ */
+@Composable
+fun ScopeSwitch(state: AppState) {
+    val servers by state.servers.collectAsStateWithLifecycle()
+    val scope by state.scope.collectAsStateWithLifecycle()
+    if (servers.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val label = when (scope) {
+        AppState.SCOPE_ALL -> "All"
+        AppState.SCOPE_LOCAL -> "This phone"
+        else -> servers.firstOrNull { it.id == scope }?.let { AppState.serverLabel(it) } ?: "All"
+    }
+    Box {
+        TextButton(onClick = { open = true }, modifier = Modifier.testTag("scope")) {
+            Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
+            Icon(Icons.Filled.ArrowDropDown, "Show")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("All") }, onClick = { open = false; state.setScope(AppState.SCOPE_ALL) })
+            DropdownMenuItem(text = { Text("This phone") }, onClick = { open = false; state.setScope(AppState.SCOPE_LOCAL) })
+            HorizontalDivider()
+            for (s in servers) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(AppState.serverLabel(s))
+                            Text(s.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = { open = false; state.setScope(s.id) },
+                )
+            }
+        }
+    }
+}
+
 /** Lock, and the menu with the phone's settings (Home and Hosts). */
 @Composable
 fun AppMenu(state: AppState) {
@@ -158,7 +200,8 @@ fun HomeScreen(state: AppState) {
     }
     val quickHost = remember(quick) { state.quickHost(quick) }
     val connectQuick = { quickHost?.let { state.connect(it) } }
-    val pins = hosts.filter { it.id in pinned }
+    val scope by state.scope.collectAsStateWithLifecycle()
+    val pins = hosts.filter { it.id in pinned && state.inScope(scope, it.workspaceId, it.synced, servers) }
     val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
 
     Scaffold(
@@ -170,7 +213,10 @@ fun HomeScreen(state: AppState) {
                         Text("OpnTerm", fontWeight = FontWeight.SemiBold)
                     }
                 },
-                actions = { AppMenu(state) },
+                actions = {
+                    ScopeSwitch(state)
+                    AppMenu(state)
+                },
             )
         },
     ) { pad ->

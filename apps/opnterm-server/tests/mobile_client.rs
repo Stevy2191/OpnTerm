@@ -247,3 +247,87 @@ fn two_factor_code_on_the_phone() {
     phone.sync_servers();
     assert_eq!(phone.linked_servers()[0].status, "signed_in");
 }
+
+/// Two servers on one phone (work and home, say): each account keeps its
+/// own workspace, hosts sync only with their own server, and removing one
+/// leaves the other.
+#[test]
+fn one_phone_links_two_servers() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let start = |dir: &std::path::Path| {
+        let server = Server::start(dir, &random_secret());
+        rt.block_on(async {
+            let addr = ServerAddress::parse(&server.base).unwrap();
+            let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+            let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+            create_account(&c, EMAIL, PW, "Mac", Some(tok))
+                .await
+                .unwrap();
+        });
+        server
+    };
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (work, home) = (start(d1.path()), start(d2.path()));
+
+    let (_d, phone_a) = phone();
+    let ws_work = link(&phone_a, &work.base, "Phone");
+    let ws_home = link(&phone_a, &home.base, "Phone");
+    assert_ne!(ws_work, ws_home);
+    let servers = phone_a.linked_servers();
+    assert_eq!(servers.len(), 2, "{servers:?}");
+    assert!(
+        servers.iter().all(|s| s.status == "signed_in"),
+        "{servers:?}"
+    );
+    assert_ne!(servers[0].url, servers[1].url, "{servers:?}");
+    phone_a
+        .save_host(host("work-router", Some(ws_work.clone())))
+        .unwrap();
+    phone_a
+        .save_host(host("home-nas", Some(ws_home.clone())))
+        .unwrap();
+    phone_a.sync_servers();
+    let ws_of = |core: &Core, name: &str| {
+        core.hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.name == name)
+            .map(|h| h.workspace_id)
+    };
+    assert_eq!(ws_of(&phone_a, "work-router"), Some(ws_work.clone()));
+    assert_eq!(ws_of(&phone_a, "home-nas"), Some(ws_home.clone()));
+
+    // Another phone on the home server only gets the home host.
+    let (_d2, phone_b) = phone();
+    link(&phone_b, &home.base, "Phone B");
+    phone_b.sync_servers();
+    let on_b: Vec<String> = phone_b
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .map(|h| h.name)
+        .collect();
+    assert_eq!(on_b, vec!["home-nas".to_string()]);
+
+    // Removing the work server leaves the home one.
+    let work_id = servers
+        .iter()
+        .find(|s| s.workspaces.iter().any(|w| w.id == ws_work))
+        .unwrap()
+        .id
+        .clone();
+    phone_a.remove_server(work_id).unwrap();
+    assert_eq!(phone_a.linked_servers().len(), 1);
+    let left: Vec<String> = phone_a
+        .hosts()
+        .unwrap()
+        .into_iter()
+        .map(|h| h.name)
+        .collect();
+    assert_eq!(left, vec!["home-nas".to_string()]);
+    phone_a.sync_servers();
+    assert_eq!(phone_a.linked_servers()[0].status, "signed_in");
+}

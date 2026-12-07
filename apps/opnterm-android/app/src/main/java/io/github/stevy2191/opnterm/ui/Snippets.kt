@@ -76,7 +76,11 @@ private const val EMPTY_HINT =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SnippetsScreen(state: AppState) {
-    val snippets by state.snippets.collectAsStateWithLifecycle()
+    val all by state.snippets.collectAsStateWithLifecycle()
+    val scope by state.scope.collectAsStateWithLifecycle()
+    val servers by state.servers.collectAsStateWithLifecycle()
+    // The switcher's choice (All, This phone, a server).
+    val snippets = all.filter { state.inScope(scope, it.workspaceId, it.synced, servers) }
     val error by state.error.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     // Saveable (the id, not the record), so an open editor survives Android
@@ -95,6 +99,7 @@ fun SnippetsScreen(state: AppState) {
                 navigationIcon = {
                     IconButton(onClick = { state.go(Screen.Home) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
+                actions = { ScopeSwitch(state) },
             )
         },
         floatingActionButton = {
@@ -125,7 +130,9 @@ fun SnippetsScreen(state: AppState) {
                 val byWorkspace = filtered(snippets, query).groupBy { it.workspaceId }
                 byWorkspace.forEach { (wsId, inWorkspace) ->
                     if (byWorkspace.size > 1 || inWorkspace.first().synced) {
-                        item(key = "w$wsId") { WorkspaceHeader(inWorkspace.first()) }
+                        item(key = "w$wsId") {
+                            WorkspaceHeader(inWorkspace.first(), label = AppState.workspaceLabel(inWorkspace.first().workspace, wsId, servers))
+                        }
                     }
                     items(inWorkspace, key = { it.id }) { sn ->
                         SnippetRow(
@@ -364,9 +371,9 @@ private fun SendSnippetDialog(
 }
 
 @Composable
-private fun WorkspaceHeader(sn: SnippetInfo, start: androidx.compose.ui.unit.Dp = 16.dp) {
+private fun WorkspaceHeader(sn: SnippetInfo, start: androidx.compose.ui.unit.Dp = 16.dp, label: String = sn.workspace) {
     Text(
-        (sn.workspace + if (sn.synced) " · synced" else "").uppercase(),
+        (label + if (sn.synced) " · synced" else "").uppercase(),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = start, top = 16.dp, bottom = 4.dp),
@@ -383,7 +390,7 @@ private fun SnippetEditor(
     var name by rememberSaveable { mutableStateOf(snippet?.name ?: "") }
     var body by rememberSaveable { mutableStateOf(snippet?.body ?: "") }
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
-    var workspaceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var workspaceId by rememberSaveable { mutableStateOf(state.defaultWorkspace()) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (snippet == null) "New snippet" else "Edit snippet") },

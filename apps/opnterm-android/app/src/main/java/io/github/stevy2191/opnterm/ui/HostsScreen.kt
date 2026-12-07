@@ -93,13 +93,18 @@ fun HostsScreen(state: AppState) {
     var deleting by remember { mutableStateOf<HostInfo?>(null) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     val pinned by state.pinned.collectAsStateWithLifecycle()
+    val scope by state.scope.collectAsStateWithLifecycle()
+    val servers by state.servers.collectAsStateWithLifecycle()
 
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Hosts") },
-                actions = { AppMenu(state) },
+                actions = {
+                    ScopeSwitch(state)
+                    AppMenu(state)
+                },
             )
         },
         floatingActionButton = {
@@ -126,6 +131,8 @@ fun HostsScreen(state: AppState) {
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
             val shown = hosts.filter { h ->
+                state.inScope(scope, h.workspaceId, h.synced, servers)
+            }.filter { h ->
                 query.isBlank() || listOf(h.name, h.address, h.folder ?: "").any { it.contains(query.trim(), ignoreCase = true) }
             }
             if (hosts.isEmpty()) {
@@ -155,7 +162,7 @@ fun HostsScreen(state: AppState) {
             val byWorkspace = shown.groupBy { it.workspaceId }
             byWorkspace.forEach { (wsId, inWorkspace) ->
                 if (byWorkspace.size > 1 || inWorkspace.first().synced) {
-                    item(key = "w$wsId") { Section(inWorkspace.first().workspace) }
+                    item(key = "w$wsId") { Section(AppState.workspaceLabel(inWorkspace.first().workspace, wsId, servers)) }
                 }
                 inWorkspace.groupBy { it.folder }.forEach { (folder, inFolder) ->
                     val key = wsId + "/" + (folder ?: "")
@@ -301,7 +308,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
     var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
     var outcome by remember { mutableStateOf("") }
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
-    var workspaceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var workspaceId by rememberSaveable { mutableStateOf(state.defaultWorkspace()) }
     LaunchedEffect(Unit) {
         picks = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkChoices(host?.id) } }
             .getOrDefault(emptyList())

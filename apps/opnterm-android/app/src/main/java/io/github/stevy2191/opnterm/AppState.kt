@@ -239,6 +239,32 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _pendingPair.value = null
     }
 
+    /**
+     * What Home, Hosts and Snippets show: "all", "local" (this phone's own)
+     * or a linked server's account id. Sessions keep running whatever is
+     * shown.
+     */
+    private val _scope = MutableStateFlow(uiPrefs.getString(KEY_SCOPE, SCOPE_ALL) ?: SCOPE_ALL)
+    val scope: StateFlow<String> = _scope.asStateFlow()
+
+    fun setScope(scope: String) {
+        uiPrefs.edit().putString(KEY_SCOPE, scope).apply()
+        _scope.value = scope
+    }
+
+    /** Whether a host or snippet in `workspaceId` is shown under `scope`. */
+    fun inScope(scope: String, workspaceId: String, synced: Boolean, servers: List<ServerInfo>): Boolean =
+        when (scope) {
+            SCOPE_ALL -> true
+            SCOPE_LOCAL -> !synced
+            // A server that was removed: everything.
+            else -> servers.firstOrNull { it.id == scope }?.workspaces?.any { it.id == workspaceId } ?: true
+        }
+
+    /** Where a new host or snippet goes by default: the shown server's workspace. */
+    fun defaultWorkspace(): String? =
+        _servers.value.firstOrNull { it.id == _scope.value }?.workspaces?.firstOrNull()?.id
+
     /** Hosts pinned to Home, by id (on this phone only). */
     private val _pinned = MutableStateFlow(uiPrefs.getStringSet(KEY_PINNED, emptySet())!!.toSet())
     val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()
@@ -612,6 +638,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
         private const val KEY_PINNED = "pinned_hosts"
+        private const val KEY_SCOPE = "scope"
+        const val SCOPE_ALL = "all"
+        const val SCOPE_LOCAL = "local"
+
+        /** A server as the switcher names it: its host name. */
+        fun serverLabel(s: ServerInfo): String = Uri.parse(s.url).host ?: s.url
+
+        /** A workspace's section title: with its server's name once there are several. */
+        fun workspaceLabel(name: String, workspaceId: String, servers: List<ServerInfo>): String {
+            if (servers.size < 2) return name
+            val s = servers.firstOrNull { sv -> sv.workspaces.any { it.id == workspaceId } } ?: return name
+            return "$name · ${serverLabel(s)}"
+        }
         private const val MAX_IMAGE_BYTES = 50 * 1024 * 1024
         private const val SYNC_EVERY_MS = 60_000L
         const val DEFAULT_AUTO_LOCK = 5
