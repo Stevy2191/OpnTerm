@@ -58,6 +58,11 @@ class MainActivity : FragmentActivity() {
 
     /** Images shared to OpnTerm: pasted into a host's terminal (#94). */
     private fun receive(intent: Intent?) {
+        // opnterm://link?server=…: the server's Link a phone code.
+        if (intent?.action == Intent.ACTION_VIEW) {
+            intent.dataString?.let { state.openPairLink(it) }
+            return
+        }
         val uris: List<Uri> = when (intent?.action) {
             Intent.ACTION_SEND -> listOfNotNull(
                 if (Build.VERSION.SDK_INT >= 33) {

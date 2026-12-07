@@ -27,6 +27,7 @@ pub mod model;
 pub mod moving;
 pub mod network;
 pub mod order;
+pub mod pair;
 pub mod palette;
 pub mod paste;
 pub mod proxy;

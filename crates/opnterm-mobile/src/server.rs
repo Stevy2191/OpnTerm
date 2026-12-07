@@ -684,3 +684,20 @@ impl Core {
         self.account_url_email(a)
     }
 }
+
+/// A scanned "Link a phone" code: the server's address and who signs in.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PairInfo {
+    pub server: String,
+    pub login: Option<String>,
+}
+
+/// Reads a scanned code (`opnterm://link?…` from the server's Settings, or
+/// a plain `https://` address); `None` when it is something else.
+#[uniffi::export]
+pub fn read_pair_code(text: String) -> Option<PairInfo> {
+    opnterm_core::pair::parse_pair(&text).map(|c| PairInfo {
+        server: c.server,
+        login: c.login,
+    })
+}

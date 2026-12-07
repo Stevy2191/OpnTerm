@@ -169,6 +169,15 @@ with Browser(1400, 900) as b:
     b.shot("w12-6-settings.png")
     print("6 Settings: the menu with the server's sections, rows with the control on the right; the lock time kept")
 
+    # Link a phone: the QR code for the Android app's Link a server.
+    b.open_settings("Account and security")
+    b.wait("!!document.querySelector('#link-phone')", "Link a phone")
+    b.js("document.querySelector('#link-phone').click()")
+    b.wait("document.querySelector('#link-phone-qr')?.src.startsWith('data:image/svg+xml')", "the QR code")
+    b.js("document.querySelector('#link-phone').click()")
+    b.wait("!document.querySelector('#link-phone-qr')", "the code hidden")
+    print("6b Link a phone shows and hides its QR code")
+
     # Appearance: skin buttons and the sizes.
     b.open_settings("Appearance")
     skins = b.js("[...document.querySelectorAll('.skin-choice')].map(x => x.innerText)")

@@ -469,6 +469,8 @@ pub(crate) fn AccountSection() -> impl IntoView {
             )
             .into_any(),
         }}
+        {crate::settings::group("Phone")}
+        <LinkPhone />
         {crate::settings::group("Passkeys")}
         <crate::passkey::SignInPasskeys />
         <crate::passkey::PasskeySetting />
@@ -595,6 +597,46 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
         )}
         <Show when=move || problem.get().is_some()>
             <p class="err" role="alert">{move || problem.get()}</p>
+        </Show>
+    }
+}
+
+/// "Link a phone": a QR code with this server's address and the account's
+/// sign-in name, for the Android app's Link a server (no password or token
+/// is in it).
+#[component]
+fn LinkPhone() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let shown = RwSignal::new(false);
+    let img = move || {
+        let server = web_sys::window()?.location().origin().ok()?;
+        let login = ctx.account.with_value(|a| {
+            a.as_ref().map(|a| {
+                let u = a.user();
+                u.username.clone().unwrap_or(u.email.clone())
+            })
+        })?;
+        let link = opnterm_web_core::core::pair::pair_link(&server, &login);
+        let svg = opnterm_web_core::join::qr_svg(&link)?;
+        Some(format!(
+            "data:image/svg+xml;charset=utf-8,{}",
+            String::from(js_sys::encode_uri_component(&svg))
+        ))
+    };
+    view! {
+        {crate::settings::row(
+            "Link a phone",
+            Some("In the Android app: Servers, Link a server, Scan QR code (or scan with the camera).".to_string()),
+            view! {
+                <button type="button" class="secondary" id="link-phone" on:click=move |_| shown.update(|s| *s = !*s)>
+                    {move || if shown.get() { "Hide code" } else { "Show code" }}
+                </button>
+            },
+        )}
+        <Show when=move || shown.get()>
+            <div class="setting-more">
+                {move || img().map(|src| view! { <img class="qr" id="link-phone-qr" src=src alt="QR code to link a phone" /> })}
+            </div>
         </Show>
     }
 }

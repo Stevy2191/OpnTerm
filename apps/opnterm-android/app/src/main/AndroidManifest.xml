@@ -41,6 +41,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The server's "Link a phone" QR code, scanned with the camera app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="opnterm" android:host="link" />
+            </intent-filter>
             <!-- Share > OpnTerm: an image is pasted into a host's terminal. -->
             <intent-filter android:label="Paste in a terminal">
                 <action android:name="android.intent.action.SEND" />

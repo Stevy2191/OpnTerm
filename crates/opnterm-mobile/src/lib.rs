@@ -23,7 +23,7 @@ pub use networks::{
     preview_network_conf,
 };
 pub use screen::{Run, Screen, ScreenRow};
-pub use server::{LinkCheck, LinkStep, ServerInfo, WorkspaceInfo};
+pub use server::{LinkCheck, LinkStep, PairInfo, ServerInfo, WorkspaceInfo, read_pair_code};
 pub use session::{
     KeyCode, PastedImage, Prompt, PromptField, Session, SessionListener, TmuxInfo, TmuxListing,
 };

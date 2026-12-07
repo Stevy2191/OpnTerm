@@ -221,6 +221,24 @@ class AppState(app: Application) : AndroidViewModel(app) {
         Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
     }
 
+    /** A Link a phone code opened from outside (opnterm://link), for Servers. */
+    private val _pendingPair = MutableStateFlow<uniffi.opnterm_mobile.PairInfo?>(null)
+    val pendingPair: StateFlow<uniffi.opnterm_mobile.PairInfo?> = _pendingPair.asStateFlow()
+
+    /** An opnterm://link link: Servers opens Link a server with it. */
+    fun openPairLink(text: String) {
+        val pair = uniffi.opnterm_mobile.readPairCode(text) ?: return
+        _pendingPair.value = pair
+        if (core.isUnlocked()) go(Screen.Servers)
+    }
+
+    /** Home, or Servers when a Link a phone link is waiting. */
+    private fun afterUnlock(): Screen = if (_pendingPair.value != null) Screen.Servers else Screen.Home
+
+    fun takePair() {
+        _pendingPair.value = null
+    }
+
     /** Hosts pinned to Home, by id (on this phone only). */
     private val _pinned = MutableStateFlow(uiPrefs.getStringSet(KEY_PINNED, emptySet())!!.toSet())
     val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()
@@ -284,14 +302,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** `unlocked` runs only when the password was right. */
     fun unlock(password: String, unlocked: () -> Unit) = run {
         withContext(Dispatchers.Default) { core.unlock(password) }
-        go(Screen.Home)
+        go(afterUnlock())
         unlocked()
         syncNow()
     }
 
     fun unlockWithRecovery(key: String) = run {
         withContext(Dispatchers.Default) { core.unlockWithRecovery(key) }
-        go(Screen.Home)
+        go(afterUnlock())
         syncNow()
     }
 

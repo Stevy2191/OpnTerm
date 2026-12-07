@@ -31,6 +31,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   The vault's unlock, fingerprint included, opens a server account that has the same
   password; another one shows **Unlock** on the Servers screen. **Sign out** keeps the
   hosts on the phone offline; **Remove from phone** deletes them here only.
+  To skip typing the address, open Settings > Account and security > **Link a phone**
+  on the server's web page and tap **Scan QR code** on the phone (or scan it with the
+  camera app): the address and your sign-in name are filled in. The code holds no
+  password or token.
   Snippets sync the same way: the Snippets screen and a terminal's </> panel list
   them by workspace, and a new snippet chooses its workspace.
 - The Android app's bottom bar has **Home**, **Hosts**, **Snippets**, **Networks** and

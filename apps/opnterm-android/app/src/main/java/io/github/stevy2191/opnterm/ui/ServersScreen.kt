@@ -33,6 +33,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import uniffi.opnterm_mobile.readPairCode
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +67,17 @@ fun ServersScreen(state: AppState) {
     val error by state.error.collectAsStateWithLifecycle()
     var linking by rememberSaveable { mutableStateOf(false) }
     var linkUrl by rememberSaveable { mutableStateOf("") }
+    var linkLogin by rememberSaveable { mutableStateOf("") }
+    // An opnterm://link opened from the camera app: the form, filled in.
+    val pair by state.pendingPair.collectAsStateWithLifecycle()
+    LaunchedEffect(pair) {
+        pair?.let {
+            linkUrl = it.server
+            linkLogin = it.login ?: ""
+            linking = true
+            state.takePair()
+        }
+    }
     var unlocking by remember { mutableStateOf<ServerInfo?>(null) }
     var removing by remember { mutableStateOf<ServerInfo?>(null) }
     LaunchedEffect(Unit) { state.reloadServers() }
@@ -88,7 +104,7 @@ fun ServersScreen(state: AppState) {
         floatingActionButton = {
             if (servers.isNotEmpty()) {
                 ExtendedFloatingActionButton(
-                    onClick = { linkUrl = ""; linking = true },
+                    onClick = { linkUrl = ""; linkLogin = ""; linking = true },
                     icon = { Icon(Icons.Filled.Add, null) },
                     text = { Text("Link a server") },
                 )
@@ -112,7 +128,7 @@ fun ServersScreen(state: AppState) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
-                        Button(onClick = { linkUrl = ""; linking = true }, modifier = Modifier.testTag("link-server")) {
+                        Button(onClick = { linkUrl = ""; linkLogin = ""; linking = true }, modifier = Modifier.testTag("link-server")) {
                             Text("Link a server")
                         }
                     }
@@ -122,7 +138,7 @@ fun ServersScreen(state: AppState) {
                 ServerCard(
                     s,
                     onUnlock = { unlocking = s },
-                    onSignIn = { linkUrl = s.url; linking = true },
+                    onSignIn = { linkUrl = s.url; linkLogin = s.email; linking = true },
                     onSignOut = { state.signOutServer(s.id) },
                     onRemove = { removing = s },
                 )
@@ -131,7 +147,7 @@ fun ServersScreen(state: AppState) {
     }
 
     if (linking) {
-        LinkDialog(state, linkUrl) { linking = false }
+        LinkDialog(state, linkUrl, linkLogin) { linking = false }
     }
     unlocking?.let { s ->
         UnlockServerDialog(state, s) { unlocking = null }
@@ -231,13 +247,13 @@ private enum class LinkStage { Address, ConfirmHttp, SignIn, Code }
 
 /** Address → (plain http warning) → sign in → (two-factor code). */
 @Composable
-private fun LinkDialog(state: AppState, startUrl: String, onClose: () -> Unit) {
+private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, onClose: () -> Unit) {
     val busy by state.busy.collectAsStateWithLifecycle()
     val error by state.error.collectAsStateWithLifecycle()
     var stage by rememberSaveable { mutableStateOf(LinkStage.Address) }
     var url by rememberSaveable { mutableStateOf(startUrl) }
     var address by rememberSaveable { mutableStateOf("") }
-    var login by rememberSaveable { mutableStateOf("") }
+    var login by rememberSaveable { mutableStateOf(startLogin) }
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     val close = {
@@ -251,6 +267,22 @@ private fun LinkDialog(state: AppState, startUrl: String, onClose: () -> Unit) {
             stage = if (c.needsHttpOk) LinkStage.ConfirmHttp else LinkStage.SignIn
         }
     }
+    // The server's Settings > Account and security > Link a phone code.
+    var scanProblem by remember { mutableStateOf<String?>(null) }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val text = result.contents ?: return@rememberLauncherForActivityResult
+        val pair = readPairCode(text)
+        if (pair == null) {
+            scanProblem = "That isn't an OpnTerm server's code. Show it on the server's web page: Settings, Account and security, Link a phone."
+        } else {
+            scanProblem = null
+            url = pair.server
+            pair.login?.let { login = it }
+            check(false)
+        }
+    }
+    // Opened from a scanned link: go on to sign in.
+    LaunchedEffect(Unit) { if (startUrl.isNotBlank() && startLogin.isNotBlank() && stage == LinkStage.Address) check(false) }
     val done = { linked: Boolean ->
         password = ""
         code = ""
@@ -285,6 +317,16 @@ private fun LinkDialog(state: AppState, startUrl: String, onClose: () -> Unit) {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                             modifier = Modifier.fillMaxWidth().testTag("link-url"),
                         )
+                        OutlinedButton(onClick = {
+                            scan.launch(
+                                ScanOptions()
+                                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    .setPrompt("Scan the code from the server's web page: Settings, Account and security, Link a phone")
+                                    .setBeepEnabled(false)
+                                    .setOrientationLocked(false),
+                            )
+                        }) { Text("Scan QR code") }
+                        scanProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     }
                     LinkStage.ConfirmHttp -> Text(
                         "$address uses plain http://. Your data stays end-to-end encrypted, but the sign-in " +
