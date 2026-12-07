@@ -141,6 +141,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.2")
     implementation("androidx.lifecycle:lifecycle-process:2.9.2")
     implementation("androidx.biometric:biometric:1.1.0")
+    // biometric pulls in fragment 1.2, whose FragmentActivity refuses the
+    // request codes of the Activity Result API ("Can only use lower 16 bits
+    // for requestCode"): every launcher (QR scan, file pickers) crashed.
+    implementation("androidx.fragment:fragment-ktx:1.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // UniFFI's Kotlin bindings call the Rust library through JNA.
     implementation("net.java.dev.jna:jna:5.17.0@aar")
