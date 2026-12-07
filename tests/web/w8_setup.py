@@ -208,6 +208,10 @@ with Browser(1100, 800) as b:
     # fingerprint, before taking part; they forget everything and ask; the
     # admin approves and gets a one-time code; the code sets a new password.
     def sign_in_as(email, pw):
+        # Right after a reload the page is still busy (the button disabled)
+        # while it checks for a session to resume: a click then is lost.
+        b.wait("document.querySelector('form button[type=submit]')?.disabled === false",
+               "the sign-in button", 30)
         b.js("""(() => { const e = document.querySelector('input[autocomplete=username]');
             e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
             document.querySelector('input[type=password]').value = %s;
