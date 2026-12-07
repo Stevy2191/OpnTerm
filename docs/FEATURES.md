@@ -24,7 +24,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   End), kept hosts with their tunnels, and scheduled snippets.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
-- **On Android**, ⋮ > **Servers** > **Link a server** signs the phone in to your
+- **On Android**, **Servers** (bottom bar) > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after
   each change, every minute and with **Sync now**. A new host chooses its workspace.
@@ -33,6 +33,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   hosts on the phone offline; **Remove from phone** deletes them here only.
   Snippets sync the same way: the Snippets screen and a terminal's </> panel list
   them by workspace, and a new snippet chooses its workspace.
+- The Android app's bottom bar has **Home**, **Hosts**, **Snippets**, **Networks** and
+  **Servers**. Home has **Quick connect** (type `user@host:port`, or
+  `telnet://switch`, to connect without saving the host), the open sessions, the hosts
+  you pinned (long-press a host, **Pin to Home**; pins stay on the phone) and what
+  needs a look: an update, the networks that are up, servers that are locked or
+  offline.
 - **Move to workspace...** and **Copy from Local** leave a host that is already in the
   target (same name and address) as it is, rather than adding a second copy marked
   "(imported)". Importing a file still asks what to do with such hosts.
@@ -324,7 +330,7 @@ connections go through the tunnel. Your browser, other apps and DNS are not affe
 and two networks with the same addresses (Home and Work both on 192.168.1.0/24) work
 side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side.
 
-- **Add a network** in Settings > Networks (on Android: ⋮ > Networks). **Import .conf**
+- **Add a network** in Settings > Networks (on Android: **Networks** on the bottom bar). **Import .conf**
   takes the file your router gives you, or its text pasted in; on Android you can also
   scan the router's QR code with the camera. OpnTerm shows the endpoint, what the
   network reaches and any lines it does not use (`PostUp`, `Table` and the like are
@@ -363,8 +369,8 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
   you pick one, a connection to a host through the network, and says which step
   failed (for example "No handshake ... check that this device's public key is on the
   router"). The status bar shows the networks that are up and their traffic ("Home
-  (WG) ↓ 2.5 MB ↑ 900 bytes"; click it for Settings > Networks; on Android it is at the
-  top of the host list), and the connection
+  (WG) ↓ 2.5 MB ↑ 900 bytes"; click it for Settings > Networks; on Android it is on
+  Home), and the connection
   line says how a tab connected ("SSH via Home (WireGuard)" or "SSH direct").
 - **Delete** a network and the hosts set to it connect directly until you choose
   another; this device's key is deleted, so remove its peer from your router too.

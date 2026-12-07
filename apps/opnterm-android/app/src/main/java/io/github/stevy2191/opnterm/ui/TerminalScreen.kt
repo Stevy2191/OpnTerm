@@ -119,13 +119,13 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         }
     }
 
-    BackHandler { state.go(Screen.Hosts) }
+    BackHandler { state.go(Screen.Home) }
 
     Column(Modifier.fillMaxSize().background(Color(0xFF15171C)).safeDrawingPadding().imePadding()) {
         // Title bar
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { state.go(Screen.Hosts) }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Hosts")
+            IconButton(onClick = { state.go(Screen.Home) }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
             }
             HostAvatar(open.host.name, 30.dp)
             Spacer(Modifier.width(10.dp))
@@ -187,7 +187,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                     DropdownMenuItem(text = { Text("Disconnect") }, onClick = {
                         menu = false
                         state.sessions.close(open.id)
-                        state.go(Screen.Hosts)
+                        state.go(Screen.Home)
                     })
                 }
             }

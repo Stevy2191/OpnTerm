@@ -35,6 +35,8 @@ sealed interface Screen {
     /** `recoveryKey`: shown once, right after the vault was created. */
     data class Recovery(val recoveryKey: String, val password: String) : Screen
     data object Unlock : Screen
+    /** Quick connect, open sessions and pinned hosts. */
+    data object Home : Screen
     data object Hosts : Screen
     data object Snippets : Screen
     data object Networks : Screen
@@ -219,19 +221,32 @@ class AppState(app: Application) : AndroidViewModel(app) {
         Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
     }
 
+    /** Hosts pinned to Home, by id (on this phone only). */
+    private val _pinned = MutableStateFlow(uiPrefs.getStringSet(KEY_PINNED, emptySet())!!.toSet())
+    val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()
+
+    fun setPinned(hostId: String, on: Boolean) {
+        val next = if (on) _pinned.value + hostId else _pinned.value - hostId
+        uiPrefs.edit().putStringSet(KEY_PINNED, next).apply()
+        _pinned.value = next
+    }
+
+    /** Quick connect: `user@host:port` as a host that isn't saved, or null. */
+    fun quickHost(text: String): HostInfo? = runCatching { core.quickHost(text) }.getOrNull()
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
     private fun startScreen(): Screen = when {
         core.needsSetup() -> Screen.Setup
-        core.isUnlocked() -> Screen.Hosts
+        core.isUnlocked() -> Screen.Home
         else -> Screen.Unlock
     }
 
     fun go(screen: Screen) {
         _error.value = null
         _screen.value = screen
-        if (screen == Screen.Hosts) reloadHosts()
+        if (screen == Screen.Hosts || screen == Screen.Home) reloadHosts()
         if (screen == Screen.Servers) reloadServers()
         if (screen == Screen.Networks) reloadNetworks()
     }
@@ -269,14 +284,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** `unlocked` runs only when the password was right. */
     fun unlock(password: String, unlocked: () -> Unit) = run {
         withContext(Dispatchers.Default) { core.unlock(password) }
-        go(Screen.Hosts)
+        go(Screen.Home)
         unlocked()
         syncNow()
     }
 
     fun unlockWithRecovery(key: String) = run {
         withContext(Dispatchers.Default) { core.unlockWithRecovery(key) }
-        go(Screen.Hosts)
+        go(Screen.Home)
         syncNow()
     }
 
@@ -550,6 +565,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
+        private const val KEY_PINNED = "pinned_hosts"
         private const val MAX_IMAGE_BYTES = 50 * 1024 * 1024
         private const val SYNC_EVERY_MS = 60_000L
         const val DEFAULT_AUTO_LOCK = 5

@@ -91,75 +91,15 @@ fun HostsScreen(state: AppState) {
     val editing = editingId?.let { id -> hosts.find { it.id == id } }
     var adding by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<HostInfo?>(null) }
-    var overflow by remember { mutableStateOf(false) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var choosingAutoLock by remember { mutableStateOf(false) }
-    val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
-    val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
-    val update by state.updater.state.collectAsStateWithLifecycle()
-    val networksLine by state.networksLine.collectAsStateWithLifecycle()
-    val servers by state.servers.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
-    // The networks that are up, and their traffic, as on the desktop's status bar.
-    LaunchedEffect(Unit) {
-        while (true) {
-            state.reloadNetworksLine()
-            kotlinx.coroutines.delay(2000)
-        }
-    }
+    val pinned by state.pinned.collectAsStateWithLifecycle()
 
+    androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AppMark()
-                        Text("OpnTerm", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { state.lock() }) { Icon(Icons.Filled.Lock, "Lock") }
-                    Box {
-                        IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                        DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
-                            DropdownMenuItem(text = { Text("Snippets") }, onClick = {
-                                overflow = false
-                                state.go(Screen.Snippets)
-                            })
-                            DropdownMenuItem(text = { Text("Networks") }, onClick = {
-                                overflow = false
-                                state.go(Screen.Networks)
-                            })
-                            DropdownMenuItem(text = { Text("Servers") }, onClick = {
-                                overflow = false
-                                state.go(Screen.Servers)
-                            }, modifier = Modifier.testTag("menu-servers"))
-                            DropdownMenuItem(text = { Text("Lock now") }, onClick = {
-                                overflow = false
-                                state.lock()
-                            })
-                            DropdownMenuItem(
-                                text = { Text("Auto-lock: " + AppState.autoLockLabel(autoLock).lowercase()) },
-                                onClick = { overflow = false; choosingAutoLock = true },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Paste images: " + if (pasteImages) "on" else "off") },
-                                onClick = { overflow = false; state.setPasteImages(!pasteImages) },
-                            )
-                            HorizontalDivider()
-                            if (state.updater.supported) {
-                                DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
-                                    overflow = false
-                                    state.checkForUpdates(force = true)
-                                })
-                            }
-                            DropdownMenuItem(
-                                text = { Text("OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "") },
-                                onClick = { overflow = false },
-                            )
-                        }
-                    }
-                },
+                title = { Text("Hosts") },
+                actions = { AppMenu(state) },
             )
         },
         floatingActionButton = {
@@ -185,92 +125,6 @@ fun HostsScreen(state: AppState) {
                 )
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
-            item { UpdateBanner(state, update) }
-            networksLine?.let { line ->
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { state.go(Screen.Networks) }.padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusDot(Connected)
-                        Text(
-                            line,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            // Linked servers that need attention (locked, signed out, offline).
-            servers.filter { it.status != "signed_in" && it.status != "connecting" }.forEach { s ->
-                item(key = "srv${s.id}") {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { state.go(Screen.Servers) }.padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusDot(if (s.status == "offline") Connecting else ClosedGrey)
-                        Text(
-                            "${s.email}: " + when (s.status) {
-                                "locked" -> "locked, tap to unlock"
-                                "signed_out" -> "signed out, tap to sign in"
-                                else -> "offline"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            if (open.isNotEmpty()) {
-                item { Section("Open sessions") }
-                items(open, key = { "s${it.id}" }) { s ->
-                    val status by s.status.collectAsStateWithLifecycle()
-                    Card(
-                        onClick = { state.go(Screen.Terminal(s.id)) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            HostAvatar(s.host.name, 36.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    StatusDot(
-                                        when (status) {
-                                            SessionStatus.Connected -> Connected
-                                            SessionStatus.Connecting -> Connecting
-                                            is SessionStatus.Closed -> ClosedGrey
-                                        },
-                                    )
-                                    Text(
-                                        when (val st = status) {
-                                            SessionStatus.Connecting -> "Connecting\u2026"
-                                            SessionStatus.Connected -> "Connected"
-                                            is SessionStatus.Closed -> st.reason
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
-                        }
-                    }
-                }
-                item { Spacer(Modifier.height(4.dp)) }
-            }
             val shown = hosts.filter { h ->
                 query.isBlank() || listOf(h.name, h.address, h.folder ?: "").any { it.contains(query.trim(), ignoreCase = true) }
             }
@@ -318,6 +172,8 @@ fun HostsScreen(state: AppState) {
                                 connected = h.id in connectedHosts,
                                 onOpen = { state.connect(h) },
                                 onTmux = { state.go(Screen.Tmux(h.id, pick = false)) },
+                                pinned = h.id in pinned,
+                                onPin = { state.setPinned(h.id, h.id !in pinned) },
                                 onEdit = { editingId = h.id },
                                 onDelete = { deleting = h },
                             )
@@ -336,9 +192,6 @@ fun HostsScreen(state: AppState) {
             onSave = { input -> state.saveHost(input) { adding = false; editingId = null } },
         )
     }
-    if (choosingAutoLock) {
-        AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
-    }
     deleting?.let { h ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -353,7 +206,7 @@ fun HostsScreen(state: AppState) {
 }
 
 @Composable
-private fun Section(title: String) {
+internal fun Section(title: String) {
     Text(
         title.uppercase(),
         style = MaterialTheme.typography.labelMedium,
@@ -382,11 +235,13 @@ private fun FolderHeader(name: String, count: Int, collapsed: Boolean, onToggle:
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HostRow(
+internal fun HostRow(
     h: HostInfo,
     connected: Boolean,
     onOpen: () -> Unit,
     onTmux: () -> Unit,
+    pinned: Boolean,
+    onPin: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -418,6 +273,7 @@ private fun HostRow(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (h.canConnect) DropdownMenuItem(text = { Text("Connect") }, onClick = { menu = false; onOpen() })
             if (h.protocol == "ssh") DropdownMenuItem(text = { Text("tmux sessions") }, onClick = { menu = false; onTmux() })
+            DropdownMenuItem(text = { Text(if (pinned) "Unpin from Home" else "Pin to Home") }, onClick = { menu = false; onPin() })
             DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
             DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
         }
@@ -549,7 +405,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
 }
 
 @Composable
-private fun UpdateBanner(state: AppState, update: UpdateState) {
+internal fun UpdateBanner(state: AppState, update: UpdateState) {
     val (title, sub) = when (update) {
         is UpdateState.Available -> "OpnTerm ${update.update.version} is available" to "Tap Update; Android asks you to confirm the install."
         is UpdateState.Downloading -> "Downloading ${update.update.version}… ${update.percent}%" to null
@@ -578,7 +434,7 @@ private fun UpdateBanner(state: AppState, update: UpdateState) {
 }
 
 @Composable
-private fun AutoLockDialog(current: Int, onChoose: (Int) -> Unit, onDismiss: () -> Unit) {
+internal fun AutoLockDialog(current: Int, onChoose: (Int) -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Lock the vault") },

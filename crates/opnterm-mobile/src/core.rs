@@ -108,6 +108,9 @@ fn parse_protocol(s: &str) -> Result<Protocol, MobileError> {
     }
 }
 
+/// Ids of quick-connect hosts (not saved): this, then what was typed.
+const QUICK: &str = "quick:";
+
 fn parse_id(id: &str) -> Result<Uuid, MobileError> {
     Uuid::parse_str(id).map_err(|_| MobileError::NotFound)
 }
@@ -324,6 +327,35 @@ impl Core {
         Ok(all)
     }
 
+    /// Quick connect: `user@host:port` (or `telnet://host`) as a host that
+    /// isn't saved, to connect to like any other (its id starts with
+    /// "quick:"); `None` when `text` isn't an address. Connecting asks for
+    /// the password when a user is given.
+    pub fn quick_host(&self, text: String) -> Option<HostInfo> {
+        let t = opnterm_core::quick::parse(&text)?;
+        let data = self.data();
+        let ws = Self::unlocked_local(&data).ok()?;
+        let name = data
+            .workspace(ws)
+            .map(|w| w.name.clone())
+            .unwrap_or_default();
+        Some(HostInfo {
+            id: format!("{QUICK}{}", t.text()),
+            name: t.text(),
+            address: t.host.clone(),
+            port: t.port.or(t.protocol.default_port()).unwrap_or(0),
+            protocol: protocol_name(t.protocol).into(),
+            folder: None,
+            username: t.user.clone(),
+            can_connect: true,
+            network: NetworkChoice::Inherit,
+            workspace_id: ws.0.to_string(),
+            workspace: name,
+            synced: false,
+            tmux: false,
+        })
+    }
+
     /// Saves a host; returns its id.
     pub fn save_host(&self, input: HostInput) -> Result<String, MobileError> {
         let name = input.name.trim().to_string();
@@ -465,7 +497,9 @@ impl Core {
         let name = match session {
             Some(s) => s,
             None => {
-                let host_name = {
+                let host_name = if let Some(text) = host_id.strip_prefix(QUICK) {
+                    text.to_string()
+                } else {
                     let data = self.data();
                     let ws = Self::host_workspace(&data, parse_id(&host_id)?)?;
                     let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
@@ -526,16 +560,32 @@ impl Core {
         host_id: &str,
         command: Option<String>,
     ) -> Result<(Target, Option<String>, u32, WorkspaceId), MobileError> {
-        let uuid = parse_id(host_id)?;
         let data = self.data();
-        let ws_id = Self::host_workspace(&data, uuid)?;
+        // A quick-connect host: made from the text, in the Local workspace.
+        let quick = match host_id.strip_prefix(QUICK) {
+            Some(text) => {
+                let t = opnterm_core::quick::parse(text).ok_or(MobileError::NotFound)?;
+                let ws = Self::unlocked_local(&data)?;
+                Some((ws, opnterm_core::quick::quick_host(&t, ws)))
+            }
+            None => None,
+        };
+        let ws_id = match &quick {
+            Some((ws, _)) => *ws,
+            None => Self::host_workspace(&data, parse_id(host_id)?)?,
+        };
         let ws = data.workspace(ws_id).ok_or(MobileError::Locked)?;
         let snap = data.snapshot(ws_id).ok_or(MobileError::Locked)?;
-        let host = snap
-            .hosts
-            .iter()
-            .find(|h| h.id.0 == uuid)
-            .ok_or(MobileError::NotFound)?;
+        let host = match &quick {
+            Some((_, h)) => h,
+            None => {
+                let uuid = parse_id(host_id)?;
+                snap.hosts
+                    .iter()
+                    .find(|h| h.id.0 == uuid)
+                    .ok_or(MobileError::NotFound)?
+            }
+        };
         if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
             return Err(MobileError::Invalid(format!(
                 "{} hosts can't be opened on Android yet",
@@ -592,6 +642,32 @@ mod tests {
             workspace_id: None,
             tmux: None,
         }
+    }
+
+    #[test]
+    fn quick_hosts_connect_like_saved_ones() {
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        assert!(
+            core.quick_host("myserver".into()).is_none(),
+            "a plain word is a search"
+        );
+        let h = core.quick_host("root@10.0.0.5:2222".into()).unwrap();
+        assert_eq!(h.id, "quick:root@10.0.0.5:2222");
+        assert_eq!((h.address.as_str(), h.port), ("10.0.0.5", 2222));
+        assert_eq!(h.username.as_deref(), Some("root"));
+        let (target, hint, _, _) = core.target(&h.id, None).unwrap();
+        let Target::Remote { host, .. } = target else {
+            panic!("not a remote target")
+        };
+        assert_eq!((host.address.as_str(), host.port), ("10.0.0.5", Some(2222)));
+        assert_eq!(hint.as_deref(), Some("root"));
+        let t = core.quick_host("telnet://switch.lan".into()).unwrap();
+        assert_eq!((t.protocol.as_str(), t.port), ("telnet", 23));
+        // Nothing was saved.
+        assert!(core.hosts().unwrap().is_empty());
+        core.lock();
+        assert!(core.quick_host("root@10.0.0.5".into()).is_none());
     }
 
     #[test]

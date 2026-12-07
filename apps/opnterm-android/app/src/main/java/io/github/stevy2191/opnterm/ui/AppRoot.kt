@@ -7,6 +7,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.fragment.app.FragmentActivity
@@ -22,24 +24,27 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
         if (pick != null && pick.hostId == null && state.core.isUnlocked()) {
             ShareDialog(state)
         }
+        // The bottom bar's screens draw above it.
+        if (isTab(screen)) {
+            androidx.compose.material3.Scaffold(bottomBar = { TabBar(state, screen) }) { pad ->
+                androidx.compose.foundation.layout.Box(
+                    Modifier.padding(pad).consumeWindowInsets(pad),
+                ) { Tab(state, screen) }
+            }
+            return@Surface
+        }
         when (screen) {
             Screen.Setup -> SetupScreen(state)
             is Screen.Recovery -> RecoveryScreen(state, screen, activity)
             Screen.Unlock -> UnlockScreen(state, activity)
-            Screen.Hosts -> {
-                LaunchedEffect(Unit) { state.reloadHosts() }
-                HostsScreen(state)
-            }
-            Screen.Snippets -> SnippetsScreen(state)
-            Screen.Networks -> NetworksScreen(state)
-            Screen.Servers -> ServersScreen(state)
+            Screen.Home, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers -> {}
             is Screen.Tmux -> {
                 val hosts by state.hosts.collectAsStateWithLifecycle()
                 val host = hosts.find { it.id == screen.hostId }
                 if (host != null) {
                     TmuxScreen(state, host, screen.pick)
                 } else {
-                    LaunchedEffect(Unit) { state.go(Screen.Hosts) }
+                    LaunchedEffect(Unit) { state.go(Screen.Home) }
                 }
             }
             is Screen.Terminal -> {
@@ -48,10 +53,28 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
                 if (open != null) {
                     TerminalScreen(state, open)
                 } else {
-                    LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Hosts else Screen.Unlock) }
+                    LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Home else Screen.Unlock) }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Tab(state: AppState, screen: Screen) {
+    when (screen) {
+        Screen.Home -> {
+            LaunchedEffect(Unit) { state.reloadHosts() }
+            HomeScreen(state)
+        }
+        Screen.Hosts -> {
+            LaunchedEffect(Unit) { state.reloadHosts() }
+            HostsScreen(state)
+        }
+        Screen.Snippets -> SnippetsScreen(state)
+        Screen.Networks -> NetworksScreen(state)
+        Screen.Servers -> ServersScreen(state)
+        else -> {}
     }
 }
 

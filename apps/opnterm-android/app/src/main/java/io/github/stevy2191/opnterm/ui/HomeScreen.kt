@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.stevy2191.opnterm.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.BuildConfig
+import io.github.stevy2191.opnterm.Screen
+import io.github.stevy2191.opnterm.session.SessionStatus
+
+/** The screens on the bottom bar. */
+private val tabs: List<Triple<Screen, String, ImageVector>> = listOf(
+    Triple(Screen.Home, "Home", Icons.Filled.Home),
+    Triple(Screen.Hosts, "Hosts", Icons.AutoMirrored.Filled.List),
+    Triple(Screen.Snippets, "Snippets", Icons.Filled.Code),
+    Triple(Screen.Networks, "Networks", Icons.Filled.Share),
+    Triple(Screen.Servers, "Servers", Icons.Filled.Cloud),
+)
+
+/** Whether `screen` is one of the bottom bar's. */
+fun isTab(screen: Screen) = tabs.any { it.first == screen }
+
+/** The bottom bar: Home, Hosts, Snippets, Networks, Servers. */
+@Composable
+fun TabBar(state: AppState, screen: Screen) {
+    NavigationBar {
+        for ((tab, label, icon) in tabs) {
+            NavigationBarItem(
+                selected = screen == tab,
+                onClick = { if (screen != tab) state.go(tab) },
+                icon = { Icon(icon, null) },
+                label = { Text(label) },
+            )
+        }
+    }
+}
+
+/** Lock, and the menu with the phone's settings (Home and Hosts). */
+@Composable
+fun AppMenu(state: AppState) {
+    var overflow by remember { mutableStateOf(false) }
+    var choosingAutoLock by remember { mutableStateOf(false) }
+    val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
+    val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
+    IconButton(onClick = { state.lock() }) { Icon(Icons.Filled.Lock, "Lock") }
+    Box {
+        IconButton(onClick = { overflow = true }) { Icon(Icons.Filled.MoreVert, "More") }
+        DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+            DropdownMenuItem(text = { Text("Lock now") }, onClick = {
+                overflow = false
+                state.lock()
+            })
+            DropdownMenuItem(
+                text = { Text("Auto-lock: " + AppState.autoLockLabel(autoLock).lowercase()) },
+                onClick = { overflow = false; choosingAutoLock = true },
+            )
+            DropdownMenuItem(
+                text = { Text("Paste images: " + if (pasteImages) "on" else "off") },
+                onClick = { overflow = false; state.setPasteImages(!pasteImages) },
+            )
+            HorizontalDivider()
+            if (state.updater.supported) {
+                DropdownMenuItem(text = { Text("Check for updates") }, onClick = {
+                    overflow = false
+                    state.checkForUpdates(force = true)
+                })
+            }
+            DropdownMenuItem(
+                text = { Text("OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "") },
+                onClick = { overflow = false },
+            )
+        }
+    }
+    if (choosingAutoLock) {
+        AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
+    }
+}
+
+/**
+ * Home: quick connect (`user@host:port`, not saved), the open sessions,
+ * the pinned hosts, and what needs attention (an update, networks that
+ * are up, linked servers that are locked or offline).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(state: AppState) {
+    val hosts by state.hosts.collectAsStateWithLifecycle()
+    val open by state.sessions.sessions.collectAsStateWithLifecycle()
+    val pinned by state.pinned.collectAsStateWithLifecycle()
+    val error by state.error.collectAsStateWithLifecycle()
+    val update by state.updater.state.collectAsStateWithLifecycle()
+    val networksLine by state.networksLine.collectAsStateWithLifecycle()
+    val servers by state.servers.collectAsStateWithLifecycle()
+    var quick by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
+    // The networks that are up, and their traffic, as on the desktop's status bar.
+    LaunchedEffect(Unit) {
+        while (true) {
+            state.reloadNetworksLine()
+            kotlinx.coroutines.delay(2000)
+        }
+    }
+    val quickHost = remember(quick) { state.quickHost(quick) }
+    val connectQuick = { quickHost?.let { state.connect(it) } }
+    val pins = hosts.filter { it.id in pinned }
+    val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AppMark()
+                        Text("OpnTerm", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                actions = { AppMenu(state) },
+            )
+        },
+    ) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = quick,
+                        onValueChange = { quick = it },
+                        leadingIcon = { Icon(Icons.Filled.Bolt, null) },
+                        placeholder = { Text("user@host:port") },
+                        label = { Text("Quick connect") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { connectQuick() }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(enabled = quickHost != null, onClick = { connectQuick() }) { Text("Connect") }
+                }
+            }
+            error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
+            item { UpdateBanner(state, update) }
+            networksLine?.let { line ->
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { state.go(Screen.Networks) }.padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(Connected)
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            // Linked servers that need attention (locked, signed out, offline).
+            servers.filter { it.status != "signed_in" && it.status != "connecting" }.forEach { s ->
+                item(key = "srv${s.id}") {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { state.go(Screen.Servers) }.padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusDot(if (s.status == "offline") Connecting else ClosedGrey)
+                        Text(
+                            "${s.email}: " + when (s.status) {
+                                "locked" -> "locked, tap to unlock"
+                                "signed_out" -> "signed out, tap to sign in"
+                                else -> "offline"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (open.isNotEmpty()) {
+                item { Section("Open sessions") }
+                items(open, key = { "s${it.id}" }) { s ->
+                    val status by s.status.collectAsStateWithLifecycle()
+                    Card(
+                        onClick = { state.go(Screen.Terminal(s.id)) },
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            HostAvatar(s.host.name, 36.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(s.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StatusDot(
+                                        when (status) {
+                                            SessionStatus.Connected -> Connected
+                                            SessionStatus.Connecting -> Connecting
+                                            is SessionStatus.Closed -> ClosedGrey
+                                        },
+                                    )
+                                    Text(
+                                        when (val st = status) {
+                                            SessionStatus.Connecting -> "Connecting\u2026"
+                                            SessionStatus.Connected -> "Connected"
+                                            is SessionStatus.Closed -> st.reason
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(4.dp)) }
+            }
+            if (pins.isNotEmpty()) {
+                item { Section("Pinned") }
+                items(pins, key = { "p${it.id}" }) { h ->
+                    HostRow(
+                        h,
+                        connected = h.id in connectedHosts,
+                        onOpen = { state.connect(h) },
+                        onTmux = { state.go(Screen.Tmux(h.id, pick = false)) },
+                        pinned = true,
+                        onPin = { state.setPinned(h.id, false) },
+                        onEdit = { state.go(Screen.Hosts) },
+                        onDelete = { state.go(Screen.Hosts) },
+                    )
+                }
+            }
+            if (open.isEmpty() && pins.isEmpty()) {
+                item {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            if (hosts.isEmpty()) {
+                                "Type an address above to connect at once, or add your hosts."
+                            } else {
+                                "Open a host from Hosts. Pin the ones you use most (long-press, Pin to Home) to have them here."
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        TextButton(onClick = { state.go(Screen.Hosts) }) { Text("Hosts") }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -154,7 +154,7 @@ class EndToEndTest {
         // The title bar (Back, Snippets, menu) is on screen and not painted
         // over by the terminal, which once drew outside its own bounds.
         rule.onNodeWithContentDescription("Snippets").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Hosts").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Back").assertIsDisplayed()
 
         // A snippet with a placeholder, sent from the snippets sheet.
         rule.onNodeWithContentDescription("Snippets").performClick()
@@ -171,6 +171,11 @@ class EndToEndTest {
         waitFor {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("snippet-ok") }
         }
+
+        // Back: Home lists the open session.
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitForText("Open sessions")
+        shot("4-home")
 
         // The vault locks, the session keeps running.
         app.core.lock()

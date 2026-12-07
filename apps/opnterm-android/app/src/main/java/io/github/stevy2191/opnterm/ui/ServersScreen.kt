@@ -65,14 +65,14 @@ fun ServersScreen(state: AppState) {
     var unlocking by remember { mutableStateOf<ServerInfo?>(null) }
     var removing by remember { mutableStateOf<ServerInfo?>(null) }
     LaunchedEffect(Unit) { state.reloadServers() }
-    BackHandler { state.go(Screen.Hosts) }
+    BackHandler { state.go(Screen.Home) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Servers") },
                 navigationIcon = {
-                    IconButton(onClick = { state.go(Screen.Hosts) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    IconButton(onClick = { state.go(Screen.Home) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
                     if (servers.isNotEmpty()) {
