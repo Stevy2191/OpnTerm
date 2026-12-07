@@ -9,6 +9,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -186,6 +189,17 @@ class EndToEndTest {
         // Section titles are drawn in capitals.
         waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
         shot("4-home")
+
+        // Search finds the host and the snippet.
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNode(hasTestTag("search")).performTextInput("fixt")
+        waitFor { rule.onAllNodes(hasText("HOSTS", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasTestTag("search")).performTextClearance()
+        rule.onNode(hasTestTag("search")).performTextInput("snippet-")
+        waitForText("Say")
+        shot("4b-search")
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
 
         // The bottom bar: Sessions lists it too; Snippets is under Tools,
         // Servers under Settings.

@@ -45,6 +45,8 @@ sealed interface Screen {
     data object Sessions : Screen
     data object Tools : Screen
     data object Settings : Screen
+    /** Search across open sessions, hosts and snippets (from Home). */
+    data object Search : Screen
     /** A host's files, over the SFTP of an open SSH session; Back returns to Tools or the terminal. */
     data class Files(val sessionId: Long, val fromTools: Boolean) : Screen
     data class Terminal(val sessionId: Long) : Screen
@@ -391,6 +393,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** Each signed-in server's status card, by server id (none for a server older than 0.4.9). */
     private val _serverCards = MutableStateFlow<Map<String, ServerStatusCard>>(emptyMap())
     val serverCards: StateFlow<Map<String, ServerStatusCard>> = _serverCards.asStateFlow()
+
+    /** What Snippets opens filtered by, once (from Search). */
+    private var snippetQuery: String? = null
+
+    fun openSnippets(query: String) {
+        snippetQuery = query
+        go(Screen.Snippets)
+    }
+
+    fun takeSnippetQuery(): String = snippetQuery.also { snippetQuery = null } ?: ""
 
     fun reloadServerCards() {
         viewModelScope.launch(Dispatchers.IO) {

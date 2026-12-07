@@ -82,7 +82,7 @@ fun SnippetsScreen(state: AppState) {
     // The switcher's choice (All, This phone, a server).
     val snippets = all.filter { state.inScope(scope, it.workspaceId, it.synced, servers) }
     val error by state.error.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(state.takeSnippetQuery()) }
     // Saveable (the id, not the record), so an open editor survives Android
     // recreating the activity (a configuration change).
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }

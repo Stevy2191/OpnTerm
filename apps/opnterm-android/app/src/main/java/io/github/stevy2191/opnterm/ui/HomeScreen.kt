@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Build
@@ -86,6 +87,7 @@ private val tabs: List<Triple<Screen, String, ImageVector>> = listOf(
 fun tabOf(screen: Screen): Screen? = when (screen) {
     Screen.Snippets, Screen.Networks -> Screen.Tools
     Screen.Servers -> Screen.Settings
+    Screen.Search -> Screen.Home
     else -> tabs.firstOrNull { it.first == screen }?.first
 }
 
@@ -205,6 +207,7 @@ fun HomeScreen(state: AppState) {
                 },
                 actions = {
                     ScopeSwitch(state)
+                    IconButton(onClick = { state.go(Screen.Search) }) { Icon(Icons.Filled.Search, "Search") }
                     if (shownCards.isNotEmpty()) {
                         IconButton(onClick = { showAlerts = true }) {
                             BadgedBox(badge = { if (alerts.isNotEmpty()) Badge { Text("${alerts.size}") } }) {
