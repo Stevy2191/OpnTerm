@@ -19,6 +19,42 @@ use crate::address::{ServerAddress, UrlSecurity};
 
 #[cfg(not(target_arch = "wasm32"))]
 const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Where Android keeps its trusted CA certificates: the updatable store
+/// (Android 14 and later) and the system's own.
+#[cfg(not(target_arch = "wasm32"))]
+const ANDROID_CA_DIRS: [&str; 2] = [
+    "/apex/com.android.conscrypt/cacerts",
+    "/system/etc/security/cacerts",
+];
+
+/// Android's trusted CAs, read once. The platform lookup reqwest uses finds
+/// none there, so every HTTPS server would fail with "UnknownIssuer".
+#[cfg(not(target_arch = "wasm32"))]
+fn android_roots() -> &'static [reqwest::Certificate] {
+    static ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        ANDROID_CA_DIRS
+            .iter()
+            .map(|d| roots_in(std::path::Path::new(d)))
+            .find(|v| !v.is_empty())
+            .unwrap_or_default()
+    })
+}
+
+/// The certificates in `dir`: one PEM file each (Android's `<hash>.0`
+/// files have a text dump after the PEM block, which is skipped).
+#[cfg(not(target_arch = "wasm32"))]
+fn roots_in(dir: &std::path::Path) -> Vec<reqwest::Certificate> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .filter_map(|pem| reqwest::Certificate::from_pem(&pem).ok())
+        .collect()
+}
 /// No API answer is bigger: a full pull page is at most 3 MiB of raw
 /// ciphertext, about 4 MiB as base64 in JSON.
 pub const MAX_RESPONSE: usize = 8 * 1024 * 1024;
@@ -80,7 +116,15 @@ impl HttpTransport {
         if !allowed {
             return Err(SyncError::BadUrl);
         }
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder();
+        // Android keeps its trusted CAs where the platform lookup does not
+        // look: add them (the system's, and the updatable store).
+        if cfg!(target_os = "android") {
+            for cert in android_roots() {
+                builder = builder.add_root_certificate(cert.clone());
+            }
+        }
+        let client = builder
             .timeout(TIMEOUT)
             .connect_timeout(TIMEOUT)
             .user_agent(USER_AGENT)
@@ -237,5 +281,20 @@ impl Transport for HttpTransport {
                 .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         Ok((status, value))
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod android_roots_tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_ca_folder() {
+        // This machine's CA folder has the same one-PEM-per-file layout.
+        let n = roots_in(std::path::Path::new("/etc/ssl/certs"));
+        if std::path::Path::new("/etc/ssl/certs").is_dir() {
+            assert!(n.len() > 10, "{}", n.len());
+        }
+        assert!(roots_in(std::path::Path::new("/no/such/folder")).is_empty());
     }
 }
