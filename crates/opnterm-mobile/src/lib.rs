@@ -24,7 +24,7 @@ pub use networks::{
 };
 pub use screen::{Run, Screen, ScreenRow};
 pub use server::{LinkCheck, LinkStep, ServerInfo, WorkspaceInfo};
-pub use session::{KeyCode, Prompt, PromptField, Session, SessionListener};
+pub use session::{KeyCode, Prompt, PromptField, Session, SessionListener, TmuxInfo, TmuxListing};
 pub use snippets::{SnippetInfo, SnippetInput};
 pub use update::{AndroidUpdate, android_update, verify_apk};
 

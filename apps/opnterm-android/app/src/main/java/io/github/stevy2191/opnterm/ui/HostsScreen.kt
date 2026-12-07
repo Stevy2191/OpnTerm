@@ -38,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -311,6 +312,7 @@ fun HostsScreen(state: AppState) {
                                 h,
                                 connected = h.id in connectedHosts,
                                 onOpen = { state.connect(h) },
+                                onTmux = { state.go(Screen.Tmux(h.id, pick = false)) },
                                 onEdit = { editingId = h.id },
                                 onDelete = { deleting = h },
                             )
@@ -375,7 +377,14 @@ private fun FolderHeader(name: String, count: Int, collapsed: Boolean, onToggle:
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HostRow(h: HostInfo, connected: Boolean, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun HostRow(
+    h: HostInfo,
+    connected: Boolean,
+    onOpen: () -> Unit,
+    onTmux: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -403,6 +412,7 @@ private fun HostRow(h: HostInfo, connected: Boolean, onOpen: () -> Unit, onEdit:
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (h.canConnect) DropdownMenuItem(text = { Text("Connect") }, onClick = { menu = false; onOpen() })
+            if (h.protocol == "ssh") DropdownMenuItem(text = { Text("tmux sessions") }, onClick = { menu = false; onTmux() })
             DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
             DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
         }
@@ -425,6 +435,8 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
     var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
+    var tmux by rememberSaveable { mutableStateOf(host?.tmux ?: false) }
+    var tmuxChanged by rememberSaveable { mutableStateOf(false) }
     var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
     var outcome by remember { mutableStateOf("") }
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
@@ -480,6 +492,17 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Start in tmux")
+                            Text(
+                                "Programs keep running when the connection drops; running sessions are offered first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = tmux, onCheckedChange = { tmux = it; tmuxChanged = true })
+                    }
                 }
                 // Once the workspace has a network (or the host names one that was deleted):
                 // a phone's editor stays short until then.
@@ -510,6 +533,7 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                             password = if (host == null) password else password.ifEmpty { null },
                             network = network,
                             workspaceId = if (host == null) workspaceId else null,
+                            tmux = if (tmuxChanged && protocol == "ssh") tmux else null,
                         ),
                     )
                 },

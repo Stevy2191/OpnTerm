@@ -27,6 +27,15 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
             Screen.Snippets -> SnippetsScreen(state)
             Screen.Networks -> NetworksScreen(state)
             Screen.Servers -> ServersScreen(state)
+            is Screen.Tmux -> {
+                val hosts by state.hosts.collectAsStateWithLifecycle()
+                val host = hosts.find { it.id == screen.hostId }
+                if (host != null) {
+                    TmuxScreen(state, host, screen.pick)
+                } else {
+                    LaunchedEffect(Unit) { state.go(Screen.Hosts) }
+                }
+            }
             is Screen.Terminal -> {
                 val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
                 val open = sessions.find { it.id == screen.sessionId }

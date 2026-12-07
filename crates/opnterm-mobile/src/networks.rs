@@ -763,6 +763,7 @@ mod tests {
             password: None,
             network,
             workspace_id: None,
+            tmux: None,
         })
         .unwrap()
     }

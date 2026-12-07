@@ -5,7 +5,7 @@
 mod common;
 
 use common::*;
-use opnterm_mobile::{Core, HostInput, LinkStep, NetworkChoice};
+use opnterm_mobile::{Core, HostInput, LinkStep, NetworkChoice, SnippetInput};
 use opnterm_sync::*;
 
 const PW: &str = "a long master password for the phone test";
@@ -42,6 +42,7 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         password: Some("router-password".into()),
         network: NetworkChoice::Inherit,
         workspace_id,
+        tmux: None,
     }
 }
 
@@ -122,6 +123,54 @@ fn two_phones_link_and_sync() {
         vec![
             ("Local workspace".to_string(), "local-only".to_string()),
             (EMAIL.to_string(), "core-router-2".to_string()),
+        ]
+    );
+
+    // Snippets: one saved on A in the server's workspace reaches B, an
+    // edit on B comes back, and the phone's own stays on the phone.
+    a.save_snippet(SnippetInput {
+        id: None,
+        name: "phone only".into(),
+        body: "uptime".into(),
+        workspace_id: None,
+    })
+    .unwrap();
+    a.save_snippet(SnippetInput {
+        id: None,
+        name: "Bounce port".into(),
+        body: "int {port}\nshut\nno shut".into(),
+        workspace_id: Some(ws_a.clone()),
+    })
+    .unwrap();
+    a.sync_servers();
+    b.sync_servers();
+    let on_b = b.snippets().unwrap();
+    let on_b: Vec<_> = on_b.iter().filter(|s| s.synced).collect();
+    assert_eq!(on_b.len(), 1, "{on_b:?}");
+    assert_eq!(
+        (on_b[0].name.as_str(), on_b[0].workspace_id.as_str()),
+        ("Bounce port", ws_a.as_str())
+    );
+    b.save_snippet(SnippetInput {
+        id: Some(on_b[0].id.clone()),
+        name: "Bounce".into(),
+        body: "int {port}".into(),
+        workspace_id: None,
+    })
+    .unwrap();
+    b.sync_servers();
+    a.sync_servers();
+    let on_a: Vec<(String, bool)> = a
+        .snippets()
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.name, s.synced))
+        .collect();
+    assert_eq!(
+        on_a,
+        vec![
+            ("phone only".to_string(), false),
+            ("Bounce".to_string(), true)
         ]
     );
 

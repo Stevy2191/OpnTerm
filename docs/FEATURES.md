@@ -31,6 +31,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   The vault's unlock, fingerprint included, opens a server account that has the same
   password; another one shows **Unlock** on the Servers screen. **Sign out** keeps the
   hosts on the phone offline; **Remove from phone** deletes them here only.
+  Snippets sync the same way: the Snippets screen and a terminal's </> panel list
+  them by workspace, and a new snippet chooses its workspace.
+- **Move to workspace...** and **Copy from Local** leave a host that is already in the
+  target (same name and address) as it is, rather than adding a second copy marked
+  "(imported)". Importing a file still asks what to do with such hosts.
 - **Move to workspace...** on a host's or folder's menu moves it (a folder with
   everything in it) into another unlocked workspace, with its credentials and host
   keys, then deletes it here, so each host lives in one place. A credential it
@@ -228,6 +233,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   live preview of the selected pane. Create, rename, split and kill sessions, windows
   and panes, and **Attach** opens a terminal tab in that session at the window and pane
   you picked.
+- On Android, a host's **Start in tmux** switch (host editor) and **tmux sessions** on
+  its long-press menu work as on the web page: the list of the host's sessions with
+  Connect, Rename and End and New session, shown first when sessions are running.
 - On the server's web page, an SSH host's tmux button (⧉, next to **>_** and the
   folder; or tmux sessions on its menu) opens a tab listing the host's tmux sessions,
   with **Connect**, **Rename** and **End** for each and **New session**. With Start in

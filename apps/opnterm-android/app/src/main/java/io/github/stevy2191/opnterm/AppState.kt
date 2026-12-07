@@ -36,6 +36,12 @@ sealed interface Screen {
     data object Networks : Screen
     data object Servers : Screen
     data class Terminal(val sessionId: Long) : Screen
+    /**
+     * The host's tmux sessions. `pick`: shown before a terminal (Connect
+     * opens it in place of this screen; with none running, a new session
+     * opens at once).
+     */
+    data class Tmux(val hostId: String, val pick: Boolean) : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */
@@ -217,6 +223,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                     if (changed && core.isUnlocked()) {
                         _hosts.value = core.hosts()
                         _workspaces.value = core.workspaces()
+                        _snippets.value = core.snippets()
                     }
                 }
             } catch (e: Exception) {
@@ -391,9 +398,24 @@ class AppState(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    /** Opens a terminal; with "Start in tmux" on, the running sessions first. */
     fun connect(host: HostInfo) {
+        if (host.tmux) {
+            go(Screen.Tmux(host.id, pick = true))
+            return
+        }
         try {
             val s = sessions.open(host)
+            go(Screen.Terminal(s.id))
+        } catch (e: Exception) {
+            _error.value = e.message ?: e.toString()
+        }
+    }
+
+    /** A terminal in tmux session `session`, or a new one apart from `existing`. */
+    fun connectTmux(host: HostInfo, session: String?, existing: List<String>) {
+        try {
+            val s = sessions.openTmux(host, session, existing)
             go(Screen.Terminal(s.id))
         } catch (e: Exception) {
             _error.value = e.message ?: e.toString()

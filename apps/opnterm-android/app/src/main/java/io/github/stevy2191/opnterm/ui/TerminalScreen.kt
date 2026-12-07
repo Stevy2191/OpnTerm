@@ -267,7 +267,7 @@ private fun ExtraKeys(view: TerminalView, modifiers: Modifiers, setModifiers: (M
 }
 
 @Composable
-private fun PromptDialog(open: OpenSession, prompt: Prompt) {
+internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
     val session = open.session ?: return
     when (prompt) {
         is Prompt.HostKey -> {

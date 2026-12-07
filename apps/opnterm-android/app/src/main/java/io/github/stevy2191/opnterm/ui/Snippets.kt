@@ -121,20 +121,28 @@ fun SnippetsScreen(state: AppState) {
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
-                items(filtered(snippets, query), key = { it.id }) { sn ->
-                    SnippetRow(
-                        sn,
-                        onClick = { editingId = sn.id },
-                        menu = listOf("Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                // A section per workspace once a server is linked.
+                val byWorkspace = filtered(snippets, query).groupBy { it.workspaceId }
+                byWorkspace.forEach { (wsId, inWorkspace) ->
+                    if (byWorkspace.size > 1 || inWorkspace.first().synced) {
+                        item(key = "w$wsId") { WorkspaceHeader(inWorkspace.first()) }
+                    }
+                    items(inWorkspace, key = { it.id }) { sn ->
+                        SnippetRow(
+                            sn,
+                            onClick = { editingId = sn.id },
+                            menu = listOf("Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    }
                 }
             }
         }
     }
     if (adding || editing != null) {
         SnippetEditor(
+            state = state,
             snippet = editing,
             onDismiss = { adding = false; editingId = null },
             onSave = { input -> state.saveSnippet(input) { adding = false; editingId = null } },
@@ -218,13 +226,19 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
                     Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
                 }
                 LazyColumn(Modifier.weight(1f)) {
-                    items(filtered(snippets, query), key = { it.id }) { sn ->
-                        SnippetRow(
-                            sn,
-                            onClick = { send(sn) },
-                            menu = listOf("Send" to { sending = sn }, "Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
-                        )
-                        HorizontalDivider()
+                    val byWorkspace = filtered(snippets, query).groupBy { it.workspaceId }
+                    byWorkspace.forEach { (wsId, inWorkspace) ->
+                        if (byWorkspace.size > 1 || inWorkspace.first().synced) {
+                            item(key = "w$wsId") { WorkspaceHeader(inWorkspace.first(), start = 0.dp) }
+                        }
+                        items(inWorkspace, key = { it.id }) { sn ->
+                            SnippetRow(
+                                sn,
+                                onClick = { send(sn) },
+                                menu = listOf("Send" to { sending = sn }, "Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
+                            )
+                            HorizontalDivider()
+                        }
                     }
                 }
                 TextButton(onClick = { onClose(); state.go(Screen.Snippets) }) { Text("Manage snippets") }
@@ -251,6 +265,7 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
     }
     if (adding || editing != null) {
         SnippetEditor(
+            state = state,
             snippet = editing,
             onDismiss = { adding = false; editingId = null },
             onSave = { input -> state.saveSnippet(input) { adding = false; editingId = null } },
@@ -349,14 +364,41 @@ private fun SendSnippetDialog(
 }
 
 @Composable
-private fun SnippetEditor(snippet: SnippetInfo?, onDismiss: () -> Unit, onSave: (SnippetInput) -> Unit) {
+private fun WorkspaceHeader(sn: SnippetInfo, start: androidx.compose.ui.unit.Dp = 16.dp) {
+    Text(
+        (sn.workspace + if (sn.synced) " · synced" else "").uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = start, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun SnippetEditor(
+    state: AppState,
+    snippet: SnippetInfo?,
+    onDismiss: () -> Unit,
+    onSave: (SnippetInput) -> Unit,
+) {
     var name by rememberSaveable { mutableStateOf(snippet?.name ?: "") }
     var body by rememberSaveable { mutableStateOf(snippet?.body ?: "") }
+    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    var workspaceId by rememberSaveable { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (snippet == null) "New snippet" else "Edit snippet") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Where a new snippet goes, once a server is linked: a synced
+                // workspace's snippets are on the web and the desktop too.
+                if (snippet == null && workspaces.size > 1) {
+                    Text("Workspace", style = MaterialTheme.typography.labelMedium)
+                    val current = workspaces.firstOrNull { it.id == workspaceId } ?: workspaces.first()
+                    Picker(
+                        current.name + (current.server?.let { " (synced)" } ?: ""),
+                        workspaces.map { (it.name + (it.server?.let { " (synced)" } ?: "")) to it.id },
+                    ) { workspaceId = it }
+                }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     body, { body = it },
@@ -376,7 +418,14 @@ private fun SnippetEditor(snippet: SnippetInfo?, onDismiss: () -> Unit, onSave: 
         },
         confirmButton = {
             TextButton(enabled = name.isNotBlank() && body.isNotBlank(), onClick = {
-                onSave(SnippetInput(id = snippet?.id, name = name, body = body))
+                onSave(
+                    SnippetInput(
+                        id = snippet?.id,
+                        name = name,
+                        body = body,
+                        workspaceId = if (snippet == null) workspaceId ?: workspaces.firstOrNull()?.id else null,
+                    ),
+                )
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

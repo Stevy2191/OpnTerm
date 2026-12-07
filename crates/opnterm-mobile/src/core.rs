@@ -49,6 +49,9 @@ pub struct HostInfo {
     pub workspace: String,
     /// The workspace syncs with a server.
     pub synced: bool,
+    /// "Start in tmux" (its own or inherited from its folder; SSH only):
+    /// its running tmux sessions are offered before a terminal opens.
+    pub tmux: bool,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
@@ -69,6 +72,8 @@ pub struct HostInput {
     /// Where a new host goes (`None`: the Local workspace). Ignored when
     /// editing: a host stays in its workspace.
     pub workspace_id: Option<String>,
+    /// Turn "Start in tmux" on or off for the host; `None` leaves it.
+    pub tmux: Option<bool>,
 }
 
 #[derive(uniffi::Object)]
@@ -173,10 +178,13 @@ impl Core {
             names.reverse();
             (!names.is_empty()).then(|| names.join(" / "))
         };
+        let space = data.workspace(ws).ok_or(MobileError::Locked)?;
         let mut list: Vec<HostInfo> = snap
             .hosts
             .iter()
             .map(|h| HostInfo {
+                tmux: h.protocol == Protocol::Ssh
+                    && connect_plan(h, snap, space).settings.tmux.value,
                 id: h.id.0.to_string(),
                 name: h.name.clone(),
                 address: h.address.clone(),
@@ -371,6 +379,9 @@ impl Core {
         host.protocol = protocol;
         host.port = input.port.filter(|p| Some(*p) != protocol.default_port());
         // An unchanged setting is kept even when its network was deleted.
+        if let Some(on) = input.tmux {
+            host.settings.tmux = opnterm_core::model::Inheritable::Value(on);
+        }
         if host_choice(&host) != input.network || existing.is_none() {
             host.settings.network = setting_of(&input.network, &snap.networks)?;
         }
@@ -424,48 +435,7 @@ impl Core {
         rows: u16,
         listener: Arc<dyn SessionListener>,
     ) -> Result<Arc<Session>, MobileError> {
-        let uuid = parse_id(&host_id)?;
-        let target = {
-            let data = self.data();
-            let ws_id = Self::host_workspace(&data, uuid)?;
-            let ws = data.workspace(ws_id).ok_or(MobileError::Locked)?;
-            let snap = data.snapshot(ws_id).ok_or(MobileError::Locked)?;
-            let host = snap
-                .hosts
-                .iter()
-                .find(|h| h.id.0 == uuid)
-                .ok_or(MobileError::NotFound)?;
-            if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
-                return Err(MobileError::Invalid(format!(
-                    "{} hosts can't be opened on Android yet",
-                    protocol_name(host.protocol)
-                )));
-            }
-            let plan = connect_plan(host, snap, ws);
-            // Through the host's network with this device's key, if set.
-            let dialer = match plan.network() {
-                None => opnterm_connect::Dialer::Direct,
-                Some(n) => opnterm_connect::Dialer::network(
-                    n.clone(),
-                    data.network_key(ws_id, n.id).ok().flatten(),
-                ),
-            };
-            (
-                Target::Remote {
-                    host: plan.host.clone(),
-                    settings: plan.settings.clone(),
-                    known_hosts: plan.known_hosts.clone(),
-                    command: None,
-                    forwards: Vec::new(),
-                    jumps: plan.jumps.clone(),
-                    dialer,
-                },
-                plan.username_hint.clone(),
-                plan.scrollback,
-                ws_id,
-            )
-        };
-        let (target, username_hint, scrollback, ws) = target;
+        let (target, username_hint, scrollback, ws) = self.target(&host_id, None)?;
         Ok(Session::start(
             self,
             ws,
@@ -475,6 +445,122 @@ impl Core {
             cols,
             rows,
             listener,
+        ))
+    }
+
+    /// A terminal in tmux session `session` (attached, or made), or in a
+    /// new session named apart from `existing` (the ones running). SSH
+    /// only.
+    pub fn connect_tmux(
+        self: Arc<Self>,
+        host_id: String,
+        session: Option<String>,
+        existing: Vec<String>,
+        cols: u16,
+        rows: u16,
+        listener: Arc<dyn SessionListener>,
+    ) -> Result<Arc<Session>, MobileError> {
+        let name = match session {
+            Some(s) => s,
+            None => {
+                let host_name = {
+                    let data = self.data();
+                    let ws = Self::host_workspace(&data, parse_id(&host_id)?)?;
+                    let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+                    snap.hosts
+                        .iter()
+                        .find(|h| h.id.0.to_string() == host_id)
+                        .map(|h| h.name.clone())
+                        .ok_or(MobileError::NotFound)?
+                };
+                let taken: Vec<&str> = existing.iter().map(String::as_str).collect();
+                opnterm_core::tmux::tmux_session_name(&host_name, &taken)
+            }
+        };
+        let command = opnterm_core::tmux::tmux_command(&name);
+        let (target, username_hint, scrollback, ws) = self.target(&host_id, Some(command))?;
+        Ok(Session::start(
+            self,
+            ws,
+            target,
+            username_hint,
+            scrollback,
+            cols,
+            rows,
+            listener,
+        ))
+    }
+
+    /// Signs in to the host to list, rename and end its tmux sessions
+    /// ([`Session::tmux_sessions`]). SSH only.
+    pub fn open_tmux(
+        self: Arc<Self>,
+        host_id: String,
+        listener: Arc<dyn SessionListener>,
+    ) -> Result<Arc<Session>, MobileError> {
+        let (target, username_hint, _, ws) = self.target(&host_id, None)?;
+        if !matches!(&target, Target::Remote { host, .. } if host.protocol == Protocol::Ssh) {
+            return Err(MobileError::Invalid(
+                "tmux sessions need an SSH host".into(),
+            ));
+        }
+        Ok(Session::start_commands(
+            self,
+            ws,
+            target,
+            username_hint,
+            listener,
+        ))
+    }
+}
+
+impl Core {
+    /// What connecting to host `host_id` opens, running `command` instead
+    /// of the login shell (SSH).
+    fn target(
+        &self,
+        host_id: &str,
+        command: Option<String>,
+    ) -> Result<(Target, Option<String>, u32, WorkspaceId), MobileError> {
+        let uuid = parse_id(host_id)?;
+        let data = self.data();
+        let ws_id = Self::host_workspace(&data, uuid)?;
+        let ws = data.workspace(ws_id).ok_or(MobileError::Locked)?;
+        let snap = data.snapshot(ws_id).ok_or(MobileError::Locked)?;
+        let host = snap
+            .hosts
+            .iter()
+            .find(|h| h.id.0 == uuid)
+            .ok_or(MobileError::NotFound)?;
+        if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
+            return Err(MobileError::Invalid(format!(
+                "{} hosts can't be opened on Android yet",
+                protocol_name(host.protocol)
+            )));
+        }
+        let plan = connect_plan(host, snap, ws);
+        // Through the host's network with this device's key, if set.
+        let dialer = match plan.network() {
+            None => opnterm_connect::Dialer::Direct,
+            Some(n) => opnterm_connect::Dialer::network(
+                n.clone(),
+                data.network_key(ws_id, n.id).ok().flatten(),
+            ),
+        };
+        let command = command.filter(|_| host.protocol == Protocol::Ssh);
+        Ok((
+            Target::Remote {
+                host: plan.host.clone(),
+                settings: plan.settings.clone(),
+                known_hosts: plan.known_hosts.clone(),
+                command,
+                forwards: Vec::new(),
+                jumps: plan.jumps.clone(),
+                dialer,
+            },
+            plan.username_hint.clone(),
+            plan.scrollback,
+            ws_id,
         ))
     }
 }
@@ -500,6 +586,7 @@ mod tests {
             password: Some("pw".into()),
             network: NetworkChoice::Inherit,
             workspace_id: None,
+            tmux: None,
         }
     }
 

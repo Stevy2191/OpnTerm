@@ -88,6 +88,28 @@ class SessionManager(private val context: Context, private val core: Core) {
         return open
     }
 
+    /**
+     * A terminal in tmux session `session` (attached), or in a new session
+     * named apart from `existing`, the ones already running.
+     */
+    fun openTmux(host: HostInfo, session: String?, existing: List<String>, cols: Int = 80, rows: Int = 24): OpenSession {
+        val open = OpenSession(nextId.getAndIncrement(), host) { updateService() }
+        open.session = core.connectTmux(host.id, session, existing, cols.toUShort(), rows.toUShort(), open)
+        _sessions.update { it + open }
+        updateService()
+        return open
+    }
+
+    /**
+     * A connection that lists the host's tmux sessions (no terminal, not
+     * counted as an open session). Disconnect it when done.
+     */
+    fun tmuxList(host: HostInfo): OpenSession {
+        val open = OpenSession(0, host) {}
+        open.session = core.openTmux(host.id, open)
+        return open
+    }
+
     fun get(id: Long): OpenSession? = _sessions.value.find { it.id == id }
 
     /**

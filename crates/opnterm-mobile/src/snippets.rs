@@ -4,10 +4,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use opnterm_core::ids::SnippetId;
+use opnterm_core::ids::{SnippetId, WorkspaceId};
 use opnterm_core::model::Snippet;
 use opnterm_core::order::OrderKey;
-use opnterm_state::{placeholders, render, to_wire};
+use opnterm_state::{AppData, placeholders, render, to_wire};
 use uuid::Uuid;
 
 use crate::core::Core;
@@ -23,6 +23,12 @@ pub struct SnippetInfo {
     pub placeholders: Vec<String>,
     /// Only for this highlighting profile on the desktop; `None`: all.
     pub profile: Option<String>,
+    /// The workspace it is in, and its name.
+    pub workspace_id: String,
+    pub workspace: String,
+    /// The workspace syncs with a server (the snippet is on the web and
+    /// the desktop too).
+    pub synced: bool,
 }
 
 /// A new snippet (`id` empty) or changes to one.
@@ -31,16 +37,32 @@ pub struct SnippetInput {
     pub id: Option<String>,
     pub name: String,
     pub body: String,
+    /// Where a new snippet goes (`None`: the phone's own workspace). An
+    /// edited snippet stays where it is.
+    pub workspace_id: Option<String>,
 }
 
-fn info(s: &Snippet) -> SnippetInfo {
+fn info(s: &Snippet, workspace: &str, synced: bool) -> SnippetInfo {
     SnippetInfo {
         id: s.id.0.to_string(),
         name: s.name.clone(),
         body: s.body.clone(),
         placeholders: placeholders(&s.body),
         profile: s.profile.clone(),
+        workspace_id: s.workspace.0.to_string(),
+        workspace: workspace.to_string(),
+        synced,
     }
+}
+
+/// The unlocked workspace holding snippet `id`.
+fn snippet_workspace(data: &AppData, id: Uuid) -> Result<WorkspaceId, MobileError> {
+    data.workspaces()
+        .iter()
+        .filter(|w| data.is_unlocked(w.id))
+        .find(|w| data.snippets(w.id).iter().any(|s| s.id.0 == id))
+        .map(|w| w.id)
+        .ok_or(MobileError::NotFound)
 }
 
 /// The text a snippet types: placeholders filled in, each line ending in
@@ -57,11 +79,27 @@ pub(crate) fn snippet_bytes(
 
 #[uniffi::export]
 impl Core {
-    /// The Local workspace's snippets, in their saved order.
+    /// The snippets of every unlocked workspace: the phone's own first,
+    /// then each server's, each in its saved order.
     pub fn snippets(&self) -> Result<Vec<SnippetInfo>, MobileError> {
         let data = self.data();
-        let ws = Self::unlocked_local(&data)?;
-        Ok(data.snippets(ws).iter().map(info).collect())
+        Self::unlocked_local(&data)?;
+        let mut spaces: Vec<_> = data
+            .workspaces()
+            .iter()
+            .filter(|w| data.is_unlocked(w.id))
+            .map(|w| (data.account_of(w.id).is_some(), w.name.clone(), w.id))
+            .collect();
+        spaces.sort_by_key(|(synced, name, _)| (*synced, name.to_lowercase()));
+        Ok(spaces
+            .iter()
+            .flat_map(|(synced, name, ws)| {
+                data.snippets(*ws)
+                    .iter()
+                    .map(|s| info(s, name, *synced))
+                    .collect::<Vec<_>>()
+            })
+            .collect())
     }
 
     /// Saves a snippet; returns its id.
@@ -74,7 +112,21 @@ impl Core {
             return Err(MobileError::Invalid("The snippet is empty".into()));
         }
         let mut data = self.data();
-        let ws = Self::unlocked_local(&data)?;
+        Self::unlocked_local(&data)?;
+        let ws = match (&input.id, &input.workspace_id) {
+            (Some(id), _) => snippet_workspace(
+                &data,
+                Uuid::parse_str(id).map_err(|_| MobileError::NotFound)?,
+            )?,
+            (None, Some(w)) => {
+                let ws = WorkspaceId(Uuid::parse_str(w).map_err(|_| MobileError::NotFound)?);
+                if !data.is_unlocked(ws) {
+                    return Err(MobileError::Locked);
+                }
+                ws
+            }
+            (None, None) => Self::unlocked_local(&data)?,
+        };
         let list = data.snippets(ws);
         let mut snippet = match &input.id {
             Some(id) => {
@@ -102,7 +154,8 @@ impl Core {
     pub fn delete_snippet(&self, id: String) -> Result<(), MobileError> {
         let uuid = Uuid::parse_str(&id).map_err(|_| MobileError::NotFound)?;
         let mut data = self.data();
-        let ws = Self::unlocked_local(&data)?;
+        Self::unlocked_local(&data)?;
+        let ws = snippet_workspace(&data, uuid)?;
         data.delete_snippet(ws, SnippetId(uuid))?;
         Ok(())
     }
@@ -142,12 +195,14 @@ mod tests {
                 id: None,
                 name: "Bounce port".into(),
                 body: "conf t\nint {port}\nshut\nno shut\nend".into(),
+                workspace_id: None,
             })
             .unwrap();
         core.save_snippet(SnippetInput {
             id: None,
             name: "Uptime".into(),
             body: "uptime".into(),
+            workspace_id: None,
         })
         .unwrap();
         let list = core.snippets().unwrap();
@@ -158,6 +213,7 @@ mod tests {
             id: Some(id.clone()),
             name: "Bounce".into(),
             body: "int {port} {vlan}".into(),
+            workspace_id: None,
         })
         .unwrap();
         let edited = core
@@ -176,7 +232,8 @@ mod tests {
             core.save_snippet(SnippetInput {
                 id: None,
                 name: " ".into(),
-                body: "x".into()
+                body: "x".into(),
+                workspace_id: None,
             })
             .is_err()
         );

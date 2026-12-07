@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use opnterm_mobile::{Core, HostInput, NetworkChoice, Prompt, Screen, Session, SessionListener};
+use opnterm_mobile::{
+    Core, HostInput, NetworkChoice, Prompt, Screen, Session, SessionListener, TmuxListing,
+};
 
 #[derive(Debug)]
 enum Event {
@@ -117,6 +119,7 @@ fn host(core: &Core, password: Option<&str>) -> String {
         password: password.map(str::to_string),
         network: NetworkChoice::Inherit,
         workspace_id: None,
+        tmux: None,
     })
     .unwrap()
 }
@@ -240,4 +243,74 @@ fn erasing_typed_text_works_across_a_wrapped_line() {
     // Nothing that was erased is left on screen.
     assert!(!all.contains("zyx") && !all.contains("jihg"), "{all}");
     session.disconnect();
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn tmux_list_rename_attach_and_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("opnterm"));
+    let names = |list: &Session| match list.tmux_sessions().unwrap() {
+        TmuxListing::Sessions { list } => list.into_iter().map(|s| s.name).collect::<Vec<_>>(),
+        TmuxListing::NoTmux => panic!("the fixture has tmux"),
+    };
+
+    // A terminal in a new session, named after the host.
+    let (listener, events) = Listener::new();
+    let term = core
+        .clone()
+        .connect_tmux(id.clone(), None, Vec::new(), 80, 24, listener)
+        .unwrap();
+    connect(&term, &events, None);
+    std::thread::sleep(Duration::from_secs(2));
+    term.send_text("export MARK=phone-$((40+2))\n".into());
+
+    // The list: that session; renamed.
+    let (listener, events) = Listener::new();
+    let list = core.clone().open_tmux(id.clone(), listener).unwrap();
+    connect(&list, &events, None);
+    assert!(
+        names(&list).contains(&"opnterm-test-sshd".to_string()),
+        "{:?}",
+        names(&list)
+    );
+    let sid = match list.tmux_sessions().unwrap() {
+        TmuxListing::Sessions { list } => {
+            list.into_iter()
+                .find(|s| s.name == "opnterm-test-sshd")
+                .unwrap()
+                .id
+        }
+        TmuxListing::NoTmux => unreachable!(),
+    };
+    list.tmux_rename(sid.clone(), "phone work".into()).unwrap();
+    assert!(names(&list).contains(&"phone work".to_string()));
+    assert!(list.tmux_rename(sid.clone(), " ".into()).is_err());
+    term.disconnect();
+
+    // Attaching to it by name finds the same shell.
+    let (listener, events) = Listener::new();
+    let again = core
+        .clone()
+        .connect_tmux(
+            id.clone(),
+            Some("phone work".into()),
+            Vec::new(),
+            80,
+            24,
+            listener,
+        )
+        .unwrap();
+    connect(&again, &events, None);
+    std::thread::sleep(Duration::from_secs(2));
+    again.send_text("echo $MARK-again\n".into());
+    wait_for(&again, &events, "phone-42-again");
+    again.disconnect();
+
+    // Ended: gone from the list.
+    list.tmux_end(sid).unwrap();
+    assert!(!names(&list).contains(&"phone work".to_string()));
+    list.disconnect();
 }
