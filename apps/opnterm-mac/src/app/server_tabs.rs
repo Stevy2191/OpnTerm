@@ -10,16 +10,22 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity};
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_state::AppData;
 use opnterm_state::TabId;
-use opnterm_sync::server_tabs::{CloseServerTab, OnClose, kept_tmux_text, on_close};
+use opnterm_sync::server_tabs::{
+    CloseServerTab, OnClose, REATTACH, START_NEW, detached_for, kept_tmux_text, on_close,
+    reattach_text,
+};
 use opnterm_ui::server_close::ServerCloseDialog;
+use opnterm_ui::terminal_view::INITIAL_SIZE;
 use opnterm_ui::{AppSettings, ServerSessions};
 
 use super::{HostTab, Shell};
 use crate::runtime::Runtime;
 
+/// How long opening a host waits for the server's list of sessions.
+const OFFER_WAIT: Duration = Duration::from_secs(4);
 /// How long quitting waits for the server to end sessions.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 
@@ -219,6 +225,87 @@ impl Shell {
             let _ = tx.send(());
         });
         let _ = rx.recv_timeout(QUIT_WAIT + Duration::from_millis(500));
+    }
+
+    /// Host tab `tab` is about to connect to `host` for the first time: if
+    /// the host runs on the server and has a terminal there nobody is
+    /// attached to, asks whether to attach to it or start a new one, then
+    /// connects (#116). Asking the server takes a few seconds at most.
+    pub(super) fn offer_detached(
+        &mut self,
+        tab: TabId,
+        ws: WorkspaceId,
+        host: HostId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let on = self
+            .plan_for(ws, host, cx)
+            .is_ok_and(|p| p.settings.server_sessions.value.is_on());
+        let live = ServerSessions::live_for(&self.data, ws, cx);
+        let (Some((client, shared)), true) = (live, on) else {
+            self.start_remote(tab, INITIAL_SIZE, cx);
+            return;
+        };
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move {
+                    let list = tokio::time::timeout(
+                        OFFER_WAIT,
+                        opnterm_sync::running_server_sessions(&client, &shared),
+                    )
+                    .await;
+                    match list {
+                        Ok(Ok(list)) => detached_for(&list, host.0).map(|r| (r.id, r.started)),
+                        _ => None,
+                    }
+                },
+                move |found, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.workbench.read(cx).tab(tab).is_none() {
+                            return;
+                        }
+                        match found {
+                            Some((id, started)) => shell.ask_attach(tab, id, started, &name, cx),
+                            None => shell.start_remote(tab, INITIAL_SIZE, cx),
+                        }
+                    });
+                },
+            )
+            .detach();
+    }
+
+    fn ask_attach(
+        &mut self,
+        tab: TabId,
+        id: uuid::Uuid,
+        started: i64,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, body) = reattach_text(name, &opnterm_state::clock(started * 1000));
+        let this = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ServerCloseDialog::new(
+                name,
+                move |attach, _, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        if attach && let Some(ht) = shell.host_tabs.get_mut(&tab) {
+                            ht.server = Some(id);
+                        }
+                        if shell.workbench.read(cx).tab(tab).is_some() {
+                            shell.start_remote(tab, INITIAL_SIZE, cx);
+                        }
+                    });
+                },
+                cx,
+            )
+            .with_text(title, body, START_NEW, REATTACH)
+            .plain()
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     /// Quits, after ending the open tabs' sessions on the server as set.

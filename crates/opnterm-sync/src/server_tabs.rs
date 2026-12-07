@@ -115,6 +115,33 @@ pub fn quit_ask_text(n: usize) -> String {
     }
 }
 
+/// The account's detached terminal on the server for `host` (nobody
+/// attached), to offer attaching to it instead of starting another one
+/// (#116): the newest such session.
+pub fn detached_for(
+    list: &opnterm_proto::server_sessions::RunningList,
+    host: uuid::Uuid,
+) -> Option<&opnterm_proto::server_sessions::Running> {
+    use opnterm_proto::server_sessions::Kind;
+    list.sessions
+        .iter()
+        .filter(|r| r.host == host && r.kind == Kind::Terminal && r.viewers == 0)
+        .max_by_key(|r| (r.started, r.id))
+}
+
+/// The offer to attach: a heading and a line. `since`: when it started,
+/// as the device shows times ("14:02").
+pub fn reattach_text(host: &str, since: &str) -> (String, String) {
+    (
+        format!("{host} has a session running since {since}"),
+        "Nobody is attached to it. Attach to it, or start a new one?".into(),
+    )
+}
+
+/// The offer's buttons: attach, start a new one.
+pub const REATTACH: &str = "Attach";
+pub const START_NEW: &str = "Start a new one";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +168,39 @@ mod tests {
     fn quit_question() {
         assert!(quit_ask_text(1).starts_with("1 open tab runs"));
         assert!(quit_ask_text(3).starts_with("3 open tabs run"));
+    }
+
+    #[test]
+    fn the_newest_detached_terminal_of_the_host_is_offered() {
+        use opnterm_proto::server_sessions::{Kind, Level, Protocol, Running, RunningList};
+        let host = uuid::Uuid::new_v4();
+        let r = |host, kind, viewers, started| Running {
+            id: uuid::Uuid::new_v4(),
+            host,
+            level: Level::PerSession,
+            kind,
+            protocol: Protocol::Ssh,
+            address: "h".into(),
+            port: 22,
+            started,
+            active: started,
+            viewers,
+            title: None,
+        };
+        let list = RunningList {
+            sessions: vec![
+                r(host, Kind::Terminal, 0, 10),
+                r(host, Kind::Terminal, 0, 20),
+                r(host, Kind::Terminal, 1, 30),
+                r(host, Kind::Files, 0, 40),
+                r(uuid::Uuid::new_v4(), Kind::Terminal, 0, 50),
+            ],
+            max_per_user: 5,
+            idle_secs: 3600,
+        };
+        assert_eq!(detached_for(&list, host).map(|r| r.started), Some(20));
+        assert!(detached_for(&list, uuid::Uuid::new_v4()).is_none());
+        let (title, _) = reattach_text("Media Server", "14:02");
+        assert_eq!(title, "Media Server has a session running since 14:02");
     }
 }

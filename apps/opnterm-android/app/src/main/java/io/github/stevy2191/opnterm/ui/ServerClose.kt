@@ -87,6 +87,20 @@ fun ServerCloseDialogs(state: AppState) {
     }
 }
 
+/** "Media Server has a session running since 14:02": Attach / Start a new one (#116). */
+@Composable
+fun ReattachDialog(state: AppState) {
+    val offer by state.reattach.collectAsStateWithLifecycle()
+    val r = offer ?: return
+    AlertDialog(
+        onDismissRequest = { state.answerReattach(false) },
+        title = { Text(r.session.title) },
+        text = { Text(r.session.body) },
+        confirmButton = { TextButton(onClick = { state.answerReattach(true) }) { Text("Attach") } },
+        dismissButton = { TextButton(onClick = { state.answerReattach(false) }) { Text("Start a new one") } },
+    )
+}
+
 /** Chooses Settings > Terminal > "When I close a server tab". */
 @Composable
 fun CloseServerTabDialog(current: String, onChoose: (String) -> Unit, onDismiss: () -> Unit) {

@@ -634,6 +634,35 @@ class AppState(app: Application) : AndroidViewModel(app) {
             go(Screen.Tmux(host.id, pick = true))
             return
         }
+        // A terminal of it on the server that nobody is attached to:
+        // offer that one first (#116).
+        viewModelScope.launch {
+            val detached = withContext(Dispatchers.IO) {
+                runCatching { core.detachedOnServer(host.id) }.getOrNull()
+            }
+            if (detached != null) {
+                _reattach.value = Reattach(host, detached)
+            } else {
+                openTerminal(host)
+            }
+        }
+    }
+
+    /** An offer to attach to a session on the server instead of starting one. */
+    data class Reattach(val host: HostInfo, val session: uniffi.opnterm_mobile.DetachedSession)
+
+    private val _reattach = MutableStateFlow<Reattach?>(null)
+    val reattach: StateFlow<Reattach?> = _reattach.asStateFlow()
+
+    /** The answer to [reattach]: attach to it, or start a new one. */
+    fun answerReattach(attach: Boolean) {
+        val r = _reattach.value ?: return
+        _reattach.value = null
+        if (attach) runCatching { core.attachNext(r.host.id, r.session.id) }
+        openTerminal(r.host)
+    }
+
+    private fun openTerminal(host: HostInfo) {
         try {
             val s = sessions.open(host)
             go(Screen.Terminal(s.id))

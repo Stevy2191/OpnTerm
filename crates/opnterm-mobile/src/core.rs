@@ -586,6 +586,56 @@ impl Core {
         Ok(session)
     }
 
+    /// Before connecting to `host_id` (#116): a terminal of it on the server
+    /// that nobody is attached to, to offer instead of a new one. `None`
+    /// for a host that doesn't run on the server, when the phone already
+    /// goes back to its own session, or when the server doesn't answer
+    /// within a few seconds. Blocks: call it off the main thread.
+    pub fn detached_on_server(&self, host_id: String) -> Option<DetachedSession> {
+        use opnterm_sync::server_tabs::{detached_for, reattach_text};
+        if self
+            .on_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&host_id)
+        {
+            return None;
+        }
+        let route = self.server_route(&host_id, None).ok().flatten()?;
+        route.target.as_ref().ok()?;
+        let list = self
+            .runtime
+            .block_on(async {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    opnterm_sync::running_server_sessions(&route.client, &route.shared),
+                )
+                .await
+            })
+            .ok()?
+            .ok()?;
+        let r = detached_for(&list, route.host)?;
+        let name = match self.target(&host_id, None) {
+            Ok((opnterm_connect::Target::Remote { host, .. }, ..)) => host.name,
+            _ => "The host".to_string(),
+        };
+        let (title, body) = reattach_text(&name, &opnterm_state::clock(r.started * 1000));
+        Some(DetachedSession {
+            id: r.id.to_string(),
+            title,
+            body,
+        })
+    }
+
+    /// The next connection to `host_id` attaches to session `id` on the
+    /// server (the answer to [`Self::detached_on_server`]).
+    pub fn attach_next(&self, host_id: String, id: String) -> Result<(), MobileError> {
+        let id = uuid::Uuid::parse_str(&id)
+            .map_err(|_| MobileError::Invalid("no such session".into()))?;
+        self.note_on_server(&host_id, Some(id));
+        Ok(())
+    }
+
     /// A terminal in tmux session `session` (attached, or made), or in a
     /// new session named apart from `existing` (the ones running). SSH
     /// only.
@@ -949,4 +999,14 @@ mod tests {
         assert!(matches!(core.save_host(rdp), Err(MobileError::Invalid(_))));
         assert_eq!(core.delete_host("nope".into()), Err(MobileError::NotFound));
     }
+}
+
+/// A terminal on the server nobody is attached to (#116): its id, and the
+/// offer's words ("Media Server has a session running since 14:02").
+/// Buttons: Attach / Start a new one.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DetachedSession {
+    pub id: String,
+    pub title: String,
+    pub body: String,
 }

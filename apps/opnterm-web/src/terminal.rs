@@ -32,7 +32,8 @@ use opnterm_web_core::session::{self, Ask, ChangedKey, Event, Net, Session};
 use opnterm_web_core::ssh::known_hosts::HostKeyStatus;
 use opnterm_web_core::sync::server_run::fallback_note;
 use opnterm_web_core::sync::server_tabs::{
-    CloseServerTab, OnClose, ask_text, kept_tmux_text, on_close,
+    CloseServerTab, OnClose, REATTACH, START_NEW, ask_text, detached_for, kept_tmux_text, on_close,
+    reattach_text,
 };
 use opnterm_web_core::view::WorkspaceView;
 use std::cell::RefCell;
@@ -1122,6 +1123,33 @@ async fn open_somewhere(
                          a new one."
                     ))
                 });
+            }
+        }
+    }
+    // A new tab for a host with a terminal on the server nobody is
+    // attached to: offer that one first (#116).
+    if server.is_none()
+        && p.server_sessions.is_on()
+        && p.tmux_session.is_none()
+        && let Ok(list) = server::running(net).await
+        && let Some(r) = detached_for(&list, p.host.0)
+    {
+        let since = opnterm_web_core::browser::local_time(r.started * 1000);
+        let (title, body) = reattach_text(&p.target.name, &since);
+        let q = crate::modal::Ask::new(&title, &body, REATTACH, false).no(START_NEW);
+        if crate::modal::ask(q).await {
+            set_server(terms, id, Some(r.id));
+            match server::attach(net, r.id, size, events.clone()).await {
+                Ok((s, _)) => return Ok(s),
+                Err(e) => {
+                    set_server(terms, id, None);
+                    terms.with_term(id, |t| {
+                        t.say(&format!(
+                            "The session on the server can\u{2019}t be attached to ({e}). \
+                             Starting a new one."
+                        ))
+                    });
+                }
             }
         }
     }

@@ -317,6 +317,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   that Ask keeps them then. A session that runs tmux (Start in tmux) keeps running and
   the app says so, with **End it**. A tab's right-click menu (Android: the terminal's
   menu) has **Close and end session** and **Close, keep running**.
+- **Opening a host that has a session on the server nobody is attached to** (desktop,
+  web page and Android) offers it first: "Media Server has a session running since
+  14:02", **Attach** or **Start a new one**, so kept sessions don't pile up.
 - **Jump host** in a host's editor on Android: connect through another SSH host of the
   same workspace (which can have its own jump host), as on the desktop.
 

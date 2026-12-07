@@ -17,7 +17,7 @@ mod session;
 mod snippets;
 mod update;
 
-pub use crate::core::{Core, HostInfo, HostInput};
+pub use crate::core::{Core, DetachedSession, HostInfo, HostInput};
 pub use error::MobileError;
 pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
 pub use keys::{NewSshKey, check_ssh_key, generate_ssh_key};

@@ -2330,6 +2330,7 @@ impl Shell {
             tab = Some(w.open(TabKind::Host(host), name.clone()))
         });
         let Some(tab) = tab else { return };
+        let fresh = server.is_none() && tmux.is_none();
         self.host_tabs.insert(
             tab,
             HostTab {
@@ -2343,7 +2344,13 @@ impl Shell {
         Rc::make_mut(&mut self.content)
             .messages
             .insert(tab, format!("Connecting to {name}\u{2026}"));
-        self.start_remote(tab, INITIAL_SIZE, cx);
+        // A host that runs on the server, with a session of it there that
+        // nobody is attached to: offer that one first (#116).
+        if fresh {
+            self.offer_detached(tab, workspace, host, name, cx);
+        } else {
+            self.start_remote(tab, INITIAL_SIZE, cx);
+        }
     }
 
     /// Opens the Files tab for an SSH tab's host, at the folder its shell

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, Global, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
-    Window, div, px,
+    Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::dialogs::Dismissed;
@@ -44,6 +44,10 @@ pub struct ServerCloseDialog {
     keep_label: SharedString,
     end_label: SharedString,
     remember: bool,
+    /// Offer "Don't ask again".
+    offer_remember: bool,
+    /// The second button is a normal one, not a red one.
+    safe: bool,
     /// `(end, remember)`.
     on_choice: Choose,
     focus: FocusHandle,
@@ -72,6 +76,8 @@ impl ServerCloseDialog {
             keep_label: "Keep running".into(),
             end_label: "End session".into(),
             remember: false,
+            offer_remember: true,
+            safe: false,
             on_choice: Box::new(on_choice),
             focus: cx.focus_handle(),
         }
@@ -89,6 +95,14 @@ impl ServerCloseDialog {
         self.body = body.into();
         self.keep_label = keep.into();
         self.end_label = end.into();
+        self
+    }
+
+    /// No "Don't ask again", and the second button is a normal one: the
+    /// offer to attach to a detached session (`on_choice(attach, _)`).
+    pub fn plain(mut self) -> Self {
+        self.offer_remember = false;
+        self.safe = true;
         self
     }
 
@@ -125,19 +139,23 @@ impl Render for ServerCloseDialog {
                                 .child(self.title.clone()),
                         )
                         .child(div().text_color(theme.text_muted).child(self.body.clone()))
-                        .child(
-                            checkbox(
-                                "server-close-remember",
-                                self.remember,
-                                true,
-                                div().child("Don\u{2019}t ask again"),
-                                &theme,
+                        .when(self.offer_remember, |d| {
+                            d.child(
+                                checkbox(
+                                    "server-close-remember",
+                                    self.remember,
+                                    true,
+                                    div().child("Don\u{2019}t ask again"),
+                                    &theme,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.remember = !this.remember;
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.remember = !this.remember;
-                                cx.notify();
-                            })),
-                        ),
+                        }),
                 )
                 .child(
                     modal_footer(&theme)
@@ -155,7 +173,11 @@ impl Render for ServerCloseDialog {
                             button(
                                 "server-close-end",
                                 self.end_label.clone(),
-                                ButtonKind::Danger,
+                                if self.safe {
+                                    ButtonKind::Primary
+                                } else {
+                                    ButtonKind::Danger
+                                },
                                 &theme,
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.choose(true, cx))),
