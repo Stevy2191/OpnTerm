@@ -5,6 +5,7 @@
 mod app;
 mod connect;
 mod files;
+mod host_stats;
 mod install;
 mod menus;
 mod prompter;

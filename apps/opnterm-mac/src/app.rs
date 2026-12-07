@@ -766,8 +766,12 @@ impl Shell {
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(GAUGE_REFRESH).await;
-                    // Every status bar style shows the tab's traffic.
-                    let alive = this.update(cx, |_, cx| cx.notify());
+                    // Every status bar style shows the tab's traffic, and
+                    // the active tab's host figures.
+                    let alive = this.update(cx, |shell, cx| {
+                        shell.poll_host_stats(cx);
+                        cx.notify()
+                    });
                     if alive.is_err() {
                         break;
                     }
@@ -1447,6 +1451,19 @@ impl Shell {
         .detach();
     }
 
+    /// Lets the active terminal tab ask its host for the status bar's
+    /// figures when they are due; tabs in the background ask nothing.
+    fn poll_host_stats(&mut self, cx: &mut Context<Self>) {
+        let view = self
+            .workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|t| self.content.terminals.get(&t).cloned());
+        if let Some(view) = view {
+            view.update(cx, |v, cx| v.poll_host_stats(cx));
+        }
+    }
+
     /// The status bar line for the active tab.
     fn status(&self, cx: &App) -> Option<StatusLine> {
         // With no tab open, the bar still shows running tunnels.
@@ -1466,6 +1483,12 @@ impl Shell {
             .terminals
             .get(&tab)
             .and_then(|v| v.read(cx).device_label(cx));
+        line.host_stats = self
+            .content
+            .terminals
+            .get(&tab)
+            .and_then(|v| v.read(cx).host_stats())
+            .and_then(|s| opnterm_state::host_stats_label(&s));
         if self.files_tabs.contains_key(&tab) {
             line.connection = "SFTP".into();
             line.size = String::new();
@@ -2657,6 +2680,7 @@ impl Shell {
                                     sudo_password: None,
                                     forwards: None,
                                     network: None,
+                                    connection: None,
                                 };
                                 return (Ok(opened), Some(id));
                             }
@@ -2849,6 +2873,9 @@ impl Shell {
             self.watch_forwards(tab, plan.host.id, watch, cx);
         }
         let in_tmux = self.host_tabs.get(&tab).is_some_and(|h| h.tmux.is_some());
+        let exec = opened.connection.map(|connection| {
+            Rc::new(crate::host_stats::TabExec { connection }) as Rc<dyn opnterm_ui::RemoteExec>
+        });
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
             // Reconnect (or first success after a failed attempt): apply
             // the host's current settings, including starting a log.
@@ -2874,6 +2901,7 @@ impl Shell {
                 v.set_in_tmux(in_tmux, cx);
                 v.set_sudo_password(opened.sudo_password, cx);
                 v.set_auto_reconnect(true);
+                v.set_remote_exec(exec);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -2893,6 +2921,7 @@ impl Shell {
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
+                v.set_remote_exec(exec);
             });
             self.add_view(tab, view, cx);
         }

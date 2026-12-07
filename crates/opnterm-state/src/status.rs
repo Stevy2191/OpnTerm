@@ -56,6 +56,9 @@ pub struct StatusLine {
     /// The WireGuard networks that are up ("Home (WG) ↓ 2.5 MB ↑ 900
     /// bytes"), whichever tab is active. Set by the window.
     pub networks: Option<String>,
+    /// The host's CPU, memory and `/` ("CPU 12%  MEM 41%  Disk / 62%"),
+    /// for an SSH tab to a host with a Unix shell. Set by the window.
+    pub host_stats: Option<String>,
 }
 
 impl StatusLine {
@@ -72,6 +75,7 @@ impl StatusLine {
             forwards: None,
             tunnels,
             networks,
+            host_stats: None,
         }
     }
 }
@@ -130,5 +134,28 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
         forwards: None,
         tunnels: None,
         networks: None,
+        host_stats: None,
     }
+}
+
+/// The status bar's host figures: "CPU 12%  MEM 41%  Disk / 62%". The CPU
+/// share needs two runs, so a Linux host shows "CPU –" until the second;
+/// a host without `/proc` (macOS) shows only the disk. `None` when there
+/// is nothing to show.
+pub fn host_stats_label(s: &opnterm_metrics::BarStats) -> Option<String> {
+    let pct = |p: f32| p.clamp(0.0, 100.0) as u32;
+    let mut parts = Vec::new();
+    match s.cpu_percent {
+        Some(p) => parts.push(format!("CPU {}%", pct(p.round()))),
+        None if s.has_cpu => parts.push("CPU \u{2013}".to_string()),
+        None => {}
+    }
+    if let Some(p) = s.mem_percent {
+        parts.push(format!("MEM {}%", pct(p.round())));
+    }
+    if let Some(p) = s.root_percent {
+        // Rounded up, as `df` does: a nearly full disk never reads lower.
+        parts.push(format!("Disk / {}%", pct(p.ceil())));
+    }
+    (!parts.is_empty()).then(|| parts.join("  "))
 }

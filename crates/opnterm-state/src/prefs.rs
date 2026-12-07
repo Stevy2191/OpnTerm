@@ -26,6 +26,8 @@ pub struct TerminalPrefs {
     pub log_timestamps: bool,
     /// When the scroll bar shows.
     pub scroll_bar: ScrollBarMode,
+    /// SSH tabs show the host's CPU, memory and `/` in the status bar.
+    pub host_stats: bool,
 }
 
 impl TerminalPrefs {
@@ -38,6 +40,7 @@ impl TerminalPrefs {
         font_family: None,
         font_size: None,
         scroll_bar: ScrollBarMode::WhenScrolling,
+        host_stats: true,
     };
 }
 

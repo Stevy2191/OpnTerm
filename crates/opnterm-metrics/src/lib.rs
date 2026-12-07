@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod attention;
+pub mod bar;
 pub mod containers;
 pub mod detail;
 pub mod probe;
@@ -16,6 +17,7 @@ pub mod sample;
 pub mod status;
 
 pub use attention::{Attention, attention};
+pub use bar::{BAR_COMMAND, BarSample, BarStats, RootDisk, parse_bar};
 pub use detail::{
     BlockDevice, CpuDetail, CpuSplit, DETAIL_COMMAND, Filesystem, HostDetail, Login, Logins,
     MemDetail, NetInterface, SystemInfo, parse_detail,

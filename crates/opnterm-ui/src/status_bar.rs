@@ -46,6 +46,7 @@ fn slim_bar(line: Option<&StatusLine>, theme: &Theme, meter: impl FnOnce() -> Di
         .text_size(px(11.5));
     let Some(l) = line else { return bar };
     bar.child(meter())
+        .children(host_stats_chip(l))
         .child(div().child(l.connection.clone()))
         .when_some(l.device.clone(), |b, d| {
             b.child(div().text_color(theme.accent).child(d))
@@ -56,6 +57,19 @@ fn slim_bar(line: Option<&StatusLine>, theme: &Theme, meter: impl FnOnce() -> Di
         .child(div().flex_1())
         .child(div().child(l.size.clone()))
         .child(div().child(l.encoding).into_any_element())
+}
+
+/// The host's CPU, memory and `/` ("CPU 12%  MEM 41%  Disk / 62%"), next
+/// to the traffic. Every status bar style shows it.
+pub fn host_stats_chip(line: &StatusLine) -> Option<AnyElement> {
+    let text = line.host_stats.clone()?;
+    Some(
+        div()
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .child(text)
+            .into_any_element(),
+    )
 }
 
 /// The tab's port forwards: "⇄ 2 forwards" (click to list them) and, in

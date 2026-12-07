@@ -226,7 +226,7 @@ impl CpuCounters {
 }
 
 /// One aggregate `cpu` line of `/proc/stat` as (total, idle incl. iowait) jiffies.
-fn cpu_times(line: &str) -> Option<(u64, u64)> {
+pub(crate) fn cpu_times(line: &str) -> Option<(u64, u64)> {
     let mut fields = line.split_whitespace();
     if fields.next()? != "cpu" {
         return None;

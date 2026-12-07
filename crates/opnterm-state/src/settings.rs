@@ -158,6 +158,9 @@ pub struct Settings {
     pub log_timestamps: bool,
     /// When terminals show their scroll bar (Settings > Terminal).
     pub scroll_bar: ScrollBarMode,
+    /// SSH tabs show the host's CPU, memory and `/` in the status bar
+    /// (Settings > Terminal).
+    pub host_stats: bool,
     /// Sidebar width in points (`None`: the default).
     pub sidebar_width: Option<f32>,
     /// The sidebar is hidden.
@@ -203,6 +206,7 @@ impl Default for Settings {
             snippets_open: false,
             log_timestamps: false,
             scroll_bar: TerminalPrefs::DEFAULT.scroll_bar,
+            host_stats: TerminalPrefs::DEFAULT.host_stats,
             sidebar_width: None,
             sidebar_collapsed: false,
             sidebar_scope: SidebarScope::All,
@@ -234,6 +238,7 @@ impl Settings {
             font_size: self.terminal_size,
             log_timestamps: self.log_timestamps,
             scroll_bar: self.scroll_bar,
+            host_stats: self.host_stats,
         }
     }
 
@@ -278,6 +283,7 @@ const KNOWN: &[&str] = &[
     "snippets_open",
     "log_timestamps",
     "scroll_bar",
+    "host_stats",
     "sidebar_width",
     "sidebar_collapsed",
     "sidebar_scope",
@@ -354,6 +360,7 @@ impl SettingsFile {
             scroll_bar: get("scroll_bar")
                 .and_then(Value::as_str)
                 .map_or(d.scroll_bar, ScrollBarMode::from_key),
+            host_stats: flag("host_stats", d.host_stats),
             sidebar_width: get("sidebar_width")
                 .and_then(Value::as_f64)
                 .map(|w| clamp_sidebar_width(w as f32)),
@@ -421,6 +428,7 @@ impl SettingsFile {
             "snippets_open": s.snippets_open,
             "log_timestamps": s.log_timestamps,
             "scroll_bar": s.scroll_bar.key(),
+            "host_stats": s.host_stats,
             "sidebar_width": s.sidebar_width,
             "sidebar_collapsed": s.sidebar_collapsed,
             "sidebar_scope": s.sidebar_scope.key(),

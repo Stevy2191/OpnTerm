@@ -86,7 +86,7 @@ pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
 pub use tabs::TabStrip;
-pub use terminal_view::{TerminalEvent, TerminalView, Throughput};
+pub use terminal_view::{RemoteExec, TerminalEvent, TerminalView, Throughput};
 pub use text_field::{TextField, TextFieldEvent};
 pub use theme::Theme;
 pub use titlebar::TitleBar;

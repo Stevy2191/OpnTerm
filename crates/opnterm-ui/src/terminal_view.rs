@@ -21,6 +21,7 @@ use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
+use opnterm_metrics::{BAR_COMMAND, BarSample, BarStats, parse_bar};
 use opnterm_state::{
     ProfileChoice, SessionEnd, TerminalPrefs, ThroughputMeter, choose_profile, reconnect_delay,
     session_end, shell_folder,
@@ -203,6 +204,37 @@ pub struct TerminalView {
     bar_until: Option<Instant>,
     /// Repaints once when `bar_until` passes, so the bar hides.
     _bar_timer: Task<()>,
+    /// The host's CPU, memory and `/` for the status bar.
+    host_stats: HostStatsPoll,
+}
+
+/// How often the active tab asks its host for the status bar's figures.
+const HOST_STATS_EVERY: Duration = Duration::from_secs(3);
+/// Failed runs in a row before a tab stops asking (until it reconnects).
+const HOST_STATS_TRIES: u8 = 3;
+
+/// Runs a command on the host next to the tab's shell, over the tab's own
+/// SSH connection (implemented by the app).
+pub trait RemoteExec {
+    fn run(&self, command: &'static str, cx: &mut App, done: crate::tmux_view::RunDone);
+}
+
+/// The status bar's host figures for one tab: asked for every
+/// [`HOST_STATS_EVERY`] while the tab is the active one.
+#[derive(Default)]
+struct HostStatsPoll {
+    exec: Option<Rc<dyn RemoteExec>>,
+    /// The previous run, and when it came: the CPU share is worked out
+    /// against it.
+    last: Option<(BarSample, Instant)>,
+    shown: Option<BarStats>,
+    next_at: Option<Instant>,
+    running: bool,
+    failures: u8,
+    /// The host has nothing to show (no Unix shell) or kept failing.
+    gave_up: bool,
+    /// Bumped for each connection: a result from an earlier one is dropped.
+    generation: u64,
 }
 
 /// What the status bars' traffic displays show for a tab.
@@ -343,6 +375,7 @@ impl TerminalView {
             bar_drag: None,
             bar_until: None,
             _bar_timer: Task::ready(()),
+            host_stats: HostStatsPoll::default(),
         }
     }
 
@@ -779,6 +812,104 @@ impl TerminalView {
             self.prefs = prefs;
             cx.notify();
         }
+    }
+
+    /// Where the status bar's host figures come from: the tab's SSH
+    /// connection, after each (re)connect; `None` for other tabs. Forgets
+    /// the figures of the previous connection.
+    pub fn set_remote_exec(&mut self, exec: Option<Rc<dyn RemoteExec>>) {
+        let generation = self.host_stats.generation.wrapping_add(1);
+        self.host_stats = HostStatsPoll {
+            exec,
+            generation,
+            ..HostStatsPoll::default()
+        };
+    }
+
+    /// The host's CPU, memory and `/` for the status bar; `None` when the
+    /// setting is off, the session ended, or the host gives none.
+    pub fn host_stats(&self) -> Option<BarStats> {
+        if !self.prefs.host_stats || self.closed.is_some() {
+            return None;
+        }
+        self.host_stats.shown
+    }
+
+    /// Asks the host for its figures when they are due. The window calls
+    /// this for the active tab only, so tabs in the background ask nothing.
+    pub fn poll_host_stats(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let st = &mut self.host_stats;
+        if !self.prefs.host_stats
+            || self.closed.is_some()
+            || st.running
+            || st.gave_up
+            || st.next_at.is_some_and(|t| now < t)
+        {
+            return;
+        }
+        let Some(exec) = st.exec.clone() else {
+            return;
+        };
+        st.running = true;
+        let generation = st.generation;
+        let this = cx.weak_entity();
+        exec.run(
+            BAR_COMMAND,
+            cx,
+            Box::new(move |result, cx| {
+                let _ = this.update(cx, |v, cx| v.host_stats_done(generation, result, cx));
+            }),
+        );
+    }
+
+    fn host_stats_done(
+        &mut self,
+        generation: u64,
+        result: Result<(String, Option<u32>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let st = &mut self.host_stats;
+        if st.generation != generation {
+            return;
+        }
+        let now = Instant::now();
+        st.running = false;
+        st.next_at = Some(now + HOST_STATS_EVERY);
+        match result {
+            Ok((out, _)) => {
+                let sample = parse_bar(&out);
+                if !sample.found_anything() {
+                    // A switch or router command line: nothing to show.
+                    st.gave_up = true;
+                    st.shown = None;
+                } else {
+                    st.failures = 0;
+                    // After a while in the background the share would be
+                    // an average over all that time: start over instead.
+                    let earlier = st
+                        .last
+                        .as_ref()
+                        .filter(|(_, at)| now.duration_since(*at) <= HOST_STATS_EVERY * 3)
+                        .map(|(s, _)| s);
+                    let mut stats = BarStats::new(earlier, &sample);
+                    if stats.cpu_percent.is_none() && earlier.is_none() {
+                        // Keep the last share rather than flicker to "–".
+                        stats.cpu_percent = st.shown.and_then(|s| s.cpu_percent);
+                    }
+                    st.shown = Some(stats);
+                    st.last = Some((sample, now));
+                }
+            }
+            Err(_) => {
+                st.failures = st.failures.saturating_add(1);
+                if st.failures >= HOST_STATS_TRIES {
+                    st.gave_up = true;
+                    st.shown = None;
+                }
+            }
+        }
+        cx.notify();
     }
 
     /// Sets the tab's base font size (`None`: the settings' or skin's).

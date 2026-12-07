@@ -140,6 +140,10 @@ pub struct Opened {
     /// The WireGuard network the first connection went through (its
     /// name), or `None` when it was made directly.
     pub network: Option<String>,
+    /// The session's SSH connection, for running commands next to the
+    /// shell (the status bar's host figures). Weak: the session owns it
+    /// and closes it when it ends. `None` for anything but SSH.
+    pub connection: Option<std::sync::Weak<SshClient>>,
 }
 
 /// A signed-in SSH connection and what the caller needs about it.
@@ -290,8 +294,10 @@ pub async fn open(
                             Some(Forwards::start_except(client.clone(), forwards, &refused).await)
                         };
                         let watch = forwards.as_ref().map(Forwards::subscribe);
+                        let connection = Some(Arc::downgrade(&client));
                         Ok(Opened {
                             session: keep_alive(client, inner, forwards),
+                            connection,
                             new_known_host,
                             sudo_password,
                             forwards: watch,
@@ -315,6 +321,7 @@ pub async fn open(
                     sudo_password: None,
                     forwards: None,
                     network,
+                    connection: None,
                 })
             }
             p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial) => {
@@ -466,6 +473,7 @@ fn open_local(size: TermSize) -> Result<Opened, ConnectError> {
         sudo_password: None,
         forwards: None,
         network: None,
+        connection: None,
     })
 }
 

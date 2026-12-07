@@ -192,6 +192,7 @@ pub fn instruments(line: Option<&StatusLine>, t: &Throughput, theme: &Theme) -> 
             gauge_fraction(t.rate_out),
             format!("Flow out \u{b7} {}", rate_label(t.rate_out)),
         ))
+        .children(crate::status_bar::host_stats_chip(l))
         .child(div().w(px(1.0)).h(px(40.0)).bg(dark))
         .child(lever)
         .children(crate::status_bar::forwards_chip(l, theme))
@@ -287,6 +288,7 @@ pub fn heartbeat(line: Option<&StatusLine>, t: &Throughput, theme: &Theme) -> Di
             .italic()
             .child(format!("pulse {}", rate_label(t.rate_in + t.rate_out))),
     );
+    bar = bar.children(crate::status_bar::host_stats_chip(l));
     if let Some(d) = &l.device {
         bar = bar.child(badge(d.replace("auto-detected", "divined"), theme));
     }

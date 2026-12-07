@@ -1184,6 +1184,14 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row(
+                "Host stats in the status bar",
+                Some("SSH tabs show the host's CPU, memory and root disk (/) next to the traffic, read every 3 seconds while the tab is in front. Hosts without a Unix shell show none."),
+                switch("host-stats", s.host_stats, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.host_stats = !s.host_stats),
+                )),
+                theme,
+            ))
+            .child(Self::row(
                 "Timestamp log lines",
                 Some("Session logs start each line with the date and time."),
                 switch("log-timestamps", s.log_timestamps, true, theme).on_click(cx.listener(
