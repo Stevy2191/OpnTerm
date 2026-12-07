@@ -159,6 +159,8 @@ pub mod paths {
     /// `GET`: the latest status and metrics the server collected, with
     /// what needs attention (`opnterm_metrics::api::ServerMetrics`).
     pub const METRICS: &str = "/v1/metrics";
+    /// `GET`: the server's status card ([`super::StatusResponse`]).
+    pub const STATUS: &str = "/v1/status";
 
     /// `GET`: discovery on this server ([`super::discovery::Status`]).
     pub const DISCOVERY: &str = "/v1/discovery";
@@ -340,6 +342,22 @@ pub struct KdfParamsWire {
     pub m_kib: u32,
     pub t: u32,
     pub p: u32,
+}
+
+/// `GET /v1/status` (new in 0.4.9): the server's status card, for any
+/// signed-in account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusResponse {
+    pub server_version: String,
+    /// Seconds since the server started.
+    pub uptime_secs: u64,
+    /// The database answered its integrity check.
+    pub database_ok: bool,
+    /// Failed sign-ins (a wrong password or two-factor code) in the last
+    /// 24 hours: every account's for an admin, otherwise the account's own.
+    pub failed_sign_ins: u32,
+    /// `failed_sign_ins` counts every account (the caller is an admin).
+    pub failed_sign_ins_all: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

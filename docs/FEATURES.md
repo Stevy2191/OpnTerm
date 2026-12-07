@@ -55,6 +55,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
   phone** or one server, as the desktop's sidebar does; open sessions keep running
   whatever is shown, and a new host or snippet goes to the shown server.
+- Home shows a status card for each signed-in server (0.4.9 or later): its version and
+  uptime, the database check, the hosts it monitors for you (up and down), and failed
+  sign-ins (a wrong password or two-factor code) in the last 24 hours. An admin sees
+  every account's failed sign-ins; anyone else sees their own account's. The bell lists
+  every alert of the monitored hosts, most urgent first.
 - **Move to workspace...** and **Copy from Local** leave a host that is already in the
   target (same name and address) as it is, rather than adding a second copy marked
   "(imported)". Importing a file still asks what to do with such hosts.

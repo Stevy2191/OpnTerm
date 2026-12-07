@@ -156,9 +156,11 @@ pub async fn login_totp(
     let factor = verify_factor(&state, &ch.uid, &ts, &code).await;
     let Some(factor) = settle(&state, &reserved, factor).await? else {
         let hash = ch.hash;
+        let uid = ch.uid.clone();
         state
             .db
             .call(move |c| {
+                limit::note_sign_in_failure(c, Some(&uid), crate::now())?;
                 c.execute(
                     "UPDATE challenges SET failures = failures + 1,
                          used = CASE WHEN failures + 1 >= ?2 THEN 1 ELSE used END

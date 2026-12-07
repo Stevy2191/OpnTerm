@@ -838,3 +838,47 @@ fn totp_disable_when_off_message() {
     assert_eq!(code(&e), "bad_request");
     assert_eq!(e["message"], "two-factor is not on");
 }
+
+#[test]
+fn the_status_card_counts_failed_sign_ins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, admin, _) = with_admin(dir.path());
+    set_setting(dir.path(), "registration_open", "true");
+    let b = Account::new("b@example.com");
+    let (st, v) = s.post("/v1/register", &b.register_body(None, None));
+    assert_eq!(st, 200, "{v}");
+
+    // Signed in only.
+    let (st, _) = s.get("/v1/status");
+    assert_eq!(st, 401);
+
+    // Two wrong passwords for the admin, one for b, one for nobody.
+    for _ in 0..2 {
+        assert_eq!(app_login(&s, &admin.email, "wrong password").0, 401);
+    }
+    assert_eq!(app_login(&s, &b.email, "wrong password").0, 401);
+    assert_eq!(app_login(&s, "nobody@example.com", PASSWORD).0, 401);
+
+    // An admin sees every account's; b only its own.
+    let (st, v) = s.post("/v1/login", &admin.login_body());
+    assert_eq!(st, 200, "{v}");
+    let (st, card) = s.get_auth("/v1/status", &access(&v));
+    assert_eq!(st, 200, "{card}");
+    assert_eq!(card["failed_sign_ins"], 4, "{card}");
+    assert_eq!(card["failed_sign_ins_all"], true);
+    assert_eq!(card["database_ok"], true);
+    assert_eq!(card["server_version"], env!("CARGO_PKG_VERSION"));
+    assert!(card["uptime_secs"].as_u64().is_some());
+
+    let (st, v) = s.post("/v1/login", &b.login_body());
+    assert_eq!(st, 200, "{v}");
+    let (_, card) = s.get_auth("/v1/status", &access(&v));
+    assert_eq!(card["failed_sign_ins"], 1, "{card}");
+    assert_eq!(card["failed_sign_ins_all"], false);
+
+    // A good sign-in doesn't clear the count (unlike the lockout counter).
+    let (st, v) = s.post("/v1/login", &admin.login_body());
+    assert_eq!(st, 200, "{v}");
+    let (_, card) = s.get_auth("/v1/status", &access(&v));
+    assert_eq!(card["failed_sign_ins"], 4, "{card}");
+}

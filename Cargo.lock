@@ -5385,6 +5385,7 @@ dependencies = [
  "futures",
  "opnterm-connect",
  "opnterm-core",
+ "opnterm-metrics",
  "opnterm-proto",
  "opnterm-ssh",
  "opnterm-state",

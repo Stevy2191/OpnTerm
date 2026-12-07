@@ -24,6 +24,7 @@ import uniffi.opnterm_mobile.SnippetInput
 import uniffi.opnterm_mobile.LinkCheck
 import uniffi.opnterm_mobile.LinkStep
 import uniffi.opnterm_mobile.ServerInfo
+import uniffi.opnterm_mobile.ServerStatusCard
 import uniffi.opnterm_mobile.WorkspaceInfo
 import uniffi.opnterm_mobile.PastedImage
 import io.github.stevy2191.opnterm.session.OpenSession
@@ -383,6 +384,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun reloadServers() {
         viewModelScope.launch(Dispatchers.Default) { _servers.value = core.linkedServers() }
+    }
+
+    /** Each signed-in server's status card, by server id (none for a server older than 0.4.9). */
+    private val _serverCards = MutableStateFlow<Map<String, ServerStatusCard>>(emptyMap())
+    val serverCards: StateFlow<Map<String, ServerStatusCard>> = _serverCards.asStateFlow()
+
+    fun reloadServerCards() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _serverCards.value = _servers.value
+                .filter { it.status == "signed_in" }
+                .mapNotNull { s -> runCatching { core.serverStatus(s.id) }.getOrNull() }
+                .associateBy { it.id }
+        }
     }
 
     /** One sync of every linked server, in the background. */

@@ -33,6 +33,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -174,10 +177,21 @@ fun HomeScreen(state: AppState) {
             kotlinx.coroutines.delay(2000)
         }
     }
+    val cards by state.serverCards.collectAsStateWithLifecycle()
+    var showAlerts by remember { mutableStateOf(false) }
+    // Each server's status card, kept fresh while Home shows.
+    LaunchedEffect(servers.map { it.id to it.status }) {
+        while (true) {
+            state.reloadServerCards()
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
     val quickHost = remember(quick) { state.quickHost(quick) }
     val connectQuick = { quickHost?.let { state.connect(it) } }
     val scope by state.scope.collectAsStateWithLifecycle()
     val pins = hosts.filter { it.id in pinned && state.inScope(scope, it.workspaceId, it.synced, servers) }
+    val shownCards = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.mapNotNull { cards[it.id] }
+    val alerts = shownCards.flatMap { it.alerts }
     val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
 
     Scaffold(
@@ -191,6 +205,13 @@ fun HomeScreen(state: AppState) {
                 },
                 actions = {
                     ScopeSwitch(state)
+                    if (shownCards.isNotEmpty()) {
+                        IconButton(onClick = { showAlerts = true }) {
+                            BadgedBox(badge = { if (alerts.isNotEmpty()) Badge { Text("${alerts.size}") } }) {
+                                Icon(Icons.Filled.Notifications, "Alerts")
+                            }
+                        }
+                    }
                     LockButton(state)
                 },
             )
@@ -261,6 +282,12 @@ fun HomeScreen(state: AppState) {
                     }
                 }
             }
+            for (card in shownCards) {
+                val server = servers.firstOrNull { it.id == card.id } ?: continue
+                item(key = "card${card.id}") {
+                    ServerCard(server, card, multiple = servers.size > 1, onAlerts = { showAlerts = true })
+                }
+            }
             if (open.isNotEmpty()) {
                 item { Section("Open sessions") }
                 items(open, key = { "s${it.id}" }) { s -> SessionCard(state, s) }
@@ -303,6 +330,7 @@ fun HomeScreen(state: AppState) {
             }
         }
     }
+    if (showAlerts) AlertsDialog(alerts) { showAlerts = false }
 }
 
 /** An open session: its host, its state, Close. Tap to show it. */
@@ -346,4 +374,96 @@ fun SessionCard(state: AppState, s: io.github.stevy2191.opnterm.session.OpenSess
             TextButton(onClick = { state.sessions.close(s.id) }) { Text("Close") }
         }
     }
+}
+
+/** Uptime as "5 min", "3 h", "2 d". */
+private fun uptime(secs: Long): String = when {
+    secs < 3600 -> "${secs / 60} min"
+    secs < 86_400 -> "${secs / 3600} h"
+    else -> "${secs / 86_400} d"
+}
+
+/**
+ * A linked server's status card: version and uptime, the database check,
+ * the monitored hosts, failed sign-ins in the last 24 hours, the worst
+ * alerts.
+ */
+@Composable
+private fun ServerCard(server: uniffi.opnterm_mobile.ServerInfo, card: uniffi.opnterm_mobile.ServerStatusCard, multiple: Boolean, onAlerts: () -> Unit) {
+    val warn = MaterialTheme.colorScheme.error
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    Card(
+        onClick = onAlerts,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("server-card"),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusDot(if (card.databaseOk && card.hostsDown == 0u) Connected else Connecting)
+                Text(
+                    if (multiple) AppState.serverLabel(server) else "Server",
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text("${card.version} \u00b7 up ${uptime(card.uptimeSecs.toLong())}", style = MaterialTheme.typography.bodySmall, color = dim)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Stat("Database", if (card.databaseOk) "OK" else "Check failed", if (card.databaseOk) null else warn)
+                if (card.monitoring) {
+                    Stat("Hosts", "${card.hostsUp} up" + if (card.hostsDown > 0u) ", ${card.hostsDown} down" else "", if (card.hostsDown > 0u) warn else null)
+                }
+                Stat(
+                    if (card.failedSignInsAll) "Failed sign-ins, 24 h" else "Your failed sign-ins, 24 h",
+                    "${card.failedSignIns}",
+                    if (card.failedSignIns > 0u) warn else null,
+                )
+            }
+            for (a in card.alerts.take(3)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusDot(if (a.critical) warn else Connecting, 7.dp)
+                    Text("${a.host}: ${a.text}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (card.alerts.size > 3) {
+                Text("${card.alerts.size - 3} more", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String, colour: androidx.compose.ui.graphics.Color?) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = colour ?: MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** Every alert of the servers shown, most urgent first. */
+@Composable
+private fun AlertsDialog(alerts: List<uniffi.opnterm_mobile.ServerAlert>, onClose: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Alerts") },
+        text = {
+            if (alerts.isEmpty()) {
+                Text("Nothing needs attention on the servers' monitored hosts.")
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(alerts) { a ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            StatusDot(if (a.critical) MaterialTheme.colorScheme.error else Connecting)
+                            Column {
+                                Text(a.host, fontWeight = FontWeight.Medium)
+                                Text(a.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
 }

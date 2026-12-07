@@ -413,6 +413,16 @@ CREATE TABLE account_unlocks (
     last_used INTEGER
 );
 ",
+    // Failed sign-ins for the status card, kept a day. `user_id` is NULL
+    // for a name with no account. Separate from `login_attempts`, which a
+    // lockout or a good sign-in empties.
+    "
+CREATE TABLE sign_in_failures (
+    at INTEGER NOT NULL,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX sign_in_failures_at ON sign_in_failures(at);
+",
 ];
 
 /// The newest schema version this server knows.

@@ -641,7 +641,14 @@ pub async fn login(
     // A wrong key keeps the reserved attempts: they are the failures.
     let row = match row {
         Some(r) if ok => r,
-        _ => return Err(AppError::code(ErrorCode::InvalidCredentials)),
+        _ => {
+            let uid = row.map(|r| r.info.id.to_string());
+            state
+                .db
+                .call(move |c| limit::note_sign_in_failure(c, uid.as_deref(), now()))
+                .await?;
+            return Err(AppError::code(ErrorCode::InvalidCredentials));
+        }
     };
     let device = device_name(&req.device_name);
     let held = reserved.clone();

@@ -238,6 +238,15 @@ pub async fn schedule_runs<T: Transport>(
     .await
 }
 
+/// The server's status card (`GET /v1/status`, new in 0.4.9; an older
+/// server answers 404).
+pub async fn server_status<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::StatusResponse, SyncError> {
+    call(client, shared, Method::Get, paths::STATUS, NO_BODY).await
+}
+
 /// The latest status and metrics the server collected for this account's
 /// hosts, as JSON (`opnterm_metrics::api::ServerMetrics`; the apps parse
 /// it, so this crate needs no metrics types).

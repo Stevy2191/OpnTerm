@@ -247,6 +247,41 @@ pub fn release(c: &Connection, ids: &[i64]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// A sign-in failed (wrong password or two-factor code): note it for the
+/// status card. `user_id`: the account's, when there is one.
+pub fn note_sign_in_failure(
+    c: &Connection,
+    user_id: Option<&str>,
+    now: i64,
+) -> Result<(), AppError> {
+    c.execute(
+        "DELETE FROM sign_in_failures WHERE at <= ?1",
+        [now - RETENTION],
+    )?;
+    c.execute(
+        "INSERT INTO sign_in_failures (at, user_id) VALUES (?1, ?2)",
+        params![now, user_id],
+    )?;
+    Ok(())
+}
+
+/// Failed sign-ins in the last 24 hours: one account's, or every one's.
+pub fn sign_in_failures(c: &Connection, user_id: Option<&str>, now: i64) -> Result<u32, AppError> {
+    let n: i64 = match user_id {
+        Some(u) => c.query_row(
+            "SELECT COUNT(*) FROM sign_in_failures WHERE at > ?1 AND user_id = ?2",
+            params![now - RETENTION, u],
+            |r| r.get(0),
+        )?,
+        None => c.query_row(
+            "SELECT COUNT(*) FROM sign_in_failures WHERE at > ?1",
+            [now - RETENTION],
+            |r| r.get(0),
+        )?,
+    };
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
 /// A full sign-in (or equivalent proof): reset the account's counter and
 /// lockout history.
 pub fn clear_account(c: &Connection, email: &str) -> Result<(), AppError> {

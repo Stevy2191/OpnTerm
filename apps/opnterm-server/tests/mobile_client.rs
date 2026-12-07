@@ -283,6 +283,13 @@ fn one_phone_links_two_servers() {
         "{servers:?}"
     );
     assert_ne!(servers[0].url, servers[1].url, "{servers:?}");
+    // Each server's status card: the phone's account is each one's admin.
+    for s in &servers {
+        let card = phone_a.server_status(s.id.clone()).unwrap();
+        assert_eq!(card.version, env!("CARGO_PKG_VERSION"));
+        assert!(card.database_ok && card.failed_sign_ins_all, "{card:?}");
+        assert_eq!(card.failed_sign_ins, 0, "{card:?}");
+    }
     phone_a
         .save_host(host("work-router", Some(ws_work.clone())))
         .unwrap();

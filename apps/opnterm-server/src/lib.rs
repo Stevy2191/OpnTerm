@@ -27,6 +27,8 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 
 pub(crate) struct AppState {
+    /// When the server started (Unix seconds), for its uptime.
+    pub started: i64,
     pub db: Db,
     pub keys: ServerKeys,
     pub hasher: AuthHasher,
@@ -102,6 +104,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         config.test_sftp_key.clone(),
     ));
     let state = Arc::new(AppState {
+        started: now(),
         db,
         keys,
         hasher: tokio::task::spawn_blocking(AuthHasher::new)

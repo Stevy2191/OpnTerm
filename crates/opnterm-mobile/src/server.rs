@@ -9,6 +9,8 @@ use std::sync::{Arc, MutexGuard};
 
 use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::server_session::ServerSessionRecord;
+use opnterm_metrics::Attention;
+use opnterm_metrics::api::ServerMetrics;
 use opnterm_state::account::{apply_sign_in_again, workspace_of_account};
 use opnterm_state::server_flow::{ServerStatus, server_workspace_name};
 use opnterm_sync::{
@@ -94,6 +96,89 @@ pub struct WorkspaceInfo {
     pub name: String,
     /// The server account it syncs with; `None` for the Local workspace.
     pub server: Option<String>,
+}
+
+/// A host the server monitors that needs attention.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerAlert {
+    pub host_id: String,
+    pub host: String,
+    /// "Down", "Disk / 93 %", "container nginx unhealthy".
+    pub text: String,
+    pub critical: bool,
+    /// Since when (Unix ms) the host has needed attention.
+    pub since_ms: Option<i64>,
+}
+
+/// A linked server's status card.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerStatusCard {
+    pub id: String,
+    pub version: String,
+    pub uptime_secs: u64,
+    pub database_ok: bool,
+    /// Failed sign-ins in the last 24 hours: every account's when
+    /// `failed_sign_ins_all` (an admin), otherwise this account's own.
+    pub failed_sign_ins: u32,
+    pub failed_sign_ins_all: bool,
+    /// The server checks this account's hosts.
+    pub monitoring: bool,
+    pub hosts_up: u32,
+    pub hosts_down: u32,
+    /// Most urgent first.
+    pub alerts: Vec<ServerAlert>,
+}
+
+fn status_card(
+    id: String,
+    s: opnterm_proto::StatusResponse,
+    metrics: Option<ServerMetrics>,
+    names: &HashMap<String, String>,
+) -> ServerStatusCard {
+    let monitoring = metrics
+        .as_ref()
+        .is_some_and(|m| m.not_checking.is_none() && !m.monitoring_off);
+    let (mut up, mut down, mut alerts) = (0u32, 0u32, Vec::new());
+    for h in metrics.map(|m| m.hosts).unwrap_or_default() {
+        let host_id = h.latest.host.0.to_string();
+        let name = names
+            .get(&host_id)
+            .cloned()
+            .unwrap_or_else(|| "A host".into());
+        if h.attention.contains(&Attention::Down) {
+            down += 1;
+        } else {
+            up += 1;
+        }
+        for a in &h.attention {
+            let critical = matches!(
+                a,
+                Attention::Down
+                    | Attention::HostKeyChanged
+                    | Attention::DiskHigh { critical: true, .. }
+            );
+            alerts.push(ServerAlert {
+                host_id: host_id.clone(),
+                host: name.clone(),
+                text: opnterm_state::dashboard::attention_text(a, None),
+                critical,
+                since_ms: h.alert_since_ms,
+            });
+        }
+    }
+    alerts.sort_by(|a, b| b.critical.cmp(&a.critical).then(a.host.cmp(&b.host)));
+    ServerStatusCard {
+        id,
+        version: s.server_version,
+        uptime_secs: s.uptime_secs,
+        database_ok: s.database_ok,
+        failed_sign_ins: s.failed_sign_ins,
+        failed_sign_ins_all: s.failed_sign_ins_all,
+        monitoring,
+        hosts_up: up,
+        hosts_down: down,
+        alerts,
+    }
 }
 
 fn server_err(e: SyncError) -> MobileError {
@@ -652,6 +737,37 @@ impl Core {
             .collect()
     }
 
+    /// A signed-in server's status card: the server's own state, its failed
+    /// sign-ins, and the hosts it monitors for this account with what needs
+    /// attention. Errors when the account isn't signed in here, or the
+    /// server is older than 0.4.9 (no card then).
+    pub fn server_status(&self, id: String) -> Result<ServerStatusCard, MobileError> {
+        let a = account_id(&id)?;
+        let (client, shared) = self
+            .servers()
+            .live
+            .get(&a)
+            .map(|l| (l.client.clone(), l.shared.clone()))
+            .ok_or(MobileError::Locked)?;
+        let status = self
+            .runtime
+            .block_on(opnterm_sync::level2::server_status(&client, &shared))
+            .map_err(server_err)?;
+        // Monitoring is optional: the card shows without it.
+        let metrics = self
+            .runtime
+            .block_on(opnterm_sync::level2::server_metrics(&client, &shared))
+            .ok()
+            .and_then(|v| serde_json::from_value::<ServerMetrics>(v).ok());
+        let names: HashMap<String, String> = self
+            .hosts()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| (h.id, h.name))
+            .collect();
+        Ok(status_card(id, status, metrics, &names))
+    }
+
     /// The unlocked workspaces (Local first), for choosing where a new
     /// host goes.
     pub fn workspaces(&self) -> Vec<WorkspaceInfo> {
@@ -847,6 +963,57 @@ fn passkey_answer(json: &str) -> Option<opnterm_sync::passkey::PasskeyAssertion>
 #[cfg(test)]
 mod passkey_tests {
     use super::*;
+
+    #[test]
+    fn the_status_card_counts_hosts_and_puts_the_worst_first() {
+        let id = |n: u128| opnterm_core::ids::HostId(uuid::Uuid::from_u128(n));
+        let sample = |n: u128| {
+            serde_json::from_value::<opnterm_metrics::HostSample>(serde_json::json!({
+                "host": id(n), "at_ms": 1, "source": "Server", "status": "Up", "rtt_ms": null,
+            }))
+            .unwrap()
+        };
+        let host = |n: u128, attention: Vec<Attention>| opnterm_metrics::api::HostMetrics {
+            latest: sample(n),
+            attention,
+            alert_since_ms: Some(5),
+        };
+        let metrics = ServerMetrics {
+            hosts: vec![
+                host(1, vec![]),
+                host(2, vec![Attention::CpuHigh]),
+                host(3, vec![Attention::Down]),
+            ],
+            ..Default::default()
+        };
+        let names = HashMap::from([
+            (id(2).0.to_string(), "web".to_string()),
+            (id(3).0.to_string(), "db".to_string()),
+        ]);
+        let status = opnterm_proto::StatusResponse {
+            server_version: "0.4.9".into(),
+            uptime_secs: 60,
+            database_ok: true,
+            failed_sign_ins: 3,
+            failed_sign_ins_all: true,
+        };
+        let card = status_card("a".into(), status.clone(), Some(metrics), &names);
+        assert_eq!(
+            (card.hosts_up, card.hosts_down, card.monitoring),
+            (2, 1, true)
+        );
+        assert_eq!(card.alerts.len(), 2);
+        assert_eq!(
+            (card.alerts[0].host.as_str(), card.alerts[0].critical),
+            ("db", true)
+        );
+        assert_eq!(card.alerts[1].host, "web");
+        assert_eq!(card.failed_sign_ins, 3);
+
+        // No monitoring: the card still shows.
+        let card = status_card("a".into(), status, None, &names);
+        assert!(!card.monitoring && card.alerts.is_empty());
+    }
 
     #[test]
     fn only_the_servers_own_site_is_asked_for() {
