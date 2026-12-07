@@ -17,6 +17,9 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.services.storage.TestStorage
 import android.graphics.Bitmap
 import io.github.stevy2191.opnterm.session.SessionStatus
@@ -37,9 +40,9 @@ class EndToEndTest {
     @get:Rule(order = 0)
     val notifications: GrantPermissionRule =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
+            GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.CAMERA)
         } else {
-            GrantPermissionRule.grant()
+            GrantPermissionRule.grant(Manifest.permission.CAMERA)
         }
 
     @get:Rule(order = 1)
@@ -212,6 +215,35 @@ class EndToEndTest {
         rule.onNodeWithText("Settings").performClick()
         waitForText("Servers")
         shot("5-settings")
+
+        // Link a server > Scan QR code opens the camera, and coming back
+        // leaves the dialog open (it once closed the app).
+        rule.onNodeWithText("Servers").performClick()
+        rule.onNodeWithTag("link-server").performClick()
+        waitForText("Scan QR code")
+        rule.onNodeWithText("Scan QR code").performClick()
+        val instr = InstrumentationRegistry.getInstrumentation()
+        val scanner = {
+            var found = false
+            instr.runOnMainSync {
+                found = ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)
+                    .any { it is com.journeyapps.barcodescanner.CaptureActivity }
+            }
+            found
+        }
+        val end = System.currentTimeMillis() + 20_000
+        while (!scanner()) {
+            assertTrue("the QR scanner never opened", System.currentTimeMillis() < end)
+            Thread.sleep(200)
+        }
+        Thread.sleep(1_000)
+        shot("5b-scanner")
+        assertTrue("the QR scanner closed by itself", scanner())
+        instr.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        waitForText("Server address")
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithContentDescription("Back").performClick()
 
         // The vault locks, the session keeps running.
         app.core.lock()
