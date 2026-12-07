@@ -1511,6 +1511,16 @@ impl SidebarView {
                         cx.notify();
                     })),
             );
+            buttons = buttons.child(
+                row_button(("host-tmux", index), theme)
+                    .child(tmux_glyph(theme.text_muted))
+                    .tooltip(tooltip("tmux sessions"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some((w, node));
+                        cx.emit(SidebarEvent::OpenTmux(w, hid));
+                        cx.notify();
+                    })),
+            );
         }
         if metrics {
             buttons = buttons.child(
@@ -2260,6 +2270,28 @@ pub(crate) fn folder_glyph(color: Hsla) -> gpui::Div {
                 .border_color(color)
                 .rounded(px(1.5)),
         )
+}
+
+/// Two overlapping panes (12 x 10), for the "tmux sessions" button (the
+/// web's ⧉).
+pub(crate) fn tmux_glyph(color: Hsla) -> gpui::Div {
+    let pane = |top: f32, left: f32| {
+        div()
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .w(px(8.0))
+            .h(px(7.0))
+            .border_1()
+            .border_color(color)
+            .rounded(px(1.5))
+    };
+    div()
+        .relative()
+        .w(px(12.0))
+        .h(px(10.0))
+        .child(pane(0.0, 4.0))
+        .child(pane(3.0, 0.0))
 }
 
 /// Three rising bars (11 x 10), for the "Open metrics" button and the

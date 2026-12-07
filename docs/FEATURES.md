@@ -258,8 +258,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   scrolls tmux's history, clicks pick panes, and a drag selects and copies to the
   clipboard. Hold Shift to select with OpnTerm instead.
 
-- **tmux sessions**: right-click an SSH host and choose tmux sessions (or Shell > tmux
-  Sessions) for a tab that lists every session, window and pane on the server, with a
+- **tmux sessions**: an SSH host's tmux button (two panes, next to **>_** and the folder
+  when you point at the host), right-click and tmux sessions, or Shell > tmux Sessions
+  opens a tab that lists every session, window and pane on the server, with a
   live preview of the selected pane. Create, rename, split and kill sessions, windows
   and panes, and **Attach** opens a terminal tab in that session at the window and pane
   you picked.
