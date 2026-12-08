@@ -273,6 +273,10 @@ pub struct HostSettings {
     /// WireGuard networks; older records inherit, and the app default is
     /// none.
     pub network: Inheritable<Option<NetworkId>>,
+    /// Tags, notes, colour and icon, parent host, sudo password, features
+    /// and further jump hosts (#103). Host-only, except that a folder's own
+    /// look colours its row. Added in 0.5.0; older records have none.
+    pub about: crate::about::HostAbout,
 }
 
 /// How [`HostSettings`] is stored and exported. Remote forwards live in a
@@ -310,6 +314,9 @@ pub struct HostSettingsRecord {
     pub server_sessions: Inheritable<ServerSessions>,
     #[serde(default = "inherit")]
     pub network: Inheritable<Option<NetworkId>>,
+    /// Always written, like `remote_forwards`.
+    #[serde(default)]
+    pub about: crate::about::HostAbout,
 }
 
 /// A remote forward as stored (`ssh -R server_port:host:port`).
@@ -347,6 +354,7 @@ impl From<HostSettingsRecord> for HostSettings {
             proxy_command: r.proxy_command,
             server_sessions: r.server_sessions,
             network: r.network,
+            about: r.about,
         }
     }
 }
@@ -385,6 +393,7 @@ impl From<HostSettings> for HostSettingsRecord {
             proxy_command: s.proxy_command,
             server_sessions: s.server_sessions,
             network: s.network,
+            about: s.about,
         }
     }
 }
@@ -413,6 +422,7 @@ impl Default for HostSettings {
             proxy_command: Inheritable::Inherit,
             server_sessions: Inheritable::Inherit,
             network: Inheritable::Inherit,
+            about: crate::about::HostAbout::default(),
         }
     }
 }
@@ -447,6 +457,7 @@ impl HostSettings {
             proxy_command: Inheritable::Value(None),
             server_sessions: Inheritable::Value(ServerSessions::Off),
             network: Inheritable::Value(None),
+            about: crate::about::HostAbout::default(),
         }
     }
 }

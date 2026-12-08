@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a host is, beyond how to reach it (#103): tags, notes, a colour and
+//! an icon, a parent host it is listed under (VMs under their hypervisor),
+//! a sudo password, the features it offers, and the jump hosts after the
+//! first. Synced with the host's settings, on the phone, the desktop and the
+//! web page alike.
+//!
+//! Host-only: folders and the workspace don't pass any of it down, except
+//! that a folder's own [`Look`] colours its row. Colours and icons are
+//! stored by name, so a name another version doesn't know is shown as none
+//! instead of making the host unreadable. Every field is always written,
+//! empty or not: sync merges key by key and reads a missing key as a
+//! version that doesn't know the field, so clearing must still write it.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::HostId;
+use crate::model::Protocol;
+use crate::secret::Secret;
+
+/// The most tags a host keeps, and the longest tag.
+pub const MAX_TAGS: usize = 20;
+pub const MAX_TAG_CHARS: usize = 40;
+
+/// A host's or folder's colour (#103: a fixed set that reads well in light
+/// and dark themes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Colour {
+    Rust,
+    Brass,
+    Moss,
+    Verdigris,
+    Steel,
+    Indigo,
+    Plum,
+    Slate,
+}
+
+impl Colour {
+    pub const ALL: [Colour; 8] = [
+        Colour::Rust,
+        Colour::Brass,
+        Colour::Moss,
+        Colour::Verdigris,
+        Colour::Steel,
+        Colour::Indigo,
+        Colour::Plum,
+        Colour::Slate,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Colour::Rust => "rust",
+            Colour::Brass => "brass",
+            Colour::Moss => "moss",
+            Colour::Verdigris => "verdigris",
+            Colour::Steel => "steel",
+            Colour::Indigo => "indigo",
+            Colour::Plum => "plum",
+            Colour::Slate => "slate",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Colour> {
+        Colour::ALL.into_iter().find(|c| c.key() == key)
+    }
+
+    /// The name shown in the chooser.
+    pub fn title(self) -> &'static str {
+        match self {
+            Colour::Rust => "Rust",
+            Colour::Brass => "Brass",
+            Colour::Moss => "Moss",
+            Colour::Verdigris => "Verdigris",
+            Colour::Steel => "Steel",
+            Colour::Indigo => "Indigo",
+            Colour::Plum => "Plum",
+            Colour::Slate => "Slate",
+        }
+    }
+
+    /// The colour as `0xRRGGBB`, the same on every app.
+    pub fn rgb(self) -> u32 {
+        match self {
+            Colour::Rust => 0xC2491D,
+            Colour::Brass => 0xC98A2B,
+            Colour::Moss => 0x6E8F3A,
+            Colour::Verdigris => 0x3F9D8F,
+            Colour::Steel => 0x5B7FA6,
+            Colour::Indigo => 0x5A5FC8,
+            Colour::Plum => 0x8C5A9E,
+            Colour::Slate => 0x6B7280,
+        }
+    }
+}
+
+/// A host's or folder's icon: what kind of machine it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Icon {
+    Server,
+    Vm,
+    Router,
+    Switch,
+    Firewall,
+    Nas,
+    Desktop,
+    Laptop,
+    Pi,
+    Cloud,
+    Container,
+    Database,
+}
+
+impl Icon {
+    pub const ALL: [Icon; 12] = [
+        Icon::Server,
+        Icon::Vm,
+        Icon::Router,
+        Icon::Switch,
+        Icon::Firewall,
+        Icon::Nas,
+        Icon::Desktop,
+        Icon::Laptop,
+        Icon::Pi,
+        Icon::Cloud,
+        Icon::Container,
+        Icon::Database,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Icon::Server => "server",
+            Icon::Vm => "vm",
+            Icon::Router => "router",
+            Icon::Switch => "switch",
+            Icon::Firewall => "firewall",
+            Icon::Nas => "nas",
+            Icon::Desktop => "desktop",
+            Icon::Laptop => "laptop",
+            Icon::Pi => "pi",
+            Icon::Cloud => "cloud",
+            Icon::Container => "container",
+            Icon::Database => "database",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Icon> {
+        Icon::ALL.into_iter().find(|i| i.key() == key)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Icon::Server => "Server",
+            Icon::Vm => "Virtual machine",
+            Icon::Router => "Router",
+            Icon::Switch => "Switch",
+            Icon::Firewall => "Firewall",
+            Icon::Nas => "NAS",
+            Icon::Desktop => "Desktop",
+            Icon::Laptop => "Laptop",
+            Icon::Pi => "Raspberry Pi",
+            Icon::Cloud => "Cloud",
+            Icon::Container => "Container",
+            Icon::Database => "Database",
+        }
+    }
+}
+
+/// A colour and an icon, each stored by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    #[serde(default)]
+    colour: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+}
+
+impl Look {
+    pub fn new(colour: Option<Colour>, icon: Option<Icon>) -> Look {
+        Look {
+            colour: colour.map(|c| c.key().to_string()),
+            icon: icon.map(|i| i.key().to_string()),
+        }
+    }
+
+    /// `None` when none is set, or this version doesn't know it.
+    pub fn colour(&self) -> Option<Colour> {
+        self.colour.as_deref().and_then(Colour::from_key)
+    }
+
+    pub fn icon(&self) -> Option<Icon> {
+        self.icon.as_deref().and_then(Icon::from_key)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.colour.is_none() && self.icon.is_none()
+    }
+}
+
+/// A feature a host offers: its pill on the host's row, and its action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feature {
+    Terminal,
+    Files,
+    Tmux,
+    Tunnels,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 4] = [
+        Feature::Terminal,
+        Feature::Files,
+        Feature::Tmux,
+        Feature::Tunnels,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Feature::Terminal => "terminal",
+            Feature::Files => "files",
+            Feature::Tmux => "tmux",
+            Feature::Tunnels => "tunnels",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Feature::Terminal => "Terminal",
+            Feature::Files => "Files",
+            Feature::Tmux => "tmux",
+            Feature::Tunnels => "Tunnels",
+        }
+    }
+
+    /// Whether the protocol can offer it at all (Telnet has a terminal only).
+    pub fn possible(self, protocol: Protocol) -> bool {
+        match self {
+            Feature::Terminal => true,
+            Feature::Files | Feature::Tmux | Feature::Tunnels => protocol == Protocol::Ssh,
+        }
+    }
+}
+
+/// The Features switches (#103). `None` follows what the host has (see
+/// [`Features::shown`]); a switch the user set is kept. Off only hides the
+/// pill and the action: nothing else changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Features {
+    #[serde(default)]
+    pub terminal: Option<bool>,
+    #[serde(default)]
+    pub files: Option<bool>,
+    #[serde(default)]
+    pub tmux: Option<bool>,
+    #[serde(default)]
+    pub tunnels: Option<bool>,
+}
+
+/// What a host has, for [`Features::shown`]'s defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostHas {
+    pub protocol: Protocol,
+    /// Start in tmux is on.
+    pub tmux: bool,
+    /// It has port forwards.
+    pub forwards: bool,
+}
+
+impl Features {
+    pub fn get(&self, f: Feature) -> Option<bool> {
+        match f {
+            Feature::Terminal => self.terminal,
+            Feature::Files => self.files,
+            Feature::Tmux => self.tmux,
+            Feature::Tunnels => self.tunnels,
+        }
+    }
+
+    pub fn set(&mut self, f: Feature, on: Option<bool>) {
+        match f {
+            Feature::Terminal => self.terminal = on,
+            Feature::Files => self.files = on,
+            Feature::Tmux => self.tmux = on,
+            Feature::Tunnels => self.tunnels = on,
+        }
+    }
+
+    /// Whether feature `f` shows, as set or else derived: Terminal on,
+    /// Files on for SSH, tmux on when Start in tmux is, Tunnels on when the
+    /// host has forwards. Never for a protocol that can't offer it.
+    pub fn shows(&self, f: Feature, has: HostHas) -> bool {
+        if !f.possible(has.protocol) {
+            return false;
+        }
+        self.get(f).unwrap_or(match f {
+            Feature::Terminal | Feature::Files => true,
+            Feature::Tmux => has.tmux,
+            Feature::Tunnels => has.forwards,
+        })
+    }
+
+    /// The pills of a host's row, in order.
+    pub fn shown(&self, has: HostHas) -> Vec<Feature> {
+        Feature::ALL
+            .into_iter()
+            .filter(|f| self.shows(*f, has))
+            .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Features::default()
+    }
+}
+
+/// Everything above, as stored in a host's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostAbout {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub look: Look,
+    /// Listed under this host instead of in a folder (#103 nesting). The
+    /// host keeps its folder; lists show it under the parent while the
+    /// parent exists in the same workspace.
+    #[serde(default)]
+    pub parent: Option<HostId>,
+    /// Typed into sudo prompts instead of the login password (for hosts
+    /// that sign in with a key). Stripped from plain exports.
+    #[serde(default)]
+    pub sudo_password: Option<Secret>,
+    #[serde(default)]
+    pub features: Features,
+    /// Jump hosts after the first ("Connect through" is the first), in
+    /// order: the connection goes through the first, then these, then the
+    /// host. An older version sees only the first.
+    #[serde(default)]
+    pub then_through: Vec<HostId>,
+}
+
+/// `text`'s tags as kept: trimmed, without a leading `#`, at most
+/// [`MAX_TAG_CHARS`] each, the first spelling of each (case aside), at most
+/// [`MAX_TAGS`].
+pub fn clean_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags {
+        let t = t.trim().trim_start_matches('#').trim();
+        if t.is_empty() {
+            continue;
+        }
+        let t: String = t.chars().take(MAX_TAG_CHARS).collect();
+        if out.iter().any(|o| o.eq_ignore_ascii_case(&t)) {
+            continue;
+        }
+        out.push(t);
+        if out.len() == MAX_TAGS {
+            break;
+        }
+    }
+    out
+}
+
+/// Whether a host with `tags` matches tag `wanted` (case aside).
+pub fn has_tag(tags: &[String], wanted: &str) -> bool {
+    tags.iter().any(|t| t.eq_ignore_ascii_case(wanted.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_round_trip_and_unknown_names_read_as_none() {
+        for c in Colour::ALL {
+            assert_eq!(Colour::from_key(c.key()), Some(c));
+        }
+        for i in Icon::ALL {
+            assert_eq!(Icon::from_key(i.key()), Some(i));
+        }
+        let look: Look = serde_json::from_str(r#"{"colour":"ultraviolet","icon":"nas"}"#).unwrap();
+        assert_eq!(look.colour(), None);
+        assert_eq!(look.icon(), Some(Icon::Nas));
+    }
+
+    #[test]
+    fn features_follow_the_host_until_set() {
+        let ssh = HostHas {
+            protocol: Protocol::Ssh,
+            tmux: false,
+            forwards: true,
+        };
+        let mut f = Features::default();
+        assert_eq!(
+            f.shown(ssh),
+            vec![Feature::Terminal, Feature::Files, Feature::Tunnels]
+        );
+        f.set(Feature::Files, Some(false));
+        f.set(Feature::Tmux, Some(true));
+        assert_eq!(
+            f.shown(ssh),
+            vec![Feature::Terminal, Feature::Tmux, Feature::Tunnels]
+        );
+        let telnet = HostHas {
+            protocol: Protocol::Telnet,
+            ..ssh
+        };
+        assert_eq!(f.shown(telnet), vec![Feature::Terminal]);
+    }
+
+    #[test]
+    fn tags_are_cleaned() {
+        let t = clean_tags(["  prod ", "#web", "Prod", "", "web"]);
+        assert_eq!(t, vec!["prod", "web"]);
+        assert!(has_tag(&t, "PROD"));
+        let many: Vec<String> = (0..30).map(|i| format!("t{i}")).collect();
+        assert_eq!(clean_tags(many.iter().map(String::as_str)).len(), MAX_TAGS);
+    }
+
+    #[test]
+    fn every_field_is_written_and_an_old_record_reads_as_empty() {
+        let json = serde_json::to_value(HostAbout::default()).unwrap();
+        for key in [
+            "tags",
+            "notes",
+            "look",
+            "parent",
+            "sudo_password",
+            "features",
+            "then_through",
+        ] {
+            assert!(json.get(key).is_some(), "{key} not written");
+        }
+        assert_eq!(
+            json["look"],
+            serde_json::json!({"colour": null, "icon": null})
+        );
+        let old: HostAbout = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, HostAbout::default());
+    }
+}

@@ -57,7 +57,8 @@ impl std::error::Error for JumpError {}
 
 /// The hosts to go through to reach `target`, first hop first (empty for a
 /// direct connection). `jump_of` gives a host's effective "Connect through"
-/// setting. A host set to go through itself (for example a bastion in the
+/// setting; the target's further jump hosts follow its first
+/// ([`crate::about::HostAbout::then_through`]). A host set to go through itself (for example a bastion in the
 /// folder whose hosts go through it) connects directly.
 pub fn jump_chain<'a>(
     target: &Host,
@@ -65,8 +66,25 @@ pub fn jump_chain<'a>(
     jump_of: impl Fn(&Host) -> Option<HostId>,
 ) -> Result<Vec<&'a Host>, JumpError> {
     let mut chain: Vec<&'a Host> = Vec::new();
+    // The target's own list (#103): its first jump host, then the ones
+    // after it, in order; each of those is used as is, and only the first
+    // goes on through its own jump host.
+    let mut fixed: Vec<HostId> = match jump_of(target).filter(|id| *id != target.id) {
+        Some(first) => std::iter::once(first)
+            .chain(target.settings.about.then_through.iter().copied())
+            .collect(),
+        None => Vec::new(),
+    };
     let mut current = target;
-    while let Some(next) = jump_of(current).filter(|id| *id != current.id) {
+    loop {
+        let next = match fixed.pop() {
+            Some(id) => id,
+            None if chain.is_empty() => break,
+            None => match jump_of(current).filter(|id| *id != current.id) {
+                Some(id) => id,
+                None => break,
+            },
+        };
         let seen = next == target.id || chain.iter().any(|h| h.id == next);
         if seen {
             let mut names: Vec<String> = std::iter::once(target)
@@ -220,5 +238,39 @@ mod tests {
             jump_chain(&t[0], &t, |h| via.get(&h.id).copied()),
             Err(JumpError::NotSsh("h1".into()))
         );
+    }
+
+    #[test]
+    fn further_jump_hosts_follow_the_first_in_order() {
+        let a = host("a", Protocol::Ssh);
+        let b = host("b", Protocol::Ssh);
+        let c = host("c", Protocol::Ssh);
+        let mut bastion = host("bastion", Protocol::Ssh);
+        let mut t = host("t", Protocol::Ssh);
+        // a goes through bastion on its own; t lists a, b.
+        let to_bastion: HashMap<HostId, HostId> = [(a.id, bastion.id), (t.id, a.id)].into();
+        t.settings.about.then_through = vec![b.id];
+        bastion.settings.about.then_through = vec![c.id]; // not t's: ignored
+        let hosts = vec![a.clone(), b.clone(), c.clone(), bastion.clone(), t.clone()];
+        let chain = jump_chain(&t, &hosts, |h| to_bastion.get(&h.id).copied()).unwrap();
+        let names: Vec<&str> = chain.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["bastion", "a", "b"]);
+        // More than MAX_JUMPS on the way.
+        let mut long = t.clone();
+        long.settings.about.then_through = vec![b.id, c.id];
+        assert_eq!(
+            jump_chain(&long, &hosts, |h| to_bastion.get(&h.id).copied()),
+            Err(JumpError::TooMany)
+        );
+        // Without a first jump host, the rest means nothing.
+        let alone = jump_chain(&t, &hosts, |_| None).unwrap();
+        assert!(alone.is_empty());
+        // Listing the target itself is a circle.
+        t.settings.about.then_through = vec![t.id];
+        let hosts = vec![a, b, c, bastion, t.clone()];
+        assert!(matches!(
+            jump_chain(&t, &hosts, |h| to_bastion.get(&h.id).copied()),
+            Err(JumpError::Loop(_))
+        ));
     }
 }

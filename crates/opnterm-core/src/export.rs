@@ -117,6 +117,8 @@ fn strip_settings(s: &mut HostSettings, needs: &mut Vec<CredentialId>) {
     if let CredentialChoice::Own(c) = &mut s.credential {
         strip_credential(c, needs);
     }
+    // A plain file never carries the sudo password; it is typed again.
+    s.about.sudo_password = None;
 }
 
 fn network_ref(s: &HostSettings) -> Option<NetworkId> {
@@ -820,4 +822,21 @@ pub fn apply_import_mapped(
         repo.save_known_host(k)?;
     }
     Ok((plan.preview, plan.maps))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_export_drops_the_sudo_password() {
+        let mut s = HostSettings::default();
+        s.about.sudo_password = Some(Secret::from("hunter2"));
+        s.about.tags = vec!["prod".into()];
+        let mut needs = Vec::new();
+        strip_settings(&mut s, &mut needs);
+        assert_eq!(s.about.sudo_password, None);
+        assert_eq!(s.about.tags, ["prod"]);
+        assert!(needs.is_empty());
+    }
 }
