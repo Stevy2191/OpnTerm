@@ -39,7 +39,8 @@ A file whose format is greater than the version this build supports is refused w
   "known_hosts": [ { "host": "...", "port": 22, "algorithm": "ssh-ed25519", "fingerprint_sha256": "..." } ],
   "needs_secret": [ "<credential uuid>" ],
   "snippets":    [ Snippet ],
-  "networks":    [ Network ]
+  "networks":    [ Network ],
+  "scripts":     [ Script ]
 }
 ```
 
@@ -56,6 +57,13 @@ asks first) and is never part of a file.
 `Network` in `crates/opnterm-core/src/network.rs`. It never holds a private or preshared key, even in
 an export or backup with secrets: each device makes its own key for a network, and keys are not part
 of the workspace snapshot at all. `HostSettings.network` is a network id (or `null` for none).
+
+`scripts` (added with the script library, #18; left out when empty, and older files have none)
+uses the serde representation of `Script` in `crates/opnterm-core/src/scripts.rs`: the text
+without a byte order mark, and `encoding` (`utf8`, `utf8_bom`, `utf16_le` or `utf16_be`), so the
+file can be written back byte-for-byte. Scripts are exported with the whole workspace only, not
+with a selection. On import, a script with the same name (case ignored) and text as one already
+there is skipped.
 
 Selection: an empty selection exports the whole workspace. Selecting a folder includes all descendant
 folders and hosts. Items whose parent is not exported become top-level. Credentials are included when

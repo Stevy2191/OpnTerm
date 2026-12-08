@@ -108,6 +108,12 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         "Network scans and inventory",
         Target::Pane(Pane::Discovery),
     ));
+    v.push(page(
+        Kind::Page,
+        "Scripts",
+        "Your script library: import, edit, export",
+        Target::Pane(Pane::Scripts),
+    ));
     for (title, sec) in [
         ("General", Section::General),
         ("Appearance", Section::Appearance),

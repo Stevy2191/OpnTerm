@@ -48,6 +48,8 @@ mod recover;
 #[cfg(target_arch = "wasm32")]
 mod running;
 #[cfg(target_arch = "wasm32")]
+mod scripts;
+#[cfg(target_arch = "wasm32")]
 mod server_page;
 #[cfg(target_arch = "wasm32")]
 mod services;

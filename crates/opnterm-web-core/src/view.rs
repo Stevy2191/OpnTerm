@@ -35,6 +35,8 @@ pub struct WorkspaceView {
     /// makes its sessions), but keeps them for the host settings that
     /// point at them.
     pub networks: Vec<Network>,
+    /// The script library (#18), by name.
+    pub scripts: Vec<opnterm_core::scripts::Script>,
 }
 
 impl WorkspaceView {
@@ -74,6 +76,7 @@ impl WorkspaceView {
             known_hosts: self.known_hosts.clone(),
             snippets: self.snippets.clone(),
             networks: self.networks.clone(),
+            scripts: self.scripts.clone(),
         }
     }
 }
@@ -138,6 +141,7 @@ struct Parts {
     known_hosts: Vec<KnownHostEntry>,
     snippets: Vec<Snippet>,
     networks: Vec<Network>,
+    scripts: Vec<opnterm_core::scripts::Script>,
     live: usize,
 }
 
@@ -193,6 +197,7 @@ impl VaultView {
                 RecordKind::Credential => p.credentials.extend(parse(payload, u)),
                 RecordKind::KnownHost => p.known_hosts.extend(parse(payload, u)),
                 RecordKind::Snippet => p.snippets.extend(parse(payload, u)),
+                RecordKind::Script => p.scripts.extend(parse(payload, u)),
                 RecordKind::Network => p.networks.extend(parse(payload, u)),
                 // The account's look and skins (#112): not a workspace.
                 RecordKind::Look => {
@@ -231,11 +236,15 @@ impl VaultView {
                 known_hosts: p.known_hosts,
                 snippets: p.snippets,
                 networks: p.networks,
+                scripts: p.scripts,
             };
             v.folders.retain(|f| f.workspace == ws);
             v.hosts.retain(|h| h.workspace == ws);
             v.credentials.retain(|c| c.workspace == ws);
             v.snippets.retain(|c| c.workspace == ws);
+            v.scripts.retain(|c| c.workspace == ws);
+            v.scripts
+                .sort_by(|a, b| opnterm_core::order::natural_cmp(&a.name, &b.name));
             v.networks.retain(|n| n.workspace == ws);
             v.networks
                 .sort_by(|a, b| natural_cmp(&a.name, &b.name).then(a.id.0.cmp(&b.id.0)));

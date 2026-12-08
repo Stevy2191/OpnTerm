@@ -35,6 +35,7 @@ pub mod panes;
 pub mod profiles;
 pub mod recover_dialog;
 pub mod scan;
+pub mod scripts_view;
 pub mod server_close;
 pub mod server_dialogs;
 pub mod server_sessions;
@@ -189,6 +190,9 @@ gpui::actions!(
         OpenDashboard,
         /// Show the Discovery tab (opens it if closed).
         OpenDiscovery,
+        /// Show the Scripts tab (opens it if closed): the script library
+        /// (#18).
+        OpenScripts,
         /// Save the active quick-connect tab's host in its workspace.
         SaveTabAsHost,
         /// Show the Server tab (opens it if closed): sessions, kept hosts

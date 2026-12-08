@@ -553,6 +553,19 @@ pub fn SnippetsPanel() -> impl IntoView {
                     }}
                 </button>
             </Show>
+            <button
+                type="button"
+                class="link open-scripts"
+                id="snippets-open-scripts"
+                on:click=move |_| {
+                    if let Some((ws, _, _)) = context() {
+                        ctx.workspace.set(Some(ws));
+                    }
+                    crate::scripts::open(ctx);
+                }
+            >
+                "Script library\u{2026}"
+            </button>
             <Show when=move || toast.get().is_some()>
                 <p class="note snippets-toast" role="status">{move || toast.get().map(|t| t.1)}</p>
             </Show>

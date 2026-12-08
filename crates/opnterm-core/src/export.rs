@@ -49,6 +49,9 @@ pub struct ExportBundle {
     /// snapshot at all). Files from before networks have none.
     #[serde(default)]
     pub networks: Vec<Network>,
+    /// The script library (#18). Files from before 0.5.0 have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<crate::scripts::Script>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,6 +305,12 @@ pub fn export_bundle(
             Vec::new()
         },
         networks,
+        // Scripts belong to the workspace too.
+        scripts: if whole {
+            snapshot.scripts.clone()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -377,6 +386,9 @@ pub struct ImportPreview {
     /// Networks already here (same endpoint, key and addresses): hosts
     /// from the file use the existing one.
     pub network_duplicates: usize,
+    pub scripts: usize,
+    /// Scripts with the same name and text as an existing one (skipped).
+    pub script_duplicates: usize,
 }
 
 fn same_pin_key(a: &KnownHostEntry, b: &KnownHostEntry) -> bool {
@@ -445,6 +457,12 @@ pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> Im
             .iter()
             .filter(|n| existing.networks.iter().any(|e| same_network(e, n)))
             .count(),
+        scripts: bundle.scripts.len(),
+        script_duplicates: bundle
+            .scripts
+            .iter()
+            .filter(|s| existing.scripts.iter().any(|e| same_script(e, s)))
+            .count(),
     }
 }
 
@@ -454,6 +472,10 @@ fn same_network(a: &Network, b: &Network) -> bool {
     a.peer.public_key == b.peer.public_key
         && a.peer.endpoint.to_lowercase() == b.peer.endpoint.to_lowercase()
         && a.addresses == b.addresses
+}
+
+fn same_script(a: &crate::scripts::Script, b: &crate::scripts::Script) -> bool {
+    a.name.to_lowercase() == b.name.to_lowercase() && a.body == b.body
 }
 
 fn same_snippet(a: &Snippet, b: &Snippet) -> bool {
@@ -532,6 +554,7 @@ pub struct ImportPlan {
     pub credentials: Vec<Credential>,
     pub hosts: Vec<Host>,
     pub snippets: Vec<Snippet>,
+    pub scripts: Vec<crate::scripts::Script>,
     pub known_hosts: Vec<KnownHostEntry>,
 }
 
@@ -766,6 +789,14 @@ pub fn plan_import(
         s.order_key = k;
         plan.snippets.push(s);
     }
+    for mut s in bundle.scripts {
+        if existing.scripts.iter().any(|e| same_script(e, &s)) {
+            continue;
+        }
+        s.id = crate::ids::ScriptId::new();
+        s.workspace = ws;
+        plan.scripts.push(s);
+    }
 
     // Never overwrite an existing pin, and add none for a host that
     // already has one: only keys for hosts with no pin are added.
@@ -817,6 +848,9 @@ pub fn apply_import_mapped(
     }
     for s in &plan.snippets {
         repo.save_snippet(s)?;
+    }
+    for s in &plan.scripts {
+        repo.save_script(s)?;
     }
     for k in &plan.known_hosts {
         repo.save_known_host(k)?;

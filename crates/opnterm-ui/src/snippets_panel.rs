@@ -504,6 +504,19 @@ impl Render for SnippetsPanel {
             .child(caption("Send to", &theme))
             .child(targets)
             .child(list)
+            .child(
+                // The script library (#18), also View > Scripts and the
+                // palette.
+                div()
+                    .id("snippets-open-scripts")
+                    .text_size(px(11.5))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .child("Script library\u{2026}")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::OpenScripts), cx)
+                    }),
+            )
             .children(self.toast.as_ref().map(|(t, _)| {
                 div()
                     .px(px(10.0))

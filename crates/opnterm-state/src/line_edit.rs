@@ -13,6 +13,8 @@ pub struct LineEdit {
     cursor: usize,
     anchor: Option<usize>,
     multiline: bool,
+    /// Keeps tabs (code, #18); otherwise they become spaces.
+    tabs: bool,
     /// Up/Down remember the column they aim for while passing shorter
     /// lines: `(cursor after that move, column)`. Stale once the cursor
     /// moves any other way.
@@ -22,6 +24,17 @@ pub struct LineEdit {
 impl LineEdit {
     pub fn new(text: &str) -> Self {
         let mut e = Self::default();
+        e.set(text);
+        e
+    }
+
+    /// A multi-line buffer that also keeps tabs (a script's text).
+    pub fn code(text: &str) -> Self {
+        let mut e = Self {
+            multiline: true,
+            tabs: true,
+            ..Self::default()
+        };
         e.set(text);
         e
     }
@@ -82,7 +95,7 @@ impl LineEdit {
     /// Replaces the text; the cursor goes to the end and the selection is
     /// cleared.
     pub fn set(&mut self, text: &str) {
-        self.text = clean(text, self.multiline);
+        self.text = clean(text, self.multiline, self.tabs);
         self.cursor = self.len();
         self.anchor = None;
     }
@@ -105,7 +118,7 @@ impl LineEdit {
     /// are dropped.
     pub fn insert(&mut self, s: &str) {
         self.delete_selection();
-        let s = clean(s, self.multiline);
+        let s = clean(s, self.multiline, self.tabs);
         let at = self.byte(self.cursor);
         self.text.insert_str(at, &s);
         self.cursor += s.chars().count();
@@ -358,10 +371,11 @@ fn char_kind(c: char) -> CharKind {
     }
 }
 
-fn clean(s: &str, multiline: bool) -> String {
+fn clean(s: &str, multiline: bool, tabs: bool) -> String {
     let s = s.replace("\r\n", "\n");
     s.chars()
         .filter_map(|c| match c {
+            '\t' if tabs => Some('\t'),
             '\n' if multiline => Some('\n'),
             '\r' if multiline => Some('\n'),
             '\n' | '\r' | '\t' => Some(' '),

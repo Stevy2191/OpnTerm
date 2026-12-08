@@ -1383,6 +1383,26 @@ impl AppData {
         self.snapshot(ws).map_or(&[], |s| s.snippets.as_slice())
     }
 
+    /// Saves a script of the library (#18), after checking it has a name
+    /// and is small enough to sync.
+    pub fn save_script(&mut self, s: &opnterm_core::scripts::Script) -> Result<(), DataError> {
+        opnterm_core::scripts::check(s).map_err(|e| DataError::Invalid(e.to_string()))?;
+        self.write(s.workspace, |r| r.save_script(s))
+    }
+
+    pub fn delete_script(
+        &mut self,
+        ws: WorkspaceId,
+        id: opnterm_core::ids::ScriptId,
+    ) -> Result<(), DataError> {
+        self.write(ws, |r| r.delete(id.0))
+    }
+
+    /// The workspace's scripts, by name (empty while locked).
+    pub fn scripts(&self, ws: WorkspaceId) -> &[opnterm_core::scripts::Script] {
+        self.snapshot(ws).map_or(&[], |s| s.scripts.as_slice())
+    }
+
     /// The workspace's networks, by name (empty while locked).
     pub fn networks(&self, ws: WorkspaceId) -> &[opnterm_core::network::Network] {
         self.snapshot(ws).map_or(&[], |s| s.networks.as_slice())

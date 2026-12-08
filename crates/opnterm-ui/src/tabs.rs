@@ -17,6 +17,7 @@ use crate::theme::{Theme, metrics as m};
 const DISCOVERY_GLYPH: &str = "\u{25ce}";
 /// The Server tab's mark: stacked boxes.
 const SERVER_GLYPH: &str = "\u{2630}";
+const SCRIPTS_GLYPH: &str = "\u{2263}";
 
 /// The tab whose right-click menu is open, and where.
 #[derive(Default)]
@@ -225,6 +226,13 @@ fn tab_element(
                 .text_size(px(11.0))
                 .text_color(ink(theme.accent))
                 .child(SERVER_GLYPH),
+        ),
+        TabKind::Scripts => el.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .text_color(ink(theme.accent))
+                .child(SCRIPTS_GLYPH),
         ),
         TabKind::Host(_)
         | TabKind::Files(_)

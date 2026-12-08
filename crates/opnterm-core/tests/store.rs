@@ -469,3 +469,24 @@ fn snippets_workspace_isolated() {
     // A snippet for another workspace is refused.
     assert!(matches!(rb.save_snippet(&s), Err(StoreError::Corrupt(_))));
 }
+
+#[test]
+fn save_load_and_delete_scripts() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "W");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let b =
+        opnterm_core::scripts::import(ws.id, "update.sh", b"#!/bin/sh\napt-get update\n").unwrap();
+    let a = opnterm_core::scripts::import(ws.id, "Backup.ps1", b"Get-Date\r\n").unwrap();
+    repo.save_script(&b).unwrap();
+    repo.save_script(&a).unwrap();
+    // By name, kept as saved.
+    assert_eq!(repo.scripts().unwrap(), [a.clone(), b.clone()]);
+    assert_eq!(repo.snapshot().unwrap().scripts.len(), 2);
+    repo.delete(a.id.0).unwrap();
+    assert_eq!(repo.scripts().unwrap(), [b]);
+}

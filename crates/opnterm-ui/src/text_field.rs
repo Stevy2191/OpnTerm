@@ -35,8 +35,14 @@ struct Shown {
     text: SharedString,
 }
 
+/// Colours for a code field's text: byte ranges, in order and not
+/// overlapping.
+pub type Colors = Rc<dyn Fn(&str) -> Vec<(std::ops::Range<usize>, gpui::Hsla)>>;
+
 pub struct TextField {
     edit: LineEdit,
+    /// Code (#18): colours for the text; tabs are kept.
+    colors: Option<Colors>,
     /// The text runs of the last render, in order.
     shown: Rc<RefCell<Vec<Shown>>>,
     /// A mouse drag is selecting.
@@ -61,6 +67,7 @@ impl TextField {
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
         TextField {
             edit: LineEdit::new(text),
+            colors: None,
             shown: Rc::default(),
             dragging: false,
             focus: cx.focus_handle().tab_stop(true),
@@ -94,6 +101,22 @@ impl TextField {
         self.multiline = true;
         self.edit = LineEdit::multiline(self.edit.text());
         self
+    }
+
+    /// A multi-line, monospace field for code: keeps tabs and colours
+    /// the text with `colors`.
+    pub fn code(mut self, colors: Colors) -> Self {
+        self.multiline = true;
+        self.mono = true;
+        self.edit = LineEdit::code(self.edit.text());
+        self.colors = Some(colors);
+        self
+    }
+
+    /// Changes a code field's colours (another language).
+    pub fn set_colors(&mut self, colors: Colors, cx: &mut Context<Self>) {
+        self.colors = Some(colors);
+        cx.notify();
     }
 
     pub fn text(&self) -> &str {
@@ -301,8 +324,26 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         let shown_text: String = if self.masked {
             "\u{2022}".repeat(self.edit.len())
+        } else if self.colors.is_some() {
+            // A tab shows as one space: the same chars and bytes.
+            self.edit.text().replace('\t', " ")
         } else {
             self.edit.text().to_string()
+        };
+        let colors: Vec<(std::ops::Range<usize>, HighlightStyle)> = match &self.colors {
+            Some(f) if self.multiline && !self.masked => f(self.edit.text())
+                .into_iter()
+                .map(|(r, c)| {
+                    (
+                        r,
+                        HighlightStyle {
+                            color: Some(c),
+                            ..HighlightStyle::default()
+                        },
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
         };
         // The selection, highlighted only while the field has the keyboard.
         let selection = self.edit.selection().filter(|_| focused);
@@ -311,11 +352,13 @@ impl Render for TextField {
             ..HighlightStyle::default()
         };
         let mut runs: Vec<Shown> = Vec::new();
+        let shown_len = shown_text.len();
         // A run of `text` starting at char `start`, with the part of the
         // selection inside it highlighted.
         let mut run = |text: String, start: usize| -> StyledText {
             let len = text.chars().count();
             let mut st = StyledText::new(text.clone());
+            let mut sel = None;
             if let Some((a, b)) = selection {
                 let (a, b) = (a.max(start), b.min(start + len));
                 if a < b {
@@ -324,8 +367,18 @@ impl Render for TextField {
                             .nth(c - start)
                             .map_or(text.len(), |(i, _)| i)
                     };
-                    st = st.with_highlights([(byte(a)..byte(b), highlight)]);
+                    sel = Some(byte(a)..byte(b));
                 }
+            }
+            // Colours only apply to the whole text (code is multi-line: one
+            // run from char 0).
+            let spans = if start == 0 && text.len() == shown_len {
+                merge_highlights(&colors, sel.map(|r| (r, highlight)))
+            } else {
+                sel.map(|r| vec![(r, highlight)]).unwrap_or_default()
+            };
+            if !spans.is_empty() {
+                st = st.with_highlights(spans);
             }
             runs.push(Shown {
                 start,
@@ -464,5 +517,91 @@ impl Render for TextField {
             })
             .when(!self.enabled, |d| d.opacity(0.5))
             .child(content)
+    }
+}
+
+/// `spans` (in order, not overlapping) with the selection's highlight laid
+/// over them, still in order and not overlapping.
+fn merge_highlights(
+    spans: &[(std::ops::Range<usize>, HighlightStyle)],
+    selection: Option<(std::ops::Range<usize>, HighlightStyle)>,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let Some((sel, sel_style)) = selection else {
+        return spans.to_vec();
+    };
+    let mut out = Vec::new();
+    // Splits a span at the selection's edges.
+    let mut pos = sel.start;
+    for (r, st) in spans {
+        if r.end <= sel.start || r.start >= sel.end {
+            if r.start >= sel.end && pos < sel.end {
+                out.push((pos..sel.end, sel_style));
+                pos = sel.end;
+            }
+            out.push((r.clone(), *st));
+            continue;
+        }
+        if r.start < sel.start {
+            out.push((r.start..sel.start, *st));
+        }
+        let (a, b) = (r.start.max(sel.start), r.end.min(sel.end));
+        if pos < a {
+            out.push((pos..a, sel_style));
+        }
+        out.push((
+            a..b,
+            HighlightStyle {
+                background_color: sel_style.background_color,
+                ..*st
+            },
+        ));
+        pos = b;
+        if r.end > sel.end {
+            out.push((sel.end..r.end, *st));
+        }
+    }
+    if pos < sel.end {
+        out.push((pos..sel.end, sel_style));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_over_colours() {
+        let c = HighlightStyle {
+            color: Some(gpui::red()),
+            ..HighlightStyle::default()
+        };
+        let s = HighlightStyle {
+            background_color: Some(gpui::blue()),
+            ..HighlightStyle::default()
+        };
+        let both = HighlightStyle {
+            color: Some(gpui::red()),
+            background_color: Some(gpui::blue()),
+            ..HighlightStyle::default()
+        };
+        let got = merge_highlights(&[(0..4, c), (6..8, c), (10..12, c)], Some((2..7, s)));
+        assert_eq!(
+            got,
+            vec![
+                (0..2, c),
+                (2..4, both),
+                (4..6, s),
+                (6..7, both),
+                (7..8, c),
+                (10..12, c)
+            ]
+        );
+        // A selection after every colour.
+        assert_eq!(
+            merge_highlights(&[(0..2, c)], Some((5..6, s))),
+            vec![(0..2, c), (5..6, s)]
+        );
+        assert_eq!(merge_highlights(&[], Some((1..3, s))), vec![(1..3, s)]);
     }
 }

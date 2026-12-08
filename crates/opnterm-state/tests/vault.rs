@@ -296,6 +296,8 @@ fn import_summary_counts_skipped() {
         snippet_duplicates: 0,
         networks: 0,
         network_duplicates: 0,
+        scripts: 0,
+        script_duplicates: 0,
         folders: 1,
         hosts: 3,
         credentials: 0,

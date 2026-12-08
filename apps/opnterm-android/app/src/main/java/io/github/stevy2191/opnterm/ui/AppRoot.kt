@@ -68,6 +68,7 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
                     LaunchedEffect(Unit) { state.go(Screen.Tools) }
                 }
             }
+            Screen.Scripts -> ScriptsScreen(state)
             is Screen.Files -> {
                 val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
                 val open = sessions.find { it.id == screen.sessionId }

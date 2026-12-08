@@ -56,6 +56,8 @@ pub struct WorkspaceSnapshot {
     pub snippets: Vec<Snippet>,
     /// WireGuard networks (never their device-local keys).
     pub networks: Vec<crate::network::Network>,
+    /// The script library (#18).
+    pub scripts: Vec<crate::scripts::Script>,
 }
 
 /// The key for a new folder (`folder`) or host placed after the last one of
@@ -249,6 +251,16 @@ impl WorkspaceRepo<'_> {
         self.check_ws(s.workspace)?;
         self.save(RecordKind::Snippet, s.id.0, s)
     }
+    pub fn save_script(&self, s: &crate::scripts::Script) -> Result<(), StoreError> {
+        self.check_ws(s.workspace)?;
+        self.save(RecordKind::Script, s.id.0, s)
+    }
+    /// The script library, by name.
+    pub fn scripts(&self) -> Result<Vec<crate::scripts::Script>, StoreError> {
+        let mut v: Vec<crate::scripts::Script> = self.load(RecordKind::Script)?;
+        v.sort_by(|a, b| crate::order::natural_cmp(&a.name, &b.name));
+        Ok(v)
+    }
     /// Workspace-level defaults; the record id is the workspace id.
     pub fn save_workspace_defaults(&self, d: &HostSettings) -> Result<(), StoreError> {
         self.save(RecordKind::WorkspaceDefaults, self.workspace.0, d)
@@ -356,6 +368,7 @@ impl WorkspaceRepo<'_> {
             credentials: self.credentials()?,
             known_hosts: self.known_hosts()?,
             snippets: self.snippets()?,
+            scripts: self.scripts()?,
             networks: self.networks()?,
         })
     }

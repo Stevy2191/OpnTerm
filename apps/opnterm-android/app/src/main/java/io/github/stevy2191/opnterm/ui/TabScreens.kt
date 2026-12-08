@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
@@ -143,6 +144,9 @@ fun ToolsScreen(state: AppState) {
                 }
             }
             Row(Icons.Filled.Code, "Snippets", "Commands to send to a session in one tap") { state.go(Screen.Snippets) }
+            Row(Icons.Filled.Description, "Scripts", "Your script library: import, edit and export .sh, .ps1, .py and .rhai files") {
+                state.go(Screen.Scripts)
+            }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
             Row(Icons.Filled.Dns, "Services", "Start, stop and read the logs of a host's systemd services") {
                 val with = hosts.filter { it.hasServices() }

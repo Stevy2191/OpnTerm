@@ -419,6 +419,7 @@ mod tests {
         lab.defaults.tmux = Inheritable::Value(true);
         lab.defaults.font_size = Inheritable::Value(15.0);
         WorkspaceView {
+            scripts: Vec::new(),
             networks: Vec::new(),
             workspace: Some(Workspace {
                 id,

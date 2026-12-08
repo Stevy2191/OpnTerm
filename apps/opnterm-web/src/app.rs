@@ -117,6 +117,8 @@ pub(crate) enum Pane {
     Discovery,
     /// What runs and is kept on the server for this account (#76).
     Server,
+    /// The shown workspace's script library (#18).
+    Scripts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

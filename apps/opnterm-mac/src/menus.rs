@@ -10,10 +10,10 @@ use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     AddWorkspace, BackUpOpnTerm, CloseTab, Copy, ExportWorkspace, Find, FocusDashboardFilter,
     FocusHostSearch, ImportHosts, ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard,
-    OpenDiscovery, OpenDockerTool, OpenFilesHere, OpenServer, OpenServicesTool, OpenSettings,
-    OpenTmuxSessions, Paste, PreviousTab, Quit, RestoreFromBackup, SaveTabAsHost, ScanNetwork,
-    SplitDown, SplitRight, SwitchAccount, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut,
-    ZoomReset,
+    OpenDiscovery, OpenDockerTool, OpenFilesHere, OpenScripts, OpenServer, OpenServicesTool,
+    OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, RestoreFromBackup, SaveTabAsHost,
+    ScanNetwork, SplitDown, SplitRight, SwitchAccount, ToggleSidebar, ToggleSnippets, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -160,6 +160,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Dashboard", OpenDashboard),
                 MenuItem::action("Discovery", OpenDiscovery),
                 MenuItem::action("Server", OpenServer),
+                MenuItem::action("Scripts", OpenScripts),
                 MenuItem::separator(),
                 MenuItem::action("Bigger", ZoomIn),
                 MenuItem::action("Smaller", ZoomOut),

@@ -63,6 +63,8 @@ sealed interface Screen {
     /** The host's systemd services (#107); Back returns to Tools. */
     data class Services(val hostId: String) : Screen
     data class Docker(val hostId: String) : Screen
+    /** The script library (#18); Back returns to Tools. */
+    data object Scripts : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */

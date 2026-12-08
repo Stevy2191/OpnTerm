@@ -18,6 +18,7 @@ mod look;
 mod networks;
 mod quick;
 mod screen;
+mod scripts;
 mod server;
 mod server_page;
 mod server_sessions;

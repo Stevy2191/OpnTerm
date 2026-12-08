@@ -202,6 +202,8 @@ pub enum Change {
     Folder(Box<Folder>),
     Credential(Box<Credential>),
     Snippet(Box<Snippet>),
+    /// A script in the library (#18).
+    Script(Box<opnterm_core::scripts::Script>),
     /// A WireGuard network from an imported file (never a device's key).
     Network(Box<Network>),
     KnownHost(WorkspaceId, KnownHostEntry),
@@ -305,6 +307,11 @@ pub fn apply(
         Change::Snippet(s) => {
             check_ws(view, s.workspace, s.workspace)?;
             put(cache, s.workspace, RecordKind::Snippet, s.id.0, json(&*s)?)
+        }
+        Change::Script(s) => {
+            check_ws(view, s.workspace, s.workspace)?;
+            opnterm_core::scripts::check(&s).map_err(|e| e.to_string())?;
+            put(cache, s.workspace, RecordKind::Script, s.id.0, json(&*s)?)
         }
         Change::Network(n) => {
             check_ws(view, n.workspace, n.workspace)?;

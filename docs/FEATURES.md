@@ -445,6 +445,28 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   is given to sudo on its input; in Shell, sudo asks for it in the terminal). A host
   without Docker says so.
 
+**Script library** (#18)
+- Keep your own `.sh`, `.ps1`, `.py` and `.rhai` scripts in a workspace. On the
+  desktop, View > Scripts, the command palette or **Script library…** under the
+  Snippets panel opens the Scripts tab; on the web page, the palette or **Script
+  library…** under the snippets; on the phone, **Tools > Scripts**.
+- **Import…** takes one or more files (or drop them on the tab or the page), **New**
+  starts from a short template. Each script has a name, a description, a kind (Shell,
+  Bash, PowerShell, Python or Rhai, found from the file's extension, else its `#!`
+  line) and **Show for** (a device type, as for snippets).
+- The editor colours comments, strings, keywords, variables, numbers and parameters.
+  **Save**, **Revert**, **Duplicate**, **Export…** and **Delete** (asks first).
+- **Parameters** are listed: `# @param name What it is` lines at the top of the file
+  (`// @param` in Rhai), and `{name}` in shell and PowerShell scripts (not `${VAR}`).
+  `# @description` fills in the description on import.
+- **Export** gives back the file as it was imported, byte for byte: UTF-8, UTF-8 with
+  a byte order mark, or UTF-16, and its own line ends (an edited CRLF file is saved
+  with CRLF).
+- Scripts are kept encrypted in the workspace's vault, sync with server workspaces,
+  and go in workspace exports and backups. A script may be up to 128 KiB. Host
+  scripts run with the rights of the user OpnTerm signs in as. Running scripts is
+  #19; this release keeps, edits and syncs them.
+
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
 

@@ -69,6 +69,7 @@ fn sample(ws: WorkspaceId, secret: &str) -> WorkspaceSnapshot {
     WorkspaceSnapshot {
         networks: Vec::new(),
         snippets: Vec::new(),
+        scripts: Vec::new(),
         folders: vec![folder(ws, 1, None, "F1"), folder(ws, 2, Some(1), "F2")],
         hosts: vec![h10, host(ws, 11, Some(1), "mid", "10.0.0.11"), h12],
         credentials: vec![cred(ws, 20, secret)],
@@ -265,6 +266,7 @@ fn bundle_with_conflict(ws: WorkspaceId) -> ExportBundle {
     ExportBundle {
         networks: Vec::new(),
         snippets: Vec::new(),
+        scripts: Vec::new(),
         format: 1,
         app_version: "t".into(),
         folders: vec![],
@@ -837,4 +839,46 @@ fn importing_never_turns_on_server_sessions() {
             f.name
         );
     }
+}
+
+#[test]
+fn export_includes_scripts_byte_for_byte() {
+    use opnterm_core::scripts::{encode, import};
+    let ws = WorkspaceId(n(1000));
+    let mut snap = sample(ws, "s");
+    let mut ps: Vec<u8> = vec![0xFF, 0xFE];
+    ps.extend("Get-Date\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+    snap.scripts = vec![
+        import(ws, "date.ps1", &ps).unwrap(),
+        import(ws, "up.sh", b"#!/bin/sh\nuptime\n").unwrap(),
+    ];
+    let whole = read_export(
+        &export(&snap, &Selection::default(), &plain()).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(whole.scripts.len(), 2);
+    // Through the file and back: the same bytes.
+    assert_eq!(encode(&whole.scripts[0]), ps);
+    let sel = Selection {
+        folders: vec![FolderId(n(1))],
+        hosts: vec![],
+    };
+    let part = read_export(&export(&snap, &sel, &plain()).unwrap(), None).unwrap();
+    assert!(part.scripts.is_empty());
+
+    // Import remaps ids and skips a script that is already there.
+    let e = env();
+    e.repo()
+        .save_script(&import(e.ws, "UP.sh", b"#!/bin/sh\nuptime\n").unwrap())
+        .unwrap();
+    let old_id = whole.scripts[0].id;
+    let p = apply_import(whole, &e.repo(), None, ConflictPolicy::KeepBoth, false).unwrap();
+    assert_eq!((p.scripts, p.script_duplicates), (2, 1));
+    let got = e.repo().scripts().unwrap();
+    assert_eq!(got.len(), 2);
+    let date = got.iter().find(|s| s.name == "date").unwrap();
+    assert_eq!(date.workspace, e.ws);
+    assert_ne!(date.id, old_id);
+    assert_eq!(encode(date), ps);
 }

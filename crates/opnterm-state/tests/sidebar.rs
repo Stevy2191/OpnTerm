@@ -317,6 +317,7 @@ fn host_rows_show_user_at_address() {
     let mut p22 = host(w.id, None, "p22", "web.example.net", 4);
     p22.port = Some(22);
     let snap = WorkspaceSnapshot {
+        scripts: Vec::new(),
         folders: vec![net],
         hosts: vec![sw, lab, v6, p22],
         credentials: vec![cred],

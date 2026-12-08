@@ -949,3 +949,37 @@ async fn pulling_again_passes_over_what_is_already_here() {
     assert_eq!(b.snap(ws), before);
     assert_eq!(b.store.sync_skipped(b.account.0).unwrap(), None);
 }
+
+/// Scripts (#18) reach a second device, the largest the library takes
+/// included, byte-for-byte; an edit and a delete follow.
+#[tokio::test]
+async fn scripts_reach_a_second_device() {
+    use opnterm_core::scripts::{MAX_SCRIPT_BYTES, check, encode, import};
+    let (server, a, b, ws, _) = setup();
+    let mut text = b"#!/bin/bash\n# @param host Where\n".to_vec();
+    while text.len() < MAX_SCRIPT_BYTES - 64 {
+        text.extend_from_slice(b"echo \"line\\t$1\" {host}\n");
+    }
+    let big = import(ws, "big.sh", &text).unwrap();
+    check(&big).unwrap();
+    let mut ps: Vec<u8> = vec![0xFF, 0xFE];
+    ps.extend("Get-Date\r\n".encode_utf16().flat_map(u16::to_le_bytes));
+    let small = import(ws, "date.ps1", &ps).unwrap();
+    a.repo(ws).save_script(&big).unwrap();
+    a.repo(ws).save_script(&small).unwrap();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!((r.pushed, r.rejected.len()), (2, 0));
+    b.round(&server).await.unwrap();
+    let got = b.repo(ws).scripts().unwrap();
+    assert_eq!(got, [big.clone(), small.clone()]);
+    assert_eq!(encode(&got[0]), text);
+    assert_eq!(encode(&got[1]), ps);
+
+    let mut edited = small.clone();
+    edited.body.push_str("Get-Host\r\n");
+    b.repo(ws).save_script(&edited).unwrap();
+    b.repo(ws).delete(big.id.0).unwrap();
+    b.round(&server).await.unwrap();
+    a.round(&server).await.unwrap();
+    assert_eq!(a.repo(ws).scripts().unwrap(), [edited]);
+}

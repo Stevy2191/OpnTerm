@@ -162,6 +162,7 @@ pub fn plan_send(
                     | TabKind::Metrics(_)
                     | TabKind::Discovery
                     | TabKind::Server
+                    | TabKind::Scripts
             )
         }) && terminal_tabs(*id)
     });

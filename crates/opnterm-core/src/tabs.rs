@@ -33,6 +33,8 @@ pub enum TabKind {
     /// accounts: sessions, kept hosts, scheduled snippets (one per window,
     /// #86).
     Server,
+    /// The script library of a workspace (one per window, #18).
+    Scripts,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -77,6 +79,8 @@ pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
 pub const DISCOVERY_TAB_TITLE: &str = "Discovery";
 /// Title of the Server tab.
 pub const SERVER_TAB_TITLE: &str = "Server";
+/// Title of the Scripts tab.
+pub const SCRIPTS_TAB_TITLE: &str = "Scripts";
 
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
@@ -283,6 +287,24 @@ impl Workbench {
             return (id, false);
         }
         let id = self.open(TabKind::Discovery, DISCOVERY_TAB_TITLE.to_string());
+        self.set_status(id, TabStatus::Connected);
+        (id, true)
+    }
+
+    /// Shows the Scripts tab (#18): activates the open one, or opens it in
+    /// the focused pane (one per window). Returns the tab and whether it
+    /// was opened now.
+    pub fn open_scripts(&mut self) -> (TabId, bool) {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Scripts)
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return (id, false);
+        }
+        let id = self.open(TabKind::Scripts, SCRIPTS_TAB_TITLE.to_string());
         self.set_status(id, TabStatus::Connected);
         (id, true)
     }

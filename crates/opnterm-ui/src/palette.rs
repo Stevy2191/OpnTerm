@@ -32,6 +32,7 @@ pub enum PaletteTarget {
     Dashboard,
     Server,
     Discovery,
+    Scripts,
     Settings,
     NewHost,
     ImportSshConfig,
