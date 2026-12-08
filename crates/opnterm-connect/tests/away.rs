@@ -215,17 +215,40 @@ async fn endpoint(
     server
 }
 
+/// The remembered ways are one map per process: a test that forgets them
+/// all (`network_changed`) runs alone, the others together.
+static ROUTES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 struct Setup {
+    /// Shared, or held alone by the test that forgets the ways.
+    _routes: RoutesGuard,
     _server: Arc<Tunnel>,
     manager: Arc<NetworkManager>,
     network: Network,
     key: NetworkKey,
 }
 
+#[allow(dead_code)]
+enum RoutesGuard {
+    Shared(tokio::sync::RwLockReadGuard<'static, ()>),
+    Alone(tokio::sync::RwLockWriteGuard<'static, ()>),
+}
+
 impl Setup {
     /// A network "Home", used as `use_when` says, whose peer relays as
     /// `relays` says.
     async fn new(use_when: UseNetwork, relays: &[(u16, u16)]) -> Setup {
+        let routes = RoutesGuard::Shared(ROUTES.read().await);
+        Self::with(routes, use_when, relays).await
+    }
+
+    /// Like [`Self::new`], with no other test running meanwhile.
+    async fn alone(use_when: UseNetwork, relays: &[(u16, u16)]) -> Setup {
+        let routes = RoutesGuard::Alone(ROUTES.write().await);
+        Self::with(routes, use_when, relays).await
+    }
+
+    async fn with(routes: RoutesGuard, use_when: UseNetwork, relays: &[(u16, u16)]) -> Setup {
         let relays = relays
             .iter()
             .map(|&(port, to)| (port, SocketAddr::from(([127, 0, 0, 1], to))))
@@ -246,6 +269,7 @@ impl Setup {
             .into_network(WorkspaceId::new(), "Home");
         network.use_when = use_when;
         Setup {
+            _routes: routes,
             _server: server,
             manager: Arc::new(NetworkManager::with_timeouts(
                 Duration::from_secs(5),
@@ -424,7 +448,7 @@ async fn away_telnet_uses_network() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs docker"]
 async fn cache_cleared_on_network_change() {
-    let s = Setup::new(UseNetwork::OnlyWhenAway, &[(HOME_SSHD, HOME_SSHD)]).await;
+    let s = Setup::alone(UseNetwork::OnlyWhenAway, &[(HOME_SSHD, HOME_SSHD)]).await;
     let saved = home_key_at(HOME_SSHD).await;
     let t = target(host(Protocol::Ssh, HOME_SSHD), vec![saved], s.dialer());
     let p = Arc::new(Asking::default());

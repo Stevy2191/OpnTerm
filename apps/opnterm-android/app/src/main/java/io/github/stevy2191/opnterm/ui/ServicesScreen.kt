@@ -82,10 +82,10 @@ import uniffi.opnterm_mobile.servicesShown
 fun HostInfo.hasServices(): Boolean =
     protocol == "ssh" && about.features.any { it.key == "services" && it.on }
 
-private sealed interface Listing {
-    data object Loading : Listing
-    data object NoSystemd : Listing
-    data class Ready(val all: List<ServiceInfo>) : Listing
+private sealed interface SvcListing {
+    data object Loading : SvcListing
+    data object NoSystemd : SvcListing
+    data class Ready(val all: List<ServiceInfo>) : SvcListing
 }
 
 private enum class Pane(val title: String) { STATUS("Status"), LOGS("Logs"), UNIT("Unit file") }
@@ -111,7 +111,7 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
     DisposableEffect(conn) { onDispose { conn.session?.disconnect() } }
     val status by conn.status.collectAsStateWithLifecycle()
     val prompts by conn.prompts.collectAsStateWithLifecycle()
-    var listing by remember { mutableStateOf<Listing>(Listing.Loading) }
+    var listing by remember { mutableStateOf<SvcListing>(SvcListing.Loading) }
     var pinned by remember { mutableStateOf<List<String>>(emptyList()) }
     var filter by remember { mutableStateOf(ServicesFilter.ALL) }
     var search by remember { mutableStateOf("") }
@@ -146,9 +146,9 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
         val r = withContext(Dispatchers.IO) { runCatching { conn.session?.servicesList() } }
         r.onSuccess { l ->
             when (l) {
-                is ServicesListing.NoSystemd -> listing = Listing.NoSystemd
+                is ServicesListing.NoSystemd -> listing = SvcListing.NoSystemd
                 is ServicesListing.Services -> {
-                    listing = Listing.Ready(l.list)
+                    listing = SvcListing.Ready(l.list)
                     selected = selected?.let { s -> l.list.find { it.unit == s.unit } ?: s }
                 }
                 null -> {}
@@ -255,7 +255,7 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
                 },
                 navigationIcon = { IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
-                    if (listing is Listing.Ready) {
+                    if (listing is SvcListing.Ready) {
                         IconButton(enabled = !busy, onClick = { scope.launch { reload(); loadPane() } }) { Icon(Icons.Filled.Refresh, "Refresh") }
                     }
                 },
@@ -264,7 +264,7 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             when (val l = listing) {
-                Listing.Loading -> if (note == null) {
+                SvcListing.Loading -> if (note == null) {
                     Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.padding(4.dp))
                         Text("Connecting to ${host.name}…")
@@ -272,12 +272,12 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
                 } else {
                     NoteText(note)
                 }
-                Listing.NoSystemd -> Text(
+                SvcListing.NoSystemd -> Text(
                     "This host does not use systemd (no systemctl), so it has no services to show here.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(24.dp),
                 )
-                is Listing.Ready -> {
+                is SvcListing.Ready -> {
                     val s = selected
                     if (s == null) {
                         ServiceList(
