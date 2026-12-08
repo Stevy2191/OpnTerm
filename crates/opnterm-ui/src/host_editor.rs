@@ -103,6 +103,8 @@ pub struct HostEditor {
     /// About tab (#103): a new tag, the notes; General: the sudo password.
     tag_input: Entity<TextField>,
     notes: Entity<TextField>,
+    /// "Files open in" (#103).
+    files_path: Entity<TextField>,
     sudo: Entity<TextField>,
     open_dropdown: Option<&'static str>,
     errors: Vec<String>,
@@ -249,6 +251,11 @@ impl HostEditor {
                 .multiline()
                 .placeholder("Anything worth knowing about this host")
         });
+        let files_path = cx.new(|cx| {
+            TextField::new(form.settings.about.files_path.as_deref().unwrap_or(""), cx)
+                .mono()
+                .placeholder("~ (the home folder)")
+        });
         let sudo = cx.new(|cx| {
             let f = TextField::new("", cx).masked();
             if form.settings.about.sudo_password.is_some() {
@@ -322,6 +329,7 @@ impl HostEditor {
             proxy_command,
             tag_input,
             notes,
+            files_path,
             sudo,
             open_dropdown: None,
             errors: Vec::new(),

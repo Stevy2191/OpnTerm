@@ -62,19 +62,25 @@ with Browser(1500, 950) as b:
     b.js("document.querySelector('.snippets-toggle').click()")
     b.wait("!!document.querySelector('aside.snippets .new-snippet')", "the snippets panel")
     for name, body, show in [("greet", "echo snip-{word}-$((1+1))", None),
-                             ("ios version", "show version", "Cisco IOS")]:
+                             ("ios version", "show version", "Cisco IOS"),
+                             ("key only", "echo key-only", "host:modern-key")]:
         b.js("document.querySelector('aside.snippets .new-snippet').click()")
         b.dialog("New snippet", "the snippet editor")
         b.js("window.__set('Name', %s)" % json.dumps(name))
         b.js("window.__set('Commands', %s)" % json.dumps(body))
-        if show:
+        if show and show.startswith("host:"):
+            # For hosts (#103): only in that host's terminals.
+            b.js("window.__pick('For hosts', %s)" % json.dumps(show[5:]))
+            b.wait("[...document.querySelectorAll('.modal .chip')].some(c => c.innerText.startsWith(%s))"
+                   % json.dumps(show[5:]), "the host chip")
+        elif show:
             b.js("window.__pick('Show for', %s)" % json.dumps(show))
         b.save()
         b.wait("!document.querySelector('.modal')", "snippet " + name)
     # With the page shown, the panel lists every snippet of the workspace.
-    b.wait("[...document.querySelectorAll('aside.snippets .snippet .name')].length == 2", "both snippets")
+    b.wait("[...document.querySelectorAll('aside.snippets .snippet .name')].length == 3", "all three snippets")
     b.js("document.querySelector('.snippets-toggle').click()")
-    print("2 two snippets, one for Cisco IOS only")
+    print("2 three snippets, one for Cisco IOS only, one for modern-key only")
 
     b.row_menu("modern-key", "Edit\u2026")
     b.wait("!!window.__label('Device type (highlighting)')", "the device type field")
@@ -146,7 +152,7 @@ with Browser(1500, 950) as b:
     time.sleep(0.5)
     assert in_panes("snip-pick-2") == [True, False, False]
     b.js("document.querySelector('aside.snippets .show-all').click()")
-    assert cards() == ["greet", "ios version"], cards()
+    assert cards() == ["greet", "ios version", "key only"], cards()
     print("6 snippets: this tab, all tabs (after asking), a picked tab; Show all")
 
     # Drag the third pane's tab from the title bar onto the first pane.

@@ -114,6 +114,8 @@ pub(crate) struct AboutForm {
     pub about: RwSignal<HostAbout>,
     tag: RwSignal<String>,
     notes: RwSignal<String>,
+    /// "Files open in" (#103).
+    files_path: RwSignal<String>,
     sudo: NodeRef<html::Input>,
 }
 
@@ -123,6 +125,7 @@ impl AboutForm {
             about: RwSignal::new(about.clone()),
             tag: RwSignal::new(String::new()),
             notes: RwSignal::new(about.notes.clone()),
+            files_path: RwSignal::new(about.files_path.clone().unwrap_or_default()),
             sudo: NodeRef::new(),
         }
     }
@@ -144,6 +147,8 @@ impl AboutForm {
         self.add_typed_tag();
         let mut a = self.about.get_untracked();
         a.notes = self.notes.get_untracked().trim_end().to_string();
+        let path = self.files_path.get_untracked().trim().to_string();
+        a.files_path = (!path.is_empty() && path != "~").then_some(path);
         if let Some(pw) = self
             .sudo
             .get_untracked()
@@ -314,6 +319,19 @@ pub(crate) fn about_tab(
             </p>
             {features}
         </div>
+        <label>
+            "Files open in"
+            <input
+                type="text"
+                class="mono"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="~ (the home folder)"
+                prop:value=move || f.files_path.get()
+                on:input=move |ev| f.files_path.set(event_target_value(&ev))
+            />
+        </label>
+        <p class="caption">"The folder Files shows first on this host, e.g. /var/log."</p>
         <label>
             "Notes"
             <textarea

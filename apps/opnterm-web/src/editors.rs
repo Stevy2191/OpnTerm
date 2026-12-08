@@ -2206,6 +2206,50 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
         }
         v
     };
+    // Only for these hosts (#103); empty: every host.
+    let hosts = RwSignal::new(base.as_ref().map(|b| b.hosts.clone()).unwrap_or_default());
+    let ws_hosts = move || {
+        ctx.rev.track();
+        let mut v: Vec<(HostId, String)> = ctx
+            .with_ws(|w| w.hosts.iter().map(|h| (h.id, h.name.clone())).collect())
+            .unwrap_or_default();
+        v.sort_by_key(|(_, n)| n.to_lowercase());
+        v
+    };
+    let host_chips = move || {
+        let names = ws_hosts();
+        hosts
+            .get()
+            .into_iter()
+            .map(|id| {
+                let name = names
+                    .iter()
+                    .find(|(h, _)| *h == id)
+                    .map_or_else(|| "a deleted host".to_string(), |(_, n)| n.clone());
+                view! {
+                    <span class="chip">
+                        {name.clone()}
+                        <button
+                            type="button"
+                            class="chip-x"
+                            aria-label=format!("Remove {name}")
+                            on:click=move |_| hosts.update(|v| v.retain(|h| *h != id))
+                        >
+                            "\u{d7}"
+                        </button>
+                    </span>
+                }
+            })
+            .collect_view()
+    };
+    let host_options = move || {
+        let chosen = hosts.get();
+        ws_hosts()
+            .into_iter()
+            .filter(|(id, _)| !chosen.contains(id))
+            .map(|(id, n)| view! { <option value=id.0.to_string()>{n}</option> })
+            .collect_view()
+    };
     let asks = move || {
         let vars = opnterm_web_core::core::snippets::placeholders(&body_text.get());
         if vars.is_empty() {
@@ -2232,6 +2276,7 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
             return error.set(Some("Enter the commands to send.".into()));
         }
         let s = Snippet {
+            hosts: hosts.get_untracked(),
             id: snippet_id,
             workspace: ws,
             name: n,
@@ -2305,6 +2350,31 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
         <p class="caption">
             "\u{201c}Show for\u{201d} limits a snippet to terminals highlighted as that device type."
         </p>
+        <label>
+            "For hosts"
+            <div class="chips">
+                {move || hosts.with(Vec::is_empty).then_some(view! { <span class="chip">"Every host"</span> })}
+                {host_chips}
+            </div>
+            <select
+                aria-label="Add a host"
+                prop:value=""
+                on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    if let Ok(u) = uuid::Uuid::parse_str(&v) {
+                        hosts.update(|h| {
+                            if !h.contains(&HostId(u)) {
+                                h.push(HostId(u));
+                            }
+                        });
+                    }
+                }
+            >
+                <option value="">"Add a host\u{2026}"</option>
+                {host_options}
+            </select>
+        </label>
+        <p class="caption">"Offered only in these hosts\u{2019} terminals. None: every host."</p>
     };
     modal(Parts {
         title: Signal::derive(move || {

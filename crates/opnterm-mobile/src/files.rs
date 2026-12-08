@@ -219,6 +219,18 @@ pub fn remote_file_name(path: String) -> String {
     file_name(&path)
 }
 
+/// Where Files opens: the host's "Files open in" folder (#103) made
+/// absolute against `home` (`~` and relative paths), else `home`.
+#[uniffi::export]
+pub fn files_start(files_path: String, home: String) -> String {
+    let p = files_path.trim();
+    if p.is_empty() {
+        home
+    } else {
+        opnterm_core::files::remote_resolve(p, &home, &home)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +239,15 @@ mod tests {
     fn parents_and_names() {
         assert_eq!(parent_path("/home/me/notes.txt".into()), "/home/me");
         assert_eq!(parent_path("/home".into()), "/");
+        assert_eq!(files_start("".into(), "/home/me".into()), "/home/me");
+        assert_eq!(
+            files_start("~/logs".into(), "/home/me".into()),
+            "/home/me/logs"
+        );
+        assert_eq!(
+            files_start("/var/log".into(), "/home/me".into()),
+            "/var/log"
+        );
         assert_eq!(parent_path("/".into()), "/");
         assert_eq!(parent_path("/srv/www/".into()), "/srv");
         assert!(

@@ -40,6 +40,8 @@ impl HostEditor {
                 .chain(typed.split(',')),
         );
         self.form.settings.about.notes = self.notes.read(cx).text().trim_end().to_string();
+        let path = self.files_path.read(cx).text().trim().to_string();
+        self.form.settings.about.files_path = (!path.is_empty() && path != "~").then_some(path);
         let sudo = self.sudo.read(cx).text().to_string();
         if !sudo.is_empty() {
             self.form.settings.about.sudo_password = Some(Secret::from(sudo));
@@ -333,6 +335,19 @@ impl HostEditor {
         }
 
         let notes = field("Notes", div().h(px(120.0)).child(self.notes.clone()), theme);
+        let files_path = field(
+            "Files open in",
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(self.files_path.clone())
+                .child(caption(
+                    "The folder Files shows first on this host, e.g. /var/log. Empty: the home folder.",
+                    theme,
+                )),
+            theme,
+        );
 
         div()
             .flex()
@@ -342,6 +357,7 @@ impl HostEditor {
             .child(look)
             .child(parent)
             .child(features)
+            .child(files_path)
             .child(notes)
             .into_any_element()
     }

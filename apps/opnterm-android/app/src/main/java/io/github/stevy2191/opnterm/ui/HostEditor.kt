@@ -140,6 +140,12 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     var sudoRemoved by rememberSaveable { mutableStateOf(false) }
     // Features set here: key to on/off; absent is automatic.
     var features by remember { mutableStateOf<Map<String, Boolean>>(about?.features?.filter { it.set }?.associate { it.key to it.on } ?: emptyMap()) }
+    var filesPath by rememberSaveable { mutableStateOf(about?.filesPath ?: "") }
+    // Terminal and keepalive, Tunnels, Metrics (#103): what is inherited,
+    // and the host's own values being edited.
+    var sectionsInfo by remember { mutableStateOf<uniffi.opnterm_mobile.HostSectionsInfo?>(null) }
+    var draft by remember { mutableStateOf<SectionsDraft?>(null) }
+    var profiles by remember { mutableStateOf<List<uniffi.opnterm_mobile.ProfileChoice>>(emptyList()) }
     var newFolder by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var tested by remember { mutableStateOf<String?>(null) }
@@ -147,6 +153,18 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         state.reloadCredentials()
         picks = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkChoices(host?.id) } }
             .getOrDefault(emptyList())
+    }
+    LaunchedEffect(workspaceId, folderId) {
+        if (workspaceId.isEmpty()) return@LaunchedEffect
+        runCatching {
+            withContext(Dispatchers.Default) {
+                state.core.hostSections(host?.id, workspaceId, folderId) to state.core.deviceProfiles()
+            }
+        }.onSuccess { (info, p) ->
+            sectionsInfo = info
+            profiles = p
+            if (draft == null) draft = SectionsDraft(info)
+        }
     }
     LaunchedEffect(network) {
         outcome = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkOutcome(host?.id, network) } }
@@ -215,7 +233,9 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             thenThrough = if (jump.isEmpty()) emptyList() else thenThrough,
             automatic = onServer && automatic,
             features = listOf("terminal", "files", "tmux", "tunnels").map { FeatureSetting(it, features[it]) },
+            filesPath = filesPath,
         ),
+        sections = draft?.input(),
         credentialId = when {
             protocol != "ssh" -> null
             signIn == "credential" -> credentialId
@@ -486,14 +506,52 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                     }
                 }
 
+                // ----- Terminal and keepalive -----
+                HorizontalDivider()
+                SectionTitle("Terminal and keepalive")
                 if (protocol == "ssh") {
-                    // ----- Terminal -----
-                    HorizontalDivider()
-                    SectionTitle("Terminal")
                     SwitchRow("Start in tmux", "Programs keep running when the connection drops; running sessions are offered first.", tmux) {
                         tmux = it
                         tmuxChanged = true
                     }
+                }
+                val info = sectionsInfo
+                val d = draft
+                if (info != null && d != null) {
+                    TerminalSettings(info, d, profiles, protocol == "ssh")
+                }
+                if (protocol == "ssh") {
+                    // ----- Files -----
+                    HorizontalDivider()
+                    SectionTitle("Files")
+                    OutlinedTextField(
+                        filesPath, { filesPath = it },
+                        label = { Text("Files open in") },
+                        placeholder = { Text("~ (the home folder)") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Caption("The folder Files shows first on this host, e.g. /var/log.")
+                    // ----- Tunnels -----
+                    if (d != null) {
+                        HorizontalDivider()
+                        SectionTitle("Tunnels")
+                        TunnelSettings(d)
+                    }
+                }
+                // ----- Metrics -----
+                if (info != null && d != null) {
+                    HorizontalDivider()
+                    SectionTitle("Metrics")
+                    InheritSwitch("Collect metrics", d.metrics, info.metrics.inherited) { d.metrics = it }
+                    Caption("Status, load and alerts on the Dashboard and the server's monitoring.")
+                }
+                // ----- Snippets -----
+                if (host != null) {
+                    HorizontalDivider()
+                    SectionTitle("Snippets")
+                    HostSnippets(state, host.workspaceId, host.id)
                 }
                 // ----- Network -----
                 if (picks.size > 2 || network is NetworkChoice.Through) {

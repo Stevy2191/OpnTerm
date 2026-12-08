@@ -383,6 +383,10 @@ pub struct HostAbout {
     /// it as This device (the relay, end to end).
     #[serde(default)]
     pub automatic: bool,
+    /// The folder Files opens in on this host (#103); `None`: the home
+    /// folder.
+    #[serde(default)]
+    pub files_path: Option<String>,
 }
 
 /// `text`'s tags as kept: trimmed, without a leading `#`, at most

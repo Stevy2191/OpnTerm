@@ -416,6 +416,7 @@ fn newer_database_is_refused_without_being_modified() {
 
 fn snippet(ws: WorkspaceId, name: &str, key: &OrderKey) -> Snippet {
     Snippet {
+        hosts: Vec::new(),
         id: SnippetId::new(),
         workspace: ws,
         name: name.into(),

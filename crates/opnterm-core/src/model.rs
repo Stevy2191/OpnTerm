@@ -523,6 +523,18 @@ pub struct Snippet {
     #[serde(default)]
     pub profile: Option<String>,
     pub order_key: OrderKey,
+    /// Only for these hosts (#103): offered in their terminals and listed in
+    /// their host editor. Empty: every host.
+    #[serde(default)]
+    pub hosts: Vec<HostId>,
+}
+
+impl Snippet {
+    /// Offered in a terminal of host `host` (`None`: not a saved host, e.g.
+    /// the local shell or a quick connection: only snippets for every host).
+    pub fn fits_host(&self, host: Option<HostId>) -> bool {
+        self.hosts.is_empty() || host.is_some_and(|h| self.hosts.contains(&h))
+    }
 }
 
 #[cfg(test)]

@@ -210,6 +210,7 @@ fn fill(d: &mut AppData, ws: WorkspaceId) {
     })
     .unwrap();
     d.save_snippet(&Snippet {
+        hosts: Vec::new(),
         id: SnippetId::new(),
         workspace: ws,
         name: "interfaces".into(),

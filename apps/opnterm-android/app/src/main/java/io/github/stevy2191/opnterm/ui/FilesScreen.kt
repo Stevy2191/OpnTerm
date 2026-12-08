@@ -117,7 +117,8 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
         val r = withContext(Dispatchers.IO) {
             runCatching {
                 val f = open.session!!.openFiles()
-                f to (path ?: f.home())
+                // The host's "Files open in" folder (#103), else home.
+                f to (path ?: uniffi.opnterm_mobile.filesStart(open.host.about.filesPath, f.home()))
             }
         }
         r.onSuccess { (f, home) -> files = f; path = home }

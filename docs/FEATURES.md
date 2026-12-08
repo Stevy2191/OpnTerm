@@ -79,7 +79,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   put it under, tags, pin, colour and icon, notes), Connect from (Automatic, This
   phone, Server), Sign in with (Password, Key, a saved credential, or None), Sudo
   password, Jump hosts, **Test connection** (connects and signs in, asking nothing: a
-  host key not trusted yet says so), Features, Terminal, Network and Tunnels.
+  host key not trusted yet says so), Features, Terminal and keepalive (keepalive,
+  scrollback, font size, session logging, device profile, Start in tmux, Fill sudo
+  password, each inherited until set), Files, Tunnels (port forwards, start as a tunnel),
+  Metrics, Snippets and Network.
 - **Search** (the magnifier on Home) finds open sessions, hosts (by name, address, user
   or folder) and snippets (by name or commands) in what the switcher shows: a session
   shows, a host connects, a snippet opens Snippets on it.
@@ -122,6 +125,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - **Features** (in About): Terminal, Files, tmux and Tunnels, worked out from the host
   (SSH has Files; Start in tmux turns tmux on; port forwards turn Tunnels on) until you
   set one. On the phone each shows as a pill on the host's row that opens it.
+- **Snippets for some hosts** (#103): a snippet's **For hosts** limits it to the
+  terminals of those hosts (empty: every host), on the desktop, the web page and the
+  phone. On the phone, a host's editor lists its snippets and makes a new one for it.
+- **Files open in** (a host's About; Files on the phone): the folder Files shows first
+  on that host, e.g. `/var/log` or `~/logs`. Empty: the home folder.
 - **Jump hosts:** after the first (Connect through), more can follow in order (up to
   three in all), each connecting through the one before.
 - **Connect from: Automatic** (hosts with server sessions on): the app checks for 1.5

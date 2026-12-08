@@ -9,7 +9,7 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::*, px,
 };
-use opnterm_core::ids::{SnippetId, WorkspaceId};
+use opnterm_core::ids::{HostId, SnippetId, WorkspaceId};
 use opnterm_core::model::Snippet;
 use opnterm_core::order::OrderKey;
 use opnterm_state::{AppData, placeholders};
@@ -31,6 +31,10 @@ pub struct SnippetDialog {
     /// `(profile id, label)`; `None` is "Any device".
     profiles: Vec<(Option<String>, String)>,
     profile: Option<String>,
+    /// Only for these hosts (#103); empty: every host.
+    hosts: Vec<HostId>,
+    /// Types a host's name to add it.
+    host_search: Entity<TextField>,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -45,7 +49,8 @@ impl Focusable for SnippetDialog {
 
 impl SnippetDialog {
     /// `existing`: the snippet to edit (`None`: a new one, or a copy when
-    /// `copy` is given).
+    /// `copy` is given). `for_host`: a new one starts as only for it.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         data: Entity<AppData>,
         workspace: WorkspaceId,
@@ -53,6 +58,7 @@ impl SnippetDialog {
         copy: Option<Snippet>,
         profiles: Vec<(Option<String>, String)>,
         default_profile: Option<String>,
+        for_host: Option<HostId>,
         cx: &mut Context<Self>,
     ) -> Self {
         let start = existing.as_ref().or(copy.as_ref());
@@ -63,6 +69,9 @@ impl SnippetDialog {
         };
         let body_text = start.map(|s| s.body.clone()).unwrap_or_default();
         let profile = start.map_or(default_profile, |s| s.profile.clone());
+        let hosts = start.map_or_else(|| for_host.into_iter().collect(), |s| s.hosts.clone());
+        let host_search =
+            cx.new(|cx| TextField::new("", cx).placeholder("Type a host\u{2019}s name to add it"));
         let name = cx.new(|cx| TextField::new(&name_text, cx).placeholder("Interface status"));
         let body = cx.new(|cx| {
             TextField::new(&body_text, cx)
@@ -70,11 +79,22 @@ impl SnippetDialog {
                 .multiline()
                 .placeholder("show ip interface brief")
         });
-        let subs = vec![cx.subscribe(&name, |this: &mut Self, _, e, cx| match e {
-            TextFieldEvent::Submit => this.save(cx),
-            TextFieldEvent::Cancel => cx.emit(Dismissed),
-            TextFieldEvent::Changed => {}
-        })];
+        let subs = vec![
+            cx.subscribe(&name, |this: &mut Self, _, e, cx| match e {
+                TextFieldEvent::Submit => this.save(cx),
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => {}
+            }),
+            cx.subscribe(&host_search, |this: &mut Self, _, e, cx| match e {
+                TextFieldEvent::Submit => {
+                    if let Some((id, _)) = this.host_matches(cx).first() {
+                        this.add_host(*id, cx);
+                    }
+                }
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => cx.notify(),
+            }),
+        ];
         SnippetDialog {
             data,
             workspace,
@@ -83,9 +103,44 @@ impl SnippetDialog {
             body,
             profiles,
             profile,
+            hosts,
+            host_search,
             error: None,
             _subs: subs,
         }
+    }
+
+    /// The workspace's hosts, `(id, name)`, by name.
+    fn workspace_hosts(&self, cx: &App) -> Vec<(HostId, String)> {
+        let mut v: Vec<_> = self
+            .data
+            .read(cx)
+            .snapshot(self.workspace)
+            .map(|s| s.hosts.iter().map(|h| (h.id, h.name.clone())).collect())
+            .unwrap_or_default();
+        v.sort_by_key(|(_, n): &(HostId, String)| n.to_lowercase());
+        v
+    }
+
+    /// Hosts matching what is typed, not chosen yet (at most 6).
+    fn host_matches(&self, cx: &App) -> Vec<(HostId, String)> {
+        let q = self.host_search.read(cx).text().trim().to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        self.workspace_hosts(cx)
+            .into_iter()
+            .filter(|(id, n)| !self.hosts.contains(id) && n.to_lowercase().contains(&q))
+            .take(6)
+            .collect()
+    }
+
+    fn add_host(&mut self, id: HostId, cx: &mut Context<Self>) {
+        if !self.hosts.contains(&id) {
+            self.hosts.push(id);
+        }
+        self.host_search.update(cx, |f, cx| f.set_text("", cx));
+        cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -106,6 +161,7 @@ impl SnippetDialog {
                 name,
                 body,
                 profile: self.profile.clone(),
+                hosts: self.hosts.clone(),
                 ..s.clone()
             },
             None => {
@@ -123,6 +179,7 @@ impl SnippetDialog {
                     body,
                     profile: self.profile.clone(),
                     order_key: OrderKey::between(last.as_ref(), None),
+                    hosts: self.hosts.clone(),
                 }
             }
         };
@@ -179,6 +236,61 @@ impl Render for SnippetDialog {
                     })),
             );
         }
+        let names = self.workspace_hosts(cx);
+        let chip = |id: (&'static str, usize), label: String, on: bool| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(13.0))
+                .border_1()
+                .cursor_pointer()
+                .when(on, |d| {
+                    d.bg(theme.accent_soft)
+                        .border_color(theme.accent)
+                        .text_color(theme.text)
+                })
+                .when(!on, |d| {
+                    d.border_color(theme.border).text_color(theme.text_muted)
+                })
+                .child(label)
+        };
+        let mut host_chips = div().flex().flex_row().flex_wrap().gap(px(6.0)).child(
+            chip(
+                ("snippet-every-host", 0),
+                "Every host".into(),
+                self.hosts.is_empty(),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.hosts.clear();
+                cx.notify();
+            })),
+        );
+        for (i, id) in self.hosts.iter().enumerate() {
+            let id = *id;
+            let name = names
+                .iter()
+                .find(|(h, _)| *h == id)
+                .map_or_else(|| "a deleted host".to_string(), |(_, n)| n.clone());
+            host_chips = host_chips.child(
+                chip(("snippet-host", i), format!("{name}  \u{d7}"), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.hosts.retain(|h| *h != id);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let mut matches = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        for (i, (id, name)) in self.host_matches(cx).into_iter().enumerate() {
+            matches = matches.child(
+                chip(("snippet-host-add", i), format!("+ {name}"), false)
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_host(id, cx))),
+            );
+        }
         let vars = placeholders(self.body.read(cx).text());
         backdrop().child(
             modal_panel(560.0, &theme)
@@ -209,6 +321,17 @@ impl Render for SnippetDialog {
                             &theme,
                         ))
                         .child(field("Show for", chips, &theme))
+                        .child(field(
+                            "For hosts",
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(host_chips)
+                                .child(self.host_search.clone())
+                                .child(matches),
+                            &theme,
+                        ))
                         .children(self.error.clone().map(|e| error_text(e, &theme))),
                 )
                 .child(

@@ -70,6 +70,7 @@ impl Core {
                 on_server: None,
                 about: None,
                 credential_id: None,
+                sections: None,
             })?;
             return self
                 .hosts()?

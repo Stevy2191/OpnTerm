@@ -117,6 +117,7 @@ fn apply_synced_clears_dirty_and_sets_base() {
         version: 4,
         deleted: false,
         payload: serde_json::to_vec(&Snippet {
+            hosts: Vec::new(),
             id: SnippetId(id),
             workspace: ws,
             name: "s".into(),

@@ -34,23 +34,27 @@ pub fn SnippetsPanel() -> impl IntoView {
     let toast: RwSignal<Option<(u32, String)>> = RwSignal::new(None);
     let toasts = StoredValue::new(0u32);
 
-    // The shown tab's workspace and highlighting profile; with the page
-    // shown, the sidebar's workspace (every snippet in it).
+    // The shown tab's workspace, highlighting profile and host; with the
+    // page shown, the sidebar's workspace (every snippet in it).
     let context = move || {
         let Some(id) = terms.active.get() else {
-            return ctx.workspace_id().map(|ws| (ws, None));
+            return ctx.workspace_id().map(|ws| (ws, None, None));
         };
-        let ws = terms
+        let (ws, host) = terms
             .tabs
-            .with(|t| t.iter().find(|t| t.id == id).map(|t| t.workspace))?;
+            .with(|t| t.iter().find(|t| t.id == id).map(|t| (t.workspace, t.host)))?;
         let profile = terms
             .styling
             .with(|s| s.get(&id).and_then(|s| s.profile.clone()));
-        Some((ws, profile))
+        Some((ws, profile, Some(host)))
+    };
+    // For this tab's device type and host (#103).
+    let fits = move |s: &Snippet, profile: &Option<String>, host| {
+        (s.profile.is_none() || s.profile == *profile) && s.fits_host(host)
     };
     let on_page = move || terms.active.get().is_none();
     let all_snippets = move || {
-        let Some((ws, _)) = context() else {
+        let Some((ws, _, _)) = context() else {
             return Vec::new();
         };
         ctx.rev.track();
@@ -58,11 +62,11 @@ pub fn SnippetsPanel() -> impl IntoView {
             .unwrap_or_default()
     };
     let shown = move || {
-        let profile = context().and_then(|c| c.1);
+        let (profile, host) = context().map(|c| (c.1, c.2)).unwrap_or_default();
         let everything = show_all.get() || on_page();
         all_snippets()
             .into_iter()
-            .filter(|s| everything || s.profile.is_none() || s.profile == profile)
+            .filter(|s| everything || fits(s, &profile, host))
             .collect::<Vec<_>>()
     };
     // Snippets kept for other device types.
@@ -70,10 +74,10 @@ pub fn SnippetsPanel() -> impl IntoView {
         if on_page() {
             return 0;
         }
-        let profile = context().and_then(|c| c.1);
+        let (profile, host) = context().map(|c| (c.1, c.2)).unwrap_or_default();
         all_snippets()
             .iter()
-            .filter(|s| s.profile.is_some() && s.profile != profile)
+            .filter(|s| !fits(s, &profile, host))
             .count()
     };
     let picked = move || terms.bench.with(|b| b.selected().len());
@@ -183,7 +187,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                     title="New snippet"
                     aria-label="New snippet"
                     on:click=move |_| {
-                        if let Some((ws, _)) = context() {
+                        if let Some((ws, _, _)) = context() {
                             ctx.workspace.set(Some(ws));
                         }
                         ctx.open(Dialog::Snippet(None));
@@ -331,7 +335,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                         if show_all.get() {
                             "Show only this device\u{2019}s".to_string()
                         } else {
-                            format!("Show all ({} for other devices)", hidden())
+                            format!("Show all ({} for other devices or hosts)", hidden())
                         }
                     }}
                 </button>

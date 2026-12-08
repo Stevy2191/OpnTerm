@@ -111,6 +111,10 @@ pub struct HostInput {
     /// asked when connecting). `None`: its own password or key, as above.
     #[uniffi(default = None)]
     pub credential_id: Option<String>,
+    /// Terminal and keepalive, Tunnels and Metrics (#103): `None` leaves
+    /// them.
+    #[uniffi(default = None)]
+    pub sections: Option<crate::host_sections::HostSectionsInput>,
 }
 
 #[derive(uniffi::Object)]
@@ -571,6 +575,9 @@ impl Core {
         if let Some(about) = input.about {
             crate::hosts_about::apply_about(&mut host, about, &snap.hosts, &snap.folders)?;
         }
+        if let Some(sections) = &input.sections {
+            crate::host_sections::apply_sections(&mut host.settings, sections, protocol)?;
+        }
         if host_choice(&host) != input.network || existing.is_none() {
             host.settings.network = setting_of(&input.network, &snap.networks)?;
         }
@@ -1018,6 +1025,7 @@ mod tests {
             on_server: None,
             about: None,
             credential_id: None,
+            sections: None,
         }
     }
 
@@ -1092,6 +1100,7 @@ mod tests {
             sudo_password: Some("s3cret".into()),
             then_through: vec![pve.clone()],
             automatic: true,
+            files_path: None,
             features: vec![FeatureSetting {
                 key: "files".into(),
                 on: Some(false),
@@ -1228,6 +1237,7 @@ mod tests {
             sudo_password: None,
             then_through: Vec::new(),
             automatic: false,
+            files_path: None,
             features: Vec::new(),
         }
     }

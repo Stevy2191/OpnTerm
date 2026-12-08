@@ -49,6 +49,7 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         on_server: None,
         about: None,
         credential_id: None,
+        sections: None,
     }
 }
 
@@ -135,6 +136,7 @@ fn two_phones_link_and_sync() {
     // Snippets: one saved on A in the server's workspace reaches B, an
     // edit on B comes back, and the phone's own stays on the phone.
     a.save_snippet(SnippetInput {
+        host_ids: None,
         id: None,
         name: "phone only".into(),
         body: "uptime".into(),
@@ -142,6 +144,7 @@ fn two_phones_link_and_sync() {
     })
     .unwrap();
     a.save_snippet(SnippetInput {
+        host_ids: None,
         id: None,
         name: "Bounce port".into(),
         body: "int {port}\nshut\nno shut".into(),
@@ -158,6 +161,7 @@ fn two_phones_link_and_sync() {
         ("Bounce port", ws_a.as_str())
     );
     b.save_snippet(SnippetInput {
+        host_ids: None,
         id: Some(on_b[0].id.clone()),
         name: "Bounce".into(),
         body: "int {port}".into(),
@@ -499,6 +503,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             on_server: Some(true),
             about: None,
             credential_id: None,
+            sections: None,
         })
         .unwrap();
     let h = phone
@@ -554,6 +559,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             on_server: Some(false),
             about: None,
             credential_id: None,
+            sections: None,
         })
         .unwrap();
     rt.block_on(async {

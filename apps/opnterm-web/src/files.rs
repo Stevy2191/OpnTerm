@@ -288,8 +288,20 @@ impl Fx {
             // Back to the folder that was open, after a reconnect.
             let home = home.unwrap_or_else(|_| "/".into());
             self.home.set(home.clone());
+            // Else the host's "Files open in" folder (#103), else home.
             let cwd = self.cwd.get_untracked();
-            let start = if cwd.is_empty() { home } else { cwd };
+            let own = self
+                .ctx
+                .with_workspace(self.workspace, |w| {
+                    w.host(self.host)
+                        .and_then(|h| h.settings.about.files_path.clone())
+                })
+                .flatten();
+            let start = match (cwd.is_empty(), own) {
+                (false, _) => cwd,
+                (true, Some(p)) => remote_resolve(&p, &home, &home),
+                (true, None) => home,
+            };
             self.go(start, false);
         });
     }

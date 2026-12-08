@@ -60,6 +60,8 @@ pub struct HostAboutInfo {
     pub sign_in: String,
     /// The saved credential it signs in with.
     pub credential_id: Option<String>,
+    /// The folder Files opens in (#103); empty: home.
+    pub files_path: String,
 }
 
 /// A feature set on the host (`on`) or left automatic (`None`).
@@ -87,6 +89,9 @@ pub struct HostAboutInput {
     pub then_through: Vec<String>,
     pub automatic: bool,
     pub features: Vec<FeatureSetting>,
+    /// The folder Files opens in (#103): `None` leaves it, empty: home.
+    #[uniffi(default = None)]
+    pub files_path: Option<String>,
 }
 
 /// A colour or an icon to choose from.
@@ -166,6 +171,7 @@ pub(crate) fn about_info(h: &Host, hosts: &[Host], tmux: bool) -> HostAboutInfo 
             opnterm_core::model::CredentialChoice::Saved(id) => Some(id.0.to_string()),
             _ => None,
         },
+        files_path: a.files_path.clone().unwrap_or_default(),
     }
 }
 
@@ -233,6 +239,10 @@ pub(crate) fn apply_about(
         }
     }
     a.automatic = input.automatic;
+    if let Some(p) = input.files_path {
+        let p = p.trim();
+        a.files_path = (!p.is_empty() && p != "~").then(|| p.to_string());
+    }
     for f in input.features {
         if let Some(feat) = Feature::ALL.into_iter().find(|x| x.key() == f.key) {
             a.features.set(feat, f.on);

@@ -253,7 +253,9 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
                     Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
                 }
                 LazyColumn(Modifier.weight(1f)) {
-                    val byWorkspace = filtered(snippets, query).groupBy { it.workspaceId }
+                    // Only the snippets for every host or for this one (#103).
+                    val forHost = snippets.filter { it.hostIds.isEmpty() || current.host.id in it.hostIds }
+                    val byWorkspace = filtered(forHost, query).groupBy { it.workspaceId }
                     byWorkspace.forEach { (wsId, inWorkspace) ->
                         if (byWorkspace.size > 1 || inWorkspace.first().synced) {
                             item(key = "w$wsId") { WorkspaceHeader(inWorkspace.first(), start = 0.dp) }
@@ -400,17 +402,27 @@ private fun WorkspaceHeader(sn: SnippetInfo, start: androidx.compose.ui.unit.Dp 
     )
 }
 
+/**
+ * A new snippet or changes to one. `forHost` (a new one from a host's
+ * editor): it starts as only for that host, in its workspace.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun SnippetEditor(
+internal fun SnippetEditor(
     state: AppState,
     snippet: SnippetInfo?,
     onDismiss: () -> Unit,
+    forHost: ForHost? = null,
     onSave: (SnippetInput) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf(snippet?.name ?: "") }
     var body by rememberSaveable { mutableStateOf(snippet?.body ?: "") }
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
-    var workspaceId by rememberSaveable { mutableStateOf(state.defaultWorkspace()) }
+    var workspaceId by rememberSaveable { mutableStateOf(forHost?.workspaceId ?: state.defaultWorkspace()) }
+    val allHosts by state.hosts.collectAsStateWithLifecycle()
+    var hostIds by rememberSaveable { mutableStateOf(snippet?.hostIds ?: listOfNotNull(forHost?.hostId)) }
+    val ws = snippet?.workspaceId ?: workspaceId ?: workspaces.firstOrNull()?.id
+    val wsHosts = allHosts.filter { it.workspaceId == ws }.sortedBy { it.name.lowercase() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (snippet == null) "New snippet" else "Edit snippet") },
@@ -418,13 +430,13 @@ private fun SnippetEditor(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 // Where a new snippet goes, once a server is linked: a synced
                 // workspace's snippets are on the web and the desktop too.
-                if (snippet == null && workspaces.size > 1) {
+                if (snippet == null && forHost == null && workspaces.size > 1) {
                     Text("Workspace", style = MaterialTheme.typography.labelMedium)
                     val current = workspaces.firstOrNull { it.id == workspaceId } ?: workspaces.first()
                     Picker(
                         current.name + (current.server?.let { " (synced)" } ?: ""),
                         workspaces.map { (it.name + (it.server?.let { " (synced)" } ?: "")) to it.id },
-                    ) { workspaceId = it }
+                    ) { workspaceId = it; hostIds = emptyList() }
                 }
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
@@ -441,6 +453,25 @@ private fun SnippetEditor(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // For hosts (#103): offered only in their terminals.
+                Text("For hosts", style = MaterialTheme.typography.labelMedium)
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (hostIds.isEmpty()) {
+                        androidx.compose.material3.AssistChip(onClick = {}, label = { Text("Every host") })
+                    }
+                    hostIds.forEach { id ->
+                        androidx.compose.material3.InputChip(
+                            selected = true,
+                            onClick = { hostIds = hostIds - id },
+                            label = { Text(wsHosts.firstOrNull { it.id == id }?.name ?: "a deleted host") },
+                            trailingIcon = { Icon(Icons.Filled.Close, "Remove") },
+                        )
+                    }
+                }
+                val more = wsHosts.filter { it.id !in hostIds }
+                if (more.isNotEmpty()) {
+                    Picker("Add a host\u2026", more.map { it.name to it.id }) { hostIds = hostIds + it }
+                }
             }
         },
         confirmButton = {
@@ -451,6 +482,7 @@ private fun SnippetEditor(
                         name = name,
                         body = body,
                         workspaceId = if (snippet == null) workspaceId ?: workspaces.firstOrNull()?.id else null,
+                        hostIds = hostIds,
                     ),
                 )
             }) { Text("Save") }

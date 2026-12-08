@@ -29,6 +29,8 @@ pub struct SnippetInfo {
     /// The workspace syncs with a server (the snippet is on the web and
     /// the desktop too).
     pub synced: bool,
+    /// Only for these hosts (#103); empty: every host.
+    pub host_ids: Vec<String>,
 }
 
 /// A new snippet (`id` empty) or changes to one.
@@ -40,6 +42,10 @@ pub struct SnippetInput {
     /// Where a new snippet goes (`None`: the phone's own workspace). An
     /// edited snippet stays where it is.
     pub workspace_id: Option<String>,
+    /// Only for these hosts (#103): `None` leaves it (a new snippet: every
+    /// host), `Some([])`: every host.
+    #[uniffi(default = None)]
+    pub host_ids: Option<Vec<String>>,
 }
 
 fn info(s: &Snippet, workspace: &str, synced: bool) -> SnippetInfo {
@@ -52,6 +58,7 @@ fn info(s: &Snippet, workspace: &str, synced: bool) -> SnippetInfo {
         workspace_id: s.workspace.0.to_string(),
         workspace: workspace.to_string(),
         synced,
+        host_ids: s.hosts.iter().map(|h| h.0.to_string()).collect(),
     }
 }
 
@@ -143,10 +150,18 @@ impl Core {
                 body: String::new(),
                 profile: None,
                 order_key: OrderKey::between(list.iter().map(|s| &s.order_key).max(), None),
+                hosts: Vec::new(),
             },
         };
         snippet.name = name;
         snippet.body = input.body;
+        if let Some(ids) = &input.host_ids {
+            snippet.hosts = ids
+                .iter()
+                .map(|h| Uuid::parse_str(h).map(opnterm_core::ids::HostId))
+                .collect::<Result<_, _>>()
+                .map_err(|_| MobileError::NotFound)?;
+        }
         data.save_snippet(&snippet)?;
         Ok(snippet.id.0.to_string())
     }
@@ -196,6 +211,7 @@ mod tests {
                 name: "Bounce port".into(),
                 body: "conf t\nint {port}\nshut\nno shut\nend".into(),
                 workspace_id: None,
+                host_ids: None,
             })
             .unwrap();
         core.save_snippet(SnippetInput {
@@ -203,6 +219,7 @@ mod tests {
             name: "Uptime".into(),
             body: "uptime".into(),
             workspace_id: None,
+            host_ids: None,
         })
         .unwrap();
         let list = core.snippets().unwrap();
@@ -214,6 +231,7 @@ mod tests {
             name: "Bounce".into(),
             body: "int {port} {vlan}".into(),
             workspace_id: None,
+            host_ids: None,
         })
         .unwrap();
         let edited = core
@@ -234,6 +252,7 @@ mod tests {
                 name: " ".into(),
                 body: "x".into(),
                 workspace_id: None,
+                host_ids: None,
             })
             .is_err()
         );

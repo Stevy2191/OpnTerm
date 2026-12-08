@@ -1033,8 +1033,12 @@ impl Shell {
                 let name = opnterm_ui::Profiles::lib(cx).get(&id)?.name.clone();
                 Some((id, name))
             });
+        let host = wb
+            .active_tab()
+            .and_then(|t| self.host_tabs.get(&t))
+            .map(|h| h.host);
         self.snippets
-            .update(cx, |p, cx| p.set_context(ws, profile, selected, cx));
+            .update(cx, |p, cx| p.set_context(ws, profile, host, selected, cx));
     }
 
     /// The command palette, over tabs, hosts, snippets, pages and actions.
@@ -2500,7 +2504,8 @@ impl Shell {
     }
 
     /// Opens the host's Files tab, at `start_at` on the server when given
-    /// (from "Files here"), else in the home folder.
+    /// (from "Files here"), else in the host's "Files open in" folder, else
+    /// in the home folder.
     fn open_files(
         &mut self,
         workspace: WorkspaceId,
@@ -2513,10 +2518,18 @@ impl Shell {
             .read(cx)
             .snapshot(workspace)
             .and_then(|s| s.hosts.iter().find(|h| h.id == host))
-            .map(|h| (h.name.clone(), h.protocol));
-        let Some((name, protocol)) = found else {
+            .map(|h| {
+                (
+                    h.name.clone(),
+                    h.protocol,
+                    h.settings.about.files_path.clone(),
+                )
+            });
+        let Some((name, protocol, files_path)) = found else {
             return;
         };
+        // "Files here" wins; else the host's own folder (#103), else home.
+        let start_at = start_at.or(files_path);
         if protocol != Protocol::Ssh {
             return;
         }

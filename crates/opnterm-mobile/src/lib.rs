@@ -10,6 +10,7 @@ mod core;
 mod credentials;
 mod error;
 mod files;
+mod host_sections;
 mod hosts_about;
 mod keys;
 mod networks;

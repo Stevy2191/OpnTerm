@@ -11,7 +11,7 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, Task,
     Window, anchored, deferred, div, prelude::*, px,
 };
-use opnterm_core::ids::{SnippetId, WorkspaceId};
+use opnterm_core::ids::{HostId, SnippetId, WorkspaceId};
 use opnterm_core::model::Snippet;
 use opnterm_state::{AppData, SendTarget, placeholders, preview_lines, render};
 
@@ -45,6 +45,8 @@ pub struct SnippetsPanel {
     workspace: Option<WorkspaceId>,
     /// The active tab's highlighting profile: `(id, name)`.
     profile: Option<(String, String)>,
+    /// The active tab's saved host (snippets for other hosts are hidden).
+    host: Option<HostId>,
     selected: usize,
     target: SendTarget,
     show_all: bool,
@@ -63,6 +65,7 @@ impl SnippetsPanel {
             modals,
             workspace: None,
             profile: None,
+            host: None,
             selected: 0,
             target: SendTarget::ThisTab,
             show_all: false,
@@ -73,17 +76,21 @@ impl SnippetsPanel {
     }
 
     /// What the window shows now: the workspace whose snippets to list, the
-    /// active tab's profile and how many tabs are selected.
+    /// active tab's profile and saved host, and how many tabs are selected.
     pub fn set_context(
         &mut self,
         workspace: Option<WorkspaceId>,
         profile: Option<(String, String)>,
+        host: Option<HostId>,
         selected: usize,
         cx: &mut Context<Self>,
     ) {
-        if (self.workspace, &self.profile, self.selected) != (workspace, &profile, selected) {
+        if (self.workspace, &self.profile, self.host, self.selected)
+            != (workspace, &profile, host, selected)
+        {
             self.workspace = workspace;
             self.profile = profile;
+            self.host = host;
             self.selected = selected;
             if selected == 0 && self.target == SendTarget::Selected {
                 self.target = SendTarget::ThisTab;
@@ -130,7 +137,9 @@ impl SnippetsPanel {
         let profiles = Self::profile_choices(cx);
         // New snippets show for every device until the user narrows them.
         let default = None;
-        let view = cx.new(|cx| SnippetDialog::new(data, ws, existing, copy, profiles, default, cx));
+        // ...and every host.
+        let view =
+            cx.new(|cx| SnippetDialog::new(data, ws, existing, copy, profiles, default, None, cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
@@ -343,7 +352,9 @@ impl Render for SnippetsPanel {
             .map(|ws| self.data.read(cx).snippets(ws).to_vec())
             .unwrap_or_default();
         let profile_id = self.profile.as_ref().map(|p| p.0.clone());
-        let fits = |s: &Snippet| s.profile.is_none() || s.profile == profile_id;
+        let host = self.host;
+        let fits =
+            |s: &Snippet| (s.profile.is_none() || s.profile == profile_id) && s.fits_host(host);
         let hidden = all.iter().filter(|s| !fits(s)).count();
         let shown: Vec<&Snippet> = all.iter().filter(|s| self.show_all || fits(s)).collect();
 
@@ -400,7 +411,7 @@ impl Render for SnippetsPanel {
             let label = if self.show_all {
                 "Show only this device\u{2019}s".to_string()
             } else {
-                format!("Show all ({hidden} for other devices)")
+                format!("Show all ({hidden} for other devices or hosts)")
             };
             list = list.child(
                 div()

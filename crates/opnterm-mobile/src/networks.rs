@@ -770,6 +770,7 @@ mod tests {
             on_server: None,
             about: None,
             credential_id: None,
+            sections: None,
         })
         .unwrap()
     }

@@ -49,6 +49,7 @@ fn home(d: &mut AppData) -> opnterm_core::ids::WorkspaceId {
     h.settings.credential = CredentialChoice::Saved(c.id);
     d.save_host(&h).unwrap();
     d.save_snippet(&Snippet {
+        hosts: Vec::new(),
         id: opnterm_core::ids::SnippetId::new(),
         workspace: id,
         name: "uptime".into(),
