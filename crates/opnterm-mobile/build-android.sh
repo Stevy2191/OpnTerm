@@ -19,6 +19,10 @@ cd "$ROOT"
 export CARGO_PROFILE_DEV_DEBUG=0
 flags=()
 [ "$PROFILE" = release ] && flags+=(--release)
+# The copies from a previous run are stripped (below) and have no UniFFI
+# metadata left; cargo-ndk doesn't copy again when Cargo had nothing to
+# rebuild, so remove them first.
+rm -f "$JNI"/*/libopnterm_mobile.so
 cargo ndk -t arm64-v8a -t x86_64 -P "$MIN_SDK" -o "$JNI" \
   build "${flags[@]}" -p opnterm-mobile --lib
 
