@@ -16,6 +16,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Sell
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
@@ -83,6 +101,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun HostsScreen(state: AppState) {
     val hosts by state.hosts.collectAsStateWithLifecycle()
+    val folders by state.folders.collectAsStateWithLifecycle()
     val open by state.sessions.sessions.collectAsStateWithLifecycle()
     val error by state.error.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
@@ -91,51 +110,147 @@ fun HostsScreen(state: AppState) {
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     val editing = editingId?.let { id -> hosts.find { it.id == id } }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<HostInfo?>(null) }
+    var deleting by remember { mutableStateOf<List<HostInfo>>(emptyList()) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     val pinned by state.pinned.collectAsStateWithLifecycle()
     val scope by state.scope.collectAsStateWithLifecycle()
     val servers by state.servers.collectAsStateWithLifecycle()
+    val statuses by state.hostStatus.collectAsStateWithLifecycle()
+    val parts by state.rowParts.collectAsStateWithLifecycle()
+    val sort by state.hostSort.collectAsStateWithLifecycle()
+    val lastConnected by state.lastConnected.collectAsStateWithLifecycle()
+    val cards by state.serverCards.collectAsStateWithLifecycle()
+    var filter by remember { mutableStateOf(HostFilter()) }
+    var menu by remember { mutableStateOf(false) }
+    var showFilter by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
+    var customizing by remember { mutableStateOf(false) }
+    var showAlerts by remember { mutableStateOf(false) }
+    var quick by remember { mutableStateOf(false) }
+    var credentials by remember { mutableStateOf(false) }
+    // Select hosts: the chosen ids; Reorder hosts: arrows on each row.
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var reordering by rememberSaveable { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
+    // The server's view of each host, kept fresh while the list shows.
+    LaunchedEffect(servers.map { it.id to it.status }) {
+        while (true) {
+            state.reloadHostStatus()
+            state.reloadServerCards()
+            kotlinx.coroutines.delay(60_000)
+        }
+    }
+    val alerts = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.mapNotNull { cards[it.id] }.flatMap { it.alerts }
+    val inScope = hosts.filter { h -> state.inScope(scope, h.workspaceId, h.synced, servers) }
+    val several = inScope.map { it.workspaceId }.distinct().size > 1
+    val rows = buildHostRows(
+        inScope, folders, query, filter, sort, pinned, statuses, lastConnected, collapsed,
+    ) { h -> if (several || h.synced) AppState.workspaceLabel(h.workspace, h.workspaceId, servers) else null }
+    val chosen = hosts.filter { it.id in selected }
+    fun endSelect() {
+        selecting = false
+        selected = emptySet()
+    }
 
-    androidx.activity.compose.BackHandler { state.go(Screen.Home) }
+    androidx.activity.compose.BackHandler {
+        when {
+            selecting -> endSelect()
+            reordering -> reordering = false
+            else -> state.go(Screen.Home)
+        }
+    }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Hosts") },
-                actions = {
-                    ScopeSwitch(state)
-                    LockButton(state)
-                },
-            )
-        },
-        floatingActionButton = {
-            if (hosts.isNotEmpty()) {
-                ExtendedFloatingActionButton(
-                    onClick = { adding = true },
-                    icon = { Icon(Icons.Filled.Add, null) },
-                    text = { Text("New host") },
+            if (selecting) {
+                TopAppBar(
+                    navigationIcon = { IconButton(onClick = { endSelect() }) { Icon(Icons.Filled.Close, "Stop selecting") } },
+                    title = { Text("${selected.size} selected") },
+                    actions = {
+                        IconButton(enabled = chosen.any { it.canConnect }, onClick = {
+                            chosen.filter { it.canConnect }.forEach { state.connect(it) }
+                            endSelect()
+                        }) { Icon(Icons.Filled.Terminal, "Connect") }
+                        IconButton(enabled = chosen.isNotEmpty(), onClick = { moving = true }) { Icon(Icons.AutoMirrored.Filled.DriveFileMove, "Move to a folder or workspace") }
+                        IconButton(enabled = chosen.isNotEmpty(), onClick = {
+                            val on = chosen.any { it.id !in pinned }
+                            chosen.forEach { state.setPinned(it.id, on) }
+                        }) { Icon(Icons.Filled.PushPin, "Pin or unpin") }
+                        IconButton(enabled = chosen.isNotEmpty(), onClick = { tagging = true }) { Icon(Icons.Filled.Sell, "Add a tag") }
+                        IconButton(enabled = chosen.isNotEmpty(), onClick = { deleting = chosen }) { Icon(Icons.Filled.Delete, "Delete") }
+                    },
+                )
+            } else {
+                TopAppBar(
+                    title = { Text(if (reordering) "Reorder hosts" else "Hosts") },
+                    navigationIcon = {
+                        if (reordering) IconButton(onClick = { reordering = false }) { Icon(Icons.Filled.Check, "Done reordering") }
+                    },
+                    actions = {
+                        ScopeSwitch(state)
+                        if (cards.isNotEmpty()) {
+                            IconButton(onClick = { showAlerts = true }) {
+                                BadgedBox(badge = { if (alerts.isNotEmpty()) Badge { Text("${alerts.size}") } }) {
+                                    Icon(Icons.Filled.Notifications, "Notifications")
+                                }
+                            }
+                        }
+                        IconButton(onClick = { state.go(Screen.Search) }) { Icon(Icons.Filled.Search, "Search") }
+                        IconButton(onClick = { quick = true }) { Icon(Icons.Filled.Bolt, "Quick connect") }
+                        IconButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New host") }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Select hosts") }, onClick = { menu = false; reordering = false; selecting = true })
+                                DropdownMenuItem(text = { Text("Reorder hosts") }, onClick = {
+                                    menu = false
+                                    selecting = false
+                                    reordering = true
+                                    // The user's own order is what moves.
+                                    state.setHostSort("custom")
+                                })
+                                DropdownMenuItem(text = { Text("Customize list") }, onClick = { menu = false; customizing = true })
+                                DropdownMenuItem(text = { Text("Credentials") }, onClick = { menu = false; credentials = true })
+                                DropdownMenuItem(text = { Text("Refresh") }, onClick = {
+                                    menu = false
+                                    state.reloadHosts()
+                                    state.reloadHostStatus()
+                                    state.syncNow()
+                                })
+                                DropdownMenuItem(text = { Text("Lock") }, onClick = { menu = false; state.lock() })
+                            }
+                        }
+                    },
                 )
             }
         },
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(bottom = 88.dp)) {
             item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    placeholder = { Text("Search hosts") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        leadingIcon = { Icon(Icons.Filled.FilterList, null) },
+                        placeholder = { Text("Filter hosts, or #tag") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { showFilter = true }) {
+                        BadgedBox(badge = { if (filter.active) Badge { Text("${filter.count}") } }) {
+                            Icon(Icons.Filled.Tune, "Filter")
+                        }
+                    }
+                    IconButton(onClick = { showSort = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
+                }
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
-            val shown = hosts.filter { h ->
-                state.inScope(scope, h.workspaceId, h.synced, servers)
-            }.filter { h ->
-                query.isBlank() || listOf(h.name, h.address, h.folder ?: "").any { it.contains(query.trim(), ignoreCase = true) }
-            }
             if (hosts.isEmpty()) {
                 item {
                     Column(
@@ -157,35 +272,54 @@ fun HostsScreen(state: AppState) {
                         }
                     }
                 }
+            } else if (rows.isEmpty()) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("No host matches.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (filter.active) TextButton(onClick = { filter = HostFilter() }) { Text("Clear the filter") }
+                    }
+                }
             }
             val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
-            // A section per workspace once a server is linked.
-            val byWorkspace = shown.groupBy { it.workspaceId }
-            byWorkspace.forEach { (wsId, inWorkspace) ->
-                if (byWorkspace.size > 1 || inWorkspace.first().synced) {
-                    item(key = "w$wsId") { Section(AppState.workspaceLabel(inWorkspace.first().workspace, wsId, servers)) }
-                }
-                inWorkspace.groupBy { it.folder }.forEach { (folder, inFolder) ->
-                    val key = wsId + "/" + (folder ?: "")
-                    val isCollapsed = key in collapsed && query.isBlank()
-                    item(key = "f$key") {
-                        FolderHeader(folder ?: "Hosts", inFolder.size, isCollapsed) {
-                            collapsed = if (key in collapsed) collapsed - key else collapsed + key
-                        }
+            items(rows, key = { it.key }) { row ->
+                when (row) {
+                    is ListRow.Workspace -> Section(row.label)
+                    is ListRow.Folder -> FolderRow(row) {
+                        collapsed = if (row.key in collapsed) collapsed - row.key else collapsed + row.key
                     }
-                    if (!isCollapsed) {
-                        items(inFolder, key = { it.id }) { h ->
-                            HostRow(
-                                h,
-                                connected = h.id in connectedHosts,
-                                onOpen = { state.connect(h) },
-                                onTmux = { state.go(Screen.Tmux(h.id, pick = false)) },
-                                pinned = h.id in pinned,
-                                onPin = { state.setPinned(h.id, h.id !in pinned) },
-                                onEdit = { editingId = h.id },
-                                onDelete = { deleting = h },
-                            )
-                        }
+                    is ListRow.Host -> {
+                        val h = row.host
+                        HostRow(
+                            h,
+                            connected = h.id in connectedHosts,
+                            onOpen = { state.connect(h) },
+                            onTmux = { state.go(Screen.Tmux(h.id, pick = false)) },
+                            pinned = h.id in pinned,
+                            onPin = { state.setPinned(h.id, h.id !in pinned) },
+                            onEdit = { editingId = h.id },
+                            onDelete = { deleting = listOf(h) },
+                            parts = parts,
+                            status = statusOf(h, statuses),
+                            depth = row.depth,
+                            children = row.children,
+                            collapsed = row.collapsed,
+                            onToggle = { collapsed = if (row.key in collapsed) collapsed - row.key else collapsed + row.key },
+                            onFeature = { f ->
+                                when (f) {
+                                    "terminal" -> state.connect(h)
+                                    "files" -> state.openFiles(h)
+                                    "tmux" -> state.go(Screen.Tmux(h.id, pick = false))
+                                    else -> editingId = h.id
+                                }
+                            },
+                            selecting = selecting,
+                            selected = h.id in selected,
+                            onSelect = { selected = if (h.id in selected) selected - h.id else selected + h.id },
+                            reorder = if (!reordering) null else Pair(
+                                row.before?.let { _ -> { state.reorderHost(h.id, row.beforeThat) } },
+                                row.after?.let { a -> { state.reorderHost(h.id, a) } },
+                            ),
+                        )
                     }
                 }
             }
@@ -197,20 +331,203 @@ fun HostsScreen(state: AppState) {
             state = state,
             host = editing,
             onDismiss = { adding = false; editingId = null },
-            onSave = { input -> state.saveHost(input) { adding = false; editingId = null } },
-        )
-    }
-    deleting?.let { h ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete ${h.name}?") },
-            text = { Text("Its saved password is deleted too.") },
-            confirmButton = {
-                TextButton(onClick = { state.deleteHost(h.id); deleting = null }) { Text("Delete") }
+            onSave = { input, pin ->
+                state.saveHost(input) { id ->
+                    if (pin != (id in pinned)) state.setPinned(id, pin)
+                    adding = false
+                    editingId = null
+                }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
+    if (deleting.isNotEmpty()) {
+        val list = deleting
+        AlertDialog(
+            onDismissRequest = { deleting = emptyList() },
+            title = { Text(if (list.size == 1) "Delete ${list[0].name}?" else "Delete ${list.size} hosts?") },
+            text = { Text(if (list.size == 1) "Its saved password is deleted too." else "Their saved passwords are deleted too.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    list.forEach { state.deleteHost(it.id) }
+                    deleting = emptyList()
+                    endSelect()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = emptyList() }) { Text("Cancel") } },
+        )
+    }
+    if (showAlerts) AlertsDialog(alerts) { showAlerts = false }
+    if (showFilter) {
+        HostFilterDialog(inScope, filter, { filter = it }) { showFilter = false }
+    }
+    if (showSort) {
+        AlertDialog(
+            onDismissRequest = { showSort = false },
+            title = { Text("Sort hosts") },
+            text = {
+                Column {
+                    listOf("name" to "Name", "address" to "Address", "last" to "Last connected", "custom" to "My order").forEach { (v, l) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { state.setHostSort(v); showSort = false }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = sort == v, onClick = { state.setHostSort(v); showSort = false })
+                            Text(l)
+                        }
+                    }
+                    Text(
+                        "Pinned hosts come first. My order is the order on the desktop; Reorder hosts changes it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSort = false }) { Text("Close") } },
+        )
+    }
+    if (customizing) {
+        AlertDialog(
+            onDismissRequest = { customizing = false },
+            title = { Text("Customize list") },
+            text = {
+                Column {
+                    Text("What each host row shows.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    AppState.ROW_PARTS.forEach { (key, label) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { state.setRowPart(key, key !in parts) }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, modifier = Modifier.weight(1f))
+                            Switch(checked = key in parts, onCheckedChange = { state.setRowPart(key, it) })
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { customizing = false }) { Text("Done") } },
+        )
+    }
+    if (moving) {
+        MoveHostsDialog(state, chosen, folders, onDismiss = { moving = false }) { ws, folder ->
+            state.moveHosts(chosen.map { it.id }, ws, folder) { moving = false; endSelect() }
+        }
+    }
+    if (tagging) {
+        var tag by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { tagging = false },
+            title = { Text("Add a tag") },
+            text = {
+                OutlinedTextField(tag, { tag = it }, label = { Text("Tag") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(enabled = tag.isNotBlank(), onClick = {
+                    state.tagHosts(chosen.map { it.id }, tag.trim())
+                    tagging = false
+                    endSelect()
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { tagging = false }) { Text("Cancel") } },
+        )
+    }
+    if (quick) QuickConnectSheet(state) { quick = false }
+    if (credentials) CredentialsDialog(state) { credentials = false }
+}
+
+/** Filter by tag, protocol, the server's status, pinned and running on the server. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HostFilterDialog(hosts: List<HostInfo>, filter: HostFilter, onChange: (HostFilter) -> Unit, onDismiss: () -> Unit) {
+    val tags = hosts.flatMap { it.about.tags }.distinct().sortedBy { it.lowercase() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Filter hosts") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (tags.isNotEmpty()) {
+                    Text("Tags", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        tags.forEach { t ->
+                            FilterChip(
+                                selected = t in filter.tags,
+                                onClick = { onChange(filter.copy(tags = if (t in filter.tags) filter.tags - t else filter.tags + t)) },
+                                label = { Text("#$t") },
+                            )
+                        }
+                    }
+                }
+                Text("Protocol", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("ssh" to "SSH", "telnet" to "Telnet").forEach { (v, l) ->
+                        FilterChip(
+                            selected = v in filter.protocols,
+                            onClick = { onChange(filter.copy(protocols = if (v in filter.protocols) filter.protocols - v else filter.protocols + v)) },
+                            label = { Text(l) },
+                        )
+                    }
+                }
+                Text("Status (from the server's monitoring)", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("up" to "Up", "down" to "Down", "unchecked" to "Not checked").forEach { (v, l) ->
+                        FilterChip(
+                            selected = v in filter.status,
+                            onClick = { onChange(filter.copy(status = if (v in filter.status) filter.status - v else filter.status + v)) },
+                            label = { Text(l) },
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = filter.pinned, onClick = { onChange(filter.copy(pinned = !filter.pinned)) }, label = { Text("Pinned") })
+                    FilterChip(selected = filter.onServer, onClick = { onChange(filter.copy(onServer = !filter.onServer)) }, label = { Text("Runs on the server") })
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { if (filter.active) TextButton(onClick = { onChange(HostFilter()) }) { Text("Clear") } },
+    )
+}
+
+/** Move the chosen hosts to a folder of a workspace (another workspace takes what they need along). */
+@Composable
+private fun MoveHostsDialog(
+    state: AppState,
+    chosen: List<HostInfo>,
+    folders: List<uniffi.opnterm_mobile.FolderInfo>,
+    onDismiss: () -> Unit,
+    onMove: (String, String?) -> Unit,
+) {
+    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    var ws by remember { mutableStateOf(chosen.firstOrNull()?.workspaceId ?: workspaces.firstOrNull()?.id ?: "") }
+    var folder by remember { mutableStateOf<String?>(null) }
+    val inWs = folders.filter { it.workspaceId == ws }.sortedBy { it.path.lowercase() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (chosen.size == 1) "Move ${chosen[0].name}" else "Move ${chosen.size} hosts") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (workspaces.size > 1) {
+                    Text("Workspace", style = MaterialTheme.typography.labelMedium)
+                    Picker(
+                        workspaces.firstOrNull { it.id == ws }?.name ?: "Choose",
+                        workspaces.map { it.name + (it.server?.let { " (synced)" } ?: "") to it.id },
+                    ) { ws = it; folder = null }
+                }
+                Text("Folder", style = MaterialTheme.typography.labelMedium)
+                Picker(
+                    inWs.firstOrNull { it.id == folder }?.path ?: "Top of the workspace",
+                    listOf<Pair<String, String?>>("Top of the workspace" to null) + inWs.map { it.path to it.id },
+                ) { folder = it }
+                if (chosen.any { it.workspaceId != ws }) {
+                    Text(
+                        "Hosts going to another workspace take their credentials, host keys and networks along, and are deleted here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = ws.isNotEmpty(), onClick = { onMove(ws, folder) }) { Text("Move") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -220,328 +537,6 @@ internal fun Section(title: String) {
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-    )
-}
-
-@Composable
-private fun FolderHeader(name: String, count: Int, collapsed: Boolean, onToggle: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            if (collapsed) Icons.Filled.ChevronRight else Icons.Filled.ExpandMore,
-            contentDescription = if (collapsed) "Expand $name" else "Collapse $name",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(name, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        Text("$count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun HostRow(
-    h: HostInfo,
-    connected: Boolean,
-    onOpen: () -> Unit,
-    onTmux: () -> Unit,
-    pinned: Boolean,
-    onPin: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .combinedClickable(onClick = { if (h.canConnect) onOpen() else onEdit() }, onLongClick = { menu = true })
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            HostAvatar(h.name)
-            Column(Modifier.weight(1f)) {
-                Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                val who = h.username?.let { "$it@" } ?: ""
-                Text(
-                    "$who${h.address}" + if (h.port.toInt() != defaultPort(h.protocol)) ":${h.port}" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (connected) StatusDot(Connected)
-            ProtocolPill(h.protocol)
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (h.canConnect) DropdownMenuItem(text = { Text("Connect") }, onClick = { menu = false; onOpen() })
-            if (h.protocol == "ssh") DropdownMenuItem(text = { Text("tmux sessions") }, onClick = { menu = false; onTmux() })
-            DropdownMenuItem(text = { Text(if (pinned) "Unpin from Home" else "Pin to Home") }, onClick = { menu = false; onPin() })
-            DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
-            DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
-        }
-    }
-}
-
-private fun defaultPort(protocol: String) = when (protocol) {
-    "ssh" -> 22
-    "telnet" -> 23
-    else -> -1
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInput) -> Unit) {
-    var name by rememberSaveable { mutableStateOf(host?.name ?: "") }
-    var address by rememberSaveable { mutableStateOf(host?.address ?: "") }
-    var protocol by rememberSaveable { mutableStateOf(host?.protocol?.takeIf { it == "telnet" } ?: "ssh") }
-    var port by rememberSaveable { mutableStateOf(host?.port?.toString() ?: "") }
-    var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
-    var password by rememberSaveable { mutableStateOf("") }
-    // Sign in with a password or an SSH key (made here, or imported).
-    var useKey by rememberSaveable { mutableStateOf(host?.publicKey != null) }
-    var newKey by remember { mutableStateOf<String?>(null) }
-    var shownKey by remember { mutableStateOf(host?.publicKey) }
-    var passphrase by remember { mutableStateOf("") }
-    var keyNote by remember { mutableStateOf<String?>(null) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    fun takeKey(text: String) {
-        val r = runCatching { uniffi.opnterm_mobile.checkSshKey(text, passphrase.ifEmpty { null }) }
-        newKey = text
-        r.onSuccess { shownKey = it; keyNote = "Key imported." }
-            .onFailure { shownKey = null; keyNote = it.message }
-    }
-    val importKey = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val text = withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)!!.use { it.readBytes().take(64 * 1024).toByteArray().decodeToString() } }
-                }
-                text.onSuccess { takeKey(it) }.onFailure { keyNote = it.message }
-            }
-        }
-    }
-    var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
-    var jump by rememberSaveable { mutableStateOf(host?.jumpHostId ?: "") }
-    var onServer by rememberSaveable { mutableStateOf(host?.onServer ?: false) }
-    val allHosts by state.hosts.collectAsStateWithLifecycle()
-    var tmux by rememberSaveable { mutableStateOf(host?.tmux ?: false) }
-    var tmuxChanged by rememberSaveable { mutableStateOf(false) }
-    var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
-    var outcome by remember { mutableStateOf("") }
-    val workspaces by state.workspaces.collectAsStateWithLifecycle()
-    var workspaceId by rememberSaveable { mutableStateOf(state.defaultWorkspace()) }
-    LaunchedEffect(Unit) {
-        picks = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkChoices(host?.id) } }
-            .getOrDefault(emptyList())
-    }
-    LaunchedEffect(network) {
-        outcome = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkOutcome(host?.id, network) } }
-            .getOrDefault("")
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (host == null) "New host" else "Edit host") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("ssh" to "SSH", "telnet" to "Telnet").forEachIndexed { i, (value, label) ->
-                        SegmentedButton(
-                            selected = protocol == value,
-                            onClick = { protocol = value },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                        ) { Text(label) }
-                    }
-                }
-                // Where a new host goes, once a server is linked.
-                if (host == null && workspaces.size > 1) {
-                    Text("Workspace", style = MaterialTheme.typography.labelMedium)
-                    val current = workspaces.firstOrNull { it.id == workspaceId } ?: workspaces.first()
-                    Picker(
-                        current.name + (current.server?.let { " (synced)" } ?: ""),
-                        workspaces.map { (it.name + (it.server?.let { " (synced)" } ?: "")) to it.id },
-                    ) { workspaceId = it }
-                }
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    address, { address = it }, label = { Text("Address") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    port, { port = it.filter(Char::isDigit).take(5) },
-                    label = { Text("Port") }, placeholder = { Text(if (protocol == "ssh") "22" else "23") },
-                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (protocol == "ssh") {
-                    OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf(false to "Password", true to "SSH key").forEachIndexed { i, (key, label) ->
-                            SegmentedButton(
-                                selected = useKey == key,
-                                onClick = { useKey = key },
-                                shape = SegmentedButtonDefaults.itemShape(i, 2),
-                            ) { Text(label) }
-                        }
-                    }
-                    if (!useKey) {
-                        PasswordField(
-                            password,
-                            if (host == null || host.publicKey != null) "Password (optional)" else "New password (blank keeps it)",
-                            { password = it },
-                        )
-                        Text(
-                            "Without a password you're asked each time you connect.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        shownKey?.let { pub ->
-                            Text(
-                                pub,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                maxLines = 3,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                            TextButton(onClick = {
-                                context.getSystemService(android.content.ClipboardManager::class.java)
-                                    .setPrimaryClip(android.content.ClipData.newPlainText("Public key", pub))
-                                state.toast("Public key copied: add it to the host's ~/.ssh/authorized_keys")
-                            }) { Text("Copy public key") }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = {
-                                runCatching { uniffi.opnterm_mobile.generateSshKey("${username.ifBlank { "me" }}@phone") }
-                                    .onSuccess {
-                                        newKey = it.privateKey
-                                        shownKey = it.publicKey
-                                        passphrase = ""
-                                        keyNote = "New key made. Copy its public key to the host's ~/.ssh/authorized_keys, then save."
-                                    }
-                                    .onFailure { keyNote = it.message }
-                            }) { Text(if (shownKey == null) "Make a key" else "New key") }
-                            TextButton(onClick = { importKey.launch(arrayOf("*/*")) }) { Text("Import file") }
-                            TextButton(onClick = {
-                                val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
-                                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-                                if (text.isNullOrBlank()) keyNote = "Copy a private key first." else takeKey(text)
-                            }) { Text("Paste") }
-                        }
-                        if (newKey != null && keyNote != null && !keyNote!!.startsWith("New key")) {
-                            PasswordField(passphrase, "Key passphrase (if it has one)", {
-                                passphrase = it
-                                newKey?.let { k -> takeKey(k) }
-                            })
-                        }
-                        keyNote?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = if (shownKey == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (shownKey == null && newKey == null) {
-                            Text(
-                                "Make a key here, or import one (OpenSSH or PEM). It is kept in your vault.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    // A host in a server's workspace can run there.
-                    val synced = workspaces.firstOrNull { it.id == (host?.workspaceId ?: workspaceId) }?.server != null
-                    if (synced || onServer) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Run on the server")
-                                Text(
-                                    "Sessions keep going while the phone sleeps or changes network; the server signs in with the saved password or key.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(checked = onServer, onCheckedChange = { onServer = it })
-                        }
-                    }
-                    // Through another SSH host of the same workspace.
-                    val ws = host?.workspaceId ?: workspaceId
-                    val jumps = allHosts.filter { it.workspaceId == ws && it.id != host?.id && it.protocol == "ssh" }
-                    if (jumps.isNotEmpty() || jump.isNotEmpty()) {
-                        Text("Jump host", style = MaterialTheme.typography.labelMedium)
-                        Picker(
-                            jumps.firstOrNull { it.id == jump }?.name ?: if (jump.isEmpty()) "None (connect directly)" else "a deleted host",
-                            listOf("None (connect directly)" to "") + jumps.map { it.name to it.id },
-                        ) { jump = it }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Start in tmux")
-                            Text(
-                                "Programs keep running when the connection drops; running sessions are offered first.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(checked = tmux, onCheckedChange = { tmux = it; tmuxChanged = true })
-                    }
-                }
-                // Once the workspace has a network (or the host names one that was deleted):
-                // a phone's editor stays short until then.
-                if (picks.size > 2 || network is NetworkChoice.Through) {
-                    Text("Network", style = MaterialTheme.typography.labelMedium)
-                    Picker(
-                        picks.firstOrNull { it.choice == network }?.label ?: "a deleted network",
-                        picks.map { it.label to it.choice },
-                    ) { network = it }
-                    if (outcome.isNotEmpty()) {
-                        Text(outcome, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                // What the server keeps of it (#117).
-                if (host != null) KeptOnServerSection(state, host.id)
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = address.isNotBlank() && (protocol != "ssh" || !useKey || shownKey != null),
-                onClick = {
-                    onSave(
-                        HostInput(
-                            id = host?.id,
-                            name = name,
-                            address = address,
-                            port = port.toIntOrNull()?.takeIf { it in 1..65535 }?.toUShort(),
-                            protocol = protocol,
-                            username = username,
-                            password = when {
-                                protocol == "ssh" && useKey -> null
-                                host == null || host.publicKey != null -> password
-                                else -> password.ifEmpty { null }
-                            },
-                            privateKey = when {
-                                protocol != "ssh" -> null
-                                useKey -> newKey
-                                host?.publicKey != null -> ""
-                                else -> null
-                            },
-                            keyPassphrase = if (useKey && newKey != null) passphrase else null,
-                            jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
-                            onServer = if (onServer != (host?.onServer ?: false)) onServer else null,
-                            network = network,
-                            workspaceId = if (host == null) workspaceId else null,
-                            tmux = if (tmuxChanged && protocol == "ssh") tmux else null,
-                        ),
-                    )
-                },
-            ) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

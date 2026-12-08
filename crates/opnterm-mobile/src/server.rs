@@ -62,6 +62,14 @@ impl Servers {
             .get(&a)
             .map(|l| (l.client.clone(), l.shared.clone()))
     }
+
+    /// Every signed-in client on this phone now.
+    pub(crate) fn live_clients(&self) -> Vec<(Arc<Client>, SharedSession)> {
+        self.live
+            .values()
+            .map(|l| (l.client.clone(), l.shared.clone()))
+            .collect()
+    }
 }
 
 /// The address after a check.

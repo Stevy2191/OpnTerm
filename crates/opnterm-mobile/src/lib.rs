@@ -7,10 +7,13 @@
 //! vault all stay in Rust, exactly as on the desktop.
 
 mod core;
+mod credentials;
 mod error;
 mod files;
+mod hosts_about;
 mod keys;
 mod networks;
+mod quick;
 mod screen;
 mod server;
 mod server_page;

@@ -768,6 +768,8 @@ mod tests {
             key_passphrase: None,
             jump_host_id: None,
             on_server: None,
+            about: None,
+            credential_id: None,
         })
         .unwrap()
     }

@@ -446,7 +446,7 @@ private fun Stat(label: String, value: String, colour: androidx.compose.ui.graph
 
 /** Every alert of the servers shown, most urgent first. */
 @Composable
-private fun AlertsDialog(alerts: List<uniffi.opnterm_mobile.ServerAlert>, onClose: () -> Unit) {
+internal fun AlertsDialog(alerts: List<uniffi.opnterm_mobile.ServerAlert>, onClose: () -> Unit) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Alerts") },

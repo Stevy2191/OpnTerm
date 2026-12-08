@@ -47,6 +47,8 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         key_passphrase: None,
         jump_host_id: None,
         on_server: None,
+        about: None,
+        credential_id: None,
     }
 }
 
@@ -495,6 +497,8 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             key_passphrase: None,
             jump_host_id: None,
             on_server: Some(true),
+            about: None,
+            credential_id: None,
         })
         .unwrap();
     let h = phone
@@ -548,6 +552,8 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             key_passphrase: None,
             jump_host_id: None,
             on_server: Some(false),
+            about: None,
+            credential_id: None,
         })
         .unwrap();
     rt.block_on(async {

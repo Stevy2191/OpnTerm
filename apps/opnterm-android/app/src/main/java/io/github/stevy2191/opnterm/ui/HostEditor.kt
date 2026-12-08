@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.stevy2191.opnterm.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.stevy2191.opnterm.AppState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.opnterm_mobile.FeatureSetting
+import uniffi.opnterm_mobile.HostAboutInput
+import uniffi.opnterm_mobile.HostInfo
+import uniffi.opnterm_mobile.HostInput
+import uniffi.opnterm_mobile.NetworkChoice
+import uniffi.opnterm_mobile.NetworkPick
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp))
+}
+
+@Composable
+private fun Caption(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun SwitchRow(title: String, caption: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            caption?.let { Caption(it) }
+        }
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onChange)
+    }
+}
+
+/**
+ * A host's editor (#103), full screen, in sections as on the desktop:
+ * Host (name, address, folder or the host it is listed under, tags, pin,
+ * colour and icon, notes), Connect from, Sign in with, Sudo password,
+ * Jump hosts, Test connection, Features, Terminal, Network and what the
+ * server keeps of it.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: (HostInput, Boolean) -> Unit) {
+    val about = host?.about
+    var name by rememberSaveable { mutableStateOf(host?.name ?: "") }
+    var address by rememberSaveable { mutableStateOf(host?.address ?: "") }
+    var protocol by rememberSaveable { mutableStateOf(host?.protocol?.takeIf { it == "telnet" } ?: "ssh") }
+    var port by rememberSaveable { mutableStateOf(host?.port?.toString() ?: "") }
+    var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
+    var password by rememberSaveable { mutableStateOf("") }
+    // Sign in with: "password", "key", "credential" or "none".
+    var signIn by rememberSaveable { mutableStateOf(about?.signIn?.takeIf { host?.protocol == "ssh" } ?: "password") }
+    var credentialId by rememberSaveable { mutableStateOf(about?.credentialId ?: "") }
+    var newKey by remember { mutableStateOf<String?>(null) }
+    var shownKey by remember { mutableStateOf(host?.publicKey) }
+    var passphrase by remember { mutableStateOf("") }
+    var keyNote by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun takeKey(text: String) {
+        val r = runCatching { uniffi.opnterm_mobile.checkSshKey(text, passphrase.ifEmpty { null }) }
+        newKey = text
+        r.onSuccess { shownKey = it; keyNote = "Key imported." }
+            .onFailure { shownKey = null; keyNote = it.message }
+    }
+    var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
+    var jump by rememberSaveable { mutableStateOf(host?.jumpHostId ?: "") }
+    var thenThrough by rememberSaveable { mutableStateOf(about?.thenThrough ?: emptyList()) }
+    var onServer by rememberSaveable { mutableStateOf(host?.onServer ?: false) }
+    var automatic by rememberSaveable { mutableStateOf(about?.automatic ?: false) }
+    val allHosts by state.hosts.collectAsStateWithLifecycle()
+    val folders by state.folders.collectAsStateWithLifecycle()
+    val credentials by state.credentials.collectAsStateWithLifecycle()
+    val pinned by state.pinned.collectAsStateWithLifecycle()
+    var tmux by rememberSaveable { mutableStateOf(host?.tmux ?: false) }
+    var tmuxChanged by rememberSaveable { mutableStateOf(false) }
+    var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
+    var outcome by remember { mutableStateOf("") }
+    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    var workspaceId by rememberSaveable { mutableStateOf(host?.workspaceId ?: state.defaultWorkspace() ?: workspaces.firstOrNull()?.id ?: "") }
+    // About (#103).
+    var folderId by rememberSaveable { mutableStateOf(about?.folderId ?: "") }
+    var parentId by rememberSaveable { mutableStateOf(about?.parentId ?: "") }
+    var tags by rememberSaveable { mutableStateOf(about?.tags ?: emptyList()) }
+    var tagText by rememberSaveable { mutableStateOf("") }
+    var pin by rememberSaveable { mutableStateOf(host != null && host.id in pinned) }
+    var colour by rememberSaveable { mutableStateOf(about?.colour) }
+    var icon by rememberSaveable { mutableStateOf(about?.icon) }
+    var notes by rememberSaveable { mutableStateOf(about?.notes ?: "") }
+    var sudo by rememberSaveable { mutableStateOf("") }
+    var sudoRemoved by rememberSaveable { mutableStateOf(false) }
+    // Features set here: key to on/off; absent is automatic.
+    var features by remember { mutableStateOf(about?.features?.filter { it.set }?.associate { it.key to it.on } ?: emptyMap()) }
+    var newFolder by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var tested by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        state.reloadCredentials()
+        picks = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkChoices(host?.id) } }
+            .getOrDefault(emptyList())
+    }
+    LaunchedEffect(network) {
+        outcome = runCatching { withContext(Dispatchers.Default) { state.core.hostNetworkOutcome(host?.id, network) } }
+            .getOrDefault("")
+    }
+    fun addTag() {
+        val t = tagText.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        tags = (tags + t).distinctBy { it.lowercase() }
+        tagText = ""
+    }
+    val ws = workspaceId
+    val synced = workspaces.firstOrNull { it.id == ws }?.server != null
+    val sameWs = allHosts.filter { it.workspaceId == ws && it.id != host?.id }
+    val sshHosts = sameWs.filter { it.protocol == "ssh" }
+    val wsFolders = folders.filter { it.workspaceId == ws }.sortedBy { it.path.lowercase() }
+    val wsCredentials = credentials.filter { it.workspaceId == ws }
+    // Hosts it can be listed under: not itself, nor one listed under it.
+    fun below(h: HostInfo): Boolean {
+        var cur: HostInfo? = h
+        var steps = 0
+        while (cur != null && steps < 64) {
+            if (cur.id == host?.id) return true
+            cur = cur.about.parentId?.let { p -> allHosts.firstOrNull { it.id == p } }
+            steps++
+        }
+        return false
+    }
+    val parents = sameWs.filter { !below(it) }.sortedBy { it.name.lowercase() }
+
+    fun input(): HostInput = HostInput(
+        id = host?.id,
+        name = name,
+        address = address,
+        port = port.toIntOrNull()?.takeIf { it in 1..65535 }?.toUShort(),
+        protocol = protocol,
+        username = username,
+        password = when {
+            protocol != "ssh" || signIn != "password" -> null
+            host == null || host.publicKey != null -> password
+            else -> password.ifEmpty { null }
+        },
+        network = network,
+        workspaceId = if (host == null) workspaceId else null,
+        tmux = if (tmuxChanged && protocol == "ssh") tmux else null,
+        privateKey = when {
+            protocol != "ssh" || signIn == "credential" || signIn == "none" -> null
+            signIn == "key" -> newKey
+            host?.publicKey != null -> ""
+            else -> null
+        },
+        keyPassphrase = if (signIn == "key" && newKey != null) passphrase else null,
+        jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
+        onServer = if (onServer != (host?.onServer ?: false)) onServer else null,
+        about = HostAboutInput(
+            folderId = folderId,
+            tags = tags + tagText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            colour = colour,
+            icon = icon,
+            parentId = parentId.ifEmpty { null },
+            notes = notes,
+            sudoPassword = when {
+                sudo.isNotEmpty() -> sudo
+                sudoRemoved -> ""
+                else -> null
+            },
+            thenThrough = if (jump.isEmpty()) emptyList() else thenThrough,
+            automatic = onServer && automatic,
+            features = listOf("terminal", "files", "tmux", "tunnels").map { FeatureSetting(it, features[it]) },
+        ),
+        credentialId = when {
+            protocol != "ssh" -> null
+            signIn == "credential" -> credentialId
+            signIn == "none" -> ""
+            else -> null
+        },
+    )
+    val canSave = address.isNotBlank() && (protocol != "ssh" || when (signIn) {
+        "key" -> shownKey != null
+        "credential" -> credentialId.isNotEmpty()
+        else -> true
+    })
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "Cancel") } },
+                    title = { Text(if (host == null) "New host" else "Edit host") },
+                    actions = {
+                        TextButton(enabled = canSave, onClick = { onSave(input(), pin) }) { Text("Save") }
+                    },
+                )
+            },
+        ) { pad ->
+            Column(
+                Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // ----- Host -----
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("ssh" to "SSH", "telnet" to "Telnet").forEachIndexed { i, (value, label) ->
+                        SegmentedButton(selected = protocol == value, onClick = { protocol = value }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                    }
+                }
+                Caption("RDP and VNC come later.")
+                if (host == null && workspaces.size > 1) {
+                    Text("Workspace", style = MaterialTheme.typography.labelMedium)
+                    val current = workspaces.firstOrNull { it.id == workspaceId } ?: workspaces.first()
+                    Picker(
+                        current.name + (current.server?.let { " (synced)" } ?: ""),
+                        workspaces.map { (it.name + (it.server?.let { " (synced)" } ?: "")) to it.id },
+                    ) { workspaceId = it; folderId = ""; parentId = ""; credentialId = ""; thenThrough = emptyList() }
+                }
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        address, { address = it }, label = { Text("Address") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        port, { port = it.filter(Char::isDigit).take(5) },
+                        label = { Text("Port") }, placeholder = { Text(if (protocol == "ssh") "22" else "23") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(0.45f),
+                    )
+                }
+                Text("Folder", style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Picker(
+                            wsFolders.firstOrNull { it.id == folderId }?.path ?: "Top of the workspace",
+                            listOf("Top of the workspace" to "") + wsFolders.map { it.path to it.id },
+                        ) { folderId = it }
+                    }
+                    TextButton(onClick = { newFolder = true }, enabled = ws.isNotEmpty()) { Text("New folder") }
+                }
+                Text("Put it under a host instead", style = MaterialTheme.typography.labelMedium)
+                Picker(
+                    parents.firstOrNull { it.id == parentId }?.name ?: if (parentId.isEmpty()) "No: in its folder" else "a deleted host",
+                    listOf("No: in its folder" to "") + parents.map { it.name to it.id },
+                ) { parentId = it }
+                Caption("Listed under that host, e.g. virtual machines under their hypervisor.")
+                Text("Tags", style = MaterialTheme.typography.labelMedium)
+                if (tags.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        tags.forEach { t ->
+                            InputChip(
+                                selected = false,
+                                onClick = { tags = tags - t },
+                                label = { Text(t) },
+                                trailingIcon = { Icon(Icons.Filled.Close, "Remove tag $t", Modifier.padding(start = 2.dp)) },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    tagText, { v -> if (v.endsWith(",")) { tagText = v; addTag() } else { tagText = v } },
+                    placeholder = { Text("Type a tag and press Enter") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { addTag() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SwitchRow("Pin to top", "Pinned hosts come first in the list and show on Home (this phone).", pin) { pin = it }
+                LookPicker(state, colour, icon) { c, i -> colour = c; icon = i }
+                OutlinedTextField(notes, { notes = it }, label = { Text("Notes") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+
+                if (protocol == "ssh") {
+                    // ----- Connect from -----
+                    if (synced || onServer) {
+                        HorizontalDivider()
+                        SectionTitle("Connect from")
+                        val from = when {
+                            !onServer -> "phone"
+                            automatic -> "auto"
+                            else -> "server"
+                        }
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            listOf("auto" to "Automatic", "phone" to "This phone", "server" to "Server").forEachIndexed { i, (v, l) ->
+                                SegmentedButton(
+                                    selected = from == v,
+                                    onClick = {
+                                        onServer = v != "phone"
+                                        automatic = v == "auto"
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(i, 3),
+                                ) { Text(l) }
+                            }
+                        }
+                        Caption(
+                            when (from) {
+                                "auto" -> "This phone when it reaches the host (or its first jump host) within 1.5 s; otherwise the server runs the session."
+                                "server" -> "The server runs the session: it keeps going while the phone sleeps or changes network; the server signs in with the saved password or key."
+                                else -> "This phone connects itself."
+                            },
+                        )
+                    }
+
+                    // ----- Sign in with -----
+                    HorizontalDivider()
+                    SectionTitle("Sign in with")
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("password" to "Password", "key" to "Key", "credential" to "Saved", "none" to "None").forEachIndexed { i, (v, l) ->
+                            SegmentedButton(selected = signIn == v, onClick = { signIn = v }, shape = SegmentedButtonDefaults.itemShape(i, 4)) { Text(l, maxLines = 1) }
+                        }
+                    }
+                    when (signIn) {
+                        "password", "key" -> OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
+                    when (signIn) {
+                        "password" -> {
+                            PasswordField(
+                                password,
+                                if (host == null || host.publicKey != null || host.about.signIn != "password") "Password (optional)" else "New password (blank keeps it)",
+                                { password = it },
+                            )
+                            Caption("Without a password you're asked each time you connect.")
+                        }
+                        "key" -> {
+                            shownKey?.let { pub ->
+                                Text(pub, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = {
+                                    context.getSystemService(android.content.ClipboardManager::class.java)
+                                        .setPrimaryClip(android.content.ClipData.newPlainText("Public key", pub))
+                                    state.toast("Public key copied: add it to the host's ~/.ssh/authorized_keys")
+                                }) { Text("Copy public key") }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    runCatching { uniffi.opnterm_mobile.generateSshKey("${username.ifBlank { "me" }}@phone") }
+                                        .onSuccess {
+                                            newKey = it.privateKey
+                                            shownKey = it.publicKey
+                                            passphrase = ""
+                                            keyNote = "New key made. Copy its public key to the host's ~/.ssh/authorized_keys, then save."
+                                        }
+                                        .onFailure { keyNote = it.message }
+                                }) { Text(if (shownKey == null) "Make a key" else "New key") }
+                            }
+                            KeyPicker(passphrase, { takeKey(it) }, null)
+                            if (newKey != null && keyNote != null && !keyNote!!.startsWith("New key") && shownKey == null) {
+                                PasswordField(passphrase, "Key passphrase (if it has one)", {
+                                    passphrase = it
+                                    newKey?.let { k -> takeKey(k) }
+                                })
+                            }
+                            keyNote?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = if (shownKey == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        "credential" -> {
+                            if (wsCredentials.isEmpty()) {
+                                Caption("This workspace has no saved credentials yet: add one under Hosts, ⋮, Credentials.")
+                            } else {
+                                Picker(
+                                    wsCredentials.firstOrNull { it.id == credentialId }?.let { c -> c.name + (c.username.ifBlank { null }?.let { " ($it)" } ?: "") }
+                                        ?: "Choose a credential",
+                                    wsCredentials.map { c -> c.name + (c.username.ifBlank { null }?.let { " ($it)" } ?: "") to c.id },
+                                ) { credentialId = it }
+                            }
+                        }
+                        else -> Caption("No login of its own: its folder's or workspace's, else you're asked when connecting.")
+                    }
+
+                    // ----- Sudo password -----
+                    HorizontalDivider()
+                    SectionTitle("Sudo password")
+                    PasswordField(
+                        sudo,
+                        if (about?.hasSudoPassword == true && !sudoRemoved) "New sudo password (blank keeps it)" else "Sudo password",
+                        { sudo = it },
+                    )
+                    if (about?.hasSudoPassword == true && !sudoRemoved) {
+                        TextButton(onClick = { sudoRemoved = true; sudo = "" }) { Text("Remove the saved sudo password") }
+                    }
+                    Caption("Offered at sudo prompts in the terminal, for a host that signs in with a key. Not set: the login password.")
+
+                    // ----- Jump hosts -----
+                    HorizontalDivider()
+                    SectionTitle("Jump hosts")
+                    if (sshHosts.isEmpty() && jump.isEmpty()) {
+                        Caption("Another SSH host of this workspace can carry the connection.")
+                    } else {
+                        Picker(
+                            sshHosts.firstOrNull { it.id == jump }?.name ?: if (jump.isEmpty()) "None (connect directly)" else "a deleted host",
+                            listOf("None (connect directly)" to "") + sshHosts.map { it.name to it.id },
+                        ) { jump = it }
+                        if (jump.isNotEmpty()) {
+                            thenThrough.forEach { id ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("then " + (sshHosts.firstOrNull { it.id == id }?.name ?: "a deleted host"), modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { thenThrough = thenThrough - id }) { Text("Remove") }
+                                }
+                            }
+                            val more = sshHosts.filter { it.id != jump && it.id !in thenThrough }
+                            if (more.isNotEmpty()) {
+                                Picker("Add a jump host after it…", more.map { it.name to it.id }) { thenThrough = thenThrough + it }
+                            }
+                            Caption("In order: the first one, then each one after it, then this host.")
+                        }
+                    }
+                }
+
+                // ----- Test connection -----
+                OutlinedButton(
+                    enabled = canSave && !testing,
+                    onClick = {
+                        testing = true
+                        tested = null
+                        state.testHost(input()) { why -> testing = false; tested = why ?: "" }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (testing) "Testing…" else "Test connection") }
+                tested?.let {
+                    Text(
+                        if (it.isEmpty()) "Connected and signed in." else it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (it.isEmpty()) StatusUp else MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                // ----- Features -----
+                HorizontalDivider()
+                SectionTitle("Features")
+                Caption("What the host offers: each shows as a pill on its row, and a tap opens it. Automatic until you set one.")
+                val auto = host?.about?.features?.associate { it.key to it.on } ?: emptyMap()
+                listOf("terminal" to "Terminal", "files" to "Files", "tmux" to "tmux", "tunnels" to "Tunnels").forEach { (k, l) ->
+                    val possible = protocol == "ssh" || k == "terminal"
+                    val on = features[k] ?: (auto[k] ?: (k == "terminal" || (protocol == "ssh" && k == "files")))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(l)
+                            Caption(if (!possible) "not over Telnet" else if (k in features) "set here" else "automatic")
+                        }
+                        if (k in features) TextButton(onClick = { features = features - k }) { Text("Automatic") }
+                        Switch(checked = on && possible, enabled = possible, onCheckedChange = { features = features + (k to it) })
+                    }
+                }
+
+                if (protocol == "ssh") {
+                    // ----- Terminal -----
+                    HorizontalDivider()
+                    SectionTitle("Terminal")
+                    SwitchRow("Start in tmux", "Programs keep running when the connection drops; running sessions are offered first.", tmux) {
+                        tmux = it
+                        tmuxChanged = true
+                    }
+                }
+                // ----- Network -----
+                if (picks.size > 2 || network is NetworkChoice.Through) {
+                    HorizontalDivider()
+                    SectionTitle("Network")
+                    Picker(
+                        picks.firstOrNull { it.choice == network }?.label ?: "a deleted network",
+                        picks.map { it.label to it.choice },
+                    ) { network = it }
+                    if (outcome.isNotEmpty()) Caption(outcome)
+                }
+                // ----- Tunnels and what the server keeps (#117) -----
+                if (host != null) KeptOnServerSection(state, host.id)
+            }
+        }
+    }
+    if (newFolder) {
+        var folderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { newFolder = false },
+            title = { Text("New folder") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(folderName, { folderName = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Caption("Made inside " + (wsFolders.firstOrNull { it.id == folderId }?.path ?: "the top of the workspace") + ".")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = folderName.isNotBlank(), onClick = {
+                    state.newFolder(ws, folderId.ifEmpty { null }, folderName) { id -> folderId = id; newFolder = false }
+                }) { Text("Make folder") }
+            },
+            dismissButton = { TextButton(onClick = { newFolder = false }) { Text("Cancel") } },
+        )
+    }
+}

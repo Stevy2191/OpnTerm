@@ -46,7 +46,7 @@ with Browser(1400, 900) as b:
     b.dialog("modern", "the host editor")
     sub = b.js("window.__top().querySelector('.modal-subtitle').innerText")
     assert sub == "SSH · Lab", sub
-    assert texts(b, ".modal-tab") == ["General", "Terminal", "Forwarding", "Advanced"], texts(b, ".modal-tab")
+    assert texts(b, ".modal-tab") == ["General", "About", "Terminal", "Forwarding", "Advanced"], texts(b, ".modal-tab")
     assert texts(b, ".modal-foot button") == ["Delete…", "Cancel", "Save"], texts(b, ".modal-foot button")
     assert rect(b, ".modal.host-editor")[0] == 640, rect(b, ".modal.host-editor")
     protos = b.js("[...window.__field('Protocol').querySelectorAll('.segment')].map(s => [s.innerText, s.disabled])")

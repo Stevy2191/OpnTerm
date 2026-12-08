@@ -10,10 +10,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.HostInfo
 import uniffi.opnterm_mobile.HostInput
+import uniffi.opnterm_mobile.FolderInfo
 import uniffi.opnterm_mobile.AddedNetwork
 import uniffi.opnterm_mobile.NetworkChoice
 import uniffi.opnterm_mobile.NetworkFormInput
@@ -283,6 +285,153 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _pinned.value = next
     }
 
+    // ----- the host list (#103) -----
+
+    private val _folders = MutableStateFlow<List<FolderInfo>>(emptyList())
+    val folders: StateFlow<List<FolderInfo>> = _folders.asStateFlow()
+
+    /** What the signed-in servers see of the hosts they monitor: host id to "up", "down" or "attention". */
+    private val _hostStatus = MutableStateFlow<Map<String, String>>(emptyMap())
+    val hostStatus: StateFlow<Map<String, String>> = _hostStatus.asStateFlow()
+
+    fun reloadHostStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _hostStatus.value = runCatching { core.hostStatuses() }.getOrDefault(emptyList())
+                .associate { it.hostId to it.status }
+        }
+    }
+
+    /** What each host row shows (Customize list). */
+    private val _rowParts = MutableStateFlow(uiPrefs.getStringSet(KEY_ROW_PARTS, null)?.toSet() ?: ROW_PARTS.map { it.first }.toSet())
+    val rowParts: StateFlow<Set<String>> = _rowParts.asStateFlow()
+
+    fun setRowPart(part: String, on: Boolean) {
+        val next = if (on) _rowParts.value + part else _rowParts.value - part
+        uiPrefs.edit().putStringSet(KEY_ROW_PARTS, next).apply()
+        _rowParts.value = next
+    }
+
+    /** How the host list is sorted: "name", "address", "last" or "custom". */
+    private val _hostSort = MutableStateFlow(uiPrefs.getString(KEY_HOST_SORT, "name") ?: "name")
+    val hostSort: StateFlow<String> = _hostSort.asStateFlow()
+
+    fun setHostSort(sort: String) {
+        uiPrefs.edit().putString(KEY_HOST_SORT, sort).apply()
+        _hostSort.value = sort
+    }
+
+    /** When each host was last connected from this phone (ms), for Sort by last connected. */
+    private val _lastConnected = MutableStateFlow(
+        (uiPrefs.getStringSet(KEY_LAST_CONNECTED, emptySet()) ?: emptySet()).mapNotNull {
+            val i = it.lastIndexOf('=')
+            if (i < 0) null else it.substring(0, i) to (it.substring(i + 1).toLongOrNull() ?: 0L)
+        }.toMap(),
+    )
+    val lastConnected: StateFlow<Map<String, Long>> = _lastConnected.asStateFlow()
+
+    private fun noteConnected(hostId: String) {
+        if (hostId.startsWith("quick:")) return
+        val next = _lastConnected.value + (hostId to System.currentTimeMillis())
+        uiPrefs.edit().putStringSet(KEY_LAST_CONNECTED, next.map { "${it.key}=${it.value}" }.toSet()).apply()
+        _lastConnected.value = next
+    }
+
+    /** Opens the host's files: its open SSH terminal's, else a new terminal's once it connects. */
+    fun openFiles(host: HostInfo) {
+        val open = sessions.sessions.value.firstOrNull {
+            it.host.id == host.id && it.status.value == io.github.stevy2191.opnterm.session.SessionStatus.Connected
+        }
+        if (open != null) {
+            go(Screen.Files(open.id, fromTools = false))
+            return
+        }
+        try {
+            val s = sessions.open(host)
+            noteConnected(host.id)
+            go(Screen.Terminal(s.id))
+            viewModelScope.launch {
+                val st = s.status.first { it !is io.github.stevy2191.opnterm.session.SessionStatus.Connecting }
+                if (st == io.github.stevy2191.opnterm.session.SessionStatus.Connected && _screen.value == Screen.Terminal(s.id)) {
+                    go(Screen.Files(s.id, fromTools = false))
+                }
+            }
+        } catch (e: Exception) {
+            _error.value = e.message ?: e.toString()
+        }
+    }
+
+    fun moveHosts(ids: List<String>, workspaceId: String, folderId: String?, done: () -> Unit = {}) = run {
+        withContext(Dispatchers.Default) { core.moveHosts(ids, workspaceId, folderId) }
+        reloadHostsNow()
+        done()
+        syncNow()
+    }
+
+    fun tagHosts(ids: List<String>, tag: String) = run {
+        withContext(Dispatchers.Default) { core.tagHosts(ids, tag) }
+        reloadHostsNow()
+        syncNow()
+    }
+
+    fun reorderHost(id: String, after: String?) = run {
+        withContext(Dispatchers.Default) { core.reorderHost(id, after) }
+        reloadHostsNow()
+        syncNow()
+    }
+
+    fun newFolder(workspaceId: String, parentId: String?, name: String, done: (String) -> Unit) = run {
+        val id = withContext(Dispatchers.Default) { core.newFolder(workspaceId, parentId, name) }
+        reloadHostsNow()
+        done(id)
+        syncNow()
+    }
+
+    private suspend fun reloadHostsNow() {
+        withContext(Dispatchers.Default) {
+            _hosts.value = core.hosts()
+            _folders.value = core.folders()
+        }
+    }
+
+    /** The Quick connect sheet: saves the host when asked, then connects. */
+    fun quickConnect(input: uniffi.opnterm_mobile.QuickInput, done: () -> Unit) = run {
+        val host = withContext(Dispatchers.Default) { core.quickConnect(input, if (input.save) defaultWorkspace() else null) }
+        if (input.save) reloadHostsNow()
+        done()
+        connect(host)
+        if (input.save) syncNow()
+    }
+
+    /** Tests the host as the editor holds it; `done` gets null when it signed in, else why not. */
+    fun testHost(input: HostInput, done: (String?) -> Unit) {
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { core.testHost(input) } }
+            done(r.exceptionOrNull()?.let { it.message ?: it.toString() })
+        }
+    }
+
+    private val _credentials = MutableStateFlow<List<uniffi.opnterm_mobile.CredentialInfo>>(emptyList())
+    val credentials: StateFlow<List<uniffi.opnterm_mobile.CredentialInfo>> = _credentials.asStateFlow()
+
+    fun reloadCredentials() {
+        viewModelScope.launch(Dispatchers.Default) { _credentials.value = core.credentials() }
+    }
+
+    fun saveCredential(input: uniffi.opnterm_mobile.CredentialInput, done: () -> Unit) = run {
+        withContext(Dispatchers.Default) { core.saveCredential(input) }
+        _credentials.value = withContext(Dispatchers.Default) { core.credentials() }
+        reloadHostsNow()
+        done()
+        syncNow()
+    }
+
+    fun deleteCredential(id: String) = run {
+        withContext(Dispatchers.Default) { core.deleteCredential(id) }
+        _credentials.value = withContext(Dispatchers.Default) { core.credentials() }
+        reloadHostsNow()
+        syncNow()
+    }
+
     /** Quick connect: `user@host:port` as a host that isn't saved, or null. */
     fun quickHost(text: String): HostInfo? = runCatching { core.quickHost(text) }.getOrNull()
 
@@ -366,15 +515,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun reloadHosts() = run {
         withContext(Dispatchers.Default) {
             _hosts.value = core.hosts()
+            _folders.value = core.folders()
             _workspaces.value = core.workspaces()
             _servers.value = core.linkedServers()
         }
     }
 
-    fun saveHost(input: HostInput, done: () -> Unit) = run {
-        withContext(Dispatchers.Default) { core.saveHost(input) }
-        _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
-        done()
+    fun saveHost(input: HostInput, done: (String) -> Unit) = run {
+        val id = withContext(Dispatchers.Default) { core.saveHost(input) }
+        reloadHostsNow()
+        done(id)
         syncNow()
     }
 
@@ -727,6 +877,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private fun openTerminal(host: HostInfo) {
         try {
             val s = sessions.open(host)
+            noteConnected(host.id)
             go(Screen.Terminal(s.id))
         } catch (e: Exception) {
             _error.value = e.message ?: e.toString()
@@ -762,6 +913,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
         private const val KEY_PINNED = "pinned_hosts"
+        private const val KEY_ROW_PARTS = "host_row_parts"
+        private const val KEY_HOST_SORT = "host_sort"
+        private const val KEY_LAST_CONNECTED = "host_last_connected"
+
+        /** What a host row can show (Customize list), with its name. */
+        val ROW_PARTS = listOf(
+            "address" to "Address",
+            "username" to "Username",
+            "port" to "Port",
+            "tags" to "Tags",
+            "pills" to "Feature pills",
+            "status" to "Status dot",
+        )
         private const val KEY_SCOPE = "scope"
         const val SCOPE_ALL = "all"
         const val SCOPE_LOCAL = "local"

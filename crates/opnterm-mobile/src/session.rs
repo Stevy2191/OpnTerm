@@ -168,6 +168,11 @@ struct State {
     origin: Option<Origin>,
     /// The session on the server a terminal is attached to.
     server: Option<OnServer>,
+    /// The password to offer at sudo prompts (#103): the host's own sudo
+    /// password, else the login one, when "Fill the sudo password" is on.
+    sudo: Option<Secret>,
+    /// The offer was used or dismissed for the prompt on screen.
+    sudo_quiet: bool,
 }
 
 /// A terminal's session on the server, to end it when its tab closes
@@ -290,6 +295,8 @@ impl Session {
                     handle: core.runtime.handle().clone(),
                 }),
                 server: None,
+                sudo: None,
+                sudo_quiet: false,
             }),
             listener,
             on_server: Default::default(),
@@ -404,6 +411,8 @@ impl Session {
                 client: None,
                 origin: None,
                 server: None,
+                sudo: None,
+                sudo_quiet: false,
             }),
             listener,
             on_server: Default::default(),
@@ -451,6 +460,17 @@ impl Session {
         core: Weak<Core>,
     ) {
         use opnterm_state::server_route::{RouteError, with_note};
+        // On the server, only the host's own sudo password is offered: the
+        // login one stays there (#103).
+        let server_sudo = match &target {
+            Target::Remote { host, settings, .. } => host
+                .settings
+                .about
+                .sudo_password
+                .clone()
+                .filter(|_| settings.sudo_autofill.value),
+            Target::Local => None,
+        };
         // The server first, for a host set to server sessions (it keeps
         // running while the phone sleeps); the phone itself when it can't,
         // saying why.
@@ -476,6 +496,7 @@ impl Session {
                         });
                         self.on_server
                             .store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.state().sudo = server_sudo;
                         self.attached(handle, size).await;
                         return;
                     }
@@ -513,6 +534,7 @@ impl Session {
                 return;
             }
         };
+        self.state().sudo = opened.sudo_password.clone();
         let handle = match note {
             Some(why) => with_note(
                 opened.session,
@@ -635,6 +657,38 @@ impl Session {
         let mut st = self.state();
         st.notified = false;
         snapshot(&st.model)
+    }
+
+    /// A sudo password prompt is on the cursor line and the host's sudo
+    /// password can fill it (#103).
+    pub fn sudo_offer(&self) -> bool {
+        let mut st = self.state();
+        if st.sudo.is_none() || st.closed {
+            return false;
+        }
+        let prompt = opnterm_term::sudo::is_sudo_prompt(&st.model.cursor_line());
+        if !prompt {
+            st.sudo_quiet = false;
+        }
+        prompt && !st.sudo_quiet
+    }
+
+    /// Types the sudo password and Enter into the prompt.
+    pub fn fill_sudo(&self) {
+        let bytes = {
+            let mut st = self.state();
+            let Some(pw) = &st.sudo else { return };
+            let mut b = pw.expose().as_bytes().to_vec();
+            b.push(b'\r');
+            st.sudo_quiet = true;
+            b
+        };
+        self.send(bytes);
+    }
+
+    /// Hides the offer for the prompt on screen.
+    pub fn dismiss_sudo(&self) {
+        self.state().sudo_quiet = true;
     }
 
     /// Text from the keyboard (IME). A newline is sent as Enter.
@@ -902,6 +956,51 @@ impl Session {
             ))),
             (text, _) => Err(MobileError::Invalid(text.trim().to_string())),
         }
+    }
+}
+
+/// Answers nothing (Test connection, #103): an unknown host key is not
+/// trusted, and no password is asked.
+pub(crate) struct NoAsk;
+
+impl Prompter for NoAsk {
+    fn keyboard_interactive(
+        &self,
+        _name: String,
+        _instructions: String,
+        _prompts: Vec<(String, bool)>,
+    ) -> BoxFuture<'static, Option<Vec<Secret>>> {
+        Box::pin(async { None })
+    }
+
+    fn confirm_host_key(&self, _status: HostKeyStatus) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+}
+
+impl CredentialPrompter for NoAsk {
+    fn ask_credentials(
+        &self,
+        _host: &Host,
+        _username_hint: Option<String>,
+    ) -> BoxFuture<'static, Option<(String, Secret)>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Why a test failed, in words; a question it would have asked says so.
+pub(crate) fn test_error_text(e: &opnterm_connect::ConnectError) -> String {
+    use opnterm_connect::ConnectError;
+    use opnterm_ssh::client::SshError;
+    match e {
+        ConnectError::Ssh(SshError::HostKeyRejected) => {
+            "Its host key isn't trusted yet: connect once to check and trust it, then test.".into()
+        }
+        ConnectError::Cancelled => {
+            "It asks for a password that isn't saved: connecting asks for it.".into()
+        }
+        ConnectError::Jump { host, error } => format!("{host}: {}", test_error_text(error)),
+        other => other.to_string(),
     }
 }
 

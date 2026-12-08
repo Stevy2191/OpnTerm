@@ -29,6 +29,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -247,6 +248,21 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
             SnippetsPanel(state, open, visible = snippetsOpen) {
                 snippetsOpen = false
                 view.showKeyboard()
+            }
+            // A sudo prompt on the cursor line: fill the host's sudo password (#103).
+            var sudoDone by remember(revision) { mutableStateOf(false) }
+            val sudoOffer = remember(revision, status) { status == SessionStatus.Connected && open.session?.sudoOffer() == true }
+            if (sudoOffer && !sudoDone) {
+                Surface(
+                    Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    tonalElevation = 6.dp,
+                ) {
+                    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { open.session?.fillSudo(); sudoDone = true }) { Text("Fill the sudo password") }
+                        IconButton(onClick = { open.session?.dismissSudo(); sudoDone = true }) { Icon(Icons.Filled.Close, "Not now") }
+                    }
+                }
             }
             if (status is SessionStatus.Closed && open.session?.atLimit() == true) {
                 LimitBanner(state, open, Modifier.align(Alignment.BottomCenter))

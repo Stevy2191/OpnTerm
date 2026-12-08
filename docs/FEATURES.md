@@ -57,7 +57,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - The Android app's bottom bar has **Home**, **Hosts**, **Sessions**, **Tools**
   (Snippets, Networks) and **Settings** (Servers, lock, paste images, updates). Home has **Quick connect** (type `user@host:port`, or
   `telnet://switch`, to connect without saving the host), the open sessions, the hosts
-  you pinned (long-press a host, **Pin to Home**; pins stay on the phone) and what
+  you pinned (long-press a host, **Pin to top**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
 - Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each
@@ -65,6 +65,21 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
   phone** or one server, as the desktop's sidebar does; open sessions keep running
   whatever is shown, and a new host or snippet goes to the shown server.
+- **Hosts on Android** (#103): the top bar has the bell (the servers' alerts), Search,
+  **Quick connect** (host, port, user, password or key; **Save to my hosts** keeps it,
+  otherwise nothing is saved), **+** and **⋮**: **Select hosts** (connect, move to a
+  folder or workspace, pin, tag or delete several), **Reorder hosts** (arrows on each
+  row, in your own order), **Customize list** (address, username, port, tags, feature
+  pills, status dot), **Credentials** (saved passwords and keys, with the hosts that use
+  them) and **Refresh**. Under it, a filter field with **Filter** (tags, protocol,
+  status, pinned, runs on the server) and **Sort** (name, address, last connected, my
+  order). Folders show as a tree with their colour and icon and, when the server
+  monitors their hosts, online/total (`2/3`); a host's row shows its feature pills and
+  the server's status dot. The host editor is full screen: Host (folder or a host to
+  put it under, tags, pin, colour and icon, notes), Connect from (Automatic, This
+  phone, Server), Sign in with (Password, Key, a saved credential, or None), Sudo
+  password, Jump hosts, **Test connection** (connects and signs in, asking nothing: a
+  host key not trusted yet says so), Features, Terminal, Network and Tunnels.
 - **Search** (the magnifier on Home) finds open sessions, hosts (by name, address, user
   or folder) and snippets (by name or commands) in what the switcher shows: a session
   shows, a host connects, a snippet opens Snippets on it.
@@ -92,8 +107,27 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   may copy to the clipboard (OSC 52) but can never read it.
 - Optional plain-text session logs in `~/OpnTerm Logs/`
 - **Fill sudo password** (per host or folder, SSH): when sudo asks for a password, the
-  terminal offers the password the host signs in with. Press Enter to fill it, or Esc
-  (or just start typing) to enter it yourself. Off by default; works inside tmux too.
+  terminal offers the host's **Sudo password** if it has one (set in the host editor,
+  for hosts that sign in with a key), else the password it signs in with. Press Enter
+  to fill it, or Esc (or just start typing) to enter it yourself. Off by default; works
+  inside tmux too. On the phone it shows as **Fill the sudo password** over the
+  terminal. A session the server runs offers only the host's own sudo password.
+- **A host's About** (desktop, web page and phone, synced): **tags** (type one and
+  press Enter), a **colour** and an **icon** from a fixed set, **notes**, and **Listed
+  under** another host (virtual machines under their hypervisor, say). The host list
+  shows the icon (or a dot of the colour), tags after the address, and hosts listed
+  under another one right under it. A folder can have a colour and an icon too.
+  Searching the list matches tags; `#prod` or `tag:prod` matches tags only. Clicking a
+  tag on a row searches for it.
+- **Features** (in About): Terminal, Files, tmux and Tunnels, worked out from the host
+  (SSH has Files; Start in tmux turns tmux on; port forwards turn Tunnels on) until you
+  set one. On the phone each shows as a pill on the host's row that opens it.
+- **Jump hosts:** after the first (Connect through), more can follow in order (up to
+  three in all), each connecting through the one before.
+- **Connect from: Automatic** (hosts with server sessions on): the app checks for 1.5
+  seconds whether it reaches the host (or its first jump host) itself and then
+  connects directly; only otherwise does the server run the session. A browser can't
+  check that, so on the web page such a host connects from the tab.
 - Six built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
   iron, copper and patina, Classic (the original cyan look), Copper Circuit (gold
   traces, solder-pad lights and connector tabs on copper brown, an ammeter for traffic),

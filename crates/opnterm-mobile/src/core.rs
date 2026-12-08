@@ -60,6 +60,9 @@ pub struct HostInfo {
     /// folder's): it runs on its server, which keeps it going while the
     /// phone sleeps.
     pub on_server: bool,
+    /// Its folder, tags, colour and icon, parent host, Features, notes...
+    /// (#103).
+    pub about: crate::hosts_about::HostAboutInfo,
 }
 
 /// A new host, or changes to one (`id` set). Saved with its own credential:
@@ -98,6 +101,16 @@ pub struct HostInput {
     /// leaves the setting.
     #[uniffi(default = None)]
     pub on_server: Option<bool>,
+    /// Its folder, tags, colour and icon, parent, Features, notes, sudo
+    /// password, further jump hosts and Connect from (#103): `None` leaves
+    /// them.
+    #[uniffi(default = None)]
+    pub about: Option<crate::hosts_about::HostAboutInput>,
+    /// Sign in with a saved credential of the workspace (SSH): its id, or
+    /// `Some("")` for none of its own (its folder's or workspace's, else
+    /// asked when connecting). `None`: its own password or key, as above.
+    #[uniffi(default = None)]
+    pub credential_id: Option<String>,
 }
 
 #[derive(uniffi::Object)]
@@ -116,6 +129,9 @@ pub struct Core {
     /// Hosts whose next terminal connects from the phone, not the server
     /// ("Connect from this device" at the session limit, #116).
     direct_once: Mutex<std::collections::HashSet<String>>,
+    /// Quick connect with a password or key, not saved (#103): the host
+    /// by its "quick:" id, in memory only.
+    pub(crate) quick_hosts: Mutex<HashMap<String, Host>>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -139,7 +155,7 @@ fn parse_protocol(s: &str) -> Result<Protocol, MobileError> {
 }
 
 /// Ids of quick-connect hosts (not saved): this, then what was typed.
-const QUICK: &str = "quick:";
+pub(crate) const QUICK: &str = "quick:";
 
 pub(crate) fn parse_id(id: &str) -> Result<Uuid, MobileError> {
     Uuid::parse_str(id).map_err(|_| MobileError::NotFound)
@@ -257,6 +273,11 @@ impl Core {
                     opnterm_core::model::Inheritable::Value(Some(j)) => Some(j.0.to_string()),
                     _ => None,
                 },
+                about: crate::hosts_about::about_info(
+                    h,
+                    &snap.hosts,
+                    h.protocol == Protocol::Ssh && connect_plan(h, snap, space).settings.tmux.value,
+                ),
             })
             .collect();
         list.sort_by(|a, b| {
@@ -296,6 +317,7 @@ impl Core {
             server_work: Mutex::default(),
             on_server: Mutex::default(),
             direct_once: Mutex::default(),
+            quick_hosts: Mutex::default(),
         }))
     }
 
@@ -406,21 +428,70 @@ impl Core {
             public_key: None,
             jump_host_id: None,
             on_server: false,
+            about: Default::default(),
         })
     }
 
     /// Saves a host; returns its id.
     pub fn save_host(&self, input: HostInput) -> Result<String, MobileError> {
+        let mut data = self.data();
+        let host = Self::host_from_input(&data, input)?;
+        data.save_host(&host)?;
+        Ok(host.id.0.to_string())
+    }
+
+    /// Tests the host as the editor holds it (not saved): connects and
+    /// signs in, then closes. Asks nothing: a host key not trusted yet, or
+    /// a password that isn't saved, fails the test saying so.
+    pub fn test_host(&self, input: HostInput) -> Result<(), MobileError> {
+        let target = {
+            let data = self.data();
+            let host = Self::host_from_input(&data, input)?;
+            let ws = data.workspace(host.workspace).ok_or(MobileError::Locked)?;
+            let snap = data.snapshot(host.workspace).ok_or(MobileError::Locked)?;
+            let mut snap = snap.clone();
+            snap.hosts.retain(|h| h.id != host.id);
+            snap.hosts.push(host.clone());
+            let plan = connect_plan(&host, &snap, ws);
+            let dialer = match plan.network() {
+                None => opnterm_connect::Dialer::Direct,
+                Some(n) => opnterm_connect::Dialer::network(
+                    n.clone(),
+                    data.network_key(host.workspace, n.id).ok().flatten(),
+                ),
+            };
+            Target::Remote {
+                host: plan.host.clone(),
+                settings: plan.settings.clone(),
+                known_hosts: plan.known_hosts.clone(),
+                command: None,
+                forwards: Vec::new(),
+                jumps: plan.jumps.clone(),
+                dialer,
+            }
+        };
+        self.runtime
+            .block_on(opnterm_connect::test_connection(
+                &target,
+                Arc::new(crate::session::NoAsk),
+            ))
+            .map_err(|e| MobileError::Invalid(crate::session::test_error_text(&e)))
+    }
+}
+
+impl Core {
+    /// The host `input` describes (a new one, or the saved one changed),
+    /// without saving it.
+    fn host_from_input(data: &AppData, input: HostInput) -> Result<Host, MobileError> {
         let name = input.name.trim().to_string();
         let address = input.address.trim().to_string();
         if address.is_empty() {
             return Err(MobileError::Invalid("Enter an address".into()));
         }
         let protocol = parse_protocol(&input.protocol)?;
-        let mut data = self.data();
-        Self::local_or_locked(&data)?;
+        Self::local_or_locked(data)?;
         let ws = match (&input.id, &input.workspace_id) {
-            (Some(id), _) => Self::host_workspace(&data, parse_id(id)?)?,
+            (Some(id), _) => Self::host_workspace(data, parse_id(id)?)?,
             (None, Some(w)) => {
                 let ws = WorkspaceId(parse_id(w)?);
                 if !data.is_unlocked(ws) {
@@ -428,7 +499,7 @@ impl Core {
                 }
                 ws
             }
-            (None, None) => Self::local_or_locked(&data)?,
+            (None, None) => Self::local_or_locked(data)?,
         };
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
         let existing = match &input.id {
@@ -497,10 +568,25 @@ impl Core {
                 Some(jid)
             });
         }
+        if let Some(about) = input.about {
+            crate::hosts_about::apply_about(&mut host, about, &snap.hosts, &snap.folders)?;
+        }
         if host_choice(&host) != input.network || existing.is_none() {
             host.settings.network = setting_of(&input.network, &snap.networks)?;
         }
-        if protocol == Protocol::Ssh {
+        if let (Protocol::Ssh, Some(c)) = (protocol, &input.credential_id) {
+            host.settings.credential = if c.is_empty() {
+                CredentialChoice::Inherit
+            } else {
+                let cid = CredentialId(parse_id(c)?);
+                if !snap.credentials.iter().any(|x| x.id == cid) {
+                    return Err(MobileError::Invalid(
+                        "Choose a saved credential of the host's workspace.".into(),
+                    ));
+                }
+                CredentialChoice::Saved(cid)
+            };
+        } else if protocol == Protocol::Ssh {
             let (old_password, old_key) = match &host.settings.credential {
                 CredentialChoice::Own(c) => match &c.kind {
                     CredentialKind::VaultPassword { password } => (Some(password.clone()), None),
@@ -552,10 +638,12 @@ impl Core {
                 },
             }));
         }
-        data.save_host(&host)?;
-        Ok(host.id.0.to_string())
+        Ok(host)
     }
+}
 
+#[uniffi::export]
+impl Core {
     pub fn delete_host(&self, id: String) -> Result<(), MobileError> {
         let uuid = parse_id(&id)?;
         let mut data = self.data();
@@ -835,7 +923,17 @@ impl Core {
     ) -> Result<(Target, Option<String>, u32, WorkspaceId), MobileError> {
         let data = self.data();
         // A quick-connect host: made from the text, in the Local workspace.
+        let kept = self
+            .quick_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host_id)
+            .cloned();
         let quick = match host_id.strip_prefix(QUICK) {
+            Some(_) if kept.is_some() => {
+                let ws = Self::unlocked_local(&data)?;
+                kept.map(|h| (ws, h))
+            }
             Some(text) => {
                 let t = opnterm_core::quick::parse(text).ok_or(MobileError::NotFound)?;
                 let ws = Self::unlocked_local(&data)?;
@@ -918,6 +1016,8 @@ mod tests {
             key_passphrase: None,
             jump_host_id: None,
             on_server: None,
+            about: None,
+            credential_id: None,
         }
     }
 
@@ -968,6 +1068,168 @@ mod tests {
         let again = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
         assert!(!again.needs_setup());
         assert!(!again.is_unlocked());
+    }
+
+    #[test]
+    fn about_round_trips_moves_tags_and_orders() {
+        use crate::hosts_about::{FeatureSetting, HostAboutInput};
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let pve = core.save_host(input("pve")).unwrap();
+        let vm = core.save_host(input("vm")).unwrap();
+        let ws = core.hosts().unwrap()[0].workspace_id.clone();
+        let lab = core.new_folder(ws.clone(), None, "Lab".into()).unwrap();
+        let mut i = input("vm");
+        i.id = Some(vm.clone());
+        i.password = None;
+        i.about = Some(HostAboutInput {
+            folder_id: Some(lab.clone()),
+            tags: vec!["prod".into(), " Prod ".into(), "db".into()],
+            colour: Some("moss".into()),
+            icon: Some("database".into()),
+            parent_id: Some(pve.clone()),
+            notes: "rack 4\n".into(),
+            sudo_password: Some("s3cret".into()),
+            then_through: vec![pve.clone()],
+            automatic: true,
+            features: vec![FeatureSetting {
+                key: "files".into(),
+                on: Some(false),
+            }],
+        });
+        core.save_host(i).unwrap();
+        let h = core
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == vm)
+            .unwrap();
+        let a = &h.about;
+        assert_eq!(a.folder_id.as_deref(), Some(lab.as_str()));
+        assert_eq!(a.tags, ["prod", "db"]);
+        assert_eq!(a.colour.as_deref(), Some("moss"));
+        assert!(a.icon_path.as_deref().is_some_and(|p| p.starts_with('M')));
+        assert_eq!(a.parent_id.as_deref(), Some(pve.as_str()));
+        assert_eq!(a.notes, "rack 4");
+        assert!(a.has_sudo_password && a.automatic);
+        assert_eq!(a.then_through, [pve.as_str()]);
+        let files = a.features.iter().find(|f| f.key == "files").unwrap();
+        assert!(!files.on && files.set);
+        // pve can't go under vm (listed under it).
+        let mut p = input("pve");
+        p.id = Some(pve.clone());
+        p.password = None;
+        p.about = Some(HostAboutInput {
+            parent_id: Some(vm.clone()),
+            ..a_input()
+        });
+        assert!(core.save_host(p).is_err());
+        // Tag, move back to the top and order.
+        core.tag_hosts(vec![pve.clone(), vm.clone()], "lab".into())
+            .unwrap();
+        assert_eq!(
+            core.move_hosts(vec![vm.clone()], ws.clone(), None).unwrap(),
+            1
+        );
+        core.reorder_host(vm.clone(), None).unwrap();
+        let hosts = core.hosts().unwrap();
+        let (p, v) = (
+            hosts.iter().find(|h| h.id == pve).unwrap(),
+            hosts.iter().find(|h| h.id == vm).unwrap(),
+        );
+        assert!(p.about.tags.contains(&"lab".to_string()));
+        assert_eq!(v.about.folder_id, None);
+        assert!(v.about.order_key < p.about.order_key);
+        assert_eq!(core.folders().len(), 1);
+    }
+
+    #[test]
+    fn credentials_and_quick_connect() {
+        use crate::credentials::CredentialInput;
+        use crate::quick::QuickInput;
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let id = core.save_host(input("sw")).unwrap();
+        let ws = core.hosts().unwrap()[0].workspace_id.clone();
+        let cid = core
+            .save_credential(CredentialInput {
+                id: None,
+                workspace_id: ws.clone(),
+                name: "Admin".into(),
+                username: "admin".into(),
+                password: Some("pw".into()),
+                private_key: None,
+                passphrase: None,
+            })
+            .unwrap();
+        let mut i = input("sw");
+        i.id = Some(id.clone());
+        i.credential_id = Some(cid.clone());
+        core.save_host(i).unwrap();
+        let h = core
+            .hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == id)
+            .unwrap();
+        assert_eq!(
+            (h.about.sign_in.as_str(), h.about.credential_id.as_deref()),
+            ("credential", Some(cid.as_str()))
+        );
+        let list = core.credentials();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].kind.as_str(), list[0].used_by.clone()),
+            ("password", vec!["sw".to_string()])
+        );
+        // Renamed, the password kept.
+        core.save_credential(CredentialInput {
+            id: Some(cid.clone()),
+            workspace_id: ws.clone(),
+            name: "Ops".into(),
+            username: "ops".into(),
+            password: None,
+            private_key: None,
+            passphrase: None,
+        })
+        .unwrap();
+        let c = &core.credentials()[0];
+        assert!(c.name == "Ops" && c.has_secret && c.kind == "password");
+        core.delete_credential(cid).unwrap();
+        assert!(core.credentials().is_empty());
+        // Quick connect: kept in memory, or saved.
+        let q = |save: bool| QuickInput {
+            address: "10.0.0.9".into(),
+            port: Some(2222),
+            protocol: "ssh".into(),
+            username: "root".into(),
+            password: "pw".into(),
+            private_key: String::new(),
+            passphrase: String::new(),
+            save,
+        };
+        let once = core.quick_connect(q(false), None).unwrap();
+        assert!(once.id.starts_with(QUICK));
+        assert!(core.target(&once.id, None).is_ok());
+        assert_eq!(core.hosts().unwrap().len(), 1);
+        let saved = core.quick_connect(q(true), None).unwrap();
+        assert_eq!((saved.address.as_str(), saved.port), ("10.0.0.9", 2222));
+        assert_eq!(core.hosts().unwrap().len(), 2);
+    }
+
+    fn a_input() -> crate::hosts_about::HostAboutInput {
+        crate::hosts_about::HostAboutInput {
+            folder_id: None,
+            tags: Vec::new(),
+            colour: None,
+            icon: None,
+            parent_id: None,
+            notes: String::new(),
+            sudo_password: None,
+            then_through: Vec::new(),
+            automatic: false,
+            features: Vec::new(),
+        }
     }
 
     #[test]

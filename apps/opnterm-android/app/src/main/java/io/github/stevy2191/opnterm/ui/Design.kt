@@ -49,8 +49,8 @@ fun hostInitials(name: String): String {
 
 /** A rounded tile with the host's initials on its colour. */
 @Composable
-fun HostAvatar(name: String, size: Dp = 40.dp) {
-    val c = hostColour(name)
+fun HostAvatar(name: String, size: Dp = 40.dp, colour: Color? = null) {
+    val c = colour ?: hostColour(name)
     Box(
         Modifier
             .size(size)
