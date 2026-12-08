@@ -810,6 +810,7 @@ fn watch_page_close(ctx: Ctx) {
         if let Some(net) = crate::server_page::net(ctx) {
             opnterm_web_core::server::end_on_unload(&net, &ctx.terms.ending_with_page());
         }
+        crate::ending::flush_on_unload(ctx);
     });
 }
 

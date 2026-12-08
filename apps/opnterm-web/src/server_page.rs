@@ -29,6 +29,9 @@ const KEPT_MS: u64 = 30_000;
 pub(crate) struct OnServer {
     pub(crate) running: RwSignal<Option<RunningList>>,
     pub(crate) kept: RwSignal<Option<Kept>>,
+    /// Sessions ended here that the server may still list (ending takes it
+    /// a moment, and End waits 5 s for Undo): left out of `running` (#117).
+    pub(crate) ending: RwSignal<std::collections::HashSet<uuid::Uuid>>,
 }
 
 impl OnServer {
@@ -36,6 +39,7 @@ impl OnServer {
         OnServer {
             running: RwSignal::new(None),
             kept: RwSignal::new(None),
+            ending: RwSignal::new(std::collections::HashSet::new()),
         }
     }
 
@@ -43,6 +47,41 @@ impl OnServer {
     pub(crate) fn clear(self) {
         self.running.set(None);
         self.kept.set(None);
+    }
+
+    /// The list as fetched, without the sessions ending here; those the
+    /// server no longer lists are forgotten.
+    fn shown(self, mut list: RunningList) -> RunningList {
+        let ids: std::collections::HashSet<uuid::Uuid> =
+            list.sessions.iter().map(|r| r.id).collect();
+        let pending = crate::ending::pending();
+        let _ = self
+            .ending
+            .try_update(|e| e.retain(|id| ids.contains(id) || pending.contains(id)));
+        let ending = self.ending.try_get_untracked().unwrap_or_default();
+        list.sessions.retain(|r| !ending.contains(&r.id));
+        list
+    }
+
+    /// Takes session `id` out of the list now (End pressed).
+    pub(crate) fn hide(self, id: uuid::Uuid) {
+        self.ending.update(|e| {
+            e.insert(id);
+        });
+        self.running.update(|r| {
+            if let Some(r) = r {
+                r.sessions.retain(|s| s.id != id);
+            }
+        });
+    }
+
+    /// Puts session `id` back (Undo, or the server refused): shown again
+    /// with the next fetch, which starts now.
+    pub(crate) fn unhide(self, ctx: Ctx, id: uuid::Uuid) {
+        self.ending.update(|e| {
+            e.remove(&id);
+        });
+        load_running(ctx);
     }
 
     /// "4 of 20 running", once the list is in.
@@ -76,11 +115,12 @@ pub(crate) fn net(ctx: Ctx) -> Option<Net> {
 /// Fetches "Running on the server" again.
 pub(crate) fn load_running(ctx: Ctx) {
     let Some(net) = net(ctx) else { return };
-    let running = ctx.on_server.running;
+    let on = ctx.on_server;
     // The answer can come after a lock or sign-out: try_set then drops it.
     leptos::task::spawn_local(async move {
         // Server sessions off, or the server out of reach: nothing shows.
-        let _ = running.try_set(server::running(&net).await.ok());
+        let list = server::running(&net).await.ok().map(|l| on.shown(l));
+        let _ = on.running.try_set(list);
     });
 }
 

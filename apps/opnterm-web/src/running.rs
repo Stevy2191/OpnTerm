@@ -7,13 +7,9 @@ use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::proto::server_sessions::{Kind, Running};
-use opnterm_web_core::server;
 
 use crate::app::Ctx;
-use crate::modal::{Ask, ask_then};
 use crate::terminal::{Terms, attach_running};
-
-use crate::server_page::{load_running, net};
 
 /// "3 min ago", from Unix seconds.
 fn ago(then: i64) -> String {
@@ -44,24 +40,9 @@ pub fn RunningOnServer() -> impl IntoView {
     let terms = expect_context::<Terms>();
     let list = ctx.on_server.running;
     let error = RwSignal::new(None::<String>);
-    let load = move || load_running(ctx);
+    // The row goes at once; Undo in the note for 5 s (#117).
     let end = move |id: uuid::Uuid, name: String| {
-        let q = Ask::text(
-            &format!(
-                "End the session on {name}?\n\nWhat runs in it stops, on every device attached to it."
-            ),
-            "End session",
-            true,
-        );
-        ask_then(q, move || {
-            let Some(net) = net(ctx) else { return };
-            leptos::task::spawn_local(async move {
-                if let Err(e) = server::end(&net, id).await {
-                    let _ = error.try_set(Some(e));
-                }
-                load();
-            });
-        });
+        crate::ending::end_with_undo(ctx, id, &name);
     };
     let rows = move || {
         list.get()

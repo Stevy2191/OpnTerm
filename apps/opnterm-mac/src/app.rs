@@ -769,7 +769,11 @@ impl Shell {
             networks_line: None,
             connected_tabs: HashSet::new(),
             unlock_overlay: None,
-            toast: cx.new(|_| opnterm_ui::server_close::Toast::default()),
+            toast: {
+                let t = cx.new(|_| opnterm_ui::server_close::Toast::default());
+                cx.set_global(opnterm_ui::server_close::ToastSlot(t.clone()));
+                t
+            },
             server_tabs: Default::default(),
             snippets,
             _gauges: cx.spawn(async move |this, cx| {

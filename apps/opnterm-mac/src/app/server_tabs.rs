@@ -175,7 +175,9 @@ impl Shell {
                 }
             }
         };
-        let (ending, _) = self.quit_sessions(end);
+        let (mut ending, _) = self.quit_sessions(end);
+        // Ended on the Server page, waiting for Undo: end them now (#117).
+        ending.extend(opnterm_ui::server_close::PendingEnds::drain(cx));
         self.end_now(ending, cx);
         true
     }

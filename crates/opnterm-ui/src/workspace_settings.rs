@@ -72,6 +72,8 @@ struct AdminView {
 const BACKUP_POLL: Duration = Duration::from_secs(2);
 /// How often the Server tab asks again.
 const SERVER_PAGE_REFRESH: Duration = Duration::from_secs(20);
+/// How long End waits for Undo (#117).
+const UNDO_FOR: Duration = Duration::from_secs(5);
 
 pub struct WorkspacesPane {
     data: Entity<AppData>,
@@ -87,6 +89,9 @@ pub struct WorkspacesPane {
     sessions: HashMap<WorkspaceId, Option<Result<opnterm_proto::server_sessions::Status, String>>>,
     /// "Running on the server" per server workspace (`None`: asking).
     running: HashMap<WorkspaceId, Option<Result<RunningList, String>>>,
+    /// Sessions ended here that the server may still list: left out of
+    /// `running` until it doesn't (#117).
+    ending: std::collections::HashSet<uuid::Uuid>,
     /// "Kept on the server" (level 2) per server workspace.
     kept: HashMap<WorkspaceId, level2::KeptState>,
     /// Admin: every account's tunnels on the server.
@@ -169,6 +174,7 @@ impl WorkspacesPane {
             admin: HashMap::new(),
             sessions: HashMap::new(),
             running: HashMap::new(),
+            ending: Default::default(),
             kept: HashMap::new(),
             admin_tunnels: HashMap::new(),
             page: false,
@@ -411,6 +417,15 @@ impl WorkspacesPane {
                 .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())))
                 .map_err(|e| e.user_message());
             let _ = this.update(cx, |this, cx| {
+                let r = r.map(|mut list| {
+                    let listed: std::collections::HashSet<uuid::Uuid> =
+                        list.sessions.iter().map(|s| s.id).collect();
+                    this.ending.retain(|id| {
+                        listed.contains(id) || crate::server_close::PendingEnds::contains(*id, cx)
+                    });
+                    list.sessions.retain(|s| !this.ending.contains(&s.id));
+                    list
+                });
                 this.running.insert(ws, Some(r));
                 cx.notify();
             });
@@ -418,43 +433,73 @@ impl WorkspacesPane {
         .detach();
     }
 
-    /// "End": asks first, then ends the session on the server.
+    /// "End": the row goes at once, and the server is asked 5 s later, so
+    /// the note's Undo can take it back (#117).
     fn end_running(
         &mut self,
         ws: WorkspaceId,
-        id: uuid::Uuid,
-        name: String,
+        ids: Vec<uuid::Uuid>,
+        text: String,
         cx: &mut Context<Self>,
     ) {
-        let data = self.data.clone();
+        use crate::server_close::{PendingEnds, toast};
+        for id in &ids {
+            self.ending.insert(*id);
+            PendingEnds::add(*id, ws, cx);
+        }
+        if let Some(Some(Ok(list))) = self.running.get_mut(&ws) {
+            list.sessions.retain(|s| !ids.contains(&s.id));
+        }
+        cx.notify();
         let pane = cx.weak_entity();
-        let view = cx.new(|cx| {
-            ConfirmDialog::new(
-                format!("End the session on {name}?"),
-                "What runs in it stops, on every device attached to it.".to_string(),
-                "End session",
-                move |cx| {
-                    let rx = session_call(&data, ws, cx, move |client, shared| async move {
+        let undo_ids = ids.clone();
+        let undo: crate::server_close::Action = Rc::new(move |cx: &mut App| {
+            for id in &undo_ids {
+                PendingEnds::take(*id, cx);
+            }
+            let _ = pane.update(cx, |this, cx| {
+                for id in &undo_ids {
+                    this.ending.remove(id);
+                }
+                this.load_running(ws, true, cx);
+            });
+        });
+        toast(text, Some(("Undo", undo)), cx);
+        let data = self.data.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = this.update(cx, |_, cx| {
+                let still: Vec<uuid::Uuid> = ids
+                    .into_iter()
+                    .filter(|id| PendingEnds::take(*id, cx))
+                    .collect();
+                for id in still {
+                    let Some(rx) = session_call(&data, ws, cx, move |client, shared| async move {
                         opnterm_sync::end_server_session(&client, &shared, id).await
-                    })
-                    .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
-                    let pane = pane.clone();
-                    cx.spawn(async move |cx| {
-                        let r = rx.recv().await;
-                        let _ = pane.update(cx, |this, cx| {
-                            if let Ok(Err(e)) = r {
-                                this.error = Some(e.user_message());
-                            }
-                            this.load_running(ws, true, cx);
-                        });
+                    }) else {
+                        continue;
+                    };
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Err(e)) = rx.recv().await {
+                            let _ = this.update(cx, |this, cx| {
+                                this.ending.remove(&id);
+                                this.load_running(ws, true, cx);
+                                toast(
+                                    format!(
+                                        "The session wasn\u{2019}t ended: {}",
+                                        e.user_message()
+                                    ),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        }
                     })
                     .detach();
-                    Ok(())
-                },
-                cx,
-            )
-        });
-        self.show(view, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// "Running on the server" (signed in, while there are any).
@@ -518,9 +563,9 @@ impl WorkspacesPane {
                     )
                 }))
                 .child(
-                    small_i(("run-end", i), "End\u{2026}", ButtonKind::Secondary, theme).on_click(
+                    small_i(("run-end", i), "End", ButtonKind::Secondary, theme).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.end_running(ws, id, end_name.clone(), cx)
+                            this.end_running(ws, vec![id], format!("Ended {end_name} session"), cx)
                         }),
                     ),
                 );

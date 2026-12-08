@@ -251,10 +251,56 @@ impl LimitPanel {
     }
 }
 
+/// The window's [`Toast`], so any view can show a note.
+pub struct ToastSlot(pub gpui::Entity<Toast>);
+
+impl Global for ToastSlot {}
+
+/// Shows a note in the window's [`Toast`] (nothing when there is none).
+pub fn toast(text: impl Into<SharedString>, action: Option<(&str, Action)>, cx: &mut App) {
+    let Some(t) = cx.try_global::<ToastSlot>().map(|s| s.0.clone()) else {
+        return;
+    };
+    let text = text.into();
+    t.update(cx, |t, cx| t.show(text, action, cx));
+}
+
+/// Sessions ended on the Server page that wait 5 s for Undo (#117), by
+/// workspace: quitting ends them at once.
+#[derive(Default)]
+pub struct PendingEnds(pub std::collections::HashMap<uuid::Uuid, opnterm_core::ids::WorkspaceId>);
+
+impl Global for PendingEnds {}
+
+impl PendingEnds {
+    pub fn add(id: uuid::Uuid, ws: opnterm_core::ids::WorkspaceId, cx: &mut App) {
+        cx.default_global::<PendingEnds>().0.insert(id, ws);
+    }
+
+    /// Takes `id` out; whether it was waiting.
+    pub fn take(id: uuid::Uuid, cx: &mut App) -> bool {
+        cx.default_global::<PendingEnds>().0.remove(&id).is_some()
+    }
+
+    pub fn contains(id: uuid::Uuid, cx: &App) -> bool {
+        cx.try_global::<PendingEnds>()
+            .is_some_and(|p| p.0.contains_key(&id))
+    }
+
+    /// Takes them all (quitting).
+    pub fn drain(cx: &mut App) -> Vec<(opnterm_core::ids::WorkspaceId, uuid::Uuid)> {
+        cx.default_global::<PendingEnds>()
+            .0
+            .drain()
+            .map(|(id, ws)| (ws, id))
+            .collect()
+    }
+}
+
 /// How long a note stays.
 const TOAST_FOR: Duration = Duration::from_secs(6);
 
-type Action = Rc<dyn Fn(&mut App)>;
+pub type Action = Rc<dyn Fn(&mut App)>;
 /// The text, its action, and when it was shown.
 type Shown = (SharedString, Option<(SharedString, Action)>, Instant);
 

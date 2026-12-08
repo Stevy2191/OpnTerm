@@ -146,6 +146,16 @@ impl WorkspacesPane {
                         opnterm_sync::level2::forget_credential(&client, &shared, host).await
                     })
                     .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
+                    // Gone from the list at once; back with the next fetch
+                    // if the server refuses (#117).
+                    let _ = pane.update(cx, |this, cx| {
+                        if let Some(Some(Ok(k))) = this.kept.get_mut(&ws) {
+                            k.stored.credentials.retain(|c| c.host != host);
+                            k.tunnels.tunnels.retain(|t| t.host != host);
+                            k.schedules.schedules.retain(|s| s.host != host);
+                        }
+                        cx.notify();
+                    });
                     let pane = pane.clone();
                     cx.spawn(async move |cx| {
                         let r = rx.recv().await;

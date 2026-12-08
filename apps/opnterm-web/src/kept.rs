@@ -125,6 +125,9 @@ pub fn KeptOnServer() -> impl IntoView {
         leptos::task::spawn_local(async move {
             let _ = error.try_set(f(net).await.err());
             load();
+            // Once more a moment later: a tunnel starts, a forgotten
+            // host's tunnels stop, on the server's own time (#117).
+            set_timeout(load, std::time::Duration::from_millis(1500));
         });
     };
     let forget = move |host: Uuid, name: String| {
@@ -137,6 +140,15 @@ pub fn KeptOnServer() -> impl IntoView {
             true,
         );
         ask_then(q, move || {
+            // Gone from the list at once; back with the next fetch if the
+            // server refuses (#117).
+            kept.update(|k| {
+                if let Some(k) = k {
+                    k.stored.credentials.retain(|c| c.host != host);
+                    k.tunnels.tunnels.retain(|t| t.host != host);
+                    k.schedules.schedules.retain(|s| s.host != host);
+                }
+            });
             act(Box::new(move |net| {
                 Box::pin(async move { server::forget(&net, host).await })
             }))
