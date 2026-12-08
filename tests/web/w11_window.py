@@ -56,7 +56,7 @@ with Browser(1400, 860) as b:
     close_menu(b)
     ws = menu(b, "document.querySelector('.ws-head')")
     assert ws == ["New host", "New folder", "Workspace settings…", "Import…", "Export workspace…",
-                  "Import SSH config…", "Scan network…"], ws
+                  "Import SSH config…", "Scan network…", "Add workspace…"], ws
     b.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     b.wait("!document.querySelector('.menu')", "Esc to close the menu")
     b.js("document.querySelector('.side-foot .settings').click()")

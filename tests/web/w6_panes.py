@@ -84,7 +84,7 @@ with Browser(1500, 950) as b:
 
     b.row_menu("modern-key", "Edit\u2026")
     b.wait("!!window.__label('Device type (highlighting)')", "the device type field")
-    assert b.js("window.__options('Device type (highlighting)')")[1:] == ["Auto-detect", "Cisco IOS", "Junos", "Linux"]
+    assert b.js("window.__options('Device type (highlighting)')")[1:] == ["Auto-detect", "Cisco IOS", "Junos", "Linux", "macOS", "Windows"]
     b.js("window.__pick('Device type (highlighting)', 'Linux')")
     b.save()
     b.wait("!document.querySelector('.modal')", "the host saved")
