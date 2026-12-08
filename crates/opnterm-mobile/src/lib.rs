@@ -20,6 +20,7 @@ mod screen;
 mod server;
 mod server_page;
 mod server_sessions;
+mod services;
 mod session;
 mod snippets;
 mod update;
@@ -27,6 +28,7 @@ mod update;
 pub use crate::core::{Core, DetachedSession, HostInfo, HostInput};
 pub use error::MobileError;
 pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
+pub use hosts_about::{FeatureSetting, HostAboutInput};
 pub use keys::{NewSshKey, check_ssh_key, generate_ssh_key};
 pub use networks::{
     AddedNetwork, ConfPreview, DeviceSheet, NetworkChoice, NetworkFormInput, NetworkHost,
@@ -36,6 +38,10 @@ pub use networks::{
 pub use screen::{Run, Screen, ScreenRow};
 pub use server::{LinkCheck, LinkStep, PairInfo, ServerInfo, WorkspaceInfo, read_pair_code};
 pub use server_sessions::{ServerSessionRow, ServerSessionsInfo};
+pub use services::{
+    ServiceActionChoice, ServiceActionKind, ServiceDetailRow, ServiceInfo, ServiceLogs,
+    ServicesFilter, ServicesListing, service_actions, service_log_search, services_shown,
+};
 pub use session::{
     KeyCode, PastedImage, Prompt, PromptField, ServerCloseAction, ServerCloseTexts, Session,
     SessionListener, TmuxInfo, TmuxListing, server_close_action, server_close_choices,

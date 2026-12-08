@@ -85,6 +85,7 @@ pub(crate) fn open(
             tmux: None,
             files: false,
             tmux_list: Some(mode),
+            services: false,
             server: None,
         },
         place,

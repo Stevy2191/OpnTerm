@@ -45,6 +45,8 @@ pub enum SidebarEvent {
     OpenFiles(WorkspaceId, HostId),
     /// Open the host's tmux session browser.
     OpenTmux(WorkspaceId, HostId),
+    /// The Services tool (#107).
+    OpenServices(WorkspaceId, HostId),
     /// Open the host's Metrics page.
     OpenMetrics(WorkspaceId, HostId),
     /// Open a local terminal tab.
@@ -1016,6 +1018,9 @@ impl SidebarView {
             (MenuItem::OpenFiles, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenFiles(w, h))
             }
+            (MenuItem::OpenServices, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::OpenServices(w, h))
+            }
             (MenuItem::OpenTmux, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenTmux(w, h))
             }
@@ -1608,6 +1613,31 @@ impl SidebarView {
                     })),
             );
         }
+        // Services (#107), for SSH hosts with the feature turned on.
+        let services = protocol == Protocol::Ssh
+            && self
+                .data
+                .read(cx)
+                .snapshot(w)
+                .and_then(|s| s.hosts.iter().find(|h| h.id == hid))
+                .is_some_and(|h| h.settings.about.features.services == Some(true));
+        if services {
+            buttons = buttons.child(
+                row_button(("host-services", index), theme)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child("\u{25ce}"),
+                    )
+                    .tooltip(tooltip("Services"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some((w, node));
+                        cx.emit(SidebarEvent::OpenServices(w, hid));
+                        cx.notify();
+                    })),
+            );
+        }
         // Opaque under a translucent selection colour, so the row's text
         // does not show through.
         div()
@@ -1901,18 +1931,25 @@ impl SidebarView {
                 ),
             ],
             MenuTarget::Node(w, NodeRef::Host(h)) => {
-                let (ssh, forwards) = self
+                let (ssh, forwards, services) = self
                     .data
                     .read(cx)
                     .snapshot(w)
                     .and_then(|s| s.hosts.iter().find(|x| x.id == h))
-                    .map_or((false, false), |x| {
-                        (x.protocol == Protocol::Ssh, !x.settings.forwards.is_empty())
+                    .map_or((false, false, false), |x| {
+                        (
+                            x.protocol == Protocol::Ssh,
+                            !x.settings.forwards.is_empty(),
+                            x.settings.about.features.services == Some(true),
+                        )
                     });
                 let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
                 if ssh {
                     items.push((MenuItem::OpenFiles, "Open files".to_string()));
                     items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
+                }
+                if ssh && services {
+                    items.push((MenuItem::OpenServices, "Services".to_string()));
                 }
                 if self.metrics_hosts.1.contains(&h) {
                     items.push((MenuItem::OpenMetrics, "Open metrics".to_string()));
@@ -1984,6 +2021,7 @@ enum MenuItem {
     Connect,
     OpenFiles,
     OpenTmux,
+    OpenServices,
     OpenMetrics,
     StartTunnels,
     StopTunnels,

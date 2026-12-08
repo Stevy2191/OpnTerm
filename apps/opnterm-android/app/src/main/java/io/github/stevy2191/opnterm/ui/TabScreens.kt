@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
@@ -125,6 +126,8 @@ fun ToolsScreen(state: AppState) {
     val networksLine by state.networksLine.collectAsStateWithLifecycle()
     val open by state.sessions.sessions.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf<List<io.github.stevy2191.opnterm.session.OpenSession>>(emptyList()) }
+    val hosts by state.hosts.collectAsStateWithLifecycle()
+    var pickingServices by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     LaunchedEffect(Unit) { state.reloadNetworksLine() }
     Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
@@ -139,6 +142,14 @@ fun ToolsScreen(state: AppState) {
             }
             Row(Icons.Filled.Code, "Snippets", "Commands to send to a session in one tap") { state.go(Screen.Snippets) }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
+            Row(Icons.Filled.Dns, "Services", "Start, stop and read the logs of a host's systemd services") {
+                val with = hosts.filter { it.hasServices() }
+                when (with.size) {
+                    0 -> state.toast("Turn on Services in a host's editor (Features) first.")
+                    1 -> state.go(Screen.Services(with[0].id))
+                    else -> pickingServices = true
+                }
+            }
         }
     }
     if (picking.isNotEmpty()) {
@@ -158,6 +169,25 @@ fun ToolsScreen(state: AppState) {
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { picking = emptyList() }) { Text("Cancel") } },
+        )
+    }
+    if (pickingServices) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pickingServices = false },
+            title = { Text("Services of which host?") },
+            text = {
+                Column {
+                    for (h in hosts.filter { it.hasServices() }) {
+                        ListItem(
+                            headlineContent = { Text(h.name) },
+                            supportingContent = { Text(h.address) },
+                            modifier = Modifier.clickable { pickingServices = false; state.go(Screen.Services(h.id)) },
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickingServices = false }) { Text("Cancel") } },
         )
     }
 }

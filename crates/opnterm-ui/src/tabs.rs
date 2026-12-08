@@ -226,7 +226,7 @@ fn tab_element(
                 .text_color(ink(theme.accent))
                 .child(SERVER_GLYPH),
         ),
-        TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) => {
+        TabKind::Host(_) | TabKind::Files(_) | TabKind::Tmux(_) | TabKind::Services(_) => {
             let dot =
                 crate::chrome::status_dot(status_color(&tab.status, theme), m::STATUS_DOT, theme);
             // On gold the status light sits on a dark chip, so a yellow
@@ -275,6 +275,7 @@ fn tab_element(
     let badge = match tab.kind {
         TabKind::Files(_) => Some("FILES"),
         TabKind::Tmux(_) => Some("TMUX"),
+        TabKind::Services(_) => Some("SERVICES"),
         _ => None,
     };
     if let Some(badge) = badge {

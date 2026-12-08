@@ -134,9 +134,18 @@ pub struct Tab {
     pub files: bool,
     /// A tab listing the host's tmux sessions rather than a terminal.
     pub tmux_list: Option<crate::tmux::Mode>,
+    /// The host's Services tab (#107) rather than a terminal.
+    pub services: bool,
     /// The session on the server this tab is attached to (server
     /// sessions). Closing the tab leaves it running there.
     pub server: Option<uuid::Uuid>,
+}
+
+impl Tab {
+    /// A terminal, not a Files, tmux or Services tab.
+    pub fn is_terminal(&self) -> bool {
+        !self.files && self.tmux_list.is_none() && !self.services
+    }
 }
 
 type OnData = Closure<dyn FnMut(js_sys::Uint8Array)>;
@@ -369,6 +378,8 @@ impl Terms {
             TabKind::Files(tab.host)
         } else if tab.tmux_list.is_some() {
             TabKind::Tmux(tab.host)
+        } else if tab.services {
+            TabKind::Services(tab.host)
         } else {
             TabKind::Host(tab.host)
         };
@@ -478,7 +489,7 @@ impl Terms {
     fn server_session(&self, id: u32) -> Option<(uuid::Uuid, bool, String)> {
         self.tabs.with_untracked(|ts| {
             ts.iter()
-                .find(|t| t.id == id && !t.files && t.tmux_list.is_none())
+                .find(|t| t.id == id && t.is_terminal())
                 .and_then(|t| t.server.map(|s| (s, t.tmux.is_some(), t.title.clone())))
         })
     }
@@ -490,7 +501,7 @@ impl Terms {
         let setting = crate::look::close_server_tab();
         self.tabs.with_untracked(|ts| {
             ts.iter()
-                .filter(|t| !t.files && t.tmux_list.is_none())
+                .filter(|t| t.is_terminal())
                 .filter_map(|t| {
                     let sid = t.server?;
                     (on_close(setting, t.tmux.is_some()) == OnClose::End).then_some(sid)
@@ -502,6 +513,7 @@ impl Terms {
     fn remove(&self, id: u32) {
         crate::files::close(id);
         crate::tmux::close(id);
+        crate::services::close(id);
         if let Some(l) = self.live.try_update_value(|l| l.remove(&id)).flatten() {
             if let Some(s) = &l.session {
                 s.close();
@@ -966,6 +978,7 @@ fn open_host_as(
             tmux: p.tmux_session.clone(),
             files: false,
             tmux_list: None,
+            services: false,
             server: None,
         };
         // The terminal view starts the connection once it is on the page.
@@ -1420,6 +1433,7 @@ pub fn attach_running(
         tmux: None,
         files: false,
         tmux_list: None,
+        services: false,
         server: Some(session),
     };
     terms.add_tab(tab, Place::Here, |id| {
@@ -1558,6 +1572,8 @@ pub fn Bench() -> impl IntoView {
                                 view! { <FilesView id=id workspace=t.workspace host=t.host /> }.into_any()
                             } else if let Some(mode) = t.tmux_list {
                                 view! { <crate::tmux::TmuxView id=id workspace=t.workspace host=t.host mode=mode /> }.into_any()
+                            } else if t.services {
+                                view! { <crate::services::ServicesView id=id workspace=t.workspace host=t.host /> }.into_any()
                             } else {
                                 view! { <TerminalView id=id /> }.into_any()
                             }}

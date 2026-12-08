@@ -416,6 +416,8 @@ fn split(ctx: Ctx, id: u32, dir: SplitDir) {
     };
     if t.files {
         crate::files::open_files(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
+    } else if t.services {
+        crate::services::open(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
     } else if t.tmux_list.is_some() {
         let mode = crate::tmux::Mode::Monitor;
         crate::tmux::open(
@@ -479,6 +481,14 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     ctx.selected.set(Some(Sel::Host(h)));
                     let mode = crate::tmux::Mode::Monitor;
                     crate::tmux::open(ctx, ctx.terms, ws, h, mode, Place::Here);
+                    leave_drawer(ctx);
+                }));
+            }
+            if d.has_services && terminals {
+                out.push(act("Services", move || {
+                    ctx.workspace.set(Some(ws));
+                    ctx.selected.set(Some(Sel::Host(h)));
+                    crate::services::open(ctx, ctx.terms, ws, h, Place::Here);
                     leave_drawer(ctx);
                 }));
             }
@@ -677,7 +687,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             // A tab that runs on the server (#116).
             let on_server = terms.tabs.with_untracked(|t| {
                 t.iter()
-                    .any(|t| t.id == id && t.server.is_some() && !t.files && t.tmux_list.is_none())
+                    .any(|t| t.id == id && t.server.is_some() && t.is_terminal())
             });
             if on_server {
                 out.push(act("Close and end session", move || {
@@ -1234,6 +1244,14 @@ fn host_row(
     let selected = move || ctx.selected.get() == Some(Sel::Host(id));
     let connectable = terminals && (protocol == "SSH" || protocol == "Telnet");
     let files = terminals && protocol == "SSH";
+    // The Services tool (#107), for hosts with it turned on.
+    let services = files
+        && ctx
+            .with_workspace(ws, |w| {
+                w.host(id)
+                    .is_some_and(|h| h.settings.about.features.services == Some(true))
+            })
+            .unwrap_or(false);
     let monitored = move || tones.with(|t| t.contains_key(&id));
     // One dot: the server's view of the host (amber when it needs
     // attention). What runs on the server is on the Server page.
@@ -1337,6 +1355,21 @@ fn host_row(
                             }
                         >
                             "\u{29c9}"
+                        </button>
+                    })}
+                    {services.then(|| view! {
+                        <button
+                            type="button"
+                            class="rb services-btn"
+                            tabindex="-1"
+                            title="Services"
+                            aria-label="Services"
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                crate::services::open(ctx, ctx.terms, ws, id, Place::Here);
+                            }
+                        >
+                            "\u{25ce}"
                         </button>
                     })}
                     <Show when=monitored>
@@ -1618,6 +1651,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) ->
                 <span class="tab-title">{t.title.clone()}</span>
                 {t.files.then(|| view! { <span class="tab-badge">"FILES"</span> })}
                 {t.tmux_list.is_some().then(|| view! { <span class="tab-badge">"TMUX"</span> })}
+                {t.services.then(|| view! { <span class="tab-badge">"SERVICES"</span> })}
                 {t.server.is_some().then(|| view! {
                     <span
                         class="tag-server"
@@ -1714,6 +1748,8 @@ pub(crate) fn StatusBar() -> impl IntoView {
             "SFTP"
         } else if t.tmux_list.is_some() {
             "tmux sessions"
+        } else if t.services {
+            "systemd services"
         } else {
             proto
         };
@@ -1739,7 +1775,7 @@ pub(crate) fn StatusBar() -> impl IntoView {
     };
     let size = move || {
         let id = terms.active.get()?;
-        if tab().is_some_and(|t| t.files || t.tmux_list.is_some()) {
+        if tab().is_some_and(|t| !t.is_terminal()) {
             return None;
         }
         terms

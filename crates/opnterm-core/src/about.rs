@@ -243,14 +243,17 @@ pub enum Feature {
     Files,
     Tmux,
     Tunnels,
+    /// The Services tool (#107): systemd services.
+    Services,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 4] = [
+    pub const ALL: [Feature; 5] = [
         Feature::Terminal,
         Feature::Files,
         Feature::Tmux,
         Feature::Tunnels,
+        Feature::Services,
     ];
 
     pub fn key(self) -> &'static str {
@@ -259,6 +262,7 @@ impl Feature {
             Feature::Files => "files",
             Feature::Tmux => "tmux",
             Feature::Tunnels => "tunnels",
+            Feature::Services => "services",
         }
     }
 
@@ -268,6 +272,7 @@ impl Feature {
             Feature::Files => "Files",
             Feature::Tmux => "tmux",
             Feature::Tunnels => "Tunnels",
+            Feature::Services => "Services",
         }
     }
 
@@ -275,7 +280,9 @@ impl Feature {
     pub fn possible(self, protocol: Protocol) -> bool {
         match self {
             Feature::Terminal => true,
-            Feature::Files | Feature::Tmux | Feature::Tunnels => protocol == Protocol::Ssh,
+            Feature::Files | Feature::Tmux | Feature::Tunnels | Feature::Services => {
+                protocol == Protocol::Ssh
+            }
         }
     }
 }
@@ -293,6 +300,9 @@ pub struct Features {
     pub tmux: Option<bool>,
     #[serde(default)]
     pub tunnels: Option<bool>,
+    /// Off unless turned on (#107).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<bool>,
 }
 
 /// What a host has, for [`Features::shown`]'s defaults.
@@ -312,6 +322,7 @@ impl Features {
             Feature::Files => self.files,
             Feature::Tmux => self.tmux,
             Feature::Tunnels => self.tunnels,
+            Feature::Services => self.services,
         }
     }
 
@@ -321,6 +332,7 @@ impl Features {
             Feature::Files => self.files = on,
             Feature::Tmux => self.tmux = on,
             Feature::Tunnels => self.tunnels = on,
+            Feature::Services => self.services = on,
         }
     }
 
@@ -335,6 +347,7 @@ impl Features {
             Feature::Terminal | Feature::Files => true,
             Feature::Tmux => has.tmux,
             Feature::Tunnels => has.forwards,
+            Feature::Services => false,
         })
     }
 
@@ -371,6 +384,9 @@ pub struct HostAbout {
     pub sudo_password: Option<Secret>,
     #[serde(default)]
     pub features: Features,
+    /// Services pinned to the top of the Services tool (#107), by unit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_services: Vec<String>,
     /// Jump hosts after the first ("Connect through" is the first), in
     /// order: the connection goes through the first, then these, then the
     /// host. An older version sees only the first.

@@ -41,6 +41,7 @@ pub mod repo;
 pub mod same_machine;
 pub mod secret;
 pub mod server_session;
+pub mod services;
 pub mod session;
 pub mod snippets;
 pub mod ssh_config;

@@ -60,6 +60,8 @@ sealed interface Screen {
      * opens at once).
      */
     data class Tmux(val hostId: String, val pick: Boolean) : Screen
+    /** The host's systemd services (#107); Back returns to Tools. */
+    data class Services(val hostId: String) : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */

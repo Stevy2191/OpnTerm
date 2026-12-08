@@ -47,6 +47,8 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
             "Files"
         } else if t.tmux_list.is_some() {
             "tmux sessions"
+        } else if t.services {
+            "Services"
         } else {
             "Terminal"
         };

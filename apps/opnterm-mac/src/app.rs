@@ -426,6 +426,30 @@ struct FilesTab {
     host: HostId,
 }
 
+/// A host tool tab that runs commands over SSH: tmux sessions or
+/// Services (#107). They connect the same way.
+#[derive(Clone)]
+enum ToolView {
+    Tmux(Entity<opnterm_ui::TmuxView>),
+    Services(Entity<opnterm_ui::services_view::ServicesView>),
+}
+
+impl ToolView {
+    fn connected(&self, remote: Rc<dyn opnterm_ui::RemoteTmux>, cx: &mut App) {
+        match self {
+            ToolView::Tmux(v) => v.update(cx, |v, cx| v.connected(remote, cx)),
+            ToolView::Services(v) => v.update(cx, |v, cx| v.connected(remote, cx)),
+        }
+    }
+
+    fn failed(&self, text: String, cx: &mut App) {
+        match self {
+            ToolView::Tmux(v) => v.update(cx, |v, cx| v.failed(text, cx)),
+            ToolView::Services(v) => v.update(cx, |v, cx| v.failed(text, cx)),
+        }
+    }
+}
+
 /// One tab's part of "Send and save output" (#17).
 struct CaptureJob {
     batch: u64,
@@ -516,6 +540,8 @@ struct Shell {
     files_tabs: HashMap<TabId, FilesTab>,
     /// tmux session browser tabs (same shape as Files tabs).
     tmux_tabs: HashMap<TabId, FilesTab>,
+    /// Services tabs (#107), by tab.
+    services_tabs: HashMap<TabId, FilesTab>,
     _prompt_loop: gpui::Task<()>,
     _subs: Vec<Subscription>,
     focus: FocusHandle,
@@ -789,6 +815,7 @@ impl Shell {
             quick_hosts: HashMap::new(),
             files_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
+            services_tabs: HashMap::new(),
             _prompt_loop: prompt_loop,
             _subs: subs,
             focus: cx.focus_handle(),
@@ -1780,6 +1807,10 @@ impl Shell {
             line.connection = "tmux sessions".into();
             line.size = String::new();
         }
+        if self.services_tabs.contains_key(&tab) {
+            line.connection = "systemd services".into();
+            line.size = String::new();
+        }
         let dashboard = self
             .workbench
             .read(cx)
@@ -2042,6 +2073,13 @@ impl Shell {
             .filter(|(t, _)| !open.contains(t))
             .map(|(_, v)| v.clone())
             .collect();
+        let closed_services: Vec<Entity<opnterm_ui::services_view::ServicesView>> = self
+            .content
+            .services
+            .iter()
+            .filter(|(t, _)| !open.contains(t))
+            .map(|(_, v)| v.clone())
+            .collect();
         let closed_files: Vec<Entity<FilesView>> = self
             .content
             .files
@@ -2053,6 +2091,7 @@ impl Shell {
             || self.content.messages.keys().any(|t| !open.contains(t))
             || !closed_files.is_empty()
             || !closed_tmux.is_empty()
+            || !closed_services.is_empty()
             || self.content.metrics.keys().any(|t| !open.contains(t))
             || self.content.discovery.keys().any(|t| !open.contains(t))
             || self.content.server.keys().any(|t| !open.contains(t))
@@ -2062,6 +2101,7 @@ impl Shell {
             content.messages.retain(|t, _| open.contains(t));
             content.files.retain(|t, _| open.contains(t));
             content.tmux.retain(|t, _| open.contains(t));
+            content.services.retain(|t, _| open.contains(t));
             // A closed Metrics tab's page lets go of its host: its detail
             // runs stop.
             content.metrics.retain(|t, _| open.contains(t));
@@ -2073,7 +2113,11 @@ impl Shell {
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
         }
+        for v in closed_services {
+            v.update(cx, |v, cx| v.close(cx));
+        }
         self.tmux_tabs.retain(|t, _| open.contains(t));
+        self.services_tabs.retain(|t, _| open.contains(t));
         // A closed Files tab signs out.
         for v in closed_files {
             v.update(cx, |v, cx| v.close(cx));
@@ -2253,6 +2297,9 @@ impl Shell {
                 self.open_files(*workspace, *host, None, cx)
             }
             SidebarEvent::OpenTmux(workspace, host) => self.open_tmux(*workspace, *host, cx),
+            SidebarEvent::OpenServices(workspace, host) => {
+                self.open_services(*workspace, *host, cx)
+            }
             SidebarEvent::OpenMetrics(workspace, host) => self.open_metrics(*workspace, *host, cx),
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
@@ -2436,19 +2483,71 @@ impl Shell {
         self.start_tmux(tab, cx);
     }
 
-    /// Signs the tmux tab in (again).
+    /// A tool tab's host and view (tmux or Services).
+    fn tool(&self, tab: TabId) -> Option<(FilesTab, ToolView)> {
+        if let (Some(t), Some(v)) = (self.tmux_tabs.get(&tab), self.content.tmux.get(&tab)) {
+            return Some((*t, ToolView::Tmux(v.clone())));
+        }
+        let (t, v) = (
+            self.services_tabs.get(&tab)?,
+            self.content.services.get(&tab)?,
+        );
+        Some((*t, ToolView::Services(v.clone())))
+    }
+
+    /// Opens the Services tool (#107) for an SSH host.
+    fn open_services(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
+        let found = self
+            .data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map(|h| (h.name.clone(), h.protocol));
+        let Some((name, Protocol::Ssh)) = found else {
+            return;
+        };
+        // One Services tab per host: shown again if open.
+        let open = self
+            .workbench
+            .read(cx)
+            .tabs()
+            .find(|t| t.kind == TabKind::Services(host))
+            .map(|t| t.id);
+        if let Some(t) = open {
+            self.update(cx, |w| w.activate(t));
+            return;
+        }
+        let mut tab = None;
+        self.update(cx, |w| {
+            tab = Some(w.open(TabKind::Services(host), name.clone()))
+        });
+        let Some(tab) = tab else { return };
+        self.services_tabs.insert(tab, FilesTab { workspace, host });
+        let (modals, data) = (self.modals.clone(), self.data.clone());
+        let view = cx.new(|cx| {
+            opnterm_ui::services_view::ServicesView::new(name, data, workspace, host, modals, cx)
+        });
+        let sub = cx.subscribe(
+            &view,
+            move |this: &mut Shell, _, ev: &opnterm_ui::services_view::ServicesEvent, cx| match ev {
+                opnterm_ui::services_view::ServicesEvent::Reconnect => this.start_tmux(tab, cx),
+            },
+        );
+        self.subscriptions.insert(tab, sub);
+        Rc::make_mut(&mut self.content).services.insert(tab, view);
+        self.start_tmux(tab, cx);
+    }
+
+    /// Signs a tool tab (tmux or Services) in (again).
     fn start_tmux(&mut self, tab: TabId, cx: &mut Context<Self>) {
-        let (Some(tt), Some(view)) = (
-            self.tmux_tabs.get(&tab).copied(),
-            self.content.tmux.get(&tab).cloned(),
-        ) else {
+        let Some((tt, view)) = self.tool(tab) else {
             return;
         };
         self.set_status(tab, TabStatus::Connecting, cx);
         let plan = match self.plan_for(tt.workspace, tt.host, cx) {
             Ok(p) => p,
             Err(e) => {
-                view.update(cx, |v, cx| v.failed(e.clone(), cx));
+                view.failed(e.clone(), cx);
                 self.set_status(tab, TabStatus::Disconnected(e), cx);
                 return;
             }
@@ -2504,10 +2603,10 @@ impl Shell {
                     let (result, why) = match opened {
                         TmuxOpened::Server(remote) => {
                             let _ = this.update(cx, |shell, cx| {
-                                let view = shell.content.tmux.get(&tab).cloned();
+                                let view = shell.tool(tab).map(|(_, v)| v);
                                 match view {
                                     Some(view) if shell.workbench.read(cx).tab(tab).is_some() => {
-                                        view.update(cx, |v, cx| v.connected(Rc::new(remote), cx));
+                                        view.connected(Rc::new(remote), cx);
                                         shell.set_status(tab, TabStatus::Connected, cx);
                                     }
                                     // Closed meanwhile: end it on the server.
@@ -2537,7 +2636,7 @@ impl Shell {
                                 let remote = Rc::new(crate::tmux::AppTmux {
                                     client: Arc::new(tokio::sync::Mutex::new(Some(client))),
                                 });
-                                view.update(cx, |v, cx| v.connected(remote, cx));
+                                view.connected(remote, cx);
                                 shell.set_status(tab, TabStatus::Connected, cx);
                             }
                             Err(e) => {
@@ -2547,7 +2646,7 @@ impl Shell {
                                         "{text} (it couldn\u{2019}t run on the server: {why})"
                                     );
                                 }
-                                view.update(cx, |v, cx| v.failed(text.clone(), cx));
+                                view.failed(text.clone(), cx);
                                 shell.set_status(tab, TabStatus::Disconnected(text), cx);
                             }
                         }
@@ -3488,9 +3587,11 @@ impl Shell {
             .read(cx)
             .tabs()
             .filter(|t| match t.kind {
-                TabKind::Host(h) | TabKind::Files(h) | TabKind::Tmux(h) | TabKind::Metrics(h) => {
-                    hosts.contains(&h)
-                }
+                TabKind::Host(h)
+                | TabKind::Files(h)
+                | TabKind::Tmux(h)
+                | TabKind::Services(h)
+                | TabKind::Metrics(h) => hosts.contains(&h),
                 TabKind::Local | TabKind::Dashboard | TabKind::Discovery | TabKind::Server => false,
             })
             .map(|t| t.id)
@@ -3591,6 +3692,21 @@ impl Render for Shell {
                         });
                         if let Some((w, h)) = host {
                             this.open_tmux(w, h, cx);
+                        }
+                    }),
+                )
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::OpenServicesTool, _, cx| {
+                        let tab = this.workbench.read(cx).active_tab();
+                        let host = tab.and_then(|t| {
+                            this.host_tabs
+                                .get(&t)
+                                .map(|h| (h.workspace, h.host))
+                                .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                                .or_else(|| this.tmux_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                        });
+                        if let Some((w, h)) = host {
+                            this.open_services(w, h, cx);
                         }
                     }),
                 )

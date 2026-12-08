@@ -504,6 +504,8 @@ pub struct HostDetails {
     pub connectable: bool,
     /// SSH: the browser can open its files (SFTP).
     pub has_files: bool,
+    /// SSH with the Services feature on (#107).
+    pub has_services: bool,
 }
 
 fn credential_of(ws: &WorkspaceView, host: &Host) -> (ResolvedCredential, Option<String>) {
@@ -593,6 +595,8 @@ pub fn host_details(ws: &WorkspaceView, id: HostId) -> Option<HostDetails> {
         host_keys,
         connectable: matches!(host.protocol, Protocol::Ssh | Protocol::Telnet),
         has_files: host.protocol == Protocol::Ssh,
+        has_services: host.protocol == Protocol::Ssh
+            && host.settings.about.features.services == Some(true),
     })
 }
 

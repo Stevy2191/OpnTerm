@@ -234,7 +234,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             },
             thenThrough = if (jump.isEmpty()) emptyList() else thenThrough,
             automatic = onServer && automatic,
-            features = listOf("terminal", "files", "tmux", "tunnels").map { FeatureSetting(it, features[it]) },
+            features = listOf("terminal", "files", "tmux", "tunnels", "services").map { FeatureSetting(it, features[it]) },
             filesPath = filesPath,
             terminalTheme = terminalTheme,
         ),
@@ -496,7 +496,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                 SectionTitle("Features")
                 Caption("What the host offers: each shows as a pill on its row, and a tap opens it. Automatic until you set one.")
                 val auto = host?.about?.features?.associate { it.key to it.on } ?: emptyMap()
-                listOf("terminal" to "Terminal", "files" to "Files", "tmux" to "tmux", "tunnels" to "Tunnels").forEach { (k, l) ->
+                listOf("terminal" to "Terminal", "files" to "Files", "tmux" to "tmux", "tunnels" to "Tunnels", "services" to "Services").forEach { (k, l) ->
                     val possible = protocol == "ssh" || k == "terminal"
                     val on = features[k] ?: (auto[k] ?: (k == "terminal" || (protocol == "ssh" && k == "files")))
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -478,7 +478,7 @@ impl Session {
     }
 
     /// Runs `command` on a command connection: its output and exit status.
-    fn exec(&self, command: &str) -> Result<(String, Option<u32>), MobileError> {
+    pub(crate) fn exec(&self, command: &str) -> Result<(String, Option<u32>), MobileError> {
         let (client, handle) = self
             .state()
             .client

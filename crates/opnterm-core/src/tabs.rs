@@ -18,6 +18,8 @@ pub enum TabKind {
     Files(HostId),
     /// The tmux session browser of an SSH host.
     Tmux(HostId),
+    /// The Services tool of an SSH host (#107): systemd services.
+    Services(HostId),
     /// The Dashboard (one per window).
     Dashboard,
     /// The Metrics page of an SSH host (one per host per window).

@@ -1464,6 +1464,34 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .tmux-name { font-weight: 600; font-family: var(--mono, monospace); }
 .tmux-windows { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tmux-session .actions { display: flex; gap: 6px; flex: none; }
+/* Services tab (#107) */
+.svc-body { display: flex; gap: 16px; min-height: 0; }
+.svc-left { width: 340px; flex: none; display: flex; flex-direction: column; gap: 8px; }
+.svc-right { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.svc-right h3 { margin: 0; font-size: 1rem; }
+.svc-right .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.svc-tab .segs { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); align-self: flex-start; }
+.svc-tab .seg { background: none; border: 0; color: var(--muted); padding: 4px 10px; border-radius: 6px; white-space: nowrap; }
+.svc-tab .seg.on { background: var(--selected); color: var(--text); font-weight: 600; }
+.svc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; max-height: 70vh; overflow: auto; }
+.svc-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 5px; cursor: pointer; }
+.svc-row:hover { background: var(--hover); }
+.svc-row.on { background: var(--selected); }
+.svc-row.failed .svc-name { color: var(--err); font-weight: 600; }
+.svc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+.svc-dot.ok { background: var(--ok); }
+.svc-dot.bad { background: var(--err); }
+.svc-dot.warn { background: var(--warn); }
+.svc-pin { background: none; border: 0; padding: 0 2px; color: var(--muted); }
+.svc-pin.pinned { color: var(--accent); }
+.svc-detail { display: grid; grid-template-columns: 120px 1fr; gap: 6px 8px; margin: 0; }
+.svc-detail dt { color: var(--muted); }
+.svc-detail dd { margin: 0; overflow-wrap: anywhere; }
+.svc-logbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.svc-logbar input[type=text] { flex: 1; min-width: 140px; }
+.svc-logbar select { width: auto; }
+.svc-pre { margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 12px; max-height: 60vh; overflow: auto; white-space: pre; }
 .tmux-rename { display: flex; gap: 6px; align-items: center; }
 .tmux-rename input { min-width: 0; width: 200px; }
 .rb.tmux-btn { font-size: 13px; }

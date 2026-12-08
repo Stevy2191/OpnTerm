@@ -8,7 +8,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use opnterm_mobile::{
-    Core, HostInput, NetworkChoice, Prompt, Screen, Session, SessionListener, TmuxListing,
+    Core, FeatureSetting, HostAboutInput, HostInput, NetworkChoice, Prompt, Screen,
+    ServiceActionKind, ServicesFilter, ServicesListing, Session, SessionListener, TmuxListing,
+    services_shown,
 };
 
 #[derive(Debug)]
@@ -319,6 +321,147 @@ fn tmux_list_rename_attach_and_end() {
     // Ended: gone from the list.
     list.tmux_end(sid).unwrap();
     assert!(!names(&list).contains(&"phone work".to_string()));
+    list.disconnect();
+}
+
+/// The services-box fixture (port 2250): a pretend systemd with sudo
+/// (#107). Its state lives in the container, so this leaves web running.
+#[test]
+#[ignore = "needs docker"]
+fn services_list_act_through_sudo_and_read_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let mut input = HostInput {
+        id: None,
+        name: "services box".into(),
+        address: "127.0.0.1".into(),
+        port: Some(2250),
+        protocol: "ssh".into(),
+        username: "opnterm".into(),
+        password: Some("opnterm".into()),
+        network: NetworkChoice::Inherit,
+        workspace_id: None,
+        tmux: None,
+        private_key: None,
+        key_passphrase: None,
+        jump_host_id: None,
+        on_server: None,
+        about: None,
+        credential_id: None,
+        sections: None,
+    };
+    let id = core.save_host(input.clone()).unwrap();
+    let (listener, events) = Listener::new();
+    let list = core.clone().open_tmux(id.clone(), listener).unwrap();
+    connect(&list, &events, None);
+
+    // The list, failed first; pins on top.
+    let ServicesListing::Services { list: all } = list.services_list().unwrap() else {
+        panic!("the fixture pretends to be systemd");
+    };
+    let names =
+        |l: Vec<opnterm_mobile::ServiceInfo>| l.into_iter().map(|s| s.name).collect::<Vec<_>>();
+    let shown = |pins: Vec<String>| {
+        names(services_shown(
+            all.clone(),
+            ServicesFilter::All,
+            String::new(),
+            pins,
+        ))
+    };
+    assert_eq!(shown(vec![]), ["backup", "cron", "idle", "web"]);
+    let pins = core
+        .toggle_service_pin(id.clone(), "web.service".into())
+        .unwrap();
+    assert_eq!(core.pinned_services(id.clone()).unwrap(), pins);
+    assert_eq!(shown(pins), ["web", "backup", "cron", "idle"]);
+    let web = all.iter().find(|s| s.name == "web").unwrap().clone();
+
+    // Without a sudo password it says one is needed; with it, it works.
+    let e = core
+        .service_action(
+            list.clone(),
+            id.clone(),
+            web.clone(),
+            ServiceActionKind::Restart,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("This needs root"), "{e}");
+    input.id = Some(id.clone());
+    input.password = None;
+    input.about = Some(HostAboutInput {
+        folder_id: None,
+        tags: vec![],
+        colour: None,
+        icon: None,
+        parent_id: None,
+        notes: String::new(),
+        sudo_password: Some("opnterm".into()),
+        then_through: vec![],
+        automatic: true,
+        features: vec![FeatureSetting {
+            key: "services".into(),
+            on: Some(true),
+        }],
+        files_path: None,
+        terminal_theme: None,
+    });
+    core.save_host(input).unwrap();
+    // Saving the host keeps its pins.
+    assert_eq!(core.pinned_services(id.clone()).unwrap(), ["web.service"]);
+    let done = core
+        .service_action(
+            list.clone(),
+            id.clone(),
+            web.clone(),
+            ServiceActionKind::Restart,
+        )
+        .unwrap();
+    assert_eq!(done, "Restarted web.");
+
+    // Status and unit file.
+    let rows = list.service_detail("web.service".into()).unwrap();
+    let pid = rows.iter().find(|r| r.label == "Main PID").unwrap();
+    assert_eq!(pid.value, "100");
+    let unit = list.service_unit_file("web.service".into()).unwrap();
+    assert!(unit.contains("ExecStart=/usr/bin/web"), "{unit}");
+
+    // The log: hidden from the user, read through sudo, then followed.
+    let logs = |after: Option<String>, root: bool| {
+        core.service_logs(
+            list.clone(),
+            id.clone(),
+            "web.service".into(),
+            200,
+            String::new(),
+            String::new(),
+            after,
+            root,
+        )
+        .unwrap()
+    };
+    let hidden = logs(None, false);
+    assert!(hidden.partial && hidden.lines.is_empty(), "{hidden:?}");
+    let seen = logs(None, true);
+    assert!(!seen.partial, "{seen:?}");
+    assert!(
+        seen.lines.iter().any(|l| l.contains("restart done")),
+        "{seen:?}"
+    );
+    core.service_action(
+        list.clone(),
+        id.clone(),
+        web.clone(),
+        ServiceActionKind::Reload,
+    )
+    .unwrap();
+    let more = logs(seen.cursor.clone(), true);
+    assert!(
+        more.lines.len() == 1 && more.lines[0].contains("reload done"),
+        "{more:?}"
+    );
     list.disconnect();
 }
 

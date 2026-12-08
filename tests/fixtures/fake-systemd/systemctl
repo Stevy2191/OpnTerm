@@ -1,0 +1,79 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A stand-in for systemctl, for the Services browser test (#107): enough of
+# list-units, list-unit-files, show, cat and the actions for the Services
+# tab, with each service's state in /var/lib/fake-systemd.
+S=/var/lib/fake-systemd
+get() { cat "$S/$1.$2" 2>/dev/null; }
+verb="$1"
+shift
+unit=""
+for a in "$@"; do
+  case "$a" in *.service) unit="$a" ;; esac
+done
+case "$verb" in
+list-units)
+  for f in "$S"/*.desc; do
+    u=$(basename "$f" .desc)
+    case "$(get "$u" active)" in
+    running) st="active running" ;;
+    failed) st="failed failed" ;;
+    *)
+      # Inactive and disabled: not loaded, so only list-unit-files has it.
+      [ "$(get "$u" boot)" = disabled ] && continue
+      st="inactive dead"
+      ;;
+    esac
+    echo "$u loaded $st $(cat "$f")"
+  done
+  ;;
+list-unit-files)
+  for f in "$S"/*.desc; do
+    u=$(basename "$f" .desc)
+    echo "$u $(get "$u" boot) enabled"
+  done
+  ;;
+show)
+  a=$(get "$unit" active)
+  case "$a" in
+  running) active=active sub=running pid=100 mem=12582912 since="Tue 2026-12-08 10:00:00 UTC" ;;
+  failed) active=failed sub=failed pid=0 mem="[not set]" since="" ;;
+  *) active=inactive sub=dead pid=0 mem="[not set]" since="" ;;
+  esac
+  echo "Description=$(get "$unit" desc)"
+  echo "ActiveState=$active"
+  echo "SubState=$sub"
+  echo "UnitFileState=$(get "$unit" boot)"
+  echo "ActiveEnterTimestamp=$since"
+  echo "MainPID=$pid"
+  echo "MemoryCurrent=$mem"
+  echo "CPUUsageNSec=1500000000"
+  echo "NRestarts=$(get "$unit" restarts || echo 0)"
+  echo "FragmentPath=/etc/systemd/system/$unit"
+  ;;
+cat)
+  echo "# /etc/systemd/system/$unit"
+  echo "[Unit]"
+  echo "Description=$(get "$unit" desc)"
+  echo
+  echo "[Service]"
+  echo "ExecStart=/usr/bin/${unit%.service}"
+  ;;
+start | stop | restart | reload | enable | disable)
+  if [ "$(id -u)" != 0 ]; then
+    echo "Failed to $verb $unit: Access denied" >&2
+    exit 4
+  fi
+  case "$verb" in
+  start | restart | reload) echo running >"$S/$unit.active" ;;
+  stop) echo inactive >"$S/$unit.active" ;;
+  enable) echo enabled >"$S/$unit.boot" ;;
+  disable) echo disabled >"$S/$unit.boot" ;;
+  esac
+  echo "$(date -u +%Y-%m-%dT%H:%M:%S+0000) box ${unit%.service}[100]: $verb done" >>"$S/journal"
+  ;;
+*)
+  echo "fake systemctl: $verb is not pretended" >&2
+  exit 1
+  ;;
+esac

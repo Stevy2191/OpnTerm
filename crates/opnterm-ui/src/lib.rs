@@ -37,6 +37,7 @@ pub mod scan;
 pub mod server_close;
 pub mod server_dialogs;
 pub mod server_sessions;
+pub mod services_view;
 pub mod settings;
 pub mod sidebar;
 pub mod snippet_dialogs;
@@ -161,6 +162,8 @@ gpui::actions!(
         ToggleSidebar,
         /// Open the tmux session browser for the active SSH tab's host.
         OpenTmuxSessions,
+        /// Open the Services tool (#107) for the active SSH tab's host.
+        OpenServicesTool,
         /// List the active tab's port forwards and their state.
         ShowForwards,
         /// List the tunnels (forwards running without a tab).

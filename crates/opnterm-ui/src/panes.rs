@@ -21,6 +21,8 @@ pub struct PaneContent {
     pub terminals: HashMap<TabId, Entity<TerminalView>>,
     pub files: HashMap<TabId, Entity<FilesView>>,
     pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
+    /// Services tabs (#107).
+    pub services: HashMap<TabId, Entity<crate::services_view::ServicesView>>,
     pub messages: HashMap<TabId, String>,
     /// The window's Dashboard (shown by its Dashboard tab).
     pub dashboard: Option<Entity<crate::dashboard::DashboardView>>,
@@ -89,7 +91,15 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
             let focused = cx.wb.focused() == pane;
             let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
             let files = active.and_then(|t| cx.content.files.get(&t)).cloned();
-            let tmux = active.and_then(|t| cx.content.tmux.get(&t)).cloned();
+            let tmux = active
+                .and_then(|t| cx.content.tmux.get(&t))
+                .cloned()
+                .map(|v| v.into_any_element());
+            let services = active
+                .and_then(|t| cx.content.services.get(&t))
+                .cloned()
+                .map(|v| v.into_any_element());
+            let tmux = tmux.or(services);
             let dashboard = active
                 .filter(|t| cx.wb.tab(*t).is_some_and(|t| t.kind == TabKind::Dashboard))
                 .and(cx.content.dashboard.clone());

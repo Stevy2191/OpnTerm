@@ -74,6 +74,21 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+  # A pretend systemd (systemctl and journalctl scripts) with sudo, for the
+  # Services browser test (w28_services).
+  sshd-services:
+    container_name: opnterm-sshd-services
+    build:
+      context: .
+      dockerfile: sshd-modern/Dockerfile
+      args: { FAKE_SYSTEMD: "1" }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2250"]
+    ports: ["2250:2250"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2250"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   telnetd:
     container_name: opnterm-telnetd
     build: { context: ., dockerfile: telnetd/Dockerfile }

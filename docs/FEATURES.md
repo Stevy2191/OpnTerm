@@ -126,9 +126,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   under another one right under it. A folder can have a colour and an icon too.
   Searching the list matches tags; `#prod` or `tag:prod` matches tags only. Clicking a
   tag on a row searches for it.
-- **Features** (in About): Terminal, Files, tmux and Tunnels, worked out from the host
-  (SSH has Files; Start in tmux turns tmux on; port forwards turn Tunnels on) until you
-  set one. On the phone each shows as a pill on the host's row that opens it.
+- **Features** (in About): Terminal, Files, tmux, Tunnels and Services, worked out from
+  the host (SSH has Files; Start in tmux turns tmux on; port forwards turn Tunnels on)
+  until you set one. Services is off until you turn it on. On the phone each shows as a
+  pill on the host's row that opens it.
 - **Snippets for some hosts** (#103): a snippet's **For hosts** limits it to the
   terminals of those hosts (empty: every host), on the desktop, the web page and the
   phone. On the phone, a host's editor lists its snippets and makes a new one for it.
@@ -380,6 +381,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Connect**, **Rename** and **End** for each and **New session**. With Start in
   tmux on, opening a host that already runs tmux sessions shows that list first: pick
   a session to attach to it, or start a new one. GNU screen isn't supported yet.
+
 - **Paste images** (Settings > Terminal; on by default): paste an image (a screenshot,
   a copied image) into an SSH terminal, or drop image files on it, and OpnTerm copies it
   to the host over SFTP, in `~/.cache/opnterm/paste` (or the folder you set), and types
@@ -391,6 +393,30 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   Paste and drag and drop; on Android with Paste on the long-press menu, the **Image**
   key (the clipboard's image, else one picked from the phone) and Share > OpnTerm
   (pick the host). The phone's switch is Paste images in Settings.
+
+**Services** (systemd, #107)
+- Turn on **Services** in an SSH host's About (Features). The host then gets a Services
+  button (◎, next to **>_** and the folder), a Services item on its right-click menu,
+  and Shell > Services opens it for the active tab's host. The web page has the same
+  button and menu item; on the phone it is a pill on the host's row, an item on its
+  long-press menu, and **Tools > Services**.
+- The list shows every service with its state and whether it starts at boot: failed
+  ones first, then by name, with **All**, **Running**, **Failed** and **Enabled** and a
+  search. The star pins a service to the top for that host (pins sync with the host).
+- **Start**, **Stop**, **Restart**, **Reload**, **Enable at boot** and **Disable at
+  boot**; Stop and Disable ask first. They run as root: directly when you sign in as
+  root, otherwise through sudo with the host's **Sudo password** (About), given to sudo
+  on its input and never on a command line. Without one, it says the password is needed
+  (or works when the user may use sudo without one).
+- **Status**: state, boot setting, active since, main PID, memory, CPU time, restarts
+  and the unit file's path. **Logs**: the last 100 to 1000 lines of `journalctl -u`,
+  **Follow live** (new lines every 2 seconds), a time range (`2026-12-08 10:00`, `-1h`,
+  `today`) and a search. When the user may not read the whole system journal, the log
+  is read through sudo with the host's sudo password. **Unit file** shows `systemctl
+  cat`, read only.
+- It runs over SSH with nothing installed on the host, from the device or from the
+  server as the host's **Connect from** says (the sudo password then passes through the
+  server, which does not keep it). A host without systemd says so.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

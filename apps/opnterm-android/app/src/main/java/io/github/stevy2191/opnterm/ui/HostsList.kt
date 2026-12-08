@@ -375,6 +375,9 @@ internal fun HostRow(
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (h.canConnect) DropdownMenuItem(text = { Text("Connect") }, onClick = { menu = false; onOpen() })
             if (h.protocol == "ssh") DropdownMenuItem(text = { Text("tmux sessions") }, onClick = { menu = false; onTmux() })
+            if (h.hasServices() && onFeature != null) {
+                DropdownMenuItem(text = { Text("Services") }, onClick = { menu = false; onFeature("services") })
+            }
             DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { menu = false; onPin() })
             DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
             DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })

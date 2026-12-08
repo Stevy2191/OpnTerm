@@ -11,5 +11,10 @@ COPY keys/id_ed25519.pub /home/opnterm/.ssh/authorized_keys
 RUN chown -R opnterm:opnterm /home/opnterm/.ssh && chmod 700 /home/opnterm/.ssh && chmod 600 /home/opnterm/.ssh/authorized_keys \
  && sed -i 's/^AllowTcpForwarding no$/AllowTcpForwarding yes/' /etc/ssh/sshd_config \
  && printf 'Port 2222\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\nPubkeyAuthentication yes\nUsePAM yes\nMaxStartups 200\n' >> /etc/ssh/sshd_config
+# A pretend systemd and sudo for the Services browser test (#107), only when
+# built with FAKE_SYSTEMD=1 (the services-box fixture).
+ARG FAKE_SYSTEMD=
+COPY fake-systemd/ /opt/fake-systemd/
+RUN if [ -n "$FAKE_SYSTEMD" ]; then sh /opt/fake-systemd/install.sh; fi
 EXPOSE 2222
 CMD ["/usr/sbin/sshd.pam", "-D", "-e"]

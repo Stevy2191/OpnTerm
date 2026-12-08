@@ -156,6 +156,7 @@ pub fn plan_send(
                 t.kind,
                 TabKind::Files(_)
                     | TabKind::Tmux(_)
+                    | TabKind::Services(_)
                     | TabKind::Dashboard
                     | TabKind::Metrics(_)
                     | TabKind::Discovery
