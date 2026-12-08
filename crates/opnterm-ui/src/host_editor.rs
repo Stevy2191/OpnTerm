@@ -39,9 +39,12 @@ use crate::widgets::{
     modal_panel, pill, segment, segments, switch, tooltip,
 };
 
+mod about;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditorTab {
     General,
+    About,
     Terminal,
     Forwarding,
     Advanced,
@@ -97,6 +100,10 @@ pub struct HostEditor {
     forwards: Vec<ForwardFields>,
     proxy_mode: ProxyMode,
     proxy_command: Entity<TextField>,
+    /// About tab (#103): a new tag, the notes; General: the sudo password.
+    tag_input: Entity<TextField>,
+    notes: Entity<TextField>,
+    sudo: Entity<TextField>,
     open_dropdown: Option<&'static str>,
     errors: Vec<String>,
     /// "Add anyway" was chosen for a machine already in another workspace.
@@ -235,8 +242,36 @@ impl HostEditor {
                 .mono()
                 .placeholder("cloudflared access ssh --hostname %h")
         });
+        let tag_input =
+            cx.new(|cx| TextField::new("", cx).placeholder("Type a tag and press Enter"));
+        let notes = cx.new(|cx| {
+            TextField::new(&form.settings.about.notes, cx)
+                .multiline()
+                .placeholder("Anything worth knowing about this host")
+        });
+        let sudo = cx.new(|cx| {
+            let f = TextField::new("", cx).masked();
+            if form.settings.about.sudo_password.is_some() {
+                f.placeholder("Leave empty to keep the saved one")
+            } else {
+                f.placeholder("Sudo password")
+            }
+        });
         let mut subs = Vec::new();
+        subs.push(
+            cx.subscribe(&tag_input, |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Submit => this.take_tag_input(cx),
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => cx.notify(),
+            }),
+        );
+        subs.push(cx.subscribe(&notes, |_: &mut Self, _, ev, cx| {
+            if *ev == TextFieldEvent::Cancel {
+                cx.emit(Dismissed);
+            }
+        }));
         for f in [
+            &sudo,
             &name,
             &address,
             &port,
@@ -285,6 +320,9 @@ impl HostEditor {
             forwards,
             proxy_mode,
             proxy_command,
+            tag_input,
+            notes,
+            sudo,
             open_dropdown: None,
             errors: Vec::new(),
             dup_ok: false,
@@ -365,6 +403,7 @@ impl HostEditor {
     /// The host as it would be saved, or the problems to show.
     fn collect(&mut self, cx: &App) -> Result<Host, Vec<String>> {
         self.sync_form(cx);
+        self.collect_about(cx);
         let mut errs: Vec<String> = Vec::new();
         match parse_scrollback(self.scrollback.read(cx).text()) {
             Ok(v) => self.form.settings.scrollback = v,
@@ -879,6 +918,7 @@ impl HostEditor {
             },
             theme,
         );
+        let sudo = self.sudo_row(theme, cx);
         let needs_server = s.get("needs_server", false).to_string();
         let route = div()
             .flex()
@@ -946,6 +986,7 @@ impl HostEditor {
                     .child(modes)
                     .child(cred_body),
             )
+            .children(sudo)
             .child(
                 div()
                     .flex()
@@ -1444,6 +1485,7 @@ impl HostEditor {
             Inheritable::Inherit => inherited,
             Inheritable::Value(v) => *v,
         };
+        let automatic = now.is_on().then(|| self.automatic_row(theme, cx));
         let mut seg = segments(theme).w(px(620.0));
         for (i, (label, value)) in [
             (
@@ -1480,6 +1522,7 @@ impl HostEditor {
                 .child(caption("Server sessions", theme))
                 .child(seg)
                 .child(caption(now.explanation(), theme))
+                .children(automatic)
                 .into_any_element(),
         )
     }
@@ -1702,6 +1745,11 @@ impl HostEditor {
             },
             theme,
         );
+        let has_first = match &self.form.settings.jump_host {
+            Inheritable::Value(v) => v.is_some(),
+            Inheritable::Inherit => ie.jump_host.value.is_some_and(|id| id != me),
+        };
+        let then = self.then_through(snap, has_first, theme, cx);
         let outcome = match jump_preview(&preview, snap, ws) {
             Ok(v) if v.is_empty() => caption("Connects directly.", theme),
             Ok(v) => caption(format!("Connects through {}.", v.join(", then ")), theme),
@@ -1723,6 +1771,7 @@ impl HostEditor {
                 theme,
             ))
             .child(dd)
+            .children(then)
             .child(outcome)
             .into_any_element()
     }
@@ -1999,6 +2048,7 @@ impl Render for HostEditor {
             .border_color(theme.border);
         for (t, label) in [
             (EditorTab::General, "General"),
+            (EditorTab::About, "About"),
             (EditorTab::Terminal, "Terminal"),
             (EditorTab::Forwarding, "Forwarding"),
             (EditorTab::Advanced, "Advanced"),
@@ -2029,6 +2079,7 @@ impl Render for HostEditor {
         }
         let body = match self.tab {
             EditorTab::General => self.general(&theme, cx),
+            EditorTab::About => self.about_tab(&theme, cx),
             EditorTab::Terminal => self.terminal(&theme, cx),
             EditorTab::Forwarding => self.forwarding(&theme, cx),
             EditorTab::Advanced => self.advanced(&theme, cx),

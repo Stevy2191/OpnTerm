@@ -6,6 +6,7 @@
 use std::f32::consts::PI;
 
 use gpui::{Bounds, Div, Hsla, ParentElement, PathBuilder, Pixels, Styled, canvas, div, point, px};
+use opnterm_core::about::Icon;
 use opnterm_state::device_kind::DeviceKind;
 
 /// One stroke: a polyline on the 16 × 16 grid, closed or open.
@@ -39,6 +40,21 @@ fn arc(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Stroke {
         .map(|i| {
             let a = (a0 + (a1 - a0) * i as f32 / n as f32) * PI / 180.0;
             (cx + r * a.cos(), cy + r * a.sin())
+        })
+        .collect();
+    Stroke {
+        points,
+        closed: false,
+    }
+}
+
+/// An elliptic arc from `a0` to `a1` degrees.
+fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32, a0: f32, a1: f32) -> Stroke {
+    let n = 16;
+    let points = (0..=n)
+        .map(|i| {
+            let a = (a0 + (a1 - a0) * i as f32 / n as f32) * PI / 180.0;
+            (cx + rx * a.cos(), cy + ry * a.sin())
         })
         .collect();
     Stroke {
@@ -188,13 +204,87 @@ fn strokes(kind: DeviceKind) -> Vec<Stroke> {
     }
 }
 
+/// The strokes of a host's icon (#103): a device type's where one fits.
+fn host_strokes(icon: Icon) -> Vec<Stroke> {
+    match icon {
+        Icon::Server => strokes(DeviceKind::LinuxServer),
+        Icon::Router => strokes(DeviceKind::Router),
+        Icon::Switch => strokes(DeviceKind::Switch),
+        Icon::Firewall => strokes(DeviceKind::Firewall),
+        Icon::Nas => strokes(DeviceKind::Nas),
+        Icon::Desktop => strokes(DeviceKind::WindowsPc),
+        Icon::Laptop => strokes(DeviceKind::Mac),
+        Icon::Vm => vec![
+            rect(1.5, 2.0, 14.5, 14.0),
+            rect(4.0, 4.5, 12.0, 11.5),
+            line(&[(4.0, 8.0), (12.0, 8.0)]),
+        ],
+        Icon::Pi => vec![
+            rect(1.5, 3.0, 14.5, 13.0),
+            rect(5.5, 6.0, 10.5, 10.5),
+            line(&[(3.5, 3.0), (3.5, 1.5)]),
+            line(&[(6.5, 3.0), (6.5, 1.5)]),
+            line(&[(9.5, 3.0), (9.5, 1.5)]),
+            line(&[(12.5, 3.0), (12.5, 1.5)]),
+        ],
+        Icon::Cloud => vec![shape(&[
+            (4.0, 12.5),
+            (2.0, 11.5),
+            (1.5, 9.5),
+            (2.75, 7.75),
+            (4.5, 7.25),
+            (5.5, 4.75),
+            (8.0, 3.5),
+            (10.5, 4.25),
+            (11.75, 6.5),
+            (13.75, 7.25),
+            (14.75, 9.25),
+            (14.0, 11.5),
+            (12.0, 12.5),
+        ])],
+        Icon::Container => vec![
+            shape(&[
+                (8.0, 1.5),
+                (14.5, 4.75),
+                (14.5, 11.25),
+                (8.0, 14.5),
+                (1.5, 11.25),
+                (1.5, 4.75),
+            ]),
+            line(&[(1.5, 4.75), (8.0, 8.0), (14.5, 4.75)]),
+            line(&[(8.0, 8.0), (8.0, 14.5)]),
+        ],
+        Icon::Database => vec![
+            ellipse(8.0, 3.75, 6.0, 2.25, 0.0, 360.0),
+            line(&[(2.0, 3.75), (2.0, 12.25)]),
+            line(&[(14.0, 3.75), (14.0, 12.25)]),
+            ellipse(8.0, 12.25, 6.0, 2.25, 0.0, 180.0),
+            ellipse(8.0, 8.0, 6.0, 2.25, 0.0, 180.0),
+        ],
+    }
+}
+
 /// The icon of a type, `size` points square, drawn in `color`.
 pub fn device_icon(kind: DeviceKind, color: Hsla, size: f32) -> Div {
+    paint_strokes(strokes(kind), color, size)
+}
+
+/// A colour of the fixed set (#103), for drawing.
+pub fn colour_of(c: opnterm_core::about::Colour) -> Hsla {
+    gpui::rgb(c.rgb()).into()
+}
+
+/// A host's or folder's icon (#103), `size` points square, in `color`.
+pub fn host_icon(icon: Icon, color: Hsla, size: f32) -> Div {
+    paint_strokes(host_strokes(icon), color, size)
+}
+
+fn paint_strokes(list: Vec<Stroke>, color: Hsla, size: f32) -> Div {
     let paint = move |b: Bounds<Pixels>, _: (), window: &mut gpui::Window, _: &mut gpui::App| {
         let scale = f32::from(b.size.width.min(b.size.height)) / 16.0;
         let at = |(x, y): (f32, f32)| point(b.origin.x + px(x * scale), b.origin.y + px(y * scale));
         let width = (1.25 * scale).max(1.0);
-        for s in strokes(kind) {
+        for s in &list {
             let mut p = PathBuilder::stroke(px(width));
             for (i, q) in s.points.iter().enumerate() {
                 if i == 0 {
@@ -232,6 +322,21 @@ mod tests {
                     assert!(
                         (0.0..=16.0).contains(&x) && (0.0..=16.0).contains(&y),
                         "{k:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_host_icon_is_on_the_grid() {
+        for i in Icon::ALL {
+            for st in host_strokes(i) {
+                assert!(st.points.len() >= 2, "{i:?}");
+                for (x, y) in st.points {
+                    assert!(
+                        (0.0..=16.0).contains(&x) && (0.0..=16.0).contains(&y),
+                        "{i:?}"
                     );
                 }
             }
