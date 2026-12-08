@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use opnterm_sync::server_tabs::{end_all_detached_label, limit_body, limit_title, viewers_text};
+use opnterm_sync::server_tabs::{end_all_detached_label, limit_body, limit_title};
 
 use crate::MobileError;
 use crate::core::{Core, parse_id};
@@ -26,6 +26,10 @@ pub struct ServerSessionRow {
     pub kind: String,
     /// When it started, as the phone shows times ("14:02").
     pub started: String,
+    /// "Terminal · user@host:path" (#117).
+    pub place: String,
+    /// The host to open to attach to it; `None` when it can't be from here.
+    pub attach_host: Option<String>,
 }
 
 /// The sessions of the account a host's workspace is signed in with.
@@ -60,25 +64,7 @@ impl Core {
             .map_err(|_| MobileError::Invalid("The server didn\u{2019}t answer.".into()))?
             .map_err(|e| MobileError::Invalid(e.user_message()))?;
         let detached = list.sessions.iter().filter(|r| r.viewers == 0).count();
-        let mut sessions: Vec<ServerSessionRow> = list
-            .sessions
-            .iter()
-            .map(|r| ServerSessionRow {
-                id: r.id.to_string(),
-                host: names
-                    .iter()
-                    .find(|(id, _)| *id == r.host)
-                    .map_or_else(|| r.address.clone(), |(_, n)| n.clone()),
-                state: viewers_text(r.viewers),
-                detached: r.viewers == 0,
-                kind: match r.kind {
-                    opnterm_proto::server_sessions::Kind::Terminal => "terminal".into(),
-                    opnterm_proto::server_sessions::Kind::Files => "files".into(),
-                },
-                started: opnterm_state::clock(r.started * 1000),
-            })
-            .collect();
-        sessions.sort_by(|a, b| (!a.detached, &a.host).cmp(&(!b.detached, &b.host)));
+        let sessions = crate::server_page::rows_of(&list, &names);
         Ok(ServerSessionsInfo {
             limit_title: limit_title(&list),
             limit_body: limit_body(&this),
@@ -124,7 +110,7 @@ type Account = (
 impl Core {
     /// The signed-in account of host `host_id`'s workspace, the names of
     /// that workspace's hosts, and the host's own name.
-    fn account_for(&self, host_id: &str) -> Result<Account, MobileError> {
+    pub(crate) fn account_for(&self, host_id: &str) -> Result<Account, MobileError> {
         let uuid = parse_id(host_id)?;
         let data = self.data();
         let ws = Self::host_workspace(&data, uuid)?;
@@ -143,5 +129,21 @@ impl Core {
                 MobileError::Invalid("This workspace isn\u{2019}t signed in to its server.".into())
             })?;
         Ok((client, shared, names, this))
+    }
+}
+
+impl Core {
+    /// The signed-in account of host `host_id`'s workspace.
+    pub(crate) fn host_account(
+        &self,
+        host_id: &str,
+    ) -> Result<
+        (
+            std::sync::Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
+            opnterm_sync::SharedSession,
+        ),
+        MobileError,
+    > {
+        self.account_for(host_id).map(|(c, s, _, _)| (c, s))
     }
 }

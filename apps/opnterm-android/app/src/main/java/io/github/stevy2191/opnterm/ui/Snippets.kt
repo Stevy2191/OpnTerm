@@ -91,6 +91,8 @@ fun SnippetsScreen(state: AppState) {
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
     LaunchedEffect(Unit) { state.reloadSnippets() }
     BackHandler { state.go(Screen.Tools) }
+    // These, or the ones the server runs on a schedule (#117).
+    var scheduled by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -103,10 +105,25 @@ fun SnippetsScreen(state: AppState) {
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New snippet") }
+            if (!scheduled) FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New snippet") }
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
+            if (servers.any { it.status == "signed_in" }) {
+                androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    listOf(false to "Snippets", true to "Scheduled on the server").forEachIndexed { i, (value, label) ->
+                        androidx.compose.material3.SegmentedButton(
+                            selected = scheduled == value,
+                            onClick = { scheduled = value },
+                            shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, 2),
+                        ) { Text(label) }
+                    }
+                }
+            }
+            if (scheduled) {
+                ScheduledSnippets(state)
+                return@Column
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },

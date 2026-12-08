@@ -503,6 +503,8 @@ private fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, 
                         Text(outcome, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                // What the server keeps of it (#117).
+                if (host != null) KeptOnServerSection(state, host.id)
             }
         },
         confirmButton = {

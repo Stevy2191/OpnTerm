@@ -672,6 +672,58 @@ class AppState(app: Application) : AndroidViewModel(app) {
         openTerminal(open.host)
     }
 
+    /**
+     * Sessions on the server being ended (#117): their rows go at once, and
+     * the server is asked after [END_DELAY_MS], so Undo can keep them.
+     * Ended ones stay listed here: the server ends a session a moment after
+     * it answers.
+     */
+    private val _ending = MutableStateFlow<Set<String>>(emptySet())
+    val ending: StateFlow<Set<String>> = _ending.asStateFlow()
+    private val endJobs = mutableMapOf<String, kotlinx.coroutines.Job>()
+
+    /** Bumped when something on the server changed here: lists fetch again. */
+    private val _serverChanged = MutableStateFlow(0)
+    val serverChanged: StateFlow<Int> = _serverChanged.asStateFlow()
+
+    fun serverChanged() {
+        _serverChanged.value += 1
+    }
+
+    /** Ends sessions `ids` of account `accountId` in a few seconds, unless undone. */
+    fun endOnServerLater(accountId: String, ids: List<String>) {
+        _ending.value = _ending.value + ids
+        val job = viewModelScope.launch {
+            kotlinx.coroutines.delay(END_DELAY_MS)
+            ids.forEach { endJobs.remove(it) }
+            val r = withContext(Dispatchers.IO) { runCatching { core.endOnServer(accountId, ids) } }
+            r.onFailure {
+                // Back in the list, with why.
+                _ending.value = _ending.value - ids.toSet()
+                toast(it.message ?: it.toString())
+            }
+            serverChanged()
+        }
+        ids.forEach { endJobs[it] = job }
+    }
+
+    /** Undo in the note: keeps sessions `ids` running. */
+    fun undoEnd(ids: List<String>) {
+        ids.mapNotNull { endJobs.remove(it) }.distinct().forEach { it.cancel() }
+        _ending.value = _ending.value - ids.toSet()
+    }
+
+    /** Opens host `hostId` attached to its session `sessionId` on the server. */
+    fun attachOnServer(hostId: String, sessionId: String) {
+        val host = _hosts.value.firstOrNull { it.id == hostId }
+        if (host == null) {
+            showError("That host isn\u2019t in an unlocked workspace here.")
+            return
+        }
+        runCatching { core.attachNext(hostId, sessionId) }
+        openTerminal(host)
+    }
+
     private fun openTerminal(host: HostInfo) {
         try {
             val s = sessions.open(host)
@@ -705,6 +757,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** How long End waits for Undo (#117). */
+        const val END_DELAY_MS = 5_000L
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
         private const val KEY_PINNED = "pinned_hosts"

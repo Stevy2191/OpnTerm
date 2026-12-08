@@ -720,7 +720,8 @@ project's own.
   running). The **Server** page (the
   web page's title bar **Server** button, which counts the running sessions;
   the **Server** tab in the apps, from the tab bar or View > Server) lists a
-  session kept running under **Running sessions** with **Attach** and **End**, and a host with a
+  session kept running under **Running sessions** with **Attach** and **End** (the
+  phone: **Sessions** > **On the server**), and a host with a
   session running shows a dot in the web page's sidebar and **Attach to the
   session on the server** in its menu. Several devices can be attached to one
   session at once; the last one to resize sets its size. The Files tab of an
@@ -757,7 +758,9 @@ project's own.
   it, still sealed, in its database (it opens it in memory only when it connects).
   If the server has level 2 off but level 1 on, such hosts fall back to level 1.
   **Kept hosts** on the **Server** page lists them with their tunnels and
-  **Forget**; **Scheduled snippets** is under it.
+  **Forget**, and **Scheduled snippets** has its own card; on the phone, a kept
+  host's page shows its tunnels and **Forget**, and **Snippets** has **Scheduled
+  on the server**.
   Setting a host back from Kept does not delete what the server keeps (another
   device may not have synced yet): its row says so, and **Forget** deletes it.
   The server deletes everything kept for an account (credentials, tunnels,

@@ -61,29 +61,53 @@ private fun Row(icon: ImageVector, title: String, detail: String? = null, traili
 
 private fun Modifier.clickableRow(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
 
-/** Sessions: every open session, whichever host or server it is on. */
+/**
+ * Sessions: This phone (every open session, whichever host or server it is
+ * on) or On the server (#117: what runs on a signed-in server).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionsScreen(state: AppState) {
     val open by state.sessions.sessions.collectAsStateWithLifecycle()
+    val servers by state.servers.collectAsStateWithLifecycle()
+    var onServer by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
-    Scaffold(topBar = { TopAppBar(title = { Text("Sessions") }, actions = { LockButton(state) }) }) { pad ->
-        if (open.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(pad).padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    "No open sessions. Open a host from Hosts, or type an address on Home.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                TextButton(onClick = { state.go(Screen.Hosts) }) { Text("Hosts") }
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Sessions") }, actions = { LockButton(state) }) },
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbar) },
+    ) { outer ->
+        Column(Modifier.fillMaxSize().padding(outer)) {
+            if (servers.isNotEmpty()) {
+                androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    listOf(false to "This phone", true to "On the server").forEachIndexed { i, (value, label) ->
+                        androidx.compose.material3.SegmentedButton(
+                            selected = onServer == value,
+                            onClick = { onServer = value },
+                            shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, 2),
+                        ) { Text(label) }
+                    }
+                }
             }
-        } else {
-            LazyColumn(Modifier.fillMaxSize().padding(pad), contentPadding = PaddingValues(vertical = 8.dp)) {
-                items(open, key = { it.id }) { s -> SessionCard(state, s) }
+            if (onServer && servers.isNotEmpty()) {
+                ServerSessionsPane(state, snackbar)
+            } else if (open.isEmpty()) {
+                Column(
+                    Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "No open sessions. Open a host from Hosts, or type an address on Home.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(onClick = { state.go(Screen.Hosts) }) { Text("Hosts") }
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    items(open, key = { it.id }) { s -> SessionCard(state, s) }
+                }
             }
         }
     }

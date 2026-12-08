@@ -31,6 +31,7 @@ opnterm-wg = { path = "../opnterm-wg" }
 uniffi = { version = "0.33", features = ["cli"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 futures = "0.3"
+chrono.workspace = true
 bytes.workspace = true
 uuid.workspace = true
 sha2 = "0.11.2"

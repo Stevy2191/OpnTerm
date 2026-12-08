@@ -13,6 +13,7 @@ mod keys;
 mod networks;
 mod screen;
 mod server;
+mod server_page;
 mod server_sessions;
 mod session;
 mod snippets;

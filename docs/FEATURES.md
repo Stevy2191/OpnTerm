@@ -19,9 +19,19 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   open a terminal without saving a host first. The password is asked for, with the
   user filled in. **Save Tab as Host** (File menu; **Save as host...** in the tab's
   menu on the web page) keeps it.
-- The **Server** tab (View > Server; the **Server** button on the web page) lists
-  what runs and is kept on the OpnTerm server for you: running sessions (Attach,
-  End), kept hosts with their tunnels, and scheduled snippets.
+- The **Server** tab (View > Server; the **Server** button on the web page) shows
+  what runs and is kept on the OpnTerm server for you as three cards: **Running
+  sessions** ("4 of 20 allowed", with a bar that turns amber one below the limit
+  and red at it), **Kept hosts** and **Scheduled snippets**. Click a card for its
+  list under it (remembered): a table of running sessions (Host, Where, Started,
+  Status) with Attach, End and End all detached; a table of kept hosts (Host,
+  Address, Status, Tunnels) with a filter, Add tunnel and Forget, hosts no longer
+  in a workspace first; and the scheduled snippets. **End** removes the row at
+  once and offers **Undo** for 5 seconds; the lists also refresh by themselves.
+- **On Android**, the **Sessions** tab switches between **This phone** and **On the
+  server** (the running sessions of one signed-in account, with the same bar, End,
+  Attach and End all detached). A kept host's page shows **Kept on the server**
+  with its tunnels and **Forget**, and **Snippets** has **Scheduled on the server**.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
 - **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
