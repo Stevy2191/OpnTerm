@@ -1,0 +1,1050 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Docker tab (#106): a host's containers grouped by Compose project,
+//! filtered and searched, with state, uptime, ports and use; container
+//! actions (Remove asks first) and project actions (Down asks first); a
+//! container's logs (follow live, last N, search, timestamps, download),
+//! live stats, inspect (environment values hidden until clicked) and Shell
+//! (a terminal tab running `docker exec`); and images, volumes and networks
+//! with what uses them, and prune. Commands run on the tab's own SSH
+//! connection, built and read by `opnterm_core::docker`: as the user, or
+//! through sudo with the host's sudo password when the user may not use
+//! Docker.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Duration;
+
+use leptos::prelude::*;
+use opnterm_web_core::connect::plan;
+use opnterm_web_core::core::docker::{
+    Access, Container, ContainerAction, ContainerFilter, ContainerState, DEFAULT_LOG_LINES,
+    Inspect, LogLine, NO_DOCKER_STATUS, NO_DOCKER_TEXT, NO_PERMISSION_TEXT, Project, ProjectAction,
+    ResourceKind, Resources, Stats, action_command, add_logs, denied, error_text, grouped,
+    inspect_command, last_time, list_command, logs_command, logs_file_name, parse_containers,
+    parse_inspect, parse_logs, parse_resources, parse_stats, project_command, prune_command,
+    prune_done, resources_command, shell_command, shown_logs, stats_command,
+};
+use opnterm_web_core::core::ids::{HostId, WorkspaceId};
+use opnterm_web_core::session::{self, CommandConn, Net};
+
+use crate::app::Ctx;
+use crate::modal::{Ask, ask_then};
+use crate::terminal::{Place, Tab, TabState, Terms, page_ask};
+
+/// Log lines kept while following.
+const KEEP_LINES: usize = 10_000;
+
+thread_local! {
+    /// The connection of each Docker tab.
+    static CONNS: RefCell<HashMap<u32, Rc<CommandConn>>> = RefCell::new(HashMap::new());
+}
+
+fn conn(id: u32) -> Option<Rc<CommandConn>> {
+    CONNS.with(|c| c.borrow().get(&id).cloned())
+}
+
+/// Ends tab `id`'s connection, if it is a Docker tab with one.
+pub(crate) fn close(id: u32) {
+    if let Some(c) = CONNS.with(|c| c.borrow_mut().remove(&id)) {
+        leptos::task::spawn_local(async move { c.close().await });
+    }
+}
+
+/// Opens the Docker tab of `host`, where `place` says.
+pub(crate) fn open(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
+    if !ctx.server.get_untracked().browser_terminals() {
+        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+        return;
+    }
+    let Some(name) = ctx
+        .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
+        .flatten()
+    else {
+        ctx.error
+            .set(Some("The vault is busy. Try again in a moment.".into()));
+        return;
+    };
+    ctx.error.set(None);
+    terms.add_tab(
+        Tab {
+            id: 0,
+            title: format!("Docker: {name}"),
+            workspace,
+            host,
+            state: TabState::Connecting,
+            tmux: None,
+            files: false,
+            tmux_list: None,
+            services: false,
+            docker: true,
+            run: None,
+            server: None,
+        },
+        place,
+        |_| {},
+    );
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Phase {
+    Connecting,
+    Ready,
+    NoDocker,
+    Denied,
+    Closed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Containers,
+    Resources(ResourceKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pane {
+    Logs,
+    Stats,
+    Inspect,
+}
+
+type Ran = Result<(String, Option<u32>), String>;
+
+/// One Docker tab's state; every field is a handle, so this is `Copy`.
+#[derive(Clone, Copy)]
+struct Dk {
+    id: u32,
+    workspace: WorkspaceId,
+    host: HostId,
+    ctx: Ctx,
+    terms: Terms,
+    phase: RwSignal<Phase>,
+    sudo: RwSignal<bool>,
+    section: RwSignal<Section>,
+    containers: RwSignal<Vec<Container>>,
+    resources: RwSignal<Option<Resources>>,
+    filter: RwSignal<ContainerFilter>,
+    search: RwSignal<String>,
+    selected: RwSignal<Option<String>>,
+    pane: RwSignal<Pane>,
+    logs: RwSignal<Vec<LogLine>>,
+    lines: RwSignal<u32>,
+    follow: RwSignal<bool>,
+    timestamps: RwSignal<bool>,
+    log_search: RwSignal<String>,
+    stats: RwSignal<Option<Stats>>,
+    inspect: RwSignal<Option<Inspect>>,
+    revealed: RwSignal<HashSet<String>>,
+    note: RwSignal<Option<(String, bool)>>,
+    busy: RwSignal<bool>,
+    live_busy: RwSignal<bool>,
+    listing: RwSignal<bool>,
+}
+
+impl Dk {
+    fn alive(self) -> bool {
+        self.phase.try_get_untracked().is_some()
+    }
+
+    fn password(self) -> Option<String> {
+        self.ctx
+            .with_workspace(self.workspace, |w| {
+                w.host(self.host).and_then(|h| {
+                    h.settings
+                        .about
+                        .sudo_password
+                        .as_ref()
+                        .map(|p| p.expose().to_string())
+                })
+            })
+            .flatten()
+    }
+
+    fn access(self) -> Access {
+        match self.password().filter(|_| self.sudo.get_untracked()) {
+            Some(p) => Access::sudo(&p),
+            None => Access::user(),
+        }
+    }
+
+    fn start(self) {
+        let planned = self
+            .ctx
+            .with_workspace(self.workspace, |w| plan(w, self.host, &[]));
+        let p = match planned {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => return self.failed(e.to_string()),
+            None => return self.failed("The vault is busy. Try again in a moment.".into()),
+        };
+        let Some(shared) = self
+            .ctx
+            .account
+            .with_value(|a| a.as_ref().map(|a| a.shared()))
+        else {
+            return self.failed("The vault is busy. Try again in a moment.".into());
+        };
+        let net = Net {
+            client: Rc::new(crate::app::client()),
+            shared,
+        };
+        let ask = page_ask(self.ctx, self.terms, self.workspace, self.id);
+        leptos::task::spawn_local(async move {
+            let opened = session::open_commands(&net, &p, ask).await;
+            if !self.alive() {
+                if let Ok(c) = opened {
+                    c.close().await;
+                }
+                return;
+            }
+            match opened {
+                Ok(c) => {
+                    CONNS.with(|m| m.borrow_mut().insert(self.id, Rc::new(c)));
+                    self.refresh().await;
+                }
+                Err(e) => self.failed(e),
+            }
+        });
+    }
+
+    fn failed(self, why: String) {
+        self.terms.set_state(self.id, TabState::Closed(why.clone()));
+        self.phase.set(Phase::Closed(why));
+    }
+
+    /// Runs `command`; `None` when the tab has no connection (any more).
+    async fn run_once(self, command: String) -> Option<Ran> {
+        let c = conn(self.id)?;
+        let r = c.run(&command).await;
+        if !self.alive() {
+            return None;
+        }
+        if let Err(e) = &r
+            && c.closed()
+        {
+            self.failed(e.clone());
+            return None;
+        }
+        Some(r)
+    }
+
+    /// Runs the command `make` builds; when the user may not use Docker
+    /// and a sudo password is saved, switches to sudo and runs it again.
+    async fn run(self, make: impl Fn(&Access) -> Option<String>) -> Option<Ran> {
+        let r = self.run_once(make(&self.access())?).await?;
+        let switch = matches!(&r, Ok((out, s)) if *s != Some(0) && denied(out))
+            && !self.sudo.get_untracked()
+            && self.password().is_some();
+        if !switch {
+            return Some(r);
+        }
+        self.sudo.set(true);
+        self.run_once(make(&self.access())?).await
+    }
+
+    async fn refresh(self) {
+        if self.listing.get_untracked() {
+            return;
+        }
+        self.listing.set(true);
+        let r = self.run(|a| Some(list_command(a))).await;
+        let _ = self.listing.try_set(false);
+        match r {
+            Some(Ok((_, Some(NO_DOCKER_STATUS)))) => {
+                self.terms.set_state(self.id, TabState::Open);
+                self.phase.set(Phase::NoDocker);
+            }
+            Some(Ok((out, _))) => {
+                let list = parse_containers(&out);
+                self.terms.set_state(self.id, TabState::Open);
+                if list.is_empty() && denied(&out) {
+                    self.phase.set(Phase::Denied);
+                    return;
+                }
+                let first = list.first().map(|c| c.name.clone());
+                self.containers.set(list);
+                self.phase.set(Phase::Ready);
+                if self.selected.get_untracked().is_none()
+                    && let Some(n) = first
+                {
+                    self.select(n);
+                }
+                if let Section::Resources(_) = self.section.get_untracked() {
+                    self.load_resources().await;
+                }
+            }
+            Some(Err(e)) => self.note.set(Some((e, true))),
+            None => {}
+        }
+    }
+
+    fn reload(self) {
+        if matches!(self.phase.get_untracked(), Phase::Ready | Phase::Denied) {
+            leptos::task::spawn_local(async move { self.refresh().await });
+        }
+    }
+
+    fn current(self) -> Option<Container> {
+        let n = self.selected.get()?;
+        self.containers
+            .with(|l| l.iter().find(|c| c.name == n).cloned())
+    }
+
+    fn current_untracked(self) -> Option<Container> {
+        let n = self.selected.get_untracked()?;
+        self.containers
+            .with_untracked(|l| l.iter().find(|c| c.name == n).cloned())
+    }
+
+    fn select(self, name: String) {
+        if self.selected.get_untracked().as_ref() == Some(&name) {
+            return;
+        }
+        self.selected.set(Some(name));
+        self.logs.set(Vec::new());
+        self.follow.set(false);
+        self.stats.set(None);
+        self.inspect.set(None);
+        self.revealed.set(HashSet::new());
+        self.note.set(None);
+        self.load_pane();
+    }
+
+    fn set_pane(self, pane: Pane) {
+        self.pane.set(pane);
+        self.load_pane();
+    }
+
+    fn load_pane(self) {
+        let Some(name) = self.selected.get_untracked() else {
+            return;
+        };
+        leptos::task::spawn_local(async move {
+            match self.pane.get_untracked() {
+                Pane::Logs => self.load_logs(name).await,
+                Pane::Stats => self.load_stats(name).await,
+                Pane::Inspect => {
+                    let r = self.run(|a| inspect_command(&name, a)).await;
+                    if let Some(Ok((out, status))) = r
+                        && self.selected.get_untracked() == Some(name)
+                    {
+                        let i = parse_inspect(&out);
+                        if i.is_none() {
+                            self.note.set(Some((error_text(&out, status), true)));
+                        }
+                        self.inspect.set(i);
+                    }
+                }
+            }
+        });
+    }
+
+    async fn load_logs(self, name: String) {
+        let lines = self.lines.get_untracked();
+        let Some(r) = self.run(|a| logs_command(&name, lines, None, a)).await else {
+            return;
+        };
+        if self.selected.get_untracked().as_ref() != Some(&name) {
+            return;
+        }
+        match r {
+            Ok((out, Some(0) | None)) => self.logs.set(parse_logs(&out)),
+            Ok((out, status)) => self.note.set(Some((error_text(&out, status), true))),
+            Err(e) => self.note.set(Some((e, true))),
+        }
+    }
+
+    fn reload_logs(self) {
+        if let Some(n) = self.selected.get_untracked() {
+            leptos::task::spawn_local(async move { self.load_logs(n).await });
+        }
+    }
+
+    async fn load_stats(self, name: String) {
+        self.live_busy.set(true);
+        let r = self.run(|a| stats_command(&name, a)).await;
+        let _ = self.live_busy.try_set(false);
+        if let Some(Ok((out, _))) = r
+            && self.selected.get_untracked() == Some(name)
+        {
+            self.stats.set(parse_stats(&out));
+        }
+    }
+
+    /// Every 2 seconds: new log lines while following, or the stats.
+    fn live_tick(self) {
+        if self.live_busy.get_untracked()
+            || self.busy.get_untracked()
+            || self.section.get_untracked() != Section::Containers
+            || self.phase.get_untracked() != Phase::Ready
+        {
+            return;
+        }
+        let Some(name) = self.selected.get_untracked() else {
+            return;
+        };
+        match self.pane.get_untracked() {
+            Pane::Stats => leptos::task::spawn_local(async move { self.load_stats(name).await }),
+            Pane::Logs if self.follow.get_untracked() => {
+                let since = self
+                    .logs
+                    .with_untracked(|l| last_time(l).map(str::to_string));
+                let lines = self.lines.get_untracked();
+                self.live_busy.set(true);
+                leptos::task::spawn_local(async move {
+                    let r = self
+                        .run(|a| logs_command(&name, lines, since.as_deref(), a))
+                        .await;
+                    let _ = self.live_busy.try_set(false);
+                    if let Some(Ok((out, Some(0) | None))) = r
+                        && self.selected.get_untracked() == Some(name)
+                    {
+                        let new = parse_logs(&out);
+                        if !new.is_empty() {
+                            self.logs.update(|l| add_logs(l, new, KEEP_LINES));
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    async fn load_resources(self) {
+        match self.run(|a| Some(resources_command(a))).await {
+            Some(Ok((out, _))) => {
+                let r = self.containers.with_untracked(|c| parse_resources(&out, c));
+                self.resources.set(Some(r));
+            }
+            Some(Err(e)) => self.note.set(Some((e, true))),
+            None => {}
+        }
+    }
+
+    fn set_section(self, s: Section) {
+        self.section.set(s);
+        self.note.set(None);
+        if matches!(s, Section::Resources(_)) && self.resources.get_untracked().is_none() {
+            leptos::task::spawn_local(async move { self.load_resources().await });
+        }
+    }
+
+    /// Runs a command that changes something, says how it went, lists again.
+    fn change(
+        self,
+        make: impl Fn(&Access) -> Option<String> + 'static,
+        working: String,
+        done: impl FnOnce(&str) -> String + 'static,
+    ) {
+        self.busy.set(true);
+        self.note.set(Some((working, false)));
+        leptos::task::spawn_local(async move {
+            let Some(r) = self.run(make).await else {
+                return;
+            };
+            self.note.set(Some(match r {
+                Ok((out, Some(0) | None)) => (done(&out), false),
+                Ok((out, status)) => (error_text(&out, status), true),
+                Err(e) => (e, true),
+            }));
+            self.busy.set(false);
+            self.resources.set(None);
+            self.refresh().await;
+            if let Section::Resources(_) = self.section.get_untracked() {
+                self.load_resources().await;
+            }
+        });
+    }
+
+    fn asked(self, question: Option<(String, String)>, label: &str, go: impl FnOnce() + 'static) {
+        match question {
+            Some((title, body)) => ask_then(Ask::new(&title, &body, label, true), go),
+            None => go(),
+        }
+    }
+
+    fn container_action(self, action: ContainerAction) {
+        let Some(c) = self.current_untracked() else {
+            return;
+        };
+        self.asked(action.confirm(&c), action.label(), move || {
+            let id = c.id.clone();
+            self.change(
+                move |a| action_command(action, &id, a),
+                format!("{}\u{2026}", action.label()),
+                move |_| action.done_text(&c),
+            );
+        });
+    }
+
+    fn project_action(self, action: ProjectAction, p: Project) {
+        self.asked(action.confirm(&p), action.label(), move || {
+            let p1 = p.clone();
+            self.change(
+                move |a| project_command(action, &p1, a),
+                format!("{} {}\u{2026}", action.label(), p.name),
+                move |_| action.done_text(&p),
+            );
+        });
+    }
+
+    fn prune(self, kind: ResourceKind) {
+        self.asked(Some(kind.prune_question()), "Remove", move || {
+            self.change(
+                move |a| Some(prune_command(kind, a)),
+                "Removing\u{2026}".into(),
+                move |out| prune_done(kind, out),
+            );
+        });
+    }
+
+    fn shell(self) {
+        let Some(c) = self.current_untracked() else {
+            return;
+        };
+        let Some(command) = shell_command(&c.name, self.sudo.get_untracked()) else {
+            return;
+        };
+        let host = self
+            .ctx
+            .with_workspace(self.workspace, |w| {
+                w.host(self.host).map(|h| h.name.clone())
+            })
+            .flatten()
+            .unwrap_or_default();
+        crate::terminal::open_host_running(
+            self.ctx,
+            self.terms,
+            self.workspace,
+            self.host,
+            command,
+            format!("{host}: {}", c.name),
+        );
+    }
+
+    fn download(self) {
+        let Some(name) = self.selected.get_untracked() else {
+            return;
+        };
+        let text = self.logs.with_untracked(|l| {
+            shown_logs(l, "", self.timestamps.get_untracked()).join("\n") + "\n"
+        });
+        if let Err(e) =
+            opnterm_web_core::transfer::save_bytes(&logs_file_name(&name), text.as_bytes())
+        {
+            self.note
+                .set(Some((format!("Could not save the log: {e}"), true)));
+        }
+    }
+}
+
+fn dot_class(s: &ContainerState) -> &'static str {
+    match s.tone() {
+        "ok" => "svc-dot ok",
+        "err" => "svc-dot bad",
+        "warn" => "svc-dot warn",
+        _ => "svc-dot",
+    }
+}
+
+#[component]
+pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let terms = expect_context::<Terms>();
+    let host_name = ctx
+        .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
+        .flatten()
+        .unwrap_or_default();
+    let dk = Dk {
+        id,
+        workspace,
+        host,
+        ctx,
+        terms,
+        phase: RwSignal::new(Phase::Connecting),
+        sudo: RwSignal::new(false),
+        section: RwSignal::new(Section::Containers),
+        containers: RwSignal::new(Vec::new()),
+        resources: RwSignal::new(None),
+        filter: RwSignal::new(ContainerFilter::All),
+        search: RwSignal::new(String::new()),
+        selected: RwSignal::new(None),
+        pane: RwSignal::new(Pane::Logs),
+        logs: RwSignal::new(Vec::new()),
+        lines: RwSignal::new(DEFAULT_LOG_LINES),
+        follow: RwSignal::new(false),
+        timestamps: RwSignal::new(false),
+        log_search: RwSignal::new(String::new()),
+        stats: RwSignal::new(None),
+        inspect: RwSignal::new(None),
+        revealed: RwSignal::new(HashSet::new()),
+        note: RwSignal::new(None),
+        busy: RwSignal::new(false),
+        live_busy: RwSignal::new(false),
+        listing: RwSignal::new(false),
+    };
+    dk.start();
+    if let Ok(h) = set_interval_with_handle(move || dk.reload(), Duration::from_secs(10)) {
+        on_cleanup(move || h.clear());
+    }
+    if let Ok(h) = set_interval_with_handle(move || dk.live_tick(), Duration::from_secs(2)) {
+        on_cleanup(move || h.clear());
+    }
+
+    let text_input = move |sig: RwSignal<String>, label: &'static str| {
+        view! {
+            <input
+                type="text"
+                placeholder=label
+                aria-label=label
+                prop:value=move || sig.get()
+                on:input=move |ev| sig.set(event_target_value(&ev))
+            />
+        }
+    };
+
+    let list = move || {
+        let groups: Vec<(Option<Project>, Vec<Container>)> = dk.containers.with(|l| {
+            dk.search.with(|q| {
+                grouped(l, dk.filter.get(), q)
+                    .into_iter()
+                    .map(|(p, cs)| (p.cloned(), cs.into_iter().cloned().collect()))
+                    .collect()
+            })
+        });
+        if groups.is_empty() {
+            let empty = if dk.containers.with(Vec::is_empty) {
+                "No containers on this host."
+            } else {
+                "No container matches."
+            };
+            return view! { <li class="muted">{empty}</li> }.into_any();
+        }
+        let several = groups.len() > 1;
+        groups
+            .into_iter()
+            .map(|(project, cs)| {
+                let head = match project {
+                    Some(p) => {
+                        let name = p.name.clone();
+                        let actions = ProjectAction::ALL
+                            .into_iter()
+                            .map(|a| {
+                                let p = p.clone();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="secondary small"
+                                        disabled=move || dk.busy.get()
+                                        on:click=move |_| dk.project_action(a, p.clone())
+                                    >
+                                        {a.label()}
+                                    </button>
+                                }
+                            })
+                            .collect_view();
+                        Some(view! {
+                            <li class="dk-project">
+                                <span class="dk-project-name">{name}</span>
+                                <span class="dk-project-actions">{actions}</span>
+                            </li>
+                        }
+                        .into_any())
+                    }
+                    None if several => Some(
+                        view! { <li class="dk-project"><span class="dk-project-name">"Not in a project"</span></li> }
+                            .into_any(),
+                    ),
+                    None => None,
+                };
+                let rows = cs
+                    .into_iter()
+                    .map(|c| {
+                        let name = c.name.clone();
+                        let on = {
+                            let n = c.name.clone();
+                            move || dk.selected.with(|x| x.as_ref() == Some(&n))
+                        };
+                        let usage = match (&c.cpu, &c.memory) {
+                            (Some(cpu), Some(mem)) => format!(" \u{b7} {cpu} \u{b7} {mem}"),
+                            _ => String::new(),
+                        };
+                        let line = format!("{} \u{b7} {}{usage}", c.state.label(), c.uptime());
+                        view! {
+                            <li
+                                class="svc-row dk-row"
+                                class:on=on
+                                class:failed=c.state.problem()
+                                title=c.image.clone()
+                                on:click=move |_| dk.select(name.clone())
+                            >
+                                <span class=dot_class(&c.state)></span>
+                                <span class="svc-name">{c.name.clone()}</span>
+                                <span class="muted small">{line}</span>
+                            </li>
+                        }
+                    })
+                    .collect_view();
+                view! { {head} {rows} }.into_any()
+            })
+            .collect_view()
+            .into_any()
+    };
+
+    let logs = move || {
+        view! {
+            <div class="svc-logbar">
+                <select
+                    aria-label="Lines"
+                    on:change=move |ev| {
+                        if let Ok(n) = event_target_value(&ev).parse() {
+                            dk.lines.set(n);
+                            dk.reload_logs();
+                        }
+                    }
+                >
+                    {[100u32, 200, 500, 1000]
+                        .into_iter()
+                        .map(|n| view! {
+                            <option value=n.to_string() selected=move || dk.lines.get() == n>
+                                {format!("Last {n} lines")}
+                            </option>
+                        })
+                        .collect_view()}
+                </select>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || dk.follow.get()
+                        on:change=move |ev| dk.follow.set(event_target_checked(&ev))
+                    />
+                    "Follow live"
+                </label>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || dk.timestamps.get()
+                        on:change=move |ev| dk.timestamps.set(event_target_checked(&ev))
+                    />
+                    "Timestamps"
+                </label>
+                <button type="button" class="secondary small" on:click=move |_| dk.reload_logs()>
+                    "Refresh"
+                </button>
+                <button type="button" class="secondary small" on:click=move |_| dk.download()>
+                    "Download"
+                </button>
+            </div>
+            <div class="svc-logbar">{text_input(dk.log_search, "Search the log")}</div>
+            <pre class="svc-pre dk-logs">
+                {move || {
+                    let text = dk.logs.with(|l| {
+                        dk.log_search
+                            .with(|q| shown_logs(l, q, dk.timestamps.get()).join("\n"))
+                    });
+                    if text.is_empty() { "No log lines.".to_string() } else { text }
+                }}
+            </pre>
+        }
+    };
+
+    let stats = move || {
+        match dk.stats.get() {
+        Some(s) => view! {
+            <dl class="svc-detail dk-stats">
+                {s.rows().into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
+            </dl>
+        }
+        .into_any(),
+        None => {
+            let up = dk.current().is_some_and(|c| c.state.up());
+            view! {
+                <p class="muted">{if up { "Reading the stats\u{2026}" } else { "It is not running." }}</p>
+            }
+            .into_any()
+        }
+    }
+    };
+
+    let inspect = move || {
+        let Some(i) = dk.inspect.get() else {
+            return view! { <p class="muted">"Reading the container\u{2026}"</p> }.into_any();
+        };
+        let facts = [
+            ("Image", i.image.clone()),
+            ("Command", i.command.clone()),
+            ("Created", i.created.clone()),
+            ("Started", i.started.clone()),
+            ("Restart policy", i.restart_policy.clone()),
+            ("Restarts", i.restarts.to_string()),
+        ];
+        let env = i
+            .env
+            .iter()
+            .map(|(k, v)| {
+                let (key, k2, v) = (k.clone(), k.clone(), v.clone());
+                let shown = move || dk.revealed.with(|r| r.contains(&k2));
+                let hidden = shown.clone();
+                view! {
+                    <li
+                        class="dk-env"
+                        title="Click to show or hide the value"
+                        on:click=move |_| dk.revealed.update(|r| {
+                            if !r.remove(&key) {
+                                r.insert(key.clone());
+                            }
+                        })
+                    >
+                        {format!("{k}=")}
+                        <span class:muted=move || !hidden()>
+                            {move || if shown() { v.clone() } else { "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}".into() }}
+                        </span>
+                    </li>
+                }
+            })
+            .collect_view();
+        let items = |l: &[String]| {
+            if l.is_empty() {
+                view! { <p class="muted small">"None."</p> }.into_any()
+            } else {
+                view! { <ul class="dk-plain">{l.iter().map(|m| view! { <li>{m.clone()}</li> }).collect_view()}</ul> }
+                    .into_any()
+            }
+        };
+        view! {
+            <dl class="svc-detail">
+                {facts.into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
+            </dl>
+            <h4>"Environment"</h4>
+            <ul class="dk-plain dk-mono">{env}</ul>
+            <h4>"Mounts"</h4>
+            {items(&i.mounts)}
+            <h4>"Networks"</h4>
+            {items(&i.networks)}
+            <h4>"Labels"</h4>
+            <dl class="svc-detail">
+                {i.labels.iter().map(|(k, v)| view! { <dt>{k.clone()}</dt><dd>{v.clone()}</dd> }).collect_view()}
+            </dl>
+        }
+        .into_any()
+    };
+
+    // Redraws only when another container is picked, not on every refresh
+    // of the list (that would clear the log's inputs).
+    let picked = Memo::new(move |_| dk.selected.get());
+    let detail = move || {
+        let name = picked.get()?;
+        let actions = ContainerAction::ALL
+            .into_iter()
+            .map(|a| {
+                let fits = move || dk.current().is_some_and(|c| a.fits(&c));
+                view! {
+                    <button
+                        type="button"
+                        class="secondary small"
+                        disabled=move || !fits() || dk.busy.get()
+                        on:click=move |_| dk.container_action(a)
+                    >
+                        {a.label()}
+                    </button>
+                }
+            })
+            .collect_view();
+        let can_shell = move || {
+            dk.current()
+                .is_some_and(|c| c.state.up() && c.state != ContainerState::Paused)
+        };
+        let facts = move || {
+            let Some(c) = dk.current() else {
+                return Vec::new();
+            };
+            let mut f = vec![("Image", c.image.clone()), ("Status", c.status.clone())];
+            if !c.ports.is_empty() {
+                f.push(("Ports", c.ports.clone()));
+            }
+            if let (Some(p), Some(s)) = (&c.project, &c.service) {
+                f.push(("Compose", format!("{} \u{b7} {s}", p.name)));
+            }
+            f
+        };
+        let tab = move |p: Pane, label: &'static str| {
+            view! {
+                <button
+                    type="button"
+                    class="seg"
+                    class:on=move || dk.pane.get() == p
+                    on:click=move |_| dk.set_pane(p)
+                >
+                    {label}
+                </button>
+            }
+        };
+        Some(view! {
+            <h3>{name}</h3>
+            <dl class="svc-detail">
+                {move || facts().into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
+            </dl>
+            <div class="actions">
+                {actions}
+                <button
+                    type="button"
+                    class="small dk-shell"
+                    disabled=move || !can_shell()
+                    on:click=move |_| dk.shell()
+                >
+                    "Shell"
+                </button>
+            </div>
+            {move || dk.note.get().map(|(t, err)| view! {
+                <p class=if err { "err small" } else { "muted small" }>{t}</p>
+            })}
+            <div class="segs">
+                {tab(Pane::Logs, "Logs")}
+                {tab(Pane::Stats, "Stats")}
+                {tab(Pane::Inspect, "Inspect")}
+            </div>
+            {move || match dk.pane.get() {
+                Pane::Logs => logs().into_any(),
+                Pane::Stats => stats().into_any(),
+                Pane::Inspect => inspect().into_any(),
+            }}
+        })
+    };
+
+    let resources = move |kind: ResourceKind| {
+        let items = move || {
+            let Some(r) = dk.resources.get() else {
+                return view! { <li class="muted">"Reading\u{2026}"</li> }.into_any();
+            };
+            let list = kind.of(&r).to_vec();
+            if list.is_empty() {
+                return view! { <li class="muted">"None."</li> }.into_any();
+            }
+            list.into_iter()
+                .map(|item| {
+                    let unused = item.used_by.is_empty();
+                    let used = if unused {
+                        "unused".to_string()
+                    } else {
+                        format!("used by {}", item.used_by.join(", "))
+                    };
+                    let detail = [item.size.as_str(), item.detail.as_str(), used.as_str()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" \u{b7} ");
+                    view! {
+                        <li class="dk-res" class:unused=unused>
+                            <span>{item.name.clone()}</span>
+                            <span class="muted small">{detail}</span>
+                        </li>
+                    }
+                })
+                .collect_view()
+                .into_any()
+        };
+        view! {
+            <div class="dk-res-head">
+                <h3>{kind.label()}</h3>
+                <span class="spacer"></span>
+                <button
+                    type="button"
+                    class="secondary small"
+                    disabled=move || dk.busy.get()
+                    on:click=move |_| dk.prune(kind)
+                >
+                    "Prune unused"
+                </button>
+            </div>
+            {move || dk.note.get().map(|(t, err)| view! {
+                <p class=if err { "err small" } else { "muted small" }>{t}</p>
+            })}
+            <ul class="dk-res-list">{items}</ul>
+        }
+    };
+
+    let sections = [
+        (Section::Containers, "Containers"),
+        (Section::Resources(ResourceKind::Images), "Images"),
+        (Section::Resources(ResourceKind::Volumes), "Volumes"),
+        (Section::Resources(ResourceKind::Networks), "Networks"),
+    ];
+
+    view! {
+        <div class="tmux-tab svc-tab dk-tab">
+            <header class="tmux-head">
+                <h2>{format!("Docker on {host_name}")}</h2>
+                <Show when=move || dk.sudo.get()>
+                    <span class="muted small">"through sudo"</span>
+                </Show>
+                <span class="spacer"></span>
+                <button
+                    type="button"
+                    class="secondary"
+                    disabled=move || dk.phase.get() != Phase::Ready
+                    on:click=move |_| dk.reload()
+                >
+                    "Refresh"
+                </button>
+            </header>
+            {move || match dk.phase.get() {
+                Phase::Connecting => view! { <p class="muted">"Connecting\u{2026}"</p> }.into_any(),
+                Phase::Closed(why) => view! { <p class="err">{why}</p> }.into_any(),
+                Phase::NoDocker => view! { <p class="muted">{NO_DOCKER_TEXT}</p> }.into_any(),
+                Phase::Denied => view! {
+                    <p class="muted dk-denied">{NO_PERMISSION_TEXT}</p>
+                    <button type="button" class="secondary" on:click=move |_| dk.reload()>"Try again"</button>
+                }
+                .into_any(),
+                Phase::Ready => view! {
+                    <div class="segs dk-sections">
+                        {sections
+                            .into_iter()
+                            .map(|(s, label)| view! {
+                                <button
+                                    type="button"
+                                    class="seg"
+                                    class:on=move || dk.section.get() == s
+                                    on:click=move |_| dk.set_section(s)
+                                >
+                                    {label}
+                                </button>
+                            })
+                            .collect_view()}
+                    </div>
+                    {move || match dk.section.get() {
+                        Section::Containers => view! {
+                            <div class="svc-body">
+                                <div class="svc-left">
+                                    <div class="segs">
+                                        {ContainerFilter::ALL
+                                            .into_iter()
+                                            .map(|f| view! {
+                                                <button
+                                                    type="button"
+                                                    class="seg"
+                                                    class:on=move || dk.filter.get() == f
+                                                    on:click=move |_| dk.filter.set(f)
+                                                >
+                                                    {f.label()}
+                                                </button>
+                                            })
+                                            .collect_view()}
+                                    </div>
+                                    {text_input(dk.search, "Search containers")}
+                                    <ul class="svc-list">{list}</ul>
+                                </div>
+                                <div class="svc-right">{detail}</div>
+                            </div>
+                        }
+                        .into_any(),
+                        Section::Resources(kind) => view! {
+                            <div class="dk-resources">{resources(kind)}</div>
+                        }
+                        .into_any(),
+                    }}
+                }
+                .into_any(),
+            }}
+        </div>
+    }
+}

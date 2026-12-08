@@ -62,6 +62,7 @@ sealed interface Screen {
     data class Tmux(val hostId: String, val pick: Boolean) : Screen
     /** The host's systemd services (#107); Back returns to Tools. */
     data class Services(val hostId: String) : Screen
+    data class Docker(val hostId: String) : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */
@@ -969,6 +970,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun connectTmux(host: HostInfo, session: String?, existing: List<String>) {
         try {
             val s = sessions.openTmux(host, session, existing)
+            go(Screen.Terminal(s.id))
+        } catch (e: Exception) {
+            _error.value = e.message ?: e.toString()
+        }
+    }
+
+    /** A terminal running a shell in `container` (the Docker tool, #106). */
+    fun connectContainerShell(host: HostInfo, container: String, sudo: Boolean) {
+        try {
+            val s = sessions.openContainerShell(host, container, sudo)
             go(Screen.Terminal(s.id))
         } catch (e: Exception) {
             _error.value = e.message ?: e.toString()

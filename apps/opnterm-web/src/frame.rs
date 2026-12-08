@@ -418,6 +418,8 @@ fn split(ctx: Ctx, id: u32, dir: SplitDir) {
         crate::files::open_files(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
     } else if t.services {
         crate::services::open(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
+    } else if t.docker {
+        crate::docker::open(ctx, terms, t.workspace, t.host, Place::Split(pane, dir));
     } else if t.tmux_list.is_some() {
         let mode = crate::tmux::Mode::Monitor;
         crate::tmux::open(
@@ -489,6 +491,14 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     ctx.workspace.set(Some(ws));
                     ctx.selected.set(Some(Sel::Host(h)));
                     crate::services::open(ctx, ctx.terms, ws, h, Place::Here);
+                    leave_drawer(ctx);
+                }));
+            }
+            if d.has_docker && terminals {
+                out.push(act("Docker", move || {
+                    ctx.workspace.set(Some(ws));
+                    ctx.selected.set(Some(Sel::Host(h)));
+                    crate::docker::open(ctx, ctx.terms, ws, h, Place::Here);
                     leave_drawer(ctx);
                 }));
             }
@@ -1244,14 +1254,17 @@ fn host_row(
     let selected = move || ctx.selected.get() == Some(Sel::Host(id));
     let connectable = terminals && (protocol == "SSH" || protocol == "Telnet");
     let files = terminals && protocol == "SSH";
-    // The Services tool (#107), for hosts with it turned on.
-    let services = files
-        && ctx
-            .with_workspace(ws, |w| {
-                w.host(id)
-                    .is_some_and(|h| h.settings.about.features.services == Some(true))
+    // The Services (#107) and Docker (#106) tools, for hosts with them
+    // turned on.
+    let (services, docker) = ctx
+        .with_workspace(ws, |w| {
+            w.host(id).map_or((false, false), |h| {
+                let f = &h.settings.about.features;
+                (f.services == Some(true), f.docker == Some(true))
             })
-            .unwrap_or(false);
+        })
+        .unwrap_or((false, false));
+    let (services, docker) = (files && services, files && docker);
     let monitored = move || tones.with(|t| t.contains_key(&id));
     // One dot: the server's view of the host (amber when it needs
     // attention). What runs on the server is on the Server page.
@@ -1355,6 +1368,21 @@ fn host_row(
                             }
                         >
                             "\u{29c9}"
+                        </button>
+                    })}
+                    {docker.then(|| view! {
+                        <button
+                            type="button"
+                            class="rb docker-btn"
+                            tabindex="-1"
+                            title="Docker"
+                            aria-label="Docker"
+                            on:click=move |ev| {
+                                ev.stop_propagation();
+                                crate::docker::open(ctx, ctx.terms, ws, id, Place::Here);
+                            }
+                        >
+                            "\u{25a6}"
                         </button>
                     })}
                     {services.then(|| view! {
@@ -1652,6 +1680,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) ->
                 {t.files.then(|| view! { <span class="tab-badge">"FILES"</span> })}
                 {t.tmux_list.is_some().then(|| view! { <span class="tab-badge">"TMUX"</span> })}
                 {t.services.then(|| view! { <span class="tab-badge">"SERVICES"</span> })}
+                {t.docker.then(|| view! { <span class="tab-badge">"DOCKER"</span> })}
                 {t.server.is_some().then(|| view! {
                     <span
                         class="tag-server"
@@ -1750,6 +1779,8 @@ pub(crate) fn StatusBar() -> impl IntoView {
             "tmux sessions"
         } else if t.services {
             "systemd services"
+        } else if t.docker {
+            "Docker"
         } else {
             proto
         };

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -128,6 +129,7 @@ fun ToolsScreen(state: AppState) {
     var picking by remember { mutableStateOf<List<io.github.stevy2191.opnterm.session.OpenSession>>(emptyList()) }
     val hosts by state.hosts.collectAsStateWithLifecycle()
     var pickingServices by remember { mutableStateOf(false) }
+    var pickingDocker by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     LaunchedEffect(Unit) { state.reloadNetworksLine() }
     Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
@@ -148,6 +150,14 @@ fun ToolsScreen(state: AppState) {
                     0 -> state.toast("Turn on Services in a host's editor (Features) first.")
                     1 -> state.go(Screen.Services(with[0].id))
                     else -> pickingServices = true
+                }
+            }
+            Row(Icons.Filled.Widgets, "Docker", "Containers, Compose projects, logs, images and volumes of a host") {
+                val with = hosts.filter { it.hasDocker() }
+                when (with.size) {
+                    0 -> state.toast("Turn on Docker in a host's editor (Features) first.")
+                    1 -> state.go(Screen.Docker(with[0].id))
+                    else -> pickingDocker = true
                 }
             }
         }
@@ -188,6 +198,25 @@ fun ToolsScreen(state: AppState) {
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { pickingServices = false }) { Text("Cancel") } },
+        )
+    }
+    if (pickingDocker) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pickingDocker = false },
+            title = { Text("Docker of which host?") },
+            text = {
+                Column {
+                    for (h in hosts.filter { it.hasDocker() }) {
+                        ListItem(
+                            headlineContent = { Text(h.name) },
+                            supportingContent = { Text(h.address) },
+                            modifier = Modifier.clickable { pickingDocker = false; state.go(Screen.Docker(h.id)) },
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickingDocker = false }) { Text("Cancel") } },
         )
     }
 }

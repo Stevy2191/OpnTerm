@@ -334,7 +334,10 @@ impl Core {
 }
 
 impl Core {
-    fn host_about(&self, host_id: &str) -> Result<opnterm_core::about::HostAbout, MobileError> {
+    pub(crate) fn host_about(
+        &self,
+        host_id: &str,
+    ) -> Result<opnterm_core::about::HostAbout, MobileError> {
         let uuid = parse_id(host_id)?;
         let data = self.data();
         let ws = Self::host_workspace(&data, uuid)?;

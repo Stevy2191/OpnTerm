@@ -131,6 +131,15 @@ class SessionManager(private val context: Context, private val core: Core) {
         return open
     }
 
+    /** A terminal running a shell in `container` (the Docker tool, #106). */
+    fun openContainerShell(host: HostInfo, container: String, sudo: Boolean, cols: Int = 80, rows: Int = 24): OpenSession {
+        val open = OpenSession(nextId.getAndIncrement(), host) { updateService() }
+        open.session = core.connectContainerShell(host.id, container, sudo, cols.toUShort(), rows.toUShort(), open)
+        _sessions.update { it + open }
+        updateService()
+        return open
+    }
+
     /**
      * A connection that lists the host's tmux sessions (no terminal, not
      * counted as an open session). Disconnect it when done.

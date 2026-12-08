@@ -378,6 +378,9 @@ internal fun HostRow(
             if (h.hasServices() && onFeature != null) {
                 DropdownMenuItem(text = { Text("Services") }, onClick = { menu = false; onFeature("services") })
             }
+            if (h.hasDocker() && onFeature != null) {
+                DropdownMenuItem(text = { Text("Docker") }, onClick = { menu = false; onFeature("docker") })
+            }
             DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { menu = false; onPin() })
             DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
             DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })

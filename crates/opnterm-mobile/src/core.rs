@@ -776,6 +776,19 @@ impl Core {
             }
         };
         let command = opnterm_core::tmux::tmux_command(&name);
+        self.connect_command(host_id, command, cols, rows, listener)
+    }
+
+    /// A terminal running `command` instead of the login shell (tmux, or a
+    /// container's shell from the Docker tool).
+    pub(crate) fn connect_command(
+        self: Arc<Self>,
+        host_id: String,
+        command: String,
+        cols: u16,
+        rows: u16,
+        listener: Arc<dyn SessionListener>,
+    ) -> Result<Arc<Session>, MobileError> {
         let (target, username_hint, scrollback, ws) =
             self.target(&host_id, Some(command.clone()))?;
         let route = self.server_route(&host_id, Some(command));

@@ -8,6 +8,7 @@
 
 mod core;
 mod credentials;
+mod docker;
 mod error;
 mod files;
 mod host_sections;
@@ -26,6 +27,13 @@ mod snippets;
 mod update;
 
 pub use crate::core::{Core, DetachedSession, HostInfo, HostInput};
+pub use docker::{
+    ContainerInfo, DockerAction, DockerActionChoice, DockerFilter, DockerGroup, DockerInspect,
+    DockerListing, DockerLogLine, DockerProject, DockerProjectAction, DockerProjectChoice,
+    DockerQuestion, DockerResource, DockerResourceKind, DockerResources, DockerRow, docker_actions,
+    docker_grouped, docker_logs_add, docker_logs_file_name, docker_logs_shown,
+    docker_project_actions, docker_prune_question,
+};
 pub use error::MobileError;
 pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
 pub use hosts_about::{FeatureSetting, HostAboutInput};

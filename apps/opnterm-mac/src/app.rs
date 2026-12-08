@@ -432,6 +432,7 @@ struct FilesTab {
 enum ToolView {
     Tmux(Entity<opnterm_ui::TmuxView>),
     Services(Entity<opnterm_ui::services_view::ServicesView>),
+    Docker(Entity<opnterm_ui::docker_view::DockerView>),
 }
 
 impl ToolView {
@@ -439,6 +440,7 @@ impl ToolView {
         match self {
             ToolView::Tmux(v) => v.update(cx, |v, cx| v.connected(remote, cx)),
             ToolView::Services(v) => v.update(cx, |v, cx| v.connected(remote, cx)),
+            ToolView::Docker(v) => v.update(cx, |v, cx| v.connected(remote, cx)),
         }
     }
 
@@ -446,6 +448,7 @@ impl ToolView {
         match self {
             ToolView::Tmux(v) => v.update(cx, |v, cx| v.failed(text, cx)),
             ToolView::Services(v) => v.update(cx, |v, cx| v.failed(text, cx)),
+            ToolView::Docker(v) => v.update(cx, |v, cx| v.failed(text, cx)),
         }
     }
 }
@@ -499,6 +502,9 @@ struct HostTab {
     /// The tmux session this tab attaches to ("Start in tmux"), chosen at
     /// the first connect and kept for reconnects.
     tmux: Option<String>,
+    /// A command it runs instead of the login shell: a container's shell
+    /// from the Docker tool (#106). Not with tmux.
+    run: Option<String>,
     /// The session on the server this tab is attached to (server
     /// sessions), attached to again on reconnect. Closing the tab leaves
     /// it running there.
@@ -542,6 +548,8 @@ struct Shell {
     tmux_tabs: HashMap<TabId, FilesTab>,
     /// Services tabs (#107), by tab.
     services_tabs: HashMap<TabId, FilesTab>,
+    /// Docker tabs (#106), by tab.
+    docker_tabs: HashMap<TabId, FilesTab>,
     _prompt_loop: gpui::Task<()>,
     _subs: Vec<Subscription>,
     focus: FocusHandle,
@@ -816,6 +824,7 @@ impl Shell {
             files_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
             services_tabs: HashMap::new(),
+            docker_tabs: HashMap::new(),
             _prompt_loop: prompt_loop,
             _subs: subs,
             focus: cx.focus_handle(),
@@ -1811,6 +1820,10 @@ impl Shell {
             line.connection = "systemd services".into();
             line.size = String::new();
         }
+        if self.docker_tabs.contains_key(&tab) {
+            line.connection = "Docker".into();
+            line.size = String::new();
+        }
         let dashboard = self
             .workbench
             .read(cx)
@@ -2080,6 +2093,13 @@ impl Shell {
             .filter(|(t, _)| !open.contains(t))
             .map(|(_, v)| v.clone())
             .collect();
+        let closed_docker: Vec<Entity<opnterm_ui::docker_view::DockerView>> = self
+            .content
+            .docker
+            .iter()
+            .filter(|(t, _)| !open.contains(t))
+            .map(|(_, v)| v.clone())
+            .collect();
         let closed_files: Vec<Entity<FilesView>> = self
             .content
             .files
@@ -2092,6 +2112,7 @@ impl Shell {
             || !closed_files.is_empty()
             || !closed_tmux.is_empty()
             || !closed_services.is_empty()
+            || !closed_docker.is_empty()
             || self.content.metrics.keys().any(|t| !open.contains(t))
             || self.content.discovery.keys().any(|t| !open.contains(t))
             || self.content.server.keys().any(|t| !open.contains(t))
@@ -2102,6 +2123,7 @@ impl Shell {
             content.files.retain(|t, _| open.contains(t));
             content.tmux.retain(|t, _| open.contains(t));
             content.services.retain(|t, _| open.contains(t));
+            content.docker.retain(|t, _| open.contains(t));
             // A closed Metrics tab's page lets go of its host: its detail
             // runs stop.
             content.metrics.retain(|t, _| open.contains(t));
@@ -2116,6 +2138,10 @@ impl Shell {
         for v in closed_services {
             v.update(cx, |v, cx| v.close(cx));
         }
+        for v in closed_docker {
+            v.update(cx, |v, cx| v.close(cx));
+        }
+        self.docker_tabs.retain(|t, _| open.contains(t));
         self.tmux_tabs.retain(|t, _| open.contains(t));
         self.services_tabs.retain(|t, _| open.contains(t));
         // A closed Files tab signs out.
@@ -2300,6 +2326,7 @@ impl Shell {
             SidebarEvent::OpenServices(workspace, host) => {
                 self.open_services(*workspace, *host, cx)
             }
+            SidebarEvent::OpenDocker(workspace, host) => self.open_docker(*workspace, *host, cx),
             SidebarEvent::OpenMetrics(workspace, host) => self.open_metrics(*workspace, *host, cx),
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
@@ -2488,11 +2515,60 @@ impl Shell {
         if let (Some(t), Some(v)) = (self.tmux_tabs.get(&tab), self.content.tmux.get(&tab)) {
             return Some((*t, ToolView::Tmux(v.clone())));
         }
+        if let (Some(t), Some(v)) = (self.docker_tabs.get(&tab), self.content.docker.get(&tab)) {
+            return Some((*t, ToolView::Docker(v.clone())));
+        }
         let (t, v) = (
             self.services_tabs.get(&tab)?,
             self.content.services.get(&tab)?,
         );
         Some((*t, ToolView::Services(v.clone())))
+    }
+
+    /// Opens the Docker tool (#106) for an SSH host (one tab per host).
+    fn open_docker(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
+        let found = self
+            .data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .map(|h| (h.name.clone(), h.protocol));
+        let Some((name, Protocol::Ssh)) = found else {
+            return;
+        };
+        let open = self
+            .workbench
+            .read(cx)
+            .tabs()
+            .find(|t| t.kind == TabKind::Docker(host))
+            .map(|t| t.id);
+        if let Some(t) = open {
+            self.update(cx, |w| w.activate(t));
+            return;
+        }
+        let mut tab = None;
+        self.update(cx, |w| {
+            tab = Some(w.open(TabKind::Docker(host), name.clone()))
+        });
+        let Some(tab) = tab else { return };
+        self.docker_tabs.insert(tab, FilesTab { workspace, host });
+        let (modals, data) = (self.modals.clone(), self.data.clone());
+        let view = cx.new(|cx| {
+            opnterm_ui::docker_view::DockerView::new(name, data, workspace, host, modals, cx)
+        });
+        let sub = cx.subscribe(
+            &view,
+            move |this: &mut Shell, _, ev: &opnterm_ui::docker_view::DockerEvent, cx| match ev {
+                opnterm_ui::docker_view::DockerEvent::Reconnect => this.start_tmux(tab, cx),
+                opnterm_ui::docker_view::DockerEvent::Shell { command, title } => {
+                    let run = Some((command.clone(), title.clone()));
+                    this.open_host_running(workspace, host, None, None, run, cx);
+                }
+            },
+        );
+        self.subscriptions.insert(tab, sub);
+        Rc::make_mut(&mut self.content).docker.insert(tab, view);
+        self.start_tmux(tab, cx);
     }
 
     /// Opens the Services tool (#107) for an SSH host.
@@ -2701,6 +2777,20 @@ impl Shell {
         server: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
     ) {
+        self.open_host_running(workspace, host, tmux, server, None, cx);
+    }
+
+    /// [`Self::open_host_with`]; `run`: a command the tab runs instead of
+    /// the login shell (titled `title`).
+    fn open_host_running(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        tmux: Option<String>,
+        server: Option<uuid::Uuid>,
+        run: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let name = self
             .data
             .read(cx)
@@ -2709,12 +2799,16 @@ impl Shell {
             .or_else(|| self.quick_hosts.get(&host))
             .map(|h| h.name.clone());
         let Some(name) = name else { return };
+        let (run, name) = match run {
+            Some((command, title)) => (Some(command), title),
+            None => (None, name),
+        };
         let mut tab = None;
         self.update(cx, |w| {
             tab = Some(w.open(TabKind::Host(host), name.clone()))
         });
         let Some(tab) = tab else { return };
-        let fresh = server.is_none() && tmux.is_none();
+        let fresh = server.is_none() && tmux.is_none() && run.is_none();
         self.host_tabs.insert(
             tab,
             HostTab {
@@ -2722,6 +2816,7 @@ impl Shell {
                 host,
                 connection: None,
                 tmux,
+                run,
                 server,
                 server_exec: None,
             },
@@ -3082,7 +3177,13 @@ impl Shell {
         self.server_tabs.direct_once.remove(&tab);
         let forwards = forwards_to_start(configured, owner.is_some() || in_tunnel);
         let dialer = opnterm_ui::networks::dialer(self.data.read(cx), &plan);
-        let target = with_forwards(target(&plan, session.as_deref(), dialer), forwards);
+        let mut target = with_forwards(target(&plan, session.as_deref(), dialer), forwards);
+        if let (Some(run), opnterm_connect::Target::Remote { command, .. }) = (
+            self.host_tabs.get(&tab).and_then(|h| h.run.clone()),
+            &mut target,
+        ) {
+            *command = Some(run);
+        }
         // The network it was set to use was deleted: it connects directly,
         // and the tab says why.
         let network_deleted = matches!(plan.network, opnterm_state::NetworkPlan::Deleted);
@@ -3243,7 +3344,9 @@ impl Shell {
         } else {
             Err("server sessions are off for this host".into())
         };
+        let run = self.host_tabs.get(&tab).and_then(|h| h.run.clone());
         let command = match (plan.host.protocol, tmux) {
+            _ if run.is_some() => run,
             (Protocol::Ssh, Some(s)) => Some(opnterm_state::tmux_command(s)),
             _ => None,
         };
@@ -3254,7 +3357,9 @@ impl Shell {
     /// The tmux session for a host tab when "Start in tmux" is on: the one
     /// it used before, else a new name no other open tab uses.
     fn tmux_session(&mut self, tab: TabId, plan: &ConnectPlan) -> Option<String> {
-        if plan.host.protocol != Protocol::Ssh {
+        if plan.host.protocol != Protocol::Ssh
+            || self.host_tabs.get(&tab).is_some_and(|h| h.run.is_some())
+        {
             return None;
         }
         // A tab opened from the tmux browser keeps its session.
@@ -3591,6 +3696,7 @@ impl Shell {
                 | TabKind::Files(h)
                 | TabKind::Tmux(h)
                 | TabKind::Services(h)
+                | TabKind::Docker(h)
                 | TabKind::Metrics(h) => hosts.contains(&h),
                 TabKind::Local | TabKind::Dashboard | TabKind::Discovery | TabKind::Server => false,
             })
@@ -3695,6 +3801,19 @@ impl Render for Shell {
                         }
                     }),
                 )
+                .on_action(cx.listener(|this, _: &opnterm_ui::OpenDockerTool, _, cx| {
+                    let tab = this.workbench.read(cx).active_tab();
+                    let host = tab.and_then(|t| {
+                        this.host_tabs
+                            .get(&t)
+                            .map(|h| (h.workspace, h.host))
+                            .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                            .or_else(|| this.tmux_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                    });
+                    if let Some((w, h)) = host {
+                        this.open_docker(w, h, cx);
+                    }
+                }))
                 .on_action(
                     cx.listener(|this, _: &opnterm_ui::OpenServicesTool, _, cx| {
                         let tab = this.workbench.read(cx).active_tab();

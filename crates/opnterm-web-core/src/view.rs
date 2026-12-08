@@ -506,6 +506,8 @@ pub struct HostDetails {
     pub has_files: bool,
     /// SSH with the Services feature on (#107).
     pub has_services: bool,
+    /// SSH with the Docker feature on (#106).
+    pub has_docker: bool,
 }
 
 fn credential_of(ws: &WorkspaceView, host: &Host) -> (ResolvedCredential, Option<String>) {
@@ -597,6 +599,8 @@ pub fn host_details(ws: &WorkspaceView, id: HostId) -> Option<HostDetails> {
         has_files: host.protocol == Protocol::Ssh,
         has_services: host.protocol == Protocol::Ssh
             && host.settings.about.features.services == Some(true),
+        has_docker: host.protocol == Protocol::Ssh
+            && host.settings.about.features.docker == Some(true),
     })
 }
 

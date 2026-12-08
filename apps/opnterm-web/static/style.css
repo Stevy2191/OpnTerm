@@ -1492,6 +1492,26 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .svc-logbar input[type=text] { flex: 1; min-width: 140px; }
 .svc-logbar select { width: auto; }
 .svc-pre { margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 12px; max-height: 60vh; overflow: auto; white-space: pre; }
+/* Docker tab (#106) */
+.dk-sections { margin-bottom: 10px; }
+.dk-row { flex-wrap: wrap; }
+.dk-row .muted.small { flex-basis: 100%; padding-left: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-project { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 6px 2px; list-style: none; }
+.dk-project-name { flex: 1; min-width: 80px; font-weight: 600; }
+.dk-project-actions { display: flex; gap: 4px; }
+.dk-project-actions button { padding: 1px 6px; font-size: 11px; }
+.dk-shell { background: var(--accent); color: #fff; border: 0; }
+.dk-plain { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.dk-mono { font-family: var(--mono, monospace); font-size: 12px; }
+.dk-env { cursor: pointer; overflow-wrap: anywhere; }
+.dk-env:hover { background: var(--hover); }
+.svc-right h4 { margin: 8px 0 2px; font-size: 0.85rem; color: var(--muted); }
+.dk-resources { display: flex; flex-direction: column; gap: 8px; }
+.dk-res-head { display: flex; align-items: center; gap: 8px; }
+.dk-res-head h3 { margin: 0; font-size: 1rem; }
+.dk-res-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 70vh; overflow: auto; }
+.dk-res { display: flex; flex-direction: column; padding: 6px 10px; border-radius: 6px; background: var(--card); }
+.dk-res.unused .muted { color: var(--warn); }
 .tmux-rename { display: flex; gap: 6px; align-items: center; }
 .tmux-rename input { min-width: 0; width: 200px; }
 .rb.tmux-btn { font-size: 13px; }

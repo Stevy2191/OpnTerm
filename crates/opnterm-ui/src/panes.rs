@@ -23,6 +23,8 @@ pub struct PaneContent {
     pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
     /// Services tabs (#107).
     pub services: HashMap<TabId, Entity<crate::services_view::ServicesView>>,
+    /// Docker tabs (#106).
+    pub docker: HashMap<TabId, Entity<crate::docker_view::DockerView>>,
     pub messages: HashMap<TabId, String>,
     /// The window's Dashboard (shown by its Dashboard tab).
     pub dashboard: Option<Entity<crate::dashboard::DashboardView>>,
@@ -99,7 +101,11 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                 .and_then(|t| cx.content.services.get(&t))
                 .cloned()
                 .map(|v| v.into_any_element());
-            let tmux = tmux.or(services);
+            let docker = active
+                .and_then(|t| cx.content.docker.get(&t))
+                .cloned()
+                .map(|v| v.into_any_element());
+            let tmux = tmux.or(services).or(docker);
             let dashboard = active
                 .filter(|t| cx.wb.tab(*t).is_some_and(|t| t.kind == TabKind::Dashboard))
                 .and(cx.content.dashboard.clone());

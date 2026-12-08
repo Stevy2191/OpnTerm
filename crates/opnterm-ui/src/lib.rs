@@ -14,6 +14,7 @@ pub mod dashboard;
 pub mod device_icons;
 pub mod dialogs;
 pub mod discovery;
+pub mod docker_view;
 pub mod files;
 pub mod folder_panel;
 pub mod forwards_dialog;
@@ -164,6 +165,8 @@ gpui::actions!(
         OpenTmuxSessions,
         /// Open the Services tool (#107) for the active SSH tab's host.
         OpenServicesTool,
+        /// Open the Docker tool (#106) for the active SSH tab's host.
+        OpenDockerTool,
         /// List the active tab's port forwards and their state.
         ShowForwards,
         /// List the tunnels (forwards running without a tab).

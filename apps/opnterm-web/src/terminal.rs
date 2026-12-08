@@ -136,6 +136,11 @@ pub struct Tab {
     pub tmux_list: Option<crate::tmux::Mode>,
     /// The host's Services tab (#107) rather than a terminal.
     pub services: bool,
+    /// The host's Docker tab (#106) rather than a terminal.
+    pub docker: bool,
+    /// What this terminal runs instead of the login shell (a container's
+    /// shell, #106), again on reconnect.
+    pub run: Option<String>,
     /// The session on the server this tab is attached to (server
     /// sessions). Closing the tab leaves it running there.
     pub server: Option<uuid::Uuid>,
@@ -144,7 +149,7 @@ pub struct Tab {
 impl Tab {
     /// A terminal, not a Files, tmux or Services tab.
     pub fn is_terminal(&self) -> bool {
-        !self.files && self.tmux_list.is_none() && !self.services
+        !self.files && self.tmux_list.is_none() && !self.services && !self.docker
     }
 }
 
@@ -380,6 +385,8 @@ impl Terms {
             TabKind::Tmux(tab.host)
         } else if tab.services {
             TabKind::Services(tab.host)
+        } else if tab.docker {
+            TabKind::Docker(tab.host)
         } else {
             TabKind::Host(tab.host)
         };
@@ -514,6 +521,7 @@ impl Terms {
         crate::files::close(id);
         crate::tmux::close(id);
         crate::services::close(id);
+        crate::docker::close(id);
         if let Some(l) = self.live.try_update_value(|l| l.remove(&id)).flatten() {
             if let Some(s) = &l.session {
                 s.close();
@@ -889,6 +897,28 @@ enum Start {
         session: Option<String>,
         existing: Vec<String>,
     },
+    /// Running `command` (titled `title`) instead of the login shell.
+    Run { command: String, title: String },
+}
+
+/// Opens a terminal running `command` instead of the login shell (a
+/// container's shell from the Docker tab), titled `title`.
+pub fn open_host_running(
+    ctx: Ctx,
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    command: String,
+    title: String,
+) {
+    open_host_as(
+        ctx,
+        terms,
+        workspace,
+        host,
+        Place::Here,
+        Start::Run { command, title },
+    );
 }
 
 /// Whether connecting asks for a login (then the session list is skipped,
@@ -923,9 +953,15 @@ fn open_host_as(
     }
     let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
     let planned = ctx.with_workspace(workspace, |w| plan_for(ctx, w, host, &refs));
+    let mut title = None;
     let p = match planned {
         Some(Ok(mut p)) => {
             match start {
+                Start::Run { command, title: t } => {
+                    p.tmux_session = None;
+                    p.run = Some(command);
+                    title = Some(t);
+                }
                 Start::Pick if p.tmux_session.is_some() && !asks_login(&p) => {
                     crate::tmux::open(ctx, terms, workspace, host, crate::tmux::Mode::Pick, place);
                     return;
@@ -971,7 +1007,7 @@ fn open_host_as(
         }
         let tab = Tab {
             id: 0,
-            title: p.target.name.clone(),
+            title: title.unwrap_or_else(|| p.target.name.clone()),
             workspace,
             host,
             state: TabState::Connecting,
@@ -979,6 +1015,8 @@ fn open_host_as(
             files: false,
             tmux_list: None,
             services: false,
+            docker: false,
+            run: p.run.clone(),
             server: None,
         };
         // The terminal view starts the connection once it is on the page.
@@ -1434,6 +1472,8 @@ pub fn attach_running(
         files: false,
         tmux_list: None,
         services: false,
+        docker: false,
+        run: None,
         server: Some(session),
     };
     terms.add_tab(tab, Place::Here, |id| {
@@ -1493,9 +1533,13 @@ fn reconnect_as(ctx: Ctx, terms: Terms, id: u32, direct: bool) {
             if direct {
                 p.server_sessions = opnterm_web_core::core::model::ServerSessions::Off;
             }
-            // Back to the same tmux session.
+            // Back to the same tmux session, or the same command.
             if p.tmux_session.is_some() && !mine.is_empty() {
                 p.tmux_session = mine.into_iter().next();
+            }
+            if tab.run.is_some() {
+                p.tmux_session = None;
+                p.run = tab.run.clone();
             }
             // Where the new session begins, in the scrollback (#62).
             terms.with_term(id, |t| {
@@ -1574,6 +1618,8 @@ pub fn Bench() -> impl IntoView {
                                 view! { <crate::tmux::TmuxView id=id workspace=t.workspace host=t.host mode=mode /> }.into_any()
                             } else if t.services {
                                 view! { <crate::services::ServicesView id=id workspace=t.workspace host=t.host /> }.into_any()
+                            } else if t.docker {
+                                view! { <crate::docker::DockerView id=id workspace=t.workspace host=t.host /> }.into_any()
                             } else {
                                 view! { <TerminalView id=id /> }.into_any()
                             }}

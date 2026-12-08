@@ -310,6 +310,7 @@ fun HostsScreen(state: AppState) {
                                     "files" -> state.openFiles(h)
                                     "tmux" -> state.go(Screen.Tmux(h.id, pick = false))
                                     "services" -> state.go(Screen.Services(h.id))
+                                    "docker" -> state.go(Screen.Docker(h.id))
                                     else -> editingId = h.id
                                 }
                             },

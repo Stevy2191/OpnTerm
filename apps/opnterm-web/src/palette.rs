@@ -49,6 +49,8 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
             "tmux sessions"
         } else if t.services {
             "Services"
+        } else if t.docker {
+            "Docker"
         } else {
             "Terminal"
         };

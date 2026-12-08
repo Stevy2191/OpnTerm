@@ -245,15 +245,18 @@ pub enum Feature {
     Tunnels,
     /// The Services tool (#107): systemd services.
     Services,
+    /// The Docker tool (#106).
+    Docker,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 5] = [
+    pub const ALL: [Feature; 6] = [
         Feature::Terminal,
         Feature::Files,
         Feature::Tmux,
         Feature::Tunnels,
         Feature::Services,
+        Feature::Docker,
     ];
 
     pub fn key(self) -> &'static str {
@@ -263,6 +266,7 @@ impl Feature {
             Feature::Tmux => "tmux",
             Feature::Tunnels => "tunnels",
             Feature::Services => "services",
+            Feature::Docker => "docker",
         }
     }
 
@@ -273,6 +277,7 @@ impl Feature {
             Feature::Tmux => "tmux",
             Feature::Tunnels => "Tunnels",
             Feature::Services => "Services",
+            Feature::Docker => "Docker",
         }
     }
 
@@ -280,9 +285,11 @@ impl Feature {
     pub fn possible(self, protocol: Protocol) -> bool {
         match self {
             Feature::Terminal => true,
-            Feature::Files | Feature::Tmux | Feature::Tunnels | Feature::Services => {
-                protocol == Protocol::Ssh
-            }
+            Feature::Files
+            | Feature::Tmux
+            | Feature::Tunnels
+            | Feature::Services
+            | Feature::Docker => protocol == Protocol::Ssh,
         }
     }
 }
@@ -303,6 +310,9 @@ pub struct Features {
     /// Off unless turned on (#107).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub services: Option<bool>,
+    /// Off unless turned on (#106).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<bool>,
 }
 
 /// What a host has, for [`Features::shown`]'s defaults.
@@ -323,6 +333,7 @@ impl Features {
             Feature::Tmux => self.tmux,
             Feature::Tunnels => self.tunnels,
             Feature::Services => self.services,
+            Feature::Docker => self.docker,
         }
     }
 
@@ -333,6 +344,7 @@ impl Features {
             Feature::Tmux => self.tmux = on,
             Feature::Tunnels => self.tunnels = on,
             Feature::Services => self.services = on,
+            Feature::Docker => self.docker = on,
         }
     }
 
@@ -347,7 +359,7 @@ impl Features {
             Feature::Terminal | Feature::Files => true,
             Feature::Tmux => has.tmux,
             Feature::Tunnels => has.forwards,
-            Feature::Services => false,
+            Feature::Services | Feature::Docker => false,
         })
     }
 

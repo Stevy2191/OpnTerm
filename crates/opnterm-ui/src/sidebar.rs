@@ -47,6 +47,8 @@ pub enum SidebarEvent {
     OpenTmux(WorkspaceId, HostId),
     /// The Services tool (#107).
     OpenServices(WorkspaceId, HostId),
+    /// The Docker tool (#106).
+    OpenDocker(WorkspaceId, HostId),
     /// Open the host's Metrics page.
     OpenMetrics(WorkspaceId, HostId),
     /// Open a local terminal tab.
@@ -1021,6 +1023,9 @@ impl SidebarView {
             (MenuItem::OpenServices, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenServices(w, h))
             }
+            (MenuItem::OpenDocker, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                cx.emit(SidebarEvent::OpenDocker(w, h))
+            }
             (MenuItem::OpenTmux, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenTmux(w, h))
             }
@@ -1613,14 +1618,35 @@ impl SidebarView {
                     })),
             );
         }
-        // Services (#107), for SSH hosts with the feature turned on.
-        let services = protocol == Protocol::Ssh
-            && self
-                .data
-                .read(cx)
-                .snapshot(w)
-                .and_then(|s| s.hosts.iter().find(|h| h.id == hid))
-                .is_some_and(|h| h.settings.about.features.services == Some(true));
+        // Services (#107) and Docker (#106), for SSH hosts with the
+        // feature turned on.
+        let (services, docker) = self
+            .data
+            .read(cx)
+            .snapshot(w)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == hid))
+            .filter(|_| protocol == Protocol::Ssh)
+            .map_or((false, false), |h| {
+                let f = &h.settings.about.features;
+                (f.services == Some(true), f.docker == Some(true))
+            });
+        if docker {
+            buttons = buttons.child(
+                row_button(("host-docker", index), theme)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child("\u{25a6}"),
+                    )
+                    .tooltip(tooltip("Docker"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some((w, node));
+                        cx.emit(SidebarEvent::OpenDocker(w, hid));
+                        cx.notify();
+                    })),
+            );
+        }
         if services {
             buttons = buttons.child(
                 row_button(("host-services", index), theme)
@@ -1931,16 +1957,17 @@ impl SidebarView {
                 ),
             ],
             MenuTarget::Node(w, NodeRef::Host(h)) => {
-                let (ssh, forwards, services) = self
+                let (ssh, forwards, services, docker) = self
                     .data
                     .read(cx)
                     .snapshot(w)
                     .and_then(|s| s.hosts.iter().find(|x| x.id == h))
-                    .map_or((false, false, false), |x| {
+                    .map_or((false, false, false, false), |x| {
                         (
                             x.protocol == Protocol::Ssh,
                             !x.settings.forwards.is_empty(),
                             x.settings.about.features.services == Some(true),
+                            x.settings.about.features.docker == Some(true),
                         )
                     });
                 let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
@@ -1950,6 +1977,9 @@ impl SidebarView {
                 }
                 if ssh && services {
                     items.push((MenuItem::OpenServices, "Services".to_string()));
+                }
+                if ssh && docker {
+                    items.push((MenuItem::OpenDocker, "Docker".to_string()));
                 }
                 if self.metrics_hosts.1.contains(&h) {
                     items.push((MenuItem::OpenMetrics, "Open metrics".to_string()));
@@ -2022,6 +2052,7 @@ enum MenuItem {
     OpenFiles,
     OpenTmux,
     OpenServices,
+    OpenDocker,
     OpenMetrics,
     StartTunnels,
     StopTunnels,

@@ -8,9 +8,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use opnterm_mobile::{
-    Core, FeatureSetting, HostAboutInput, HostInput, NetworkChoice, Prompt, Screen,
-    ServiceActionKind, ServicesFilter, ServicesListing, Session, SessionListener, TmuxListing,
-    services_shown,
+    Core, DockerAction, DockerFilter, DockerListing, DockerResourceKind, FeatureSetting,
+    HostAboutInput, HostInput, NetworkChoice, Prompt, Screen, ServiceActionKind, ServicesFilter,
+    ServicesListing, Session, SessionListener, TmuxListing, services_shown,
 };
 
 #[derive(Debug)]
@@ -770,4 +770,117 @@ fn closing_a_server_tab_follows_the_setting() {
     let t = server_close_texts("Media Server".into());
     assert!(t.ask_title.contains("Media Server"));
     assert!(t.kept_tmux.contains("tmux"));
+}
+
+/// The docker-box fixture (port 2251): a pretend docker that refuses the
+/// user, with sudo (#106). Its state lives in the container, so this leaves
+/// shop-db-1 running.
+#[test]
+#[ignore = "needs docker"]
+fn docker_list_act_through_sudo_and_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let mut input = HostInput {
+        id: None,
+        name: "docker box".into(),
+        address: "127.0.0.1".into(),
+        port: Some(2251),
+        protocol: "ssh".into(),
+        username: "opnterm".into(),
+        password: Some("opnterm".into()),
+        network: NetworkChoice::Inherit,
+        workspace_id: None,
+        tmux: None,
+        private_key: None,
+        key_passphrase: None,
+        jump_host_id: None,
+        on_server: None,
+        about: None,
+        credential_id: None,
+        sections: None,
+    };
+    let id = core.save_host(input.clone()).unwrap();
+    let (listener, events) = Listener::new();
+    let conn = core.clone().open_tmux(id.clone(), listener).unwrap();
+    connect(&conn, &events, None);
+
+    // Without a sudo password: the user may not use Docker.
+    assert_eq!(
+        core.docker_list(conn.clone(), id.clone(), false).unwrap(),
+        DockerListing::Denied
+    );
+    input.id = Some(id.clone());
+    input.password = None;
+    input.about = Some(HostAboutInput {
+        folder_id: None,
+        tags: vec![],
+        colour: None,
+        icon: None,
+        parent_id: None,
+        notes: String::new(),
+        sudo_password: Some("opnterm".into()),
+        then_through: vec![],
+        automatic: true,
+        features: vec![FeatureSetting {
+            key: "docker".into(),
+            on: Some(true),
+        }],
+        files_path: None,
+        terminal_theme: None,
+    });
+    core.save_host(input).unwrap();
+    // With one, it switches to sudo by itself and says so.
+    let DockerListing::Containers { list, sudo } =
+        core.docker_list(conn.clone(), id.clone(), false).unwrap()
+    else {
+        panic!("the fixture pretends to be docker");
+    };
+    assert!(sudo);
+    let groups = opnterm_mobile::docker_grouped(list.clone(), DockerFilter::All, String::new());
+    assert_eq!(groups[0].project.as_ref().unwrap().name, "shop");
+    let db = list.iter().find(|c| c.name == "shop-db-1").unwrap().clone();
+
+    let said = core
+        .docker_action(
+            conn.clone(),
+            id.clone(),
+            true,
+            db.clone(),
+            DockerAction::Stop,
+        )
+        .unwrap();
+    assert_eq!(said, "Stopped shop-db-1.");
+    let said = core
+        .docker_action(conn.clone(), id.clone(), true, db, DockerAction::Start)
+        .unwrap();
+    assert_eq!(said, "Started shop-db-1.");
+
+    let logs = core
+        .docker_logs(conn.clone(), id.clone(), true, "worker".into(), 200, None)
+        .unwrap();
+    assert_eq!(
+        logs.last().unwrap().text,
+        "worker: out of memory, giving up"
+    );
+    let stats = core
+        .docker_stats(conn.clone(), id.clone(), true, "shop-web-1".into())
+        .unwrap();
+    assert_eq!(stats[0].value, "0.52%");
+    let inspect = core
+        .docker_inspect(conn.clone(), id.clone(), true, "shop-web-1".into())
+        .unwrap();
+    assert!(inspect.env.iter().any(|e| e.label == "DB_PASSWORD"));
+    let r = core
+        .docker_resources(conn.clone(), id.clone(), true, list)
+        .unwrap();
+    assert!(
+        r.volumes
+            .iter()
+            .any(|v| v.name == "shop_db" && v.used_by == ["shop-db-1"])
+    );
+    let said = core
+        .docker_prune(conn.clone(), id.clone(), true, DockerResourceKind::Networks)
+        .unwrap();
+    assert_eq!(said, "Removed unused networks.");
 }

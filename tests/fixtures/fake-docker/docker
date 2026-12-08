@@ -1,0 +1,132 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A pretend docker for the Docker browser test (#106): three containers
+# (two in the Compose project "shop"), images, volumes and networks, kept
+# in /var/lib/fake-docker. Like a real Docker socket it refuses users
+# other than root, so the test goes through sudo.
+S=/var/lib/fake-docker
+if [ "$(id -u)" != 0 ]; then
+  echo "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/json\": dial unix /var/run/docker.sock: connect: permission denied" >&2
+  exit 1
+fi
+
+NAMES="shop-web-1 shop-db-1 worker"
+
+meta() {
+  case "$1" in
+    shop-web-1|aaa111) N=shop-web-1 ID=aaa111 IMG=nginx:1.27 PROJ=shop SVC=web PORTS="0.0.0.0:8080->80/tcp" MNT=shop_static NET=shop_default HEALTH=" (healthy)" ;;
+    shop-db-1|bbb222) N=shop-db-1 ID=bbb222 IMG=postgres:16 PROJ=shop SVC=db PORTS="5432/tcp" MNT=shop_db NET=shop_default HEALTH="" ;;
+    worker|ccc333) N=worker ID=ccc333 IMG=alpine:3.20 PROJ="" SVC="" PORTS="" MNT="" NET=bridge HEALTH="" ;;
+    *) echo "Error response from daemon: No such container: $1" >&2; exit 1 ;;
+  esac
+  STATE=$(cat "$S/c/$N")
+}
+
+status_of() {
+  case "$STATE" in
+    running) echo "Up 3 hours$HEALTH" ;;
+    paused) echo "Up 3 hours (Paused)" ;;
+    exited*) echo "Exited (${STATE#exited }) 2 hours ago" ;;
+  esac
+}
+
+ps_line() {
+  meta "$1"
+  if [ -n "$PROJ" ]; then
+    L="com.docker.compose.project=$PROJ,com.docker.compose.project.working_dir=/srv/shop,com.docker.compose.project.config_files=/srv/shop/compose.yml,com.docker.compose.service=$SVC"
+  else
+    L=""
+  fi
+  printf '{"ID":"%s","Image":"%s","Labels":"%s","Mounts":"%s","Names":"%s","Networks":"%s","Ports":"%s","State":"%s","Status":"%s"}\n' \
+    "$ID" "$IMG" "$L" "$MNT" "$N" "$NET" "$PORTS" "${STATE%% *}" "$(status_of)"
+}
+
+stats_line() {
+  meta "$1"
+  case "$STATE" in running|paused) ;; *) return ;; esac
+  printf '{"BlockIO":"1.7MB / 262kB","CPUPerc":"0.52%%","ID":"%s","MemPerc":"0.63%%","MemUsage":"12.3MiB / 1.9GiB","Name":"%s","NetIO":"123kB / 184kB","PIDs":"3"}\n' "$ID" "$N"
+}
+
+set_state() { meta "$1"; echo "$2" >"$S/c/$N"; echo "$N"; }
+
+last() { eval "echo \"\${$#}\""; }
+
+cmd=$1
+shift
+case "$cmd" in
+  ps) for n in $NAMES; do [ "$(cat "$S/c/$n")" = removed ] || ps_line "$n"; done ;;
+  stats)
+    n=$(last "$@")
+    case "$n" in --format|"{{json .}}"|--no-stream) for n in $NAMES; do stats_line "$n"; done ;; *) stats_line "$n" ;; esac ;;
+  start|unpause|restart) set_state "$(last "$@")" running ;;
+  stop) set_state "$(last "$@")" "exited 0" ;;
+  pause) set_state "$(last "$@")" paused ;;
+  rm) set_state "$(last "$@")" removed ;;
+  logs)
+    n=$(last "$@"); meta "$n"
+    since=""; tail=200
+    while [ $# -gt 1 ]; do
+      case "$1" in --since) since=$2; shift ;; --tail) tail=$2; shift ;; esac
+      shift
+    done
+    if [ -n "$since" ]; then
+      awk -v s="$since" '$1 >= s' "$S/logs/$N"
+    else
+      tail -n "$tail" "$S/logs/$N"
+    fi ;;
+  inspect)
+    meta "$(last "$@")"
+    cat <<JSON
+[
+  {
+    "Id": "${ID}",
+    "Created": "2026-12-01T09:00:00Z",
+    "State": { "Status": "${STATE%% *}", "StartedAt": "2026-12-08T07:00:00Z" },
+    "RestartCount": 2,
+    "HostConfig": { "RestartPolicy": { "Name": "unless-stopped", "MaximumRetryCount": 0 } },
+    "Mounts": [ { "Type": "volume", "Name": "${MNT:-none}", "Destination": "/data", "RW": true } ],
+    "Config": {
+      "Image": "${IMG}",
+      "Entrypoint": null,
+      "Cmd": ["serve", "--port", "80"],
+      "Env": ["APP_MODE=production", "DB_PASSWORD=hunter2-secret"],
+      "Labels": { "owner": "ops" }
+    },
+    "NetworkSettings": { "Networks": { "${NET}": { "IPAddress": "172.18.0.3" } } }
+  }
+]
+JSON
+    ;;
+  compose)
+    verb=$(last "$@")
+    case "$*" in
+      *" up -d") verb=up ;;
+    esac
+    case "$verb" in
+      up|restart) for n in shop-web-1 shop-db-1; do echo running >"$S/c/$n"; done; echo " Container shop-web-1  Started" ;;
+      down) for n in shop-web-1 shop-db-1; do echo "exited 0" >"$S/c/$n"; done; echo " Container shop-web-1  Removed" ;;
+      pull) echo " web Pulled" ;;
+    esac ;;
+  image)
+    case "$1" in
+      ls) cat "$S/images" ;;
+      prune) grep -v '"old-tool"' "$S/images" >"$S/images.new"; mv "$S/images.new" "$S/images"; echo "Deleted Images:"; echo "Total reclaimed space: 5.3MB" ;;
+    esac ;;
+  volume)
+    case "$1" in
+      ls) cat "$S/volumes" ;;
+      prune) grep -v '"old_cache"' "$S/volumes" >"$S/volumes.new"; mv "$S/volumes.new" "$S/volumes"; echo "Total reclaimed space: 0B" ;;
+    esac ;;
+  system) printf '{"Images":[],"Containers":[],"Volumes":[{"Name":"shop_db","Size":"48.2MB"},{"Name":"shop_static","Size":"1.2MB"},{"Name":"old_cache","Size":"0B"}],"BuildCache":[]}\n' ;;
+  network)
+    case "$1" in
+      ls) printf '{"Driver":"bridge","ID":"9d754a310653","Name":"bridge"}\n{"Driver":"bridge","ID":"1a2b3c4d5e6f","Name":"shop_default"}\n{"Driver":"host","ID":"77aa","Name":"host"}\n' ;;
+      prune) echo "Deleted Networks:" ;;
+    esac ;;
+  exec)
+    # exec -it NAME CMD...: the command runs here, as if inside.
+    while [ "${1#-}" != "$1" ]; do shift; done
+    meta "$1"; shift
+    exec "$@" ;;
+  *) echo "docker: '$cmd' is not a docker command." >&2; exit 1 ;;
+esac

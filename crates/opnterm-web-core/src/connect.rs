@@ -71,6 +71,9 @@ pub struct ConnectPlan {
     pub known_hosts: Vec<KnownHostEntry>,
     /// "Start in tmux" (SSH): the tmux session this tab attaches to.
     pub tmux_session: Option<String>,
+    /// A command to run instead of the login shell (a container's shell
+    /// from the Docker tool, #106); before tmux.
+    pub run: Option<String>,
     /// Things the browser leaves out (shown to the user, not errors).
     pub notes: Vec<String>,
     /// Which highlighting profile the terminal uses.
@@ -91,9 +94,11 @@ impl ConnectPlan {
 
     /// What to run instead of the login shell.
     pub fn command(&self) -> Option<String> {
-        self.tmux_session
-            .as_deref()
-            .map(opnterm_core::tmux::tmux_command)
+        self.run.clone().or_else(|| {
+            self.tmux_session
+                .as_deref()
+                .map(opnterm_core::tmux::tmux_command)
+        })
     }
 
     /// The server sessions level this host asks for (level 2 only when
@@ -314,6 +319,7 @@ pub fn plan(
         jumps,
         known_hosts: ws.known_hosts.clone(),
         tmux_session,
+        run: None,
         notes,
         device_profile: eff.device_profile.value.clone(),
         // Connect from Automatic (#103): the browser reaches hosts through

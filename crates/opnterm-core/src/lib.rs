@@ -10,6 +10,7 @@ pub mod credentials;
 #[cfg(feature = "sqlite")]
 pub mod discovery_store;
 pub mod discovery_types;
+pub mod docker;
 pub mod export;
 pub mod export_flow;
 pub mod files;

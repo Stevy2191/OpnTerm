@@ -89,6 +89,19 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+  sshd-docker:
+    container_name: opnterm-sshd-docker
+    build:
+      context: .
+      dockerfile: sshd-modern/Dockerfile
+      args: { FAKE_DOCKER: "1" }
+    command: ["/usr/sbin/sshd.pam", "-D", "-e", "-p", "2251"]
+    ports: ["2251:2251"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 2251"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   telnetd:
     container_name: opnterm-telnetd
     build: { context: ., dockerfile: telnetd/Dockerfile }

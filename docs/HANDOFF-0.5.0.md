@@ -97,8 +97,8 @@ account, and the server can't read it.
 When asked, the owner answered "Read last comment", but #108 had no comments on
 2026-12-08. Check the issue for a newer comment before starting.
 
-Not open: Docker and Services actions (#106, #107) don't exist yet, so whoever builds
-them should add their run-history entries then. Tunnels and snippet runs exist today.
+Not open: Docker and Services actions (#106, #107) exist now, so #108 should add their
+run-history entries along with tunnels and snippet runs.
 
 ## Release 0.5.0 (only when every issue is closed)
 

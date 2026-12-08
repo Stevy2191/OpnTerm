@@ -20,6 +20,8 @@ pub enum TabKind {
     Tmux(HostId),
     /// The Services tool of an SSH host (#107): systemd services.
     Services(HostId),
+    /// The Docker tool of an SSH host (#106).
+    Docker(HostId),
     /// The Dashboard (one per window).
     Dashboard,
     /// The Metrics page of an SSH host (one per host per window).

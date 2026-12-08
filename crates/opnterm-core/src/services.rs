@@ -37,7 +37,7 @@ pub const MAX_PINNED: usize = 100;
 const FILES_MARK: &str = "@@opnterm-unit-files@@";
 
 /// Runs `script` under `sh`, whatever the user's shell is.
-fn sh(script: &str) -> String {
+pub(crate) fn sh(script: &str) -> String {
     format!("sh -c {}", shell_quote(script))
 }
 
@@ -341,7 +341,7 @@ impl ServiceAction {
 /// `command` (one shell command line) run as root: directly as root, with
 /// `password` given to `sudo -S`, or with `sudo -n` (which fails rather
 /// than asking).
-fn as_root(command: &str, password: Option<&str>) -> String {
+pub(crate) fn as_root(command: &str, password: Option<&str>) -> String {
     let sudo = match password {
         Some(p) => format!(
             "printf '%s\\n' {} | sudo -S -p '' {command}",

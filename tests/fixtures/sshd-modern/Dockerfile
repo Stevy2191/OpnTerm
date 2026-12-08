@@ -16,5 +16,10 @@ RUN chown -R opnterm:opnterm /home/opnterm/.ssh && chmod 700 /home/opnterm/.ssh 
 ARG FAKE_SYSTEMD=
 COPY fake-systemd/ /opt/fake-systemd/
 RUN if [ -n "$FAKE_SYSTEMD" ]; then sh /opt/fake-systemd/install.sh; fi
+# A pretend docker and sudo for the Docker browser test (#106), only when
+# built with FAKE_DOCKER=1 (the docker-box fixture).
+ARG FAKE_DOCKER=
+COPY fake-docker/ /opt/fake-docker/
+RUN if [ -n "$FAKE_DOCKER" ]; then sh /opt/fake-docker/install.sh; fi
 EXPOSE 2222
 CMD ["/usr/sbin/sshd.pam", "-D", "-e"]

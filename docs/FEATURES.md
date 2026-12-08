@@ -418,6 +418,33 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   server as the host's **Connect from** says (the sudo password then passes through the
   server, which does not keep it). A host without systemd says so.
 
+**Docker** (#106)
+- Turn on **Docker** in an SSH host's About (Features). The host then gets a Docker
+  button (▦), a Docker item on its right-click menu, and Shell > Docker opens it for
+  the active tab's host. The web page has the same button and menu item; on the phone
+  it is a pill on the host's row, an item on its long-press menu, and **Tools > Docker**.
+- **Containers**: name, image, state (running, healthy, unhealthy, restarting, paused,
+  exited with its code), uptime, ports, CPU and memory, grouped by Compose project,
+  with **All**, **Running**, **Stopped** and **Problems** and a search. Unhealthy,
+  restarting, dead and failed containers are marked.
+- A container's **Start**, **Stop**, **Restart**, **Pause**, **Unpause** and
+  **Remove** (asks first). A project's **Up**, **Down** (asks first), **Restart** and
+  **Pull**, run with `docker compose` in the project's folder with its files.
+- **Logs**: the last 100 to 1000 lines, **Follow live** (new lines every 2 seconds),
+  **Timestamps** on or off, a search, and **Download** (Share on the phone). **Stats**:
+  CPU, memory, network and block I/O and processes, every 2 seconds. **Inspect**:
+  image, command, restart policy and restarts, environment (values hidden until
+  clicked), mounts, networks and labels. **Shell** opens a terminal tab running
+  `docker exec -it` with bash, or sh when the container has no bash.
+- **Images**, **Volumes** and **Networks**: each with its size (images and volumes)
+  and the containers that use it; unused ones are marked, and **Prune unused** removes
+  them (asks first).
+- It runs over SSH with the `docker` command, from the device or from the server as
+  the host's **Connect from** says. A user who may not use Docker is told so; with the
+  host's **Sudo password** saved, it runs `docker` through sudo instead (the password
+  is given to sudo on its input; in Shell, sudo asks for it in the terminal). A host
+  without Docker says so.
+
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
 
