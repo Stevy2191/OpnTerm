@@ -139,7 +139,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     var sudo by rememberSaveable { mutableStateOf("") }
     var sudoRemoved by rememberSaveable { mutableStateOf(false) }
     // Features set here: key to on/off; absent is automatic.
-    var features by remember { mutableStateOf(about?.features?.filter { it.set }?.associate { it.key to it.on } ?: emptyMap()) }
+    var features by remember { mutableStateOf<Map<String, Boolean>>(about?.features?.filter { it.set }?.associate { it.key to it.on } ?: emptyMap()) }
     var newFolder by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var tested by remember { mutableStateOf<String?>(null) }
