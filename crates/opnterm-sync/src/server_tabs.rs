@@ -142,6 +142,54 @@ pub fn reattach_text(host: &str, since: &str) -> (String, String) {
 pub const REATTACH: &str = "Attach";
 pub const START_NEW: &str = "Start a new one";
 
+/// The limit banner (#116): a tab for a host that runs on the server, which
+/// refused a new session because the account (or the server) runs as many
+/// as allowed. Its heading, from the account's running sessions.
+pub fn limit_title(list: &opnterm_proto::server_sessions::RunningList) -> String {
+    let n = list.sessions.len();
+    if n >= list.max_per_user as usize {
+        format!(
+            "You have {n} of {} sessions running on the server",
+            list.max_per_user
+        )
+    } else {
+        "The server runs as many sessions as it allows".into()
+    }
+}
+
+/// The banner's line under the heading.
+pub fn limit_body(host: &str) -> String {
+    format!("End one to open {host} there, or connect from this device instead.")
+}
+
+/// The banner's line when the list can't be had.
+pub const LIMIT_NO_LIST: &str =
+    "You have as many sessions running on the server as it allows. End one on the Server page.";
+
+/// The banner's button to connect without the server.
+pub const CONNECT_HERE: &str = "Connect from this device";
+
+/// A session's state in a list: "Detached", "1 device attached".
+pub fn viewers_text(viewers: u32) -> String {
+    match viewers {
+        0 => "Detached".into(),
+        1 => "1 device attached".into(),
+        n => format!("{n} devices attached"),
+    }
+}
+
+/// "End all detached (3)".
+pub fn end_all_detached_label(n: usize) -> String {
+    format!("End all detached ({n})")
+}
+
+/// The account's sessions nobody is attached to.
+pub fn detached(
+    list: &opnterm_proto::server_sessions::RunningList,
+) -> Vec<&opnterm_proto::server_sessions::Running> {
+    list.sessions.iter().filter(|r| r.viewers == 0).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +250,27 @@ mod tests {
         assert!(detached_for(&list, uuid::Uuid::new_v4()).is_none());
         let (title, _) = reattach_text("Media Server", "14:02");
         assert_eq!(title, "Media Server has a session running since 14:02");
+    }
+
+    #[test]
+    fn the_limit_banner_says_whose_limit() {
+        use opnterm_proto::server_sessions::RunningList;
+        let mut list = RunningList {
+            sessions: vec![],
+            max_per_user: 0,
+            idle_secs: 0,
+        };
+        assert_eq!(
+            limit_title(&list),
+            "You have 0 of 0 sessions running on the server"
+        );
+        list.max_per_user = 20;
+        assert_eq!(
+            limit_title(&list),
+            "The server runs as many sessions as it allows"
+        );
+        assert_eq!(viewers_text(0), "Detached");
+        assert_eq!(viewers_text(2), "2 devices attached");
+        assert_eq!(end_all_detached_label(3), "End all detached (3)");
     }
 }

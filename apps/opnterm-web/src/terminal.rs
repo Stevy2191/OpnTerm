@@ -32,8 +32,9 @@ use opnterm_web_core::session::{self, Ask, ChangedKey, Event, Net, Session};
 use opnterm_web_core::ssh::known_hosts::HostKeyStatus;
 use opnterm_web_core::sync::server_run::fallback_note;
 use opnterm_web_core::sync::server_tabs::{
-    CloseServerTab, OnClose, REATTACH, START_NEW, ask_text, detached_for, kept_tmux_text, on_close,
-    reattach_text,
+    CONNECT_HERE, CloseServerTab, LIMIT_NO_LIST, OnClose, REATTACH, START_NEW, ask_text,
+    detached_for, end_all_detached_label, kept_tmux_text, limit_body, limit_title, on_close,
+    reattach_text, viewers_text,
 };
 use opnterm_web_core::view::WorkspaceView;
 use std::cell::RefCell;
@@ -230,6 +231,20 @@ pub struct Terms {
     /// Questions, oldest first; the first is shown.
     questions: RwSignal<Vec<(u32, Question)>>,
     replies: StoredValue<HashMap<u32, Reply>, LocalStorage>,
+    /// Tabs the server refused at the session limit: the account's
+    /// sessions, listed to end one (#116).
+    pub limits: RwSignal<HashMap<u32, Limit>>,
+}
+
+/// A tab's session-limit banner (#116).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub title: String,
+    pub body: String,
+    /// The account's sessions; `None` when the list can't be had.
+    pub sessions: Option<Vec<opnterm_web_core::proto::server_sessions::Running>>,
+    /// Ending sessions: the buttons wait.
+    pub busy: bool,
 }
 
 /// Narrower than this is a phone: one pane at a time.
@@ -262,6 +277,7 @@ impl Terms {
             active: RwSignal::new(None),
             styling: RwSignal::new(HashMap::new()),
             snippets_open: RwSignal::new(false),
+            limits: RwSignal::new(HashMap::new()),
             phone: narrow_screen(),
             dragging: RwSignal::new(None),
             sizes: RwSignal::new(HashMap::new()),
@@ -1164,6 +1180,28 @@ async fn open_somewhere(
             StartOutcome::Unavailable(why) => {
                 terms.with_term(id, |t| t.say(&fallback_note(&why)));
             }
+            // The tab stops and lists the sessions to end one (#116).
+            StartOutcome::AtLimit(why) => {
+                let list = server::running(net).await.ok();
+                let title = list.as_ref().map_or_else(|| why.clone(), limit_title);
+                let body = if list.is_some() {
+                    limit_body(&p.target.name)
+                } else {
+                    LIMIT_NO_LIST.to_string()
+                };
+                terms.limits.update(|l| {
+                    l.insert(
+                        id,
+                        Limit {
+                            title,
+                            body,
+                            sessions: list.map(|l| l.sessions),
+                            busy: false,
+                        },
+                    );
+                });
+                return Err(why);
+            }
         }
     }
     session::open(net, p, size, ask, events).await
@@ -1220,6 +1258,38 @@ pub fn attach_running(
 
 /// Reconnects a closed tab, with the vault as it is now.
 fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
+    reconnect_as(ctx, terms, id, false);
+}
+
+/// The limit banner's End: ends `ids` on the server, then connects the
+/// tab again (which shows the banner again if still at the limit).
+fn end_then_reconnect(ctx: Ctx, terms: Terms, id: u32, ids: Vec<uuid::Uuid>) {
+    let Some(net) = crate::server_page::net(ctx) else {
+        return;
+    };
+    terms.limits.update(|l| {
+        if let Some(l) = l.get_mut(&id) {
+            l.busy = true;
+        }
+    });
+    leptos::task::spawn_local(async move {
+        for sid in ids {
+            if let Err(e) =
+                opnterm_web_core::sync::end_server_session(&net.client, &net.shared, sid).await
+            {
+                crate::toast::show(e.user_message(), None);
+            }
+        }
+        reconnect(ctx, terms, id);
+    });
+}
+
+/// Connects tab `id` again; `direct`: from this browser, not the server
+/// ("Connect from this device" at the session limit).
+fn reconnect_as(ctx: Ctx, terms: Terms, id: u32, direct: bool) {
+    terms.limits.update(|l| {
+        l.remove(&id);
+    });
     let Some(tab) = terms.tabs.get_untracked().into_iter().find(|t| t.id == id) else {
         return;
     };
@@ -1235,6 +1305,9 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
     let planned = ctx.with_workspace(tab.workspace, |w| plan_for(ctx, w, tab.host, &refs));
     match planned {
         Some(Ok(mut p)) => {
+            if direct {
+                p.server_sessions = opnterm_web_core::core::model::ServerSessions::Off;
+            }
             // Back to the same tmux session.
             if p.tmux_session.is_some() && !mine.is_empty() {
                 p.tmux_session = mine.into_iter().next();
@@ -1425,7 +1498,16 @@ fn TerminalView(id: u32) -> impl IntoView {
     };
     view! {
         <div class="term-wrap">
-            <Show when=move || matches!(state(), Some(TabState::Closed(_)))>
+            <Show when=move || {
+                matches!(state(), Some(TabState::Closed(_)))
+                    && terms.limits.with(|l| l.contains_key(&id))
+            }>
+                <LimitBar id=id />
+            </Show>
+            <Show when=move || {
+                matches!(state(), Some(TabState::Closed(_)))
+                    && !terms.limits.with(|l| l.contains_key(&id))
+            }>
                 <div class="term-bar" role="status">
                     <span class="muted small">"Disconnected."</span>
                     <button on:click=move |_| reconnect(ctx, terms, id)>"Reconnect"</button>
@@ -1436,6 +1518,98 @@ fn TerminalView(id: u32) -> impl IntoView {
             <Show when=move || terms.phone.get()>
                 <ExtraKeys id=id mods=mods />
             </Show>
+        </div>
+    }
+}
+
+/// The session-limit banner (#116): the account's sessions on the server
+/// with End, End all detached, Connect from this device and Close.
+#[component]
+fn LimitBar(id: u32) -> impl IntoView {
+    let terms = expect_context::<Terms>();
+    let ctx = expect_context::<Ctx>();
+    let limit = move || terms.limits.with(|l| l.get(&id).cloned());
+    let name = move |r: &opnterm_web_core::proto::server_sessions::Running| {
+        let h = HostId(r.host);
+        ctx.with_vault(|v| {
+            v.workspaces
+                .iter()
+                .find_map(|w| w.host(h).map(|h| h.name.clone()))
+        })
+        .flatten()
+        .unwrap_or_else(|| r.address.clone())
+    };
+    view! {
+        <div class="term-limit" role="status">
+            {move || {
+                let Some(l) = limit() else { return ().into_any() };
+                let busy = l.busy;
+                let sessions = l.sessions.clone().unwrap_or_default();
+                let detached: Vec<uuid::Uuid> = sessions
+                    .iter()
+                    .filter(|r| r.viewers == 0)
+                    .map(|r| r.id)
+                    .collect();
+                let n = detached.len();
+                let mut rows: Vec<_> = sessions.iter().map(|r| (name(r), r.clone())).collect();
+                rows.sort_by(|(a, x), (b, y)| (x.viewers != 0, a).cmp(&(y.viewers != 0, b)));
+                let rows = rows
+                    .into_iter()
+                    .map(|(host, r)| {
+                        let sid = r.id;
+                        let cls = if r.viewers == 0 { "muted" } else { "ok" };
+                        let started = format!(
+                            "Started {}",
+                            opnterm_web_core::browser::local_time(r.started * 1000),
+                        );
+                        view! {
+                            <li>
+                                <span class="limit-host">{host}</span>
+                                <span class=cls>{viewers_text(r.viewers)}</span>
+                                <span class="muted">{started}</span>
+                                <button
+                                    class="secondary"
+                                    disabled=busy
+                                    on:click=move |_| end_then_reconnect(ctx, terms, id, vec![sid])
+                                >
+                                    "End"
+                                </button>
+                            </li>
+                        }
+                    })
+                    .collect_view();
+                let end_all = (n > 0)
+                    .then(|| {
+                        view! {
+                            <button
+                                disabled=busy
+                                on:click=move |_| end_then_reconnect(ctx, terms, id, detached.clone())
+                            >
+                                {end_all_detached_label(n)}
+                            </button>
+                        }
+                    });
+                view! {
+                    <strong>{l.title.clone()}</strong>
+                    <p class="muted small">{l.body.clone()}</p>
+                    <ul class="limit-rows">{rows}</ul>
+                    <div class="limit-actions">
+                        {end_all}
+                        <span class="grow"></span>
+                        <button
+                            class="secondary"
+                            disabled=busy
+                            on:click=move |_| reconnect_as(ctx, terms, id, true)
+                        >
+                            {CONNECT_HERE}
+                        </button>
+                        <button class="secondary" on:click=move |_| terms.close(id)>
+                            "Close"
+                        </button>
+                    </div>
+                }
+                    .into_any()
+            }}
         </div>
     }
 }

@@ -320,6 +320,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - **Opening a host that has a session on the server nobody is attached to** (desktop,
   web page and Android) offers it first: "Media Server has a session running since
   14:02", **Attach** or **Start a new one**, so kept sessions don't pile up.
+- **At the session limit** (desktop, web page and Android), a tab for a host that runs on
+  the server doesn't connect from the device instead: its banner says "You have 5 of 5
+  sessions running on the server" and lists them (host, Detached or how many devices are
+  attached, when it started) with **End** for each and **End all detached**; ending
+  connects the tab. **Connect from this device** connects without the server this once.
+  Files and the tmux list still connect from the device at the limit.
 - **Jump host** in a host's editor on Android: connect through another SSH host of the
   same workspace (which can have its own jump host), as on the desktop.
 

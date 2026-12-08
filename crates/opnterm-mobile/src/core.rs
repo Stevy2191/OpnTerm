@@ -113,6 +113,9 @@ pub struct Core {
     /// The server session each host last ran in (server sessions), to
     /// attach to it again when reconnecting.
     pub(crate) on_server: Mutex<HashMap<String, uuid::Uuid>>,
+    /// Hosts whose next terminal connects from the phone, not the server
+    /// ("Connect from this device" at the session limit, #116).
+    direct_once: Mutex<std::collections::HashSet<String>>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -138,7 +141,7 @@ fn parse_protocol(s: &str) -> Result<Protocol, MobileError> {
 /// Ids of quick-connect hosts (not saved): this, then what was typed.
 const QUICK: &str = "quick:";
 
-fn parse_id(id: &str) -> Result<Uuid, MobileError> {
+pub(crate) fn parse_id(id: &str) -> Result<Uuid, MobileError> {
     Uuid::parse_str(id).map_err(|_| MobileError::NotFound)
 }
 
@@ -175,7 +178,7 @@ impl Core {
     }
 
     /// The unlocked workspace holding host `id`.
-    fn host_workspace(data: &AppData, id: Uuid) -> Result<WorkspaceId, MobileError> {
+    pub(crate) fn host_workspace(data: &AppData, id: Uuid) -> Result<WorkspaceId, MobileError> {
         if !data.any_unlocked() {
             return Err(MobileError::Locked);
         }
@@ -292,6 +295,7 @@ impl Core {
             servers: Mutex::default(),
             server_work: Mutex::default(),
             on_server: Mutex::default(),
+            direct_once: Mutex::default(),
         }))
     }
 
@@ -627,6 +631,15 @@ impl Core {
         })
     }
 
+    /// The next terminal of `host_id` connects from the phone, not through
+    /// the server (at the session limit, #116).
+    pub fn connect_directly_next(&self, host_id: String) {
+        self.direct_once
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host_id);
+    }
+
     /// The next connection to `host_id` attaches to session `id` on the
     /// server (the answer to [`Self::detached_on_server`]).
     pub fn attach_next(&self, host_id: String, id: String) -> Result<(), MobileError> {
@@ -736,6 +749,15 @@ impl Core {
     ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
         use opnterm_state::server_route::{ServerRoute, level_of, server_target};
         if host_id.starts_with(QUICK) {
+            return Ok(None);
+        }
+        if !files
+            && self
+                .direct_once
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(host_id)
+        {
             return Ok(None);
         }
         let attached = if files {

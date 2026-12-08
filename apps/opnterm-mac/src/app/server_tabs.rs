@@ -5,7 +5,7 @@
 //! a session that runs tmux keeps running and the window says so; a tab's
 //! right-click menu chooses for that tab.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,11 +13,12 @@ use gpui::{App, AppContext, Context, Entity};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_state::AppData;
 use opnterm_state::TabId;
+use opnterm_sync::server_tabs::LIMIT_NO_LIST;
 use opnterm_sync::server_tabs::{
     CloseServerTab, OnClose, REATTACH, START_NEW, detached_for, kept_tmux_text, on_close,
     reattach_text,
 };
-use opnterm_ui::server_close::ServerCloseDialog;
+use opnterm_ui::server_close::{LimitPanel, ServerCloseDialog};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 use opnterm_ui::{AppSettings, ServerSessions};
 
@@ -37,6 +38,9 @@ pub(super) struct ServerTabs {
     pub chosen: HashMap<TabId, bool>,
     /// Quitting asked about the open tabs' sessions: the answer (end them).
     pub quit_answer: Option<bool>,
+    /// Tabs whose next connection doesn't go through the server ("Connect
+    /// from this device" at the session limit).
+    pub direct_once: HashSet<TabId>,
 }
 
 /// Ends session `id` of workspace `ws`'s account on the server, in the
@@ -306,6 +310,101 @@ impl Shell {
             .plain()
         });
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// The server refused tab `tab` at the session limit (#116): its
+    /// banner lists the account's sessions, to end one and connect.
+    pub(super) fn at_limit(
+        &mut self,
+        tab: TabId,
+        plan: &opnterm_state::ConnectPlan,
+        why: String,
+        cx: &mut Context<Self>,
+    ) {
+        let ws = plan.host.workspace;
+        let host = plan.host.name.clone();
+        let Some((client, shared)) = ServerSessions::live_for(&self.data, ws, cx) else {
+            return;
+        };
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move {
+                    tokio::time::timeout(
+                        OFFER_WAIT,
+                        opnterm_sync::running_server_sessions(&client, &shared),
+                    )
+                    .await
+                },
+                move |list, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        let Some(view) = shell.content.terminals.get(&tab).cloned() else {
+                            return;
+                        };
+                        let panel = match list {
+                            Ok(Ok(list)) => {
+                                let data = shell.data.read(cx);
+                                let snap = data.snapshot(ws);
+                                LimitPanel::new(&list, &host, |id| {
+                                    snap.and_then(|s| s.hosts.iter().find(|h| h.id.0 == id))
+                                        .map(|h| h.name.clone())
+                                })
+                            }
+                            _ => LimitPanel {
+                                title: why.clone(),
+                                body: LIMIT_NO_LIST.into(),
+                                ..LimitPanel::default()
+                            },
+                        };
+                        view.update(cx, |v, cx| v.set_limit(Some(panel), cx));
+                    });
+                },
+            )
+            .detach();
+    }
+
+    /// The limit banner's End: ends `ids` on the server, then connects the
+    /// tab (which shows the banner again if it's still at the limit).
+    pub(super) fn end_then_connect(
+        &mut self,
+        tab: TabId,
+        ids: Vec<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.host_tabs.get(&tab).map(|h| h.workspace) else {
+            return;
+        };
+        let Some((client, shared)) = ServerSessions::live_for(&self.data, ws, cx) else {
+            return;
+        };
+        let this = cx.weak_entity();
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move {
+                    let ends = ids
+                        .iter()
+                        .map(|id| opnterm_sync::end_server_session(&client, &shared, *id));
+                    let done = futures::future::join_all(ends).await;
+                    done.into_iter()
+                        .find_map(Result::err)
+                        .map(|e| e.user_message())
+                },
+                move |failed, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        let Some(view) = shell.content.terminals.get(&tab).cloned() else {
+                            return;
+                        };
+                        if let Some(why) = failed {
+                            shell.toast.update(cx, |t, cx| t.show(why, None, cx));
+                        }
+                        let size = view.read(cx).size();
+                        shell.start_remote(tab, size, cx);
+                    });
+                },
+            )
+            .detach();
     }
 
     /// Quits, after ending the open tabs' sessions on the server as set.

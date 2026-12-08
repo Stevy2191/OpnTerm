@@ -248,7 +248,9 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 snippetsOpen = false
                 view.showKeyboard()
             }
-            if (status is SessionStatus.Closed) {
+            if (status is SessionStatus.Closed && open.session?.atLimit() == true) {
+                LimitBanner(state, open, Modifier.align(Alignment.BottomCenter))
+            } else if (status is SessionStatus.Closed) {
                 Surface(
                     Modifier.align(Alignment.BottomCenter).padding(12.dp),
                     shape = RoundedCornerShape(10.dp),

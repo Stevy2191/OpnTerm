@@ -91,6 +91,11 @@ pub enum TerminalEvent {
     ReconnectRequested { auto: bool },
     /// The user chose Close on the ended session's banner.
     CloseRequested,
+    /// The limit banner's End (one session) or End all detached: end
+    /// these on the server, then connect (#116).
+    EndServerSessions(Vec<uuid::Uuid>),
+    /// The limit banner's "Connect from this device".
+    ConnectHere,
     /// "Open files here" from the terminal's menu (SSH tabs).
     OpenFilesHere,
     /// The highlighting profile changed (detected, or the setting changed).
@@ -140,6 +145,9 @@ pub struct TerminalView {
     pub(crate) search: Option<SearchState>,
     pending_paste: Option<String>,
     closed: Option<String>,
+    /// Refused by the server at the session limit: the banner lists the
+    /// sessions to end one (#116).
+    limit: Option<crate::server_close::LimitPanel>,
     /// Why and when the last session ended, for the line a reconnect
     /// writes into the scrollback (#62); the first reason, not a failed
     /// retry's.
@@ -343,6 +351,7 @@ impl TerminalView {
             search: None,
             pending_paste: None,
             closed: None,
+            limit: None,
             closed_at: None,
             had_session: false,
             ended: None,
@@ -918,8 +927,154 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Shows the session-limit banner (after [`Self::show_error`]), or
+    /// takes it away.
+    pub fn set_limit(
+        &mut self,
+        panel: Option<crate::server_close::LimitPanel>,
+        cx: &mut Context<Self>,
+    ) {
+        self.limit = panel;
+        cx.notify();
+    }
+
+    /// The session-limit banner: heading, line, the sessions with End,
+    /// End all detached, Connect from this device and Close.
+    fn limit_banner(
+        &self,
+        limit: crate::server_close::LimitPanel,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use gpui::prelude::FluentBuilder;
+        use opnterm_sync::server_tabs::{CONNECT_HERE, end_all_detached_label};
+        let detached = limit.detached();
+        let busy = limit.busy;
+        let rows = limit.rows.iter().enumerate().map(|(i, r)| {
+            let id = r.id;
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .py(px(4.0))
+                .child(
+                    div()
+                        .w(px(180.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(r.host.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(140.0))
+                        .text_color(if r.detached {
+                            theme.text_muted
+                        } else {
+                            theme.success
+                        })
+                        .child(r.state.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(theme.text_muted)
+                        .child(r.started.clone()),
+                )
+                .when(!busy, |d| {
+                    d.child(
+                        button(("limit-end", i), "End".into(), false, theme).on_click(
+                            cx.listener(move |this, _, _, cx| this.end_on_server(vec![id], cx)),
+                        ),
+                    )
+                })
+        });
+        let n = detached.len();
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(14.0))
+            .py(px(12.0))
+            .bg(theme.bg_panel)
+            .border_t_1()
+            .border_color(theme.warning)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .text_color(theme.text)
+            .cursor(CursorStyle::Arrow)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _: &MouseDownEvent, _, _| v.overlay_click = true),
+            )
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(limit.title.clone()),
+            )
+            .child(div().text_color(theme.text_muted).child(limit.body.clone()))
+            .child(
+                div()
+                    .id("limit-rows")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(180.0))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .when(busy, |d| {
+                        d.child(div().text_color(theme.text_muted).child("Ending\u{2026}"))
+                    })
+                    .when(!busy && n > 0, |d| {
+                        d.child(
+                            button(
+                                "limit-end-all",
+                                end_all_detached_label(n).into(),
+                                true,
+                                theme,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.end_on_server(detached.clone(), cx),
+                            )),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when(!busy, |d| {
+                        d.child(
+                            button("limit-here", CONNECT_HERE.into(), false, theme).on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::ConnectHere)),
+                            ),
+                        )
+                    })
+                    .child(
+                        button("limit-close", "Close".into(), false, theme).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::CloseRequested)),
+                        ),
+                    ),
+            )
+    }
+
+    fn end_on_server(&mut self, ids: Vec<uuid::Uuid>, cx: &mut Context<Self>) {
+        if let Some(l) = &mut self.limit {
+            l.busy = true;
+        }
+        cx.emit(TerminalEvent::EndServerSessions(ids));
+        cx.notify();
+    }
+
     /// Connects a (new) session, e.g. after Reconnect. Output so far stays.
     pub fn attach(&mut self, session: SessionHandle, cx: &mut Context<Self>) {
+        self.limit = None;
         let SessionHandle { events, input } = session;
         let (tx, rx) = async_channel::unbounded::<SessionInput>();
         // Writes go through an unbounded queue so the UI never waits on a
@@ -1747,7 +1902,7 @@ async fn pump(
 }
 
 fn button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: SharedString,
     primary: bool,
     theme: &Theme,
@@ -1879,7 +2034,9 @@ impl Render for TerminalView {
             );
         }
 
-        if let Some(reason) = &self.closed {
+        if let (Some(_), Some(limit)) = (&self.closed, self.limit.clone()) {
+            root = root.child(self.limit_banner(limit, &theme, cx));
+        } else if let Some(reason) = &self.closed {
             let reconnect = theme.strings.get("reconnect", false).to_string();
             let retrying = match self.ended {
                 Some(Ended::Retrying { attempt }) => Some(attempt),

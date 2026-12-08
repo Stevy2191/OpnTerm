@@ -13,6 +13,7 @@ mod keys;
 mod networks;
 mod screen;
 mod server;
+mod server_sessions;
 mod session;
 mod snippets;
 mod update;
@@ -28,6 +29,7 @@ pub use networks::{
 };
 pub use screen::{Run, Screen, ScreenRow};
 pub use server::{LinkCheck, LinkStep, PairInfo, ServerInfo, WorkspaceInfo, read_pair_code};
+pub use server_sessions::{ServerSessionRow, ServerSessionsInfo};
 pub use session::{
     KeyCode, PastedImage, Prompt, PromptField, ServerCloseAction, ServerCloseTexts, Session,
     SessionListener, TmuxInfo, TmuxListing, server_close_action, server_close_choices,

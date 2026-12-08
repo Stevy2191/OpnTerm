@@ -662,6 +662,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
         openTerminal(r.host)
     }
 
+    /**
+     * Connects `open`'s host again in a new terminal; `direct`: from the
+     * phone, not the server ("Connect from this device" at the limit, #116).
+     */
+    fun reopen(open: io.github.stevy2191.opnterm.session.OpenSession, direct: Boolean = false) {
+        sessions.close(open.id)
+        if (direct) core.connectDirectlyNext(open.host.id)
+        openTerminal(open.host)
+    }
+
     private fun openTerminal(host: HostInfo) {
         try {
             val s = sessions.open(host)

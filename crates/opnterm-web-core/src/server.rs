@@ -43,6 +43,9 @@ pub enum StartOutcome {
     /// The server can't run it now: connect as usual, saying why
     /// ([`server_run::fallback_note`]).
     Unavailable(String),
+    /// The account (or the server) runs as many sessions as allowed: the
+    /// tab lists them to end one, and doesn't connect as usual (#116).
+    AtLimit(String),
 }
 
 fn size_of(s: TermSize) -> Size {
@@ -135,6 +138,7 @@ pub async fn start(
         match started {
             Ok(r) => return Ok(StartOutcome::Running(r)),
             Err(StartError::Unavailable(why)) => return Ok(StartOutcome::Unavailable(why)),
+            Err(StartError::AtLimit(why)) => return Ok(StartOutcome::AtLimit(why)),
             Err(StartError::Failed(m)) => return Err(m),
             Err(StartError::HostKeyChanged {
                 host,
@@ -346,7 +350,8 @@ pub async fn open_sftp(
 ) -> Result<Result<SftpConn, String>, String> {
     let running = match start(net, plan, Kind::Files, None, &ask).await? {
         StartOutcome::Running(r) => r,
-        StartOutcome::Unavailable(why) => return Ok(Err(why)),
+        // Files connect as usual, even at the limit.
+        StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => return Ok(Err(why)),
     };
     let end = |net: &Net| {
         let net = net.clone();

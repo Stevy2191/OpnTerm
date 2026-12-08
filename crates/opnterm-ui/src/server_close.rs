@@ -187,6 +187,70 @@ impl Render for ServerCloseDialog {
     }
 }
 
+/// A tab for a host that runs on the server, refused at the session limit
+/// (#116): what its banner lists, to end a session and connect.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LimitPanel {
+    /// "You have 5 of 5 sessions running on the server".
+    pub title: String,
+    /// "End one to open … there, or connect from this device instead."
+    pub body: String,
+    pub rows: Vec<LimitRow>,
+    /// Ending sessions: the buttons wait.
+    pub busy: bool,
+}
+
+/// A session in [`LimitPanel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitRow {
+    pub id: uuid::Uuid,
+    pub host: String,
+    /// "Detached", "1 device attached".
+    pub state: String,
+    pub detached: bool,
+    /// "Started 14:02".
+    pub started: String,
+}
+
+impl LimitPanel {
+    /// The panel for the account's sessions (`list`), naming hosts with
+    /// `name_of` and the tab's host `host`.
+    pub fn new(
+        list: &opnterm_proto::server_sessions::RunningList,
+        host: &str,
+        name_of: impl Fn(uuid::Uuid) -> Option<String>,
+    ) -> Self {
+        use opnterm_sync::server_tabs::{limit_body, limit_title, viewers_text};
+        let mut rows: Vec<LimitRow> = list
+            .sessions
+            .iter()
+            .map(|r| LimitRow {
+                id: r.id,
+                host: name_of(r.host).unwrap_or_else(|| r.address.clone()),
+                state: viewers_text(r.viewers),
+                detached: r.viewers == 0,
+                started: format!("Started {}", opnterm_state::clock(r.started * 1000)),
+            })
+            .collect();
+        rows.sort_by(|a, b| (!a.detached, &a.host).cmp(&(!b.detached, &b.host)));
+        LimitPanel {
+            title: limit_title(list),
+            body: limit_body(host),
+            rows,
+            busy: false,
+        }
+    }
+
+    /// The sessions nobody is attached to.
+    pub fn detached(&self) -> Vec<uuid::Uuid> {
+        self.rows
+            .iter()
+            .filter(|r| r.detached)
+            .map(|r| r.id)
+            .collect()
+    }
+}
+
 /// How long a note stays.
 const TOAST_FOR: Duration = Duration::from_secs(6);
 

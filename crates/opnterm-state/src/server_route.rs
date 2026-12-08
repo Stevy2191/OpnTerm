@@ -147,6 +147,30 @@ pub fn server_target(plan: &ConnectPlan, forwards: bool) -> Result<ss::Target, S
     sealed_hop(&plan.host, &plan.settings, &plan.known_hosts, jump)
 }
 
+/// Why a tab doesn't run on the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteError {
+    /// It can't now: the tab connects from this device, saying why (Q8).
+    Unavailable(String),
+    /// The account (or the server) runs as many sessions as allowed: the
+    /// tab stops and lists them, to end one (#116).
+    AtLimit(String),
+}
+
+impl From<String> for RouteError {
+    fn from(why: String) -> Self {
+        Self::Unavailable(why)
+    }
+}
+
+impl From<RouteError> for String {
+    fn from(e: RouteError) -> Self {
+        match e {
+            RouteError::Unavailable(why) | RouteError::AtLimit(why) => why,
+        }
+    }
+}
+
 /// How a host tab reaches its host through the server (server sessions).
 pub struct ServerRoute {
     pub client: std::sync::Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
@@ -174,7 +198,7 @@ impl ServerRoute {
     pub async fn open(
         self,
         size: opnterm_core::session::TermSize,
-    ) -> Result<(uuid::Uuid, SessionHandle), String> {
+    ) -> Result<(uuid::Uuid, SessionHandle), RouteError> {
         use opnterm_sync::attach::attach_terminal;
         let sz = ss::Size {
             cols: size.cols,
@@ -188,13 +212,13 @@ impl ServerRoute {
             }
         }
         if let (Err(_), Some(lost)) = (&self.target, lost) {
-            return Err(format!("its session on the server is gone: {lost}"));
+            return Err(format!("its session on the server is gone: {lost}").into());
         }
         let running = self.start(ss::Kind::Terminal, Some(sz)).await?;
         attach_terminal(&self.client, &self.shared, running.id, sz)
             .await
             .map(|a| (running.id, a.handle))
-            .map_err(|e| e.user_message())
+            .map_err(|e| e.user_message().into())
     }
 
     /// Starts a session of `kind` on the server.
@@ -202,9 +226,12 @@ impl ServerRoute {
         &self,
         kind: ss::Kind,
         size: Option<ss::Size>,
-    ) -> Result<ss::Running, String> {
+    ) -> Result<ss::Running, RouteError> {
         use opnterm_sync::server_run::{Start, StartError, start};
-        let target = self.target.as_ref().map_err(Clone::clone)?;
+        let target = self
+            .target
+            .as_ref()
+            .map_err(|e| RouteError::Unavailable(e.clone()))?;
         let started = start(
             &self.client,
             &self.shared,
@@ -223,14 +250,16 @@ impl ServerRoute {
         .await;
         match started {
             Ok(r) => Ok(r),
-            Err(StartError::Unavailable(why)) => Err(why),
+            Err(StartError::AtLimit(why)) => Err(RouteError::AtLimit(why)),
+            Err(StartError::Unavailable(why)) => Err(why.into()),
             Err(StartError::HostKeyUnknown { host, .. }) => Err(format!(
                 "the key of {host} isn\u{2019}t trusted yet; check it here first"
-            )),
+            )
+            .into()),
             Err(StartError::HostKeyChanged { host, .. }) => {
-                Err(format!("the host key of {host} changed"))
+                Err(format!("the host key of {host} changed").into())
             }
-            Err(StartError::Failed(m)) => Err(format!("the server could not connect: {m}")),
+            Err(StartError::Failed(m)) => Err(format!("the server could not connect: {m}").into()),
         }
     }
 }

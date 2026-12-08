@@ -49,6 +49,9 @@ pub enum StartError {
     },
     /// The server reached the host, but connecting or signing in failed.
     Failed(String),
+    /// The account (or the server) runs as many sessions as allowed: end
+    /// one first (#116). The tab doesn't connect directly instead.
+    AtLimit(String),
 }
 
 /// What to start.
@@ -151,6 +154,9 @@ pub async fn start<T: Transport>(
             got,
         }),
         Ok(StartResponse::Failed { message }) => Err(StartError::Failed(message)),
+        Err(e) if e.code() == Some(opnterm_proto::ErrorCode::ServerSessionsBusy) => {
+            Err(StartError::AtLimit(e.user_message()))
+        }
         Err(e) => Err(unavailable(e)),
     }
 }

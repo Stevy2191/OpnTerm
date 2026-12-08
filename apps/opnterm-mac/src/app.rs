@@ -21,6 +21,7 @@ use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_state::networks::{UpNetwork, networks_line};
+use opnterm_state::server_route::RouteError;
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, LockDecision,
     SendTarget, SettingsFile, SplitDir, StartScreen, Startup, StatusLine, StatusSource, TabId,
@@ -1959,6 +1960,14 @@ impl Shell {
                 });
                 self.confirm_close(cx);
             }
+            TerminalEvent::EndServerSessions(ids) => {
+                self.end_then_connect(tab, ids.clone(), cx);
+            }
+            TerminalEvent::ConnectHere => {
+                self.server_tabs.direct_once.insert(tab);
+                let size = view.read(cx).size();
+                self.start_remote(tab, size, cx);
+            }
         }
     }
 
@@ -2209,7 +2218,8 @@ impl Shell {
                                         session: running.id,
                                     });
                                 }
-                                Err(why) => Some(why),
+                                // The tmux list falls back, even at the limit.
+                                Err(why) => Some(String::from(why)),
                             }
                         }
                     };
@@ -2685,6 +2695,7 @@ impl Shell {
             }
         }
         let server = self.server_route(tab, &plan, session.as_deref(), !configured.is_empty(), cx);
+        self.server_tabs.direct_once.remove(&tab);
         let forwards = forwards_to_start(configured, owner.is_some() || in_tunnel);
         let dialer = opnterm_ui::networks::dialer(self.data.read(cx), &plan);
         let target = with_forwards(target(&plan, session.as_deref(), dialer), forwards);
@@ -2712,9 +2723,14 @@ impl Shell {
                                     network: None,
                                     connection: None,
                                 };
-                                return (Ok(opened), Some(id));
+                                return (Ok(opened), Some(id), None);
                             }
-                            Err(why) => Some(why),
+                            // At the limit the tab stops and lists the
+                            // sessions to end one (#116).
+                            Err(RouteError::AtLimit(why)) => {
+                                return (Err(ConnectError::Io(why.clone())), None, Some(why));
+                            }
+                            Err(RouteError::Unavailable(why)) => Some(why),
                         },
                     };
                     let opened = opnterm_connect::open(&target, size, prompter).await;
@@ -2731,16 +2747,23 @@ impl Shell {
                         }
                         o
                     });
-                    (opened, None)
+                    (opened, None, None)
                 },
-                move |(result, server), cx| {
+                move |(result, server, at_limit), cx| {
                     let trusted = verified.take_trusted_keys();
                     let _ = this.update(cx, |shell, cx| {
                         if let Some(ht) = shell.host_tabs.get_mut(&tab) {
                             ht.server = server;
                         }
                         shell.update(cx, |w| w.set_on_server(tab, server.is_some()));
-                        shell.remote_ready(tab, plan, result, trusted, cx)
+                        if let Some(why) = at_limit {
+                            // Not tried again by itself: the banner waits.
+                            shell.auto_attempts.remove(&tab);
+                            shell.remote_ready(tab, plan.clone(), result, trusted, cx);
+                            shell.at_limit(tab, &plan, why, cx);
+                        } else {
+                            shell.remote_ready(tab, plan, result, trusted, cx)
+                        }
                     });
                 },
             )
@@ -2801,6 +2824,10 @@ impl Shell {
         forwards: bool,
         cx: &App,
     ) -> Result<Option<ServerRoute>, String> {
+        // "Connect from this device" at the session limit (#116).
+        if self.server_tabs.direct_once.contains(&tab) {
+            return Ok(None);
+        }
         let attached = self.host_tabs.get(&tab).and_then(|h| h.server);
         let on = plan.settings.server_sessions.value.is_on();
         if !on && attached.is_none() {

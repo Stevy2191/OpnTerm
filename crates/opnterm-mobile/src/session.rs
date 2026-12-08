@@ -240,6 +240,8 @@ pub struct Session {
     listener: Arc<dyn SessionListener>,
     /// Runs on the server (server sessions), not from the phone.
     on_server: std::sync::atomic::AtomicBool,
+    /// The server refused it at the session limit (#116).
+    at_limit: std::sync::atomic::AtomicBool,
 }
 
 fn size(cols: u16, rows: u16) -> TermSize {
@@ -291,6 +293,7 @@ impl Session {
             }),
             listener,
             on_server: Default::default(),
+            at_limit: Default::default(),
         });
         let prompter = Arc::new(MobilePrompter {
             session: Arc::downgrade(&session),
@@ -350,7 +353,8 @@ impl Session {
                         .await;
                         return;
                     }
-                    Err(why) => Some(why),
+                    // Files fall back to the phone, even at the limit.
+                    Err(why) => Some(String::from(why)),
                 },
             };
             match opnterm_connect::open_client(&target, prompter).await {
@@ -403,6 +407,7 @@ impl Session {
             }),
             listener,
             on_server: Default::default(),
+            at_limit: Default::default(),
         })
     }
 
@@ -445,7 +450,7 @@ impl Session {
         (host_id, route): (String, ServerRouteChoice),
         core: Weak<Core>,
     ) {
-        use opnterm_state::server_route::with_note;
+        use opnterm_state::server_route::{RouteError, with_note};
         // The server first, for a host set to server sessions (it keeps
         // running while the phone sleeps); the phone itself when it can't,
         // saying why.
@@ -474,7 +479,18 @@ impl Session {
                         self.attached(handle, size).await;
                         return;
                     }
-                    Err(why) => {
+                    // At the limit, the terminal stops and lists the
+                    // sessions to end one (#116).
+                    Err(RouteError::AtLimit(why)) => {
+                        if let Some(core) = core.upgrade() {
+                            core.note_on_server(&host_id, None);
+                        }
+                        self.at_limit
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                        self.finish(why);
+                        return;
+                    }
+                    Err(RouteError::Unavailable(why)) => {
                         if let Some(core) = core.upgrade() {
                             core.note_on_server(&host_id, None);
                         }
@@ -617,6 +633,12 @@ impl Session {
     /// Text from the keyboard (IME). A newline is sent as Enter.
     /// The session runs on the server (server sessions): it keeps going
     /// while the phone sleeps, and connecting again attaches to it.
+    /// It closed because the server runs as many sessions as allowed:
+    /// the terminal lists them to end one ([`Core::server_sessions_for`]).
+    pub fn at_limit(&self) -> bool {
+        self.at_limit.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn on_server(&self) -> bool {
         self.on_server.load(std::sync::atomic::Ordering::Relaxed)
     }
