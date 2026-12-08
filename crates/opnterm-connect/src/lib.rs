@@ -279,7 +279,14 @@ pub async fn open(
                     prompter.clone(),
                 )
                 .await?;
-                let sudo_password = password.filter(|_| settings.sudo_autofill.value);
+                // The host's own sudo password (#103), else the login one.
+                let sudo_password = host
+                    .settings
+                    .about
+                    .sudo_password
+                    .clone()
+                    .or(password)
+                    .filter(|_| settings.sudo_autofill.value);
                 // Shared: forwarded connections open channels on it too.
                 let client = Arc::new(client);
                 let shell = client.open_shell(size, TERM, command.as_deref()).await;

@@ -2706,6 +2706,15 @@ impl Shell {
         // The network it was set to use was deleted: it connects directly,
         // and the tab says why.
         let network_deleted = matches!(plan.network, opnterm_state::NetworkPlan::Deleted);
+        // A terminal on the server fills the host's own sudo password
+        // (#103); the login password stays on the server.
+        let server_sudo = plan
+            .host
+            .settings
+            .about
+            .sudo_password
+            .clone()
+            .filter(|_| plan.sudo_autofill);
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -2722,7 +2731,7 @@ impl Shell {
                                 let opened = Opened {
                                     session,
                                     new_known_host: None,
-                                    sudo_password: None,
+                                    sudo_password: server_sudo,
                                     forwards: None,
                                     network: None,
                                     connection: None,
