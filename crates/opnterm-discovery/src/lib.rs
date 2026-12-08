@@ -10,6 +10,7 @@
 //!   filtering, what to scan (addresses and ports), actions and export.
 //! - [`inventory`]: remembered networks and their devices, and which are
 //!   new, changed and gone after a scan.
+//! - [`watch`]: watching a remembered network and alerting on changes.
 //! - [`scan_import`]: found devices made into saved hosts.
 //! - `wire` (feature `proto`): devices as the server's discovery API
 //!   sends them.
@@ -18,5 +19,6 @@ pub mod device_kind;
 pub mod discovery;
 pub mod inventory;
 pub mod scan_import;
+pub mod watch;
 #[cfg(feature = "proto")]
 pub mod wire;

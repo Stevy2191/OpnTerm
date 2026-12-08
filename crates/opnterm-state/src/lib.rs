@@ -55,6 +55,7 @@ pub mod tunnels;
 pub mod unlock;
 pub mod update;
 pub mod vault_flow;
+pub mod watch_file;
 pub use account::*;
 pub use app_backup::*;
 pub use appdata::*;

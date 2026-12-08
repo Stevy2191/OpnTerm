@@ -477,6 +477,21 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   (Windows PCs, Samba) or a UPnP `<macAddress>`, in that order of trust; the details pane
   says which. The SNMP lookups need "Ask SNMP devices", and nothing more is sent without
   it.
+- **Watch a network** (#30): after a scan, **Watch…** on the network bar checks that
+  network for changes while OpnTerm is open and this computer is on it (known by its
+  subnet and its router's MAC address, so a café with the same addresses is not
+  scanned). A light sweep (ping, ARP and names) runs every 10 minutes by default and a
+  port scan every 6 hours (each can be changed, or the port scan turned off); a sweep
+  waits while you run a scan yourself. A new device, a device marked known that went
+  offline (two missed sweeps in a row, so a phone asleep for one is not reported) and
+  newly opened ports are listed under the Dashboard's **Needs attention**, with
+  **Mark as known** and **Dismiss**, and shown as system notifications (Notification
+  Center on macOS; can be turned off per network). **Trusted devices only** alerts for
+  every device not marked known. Mark a device known from its menu in the table. New
+  addresses, names, closed ports and devices back online go in the network's timeline,
+  shown in the Watch dialog. The watch settings and timeline stay on this computer
+  (`network-watch.json`), never synced. Desktop only; networks of more than 4,096
+  addresses are not watched.
 - On macOS, Open in browser, terminal links and "View release" open the page where
   the browser already is, without bringing all its windows over OpnTerm. Settings >
   General > "Bring the browser to the front when opening links" restores the old

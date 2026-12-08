@@ -336,7 +336,7 @@ impl DashboardView {
                 }
             }
         });
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&data, |v: &mut Self, _, cx| v.data_changed(cx)),
             // Only the scope and the limits matter here (cheap to compare).
             cx.observe_global::<AppSettings>(|v: &mut Self, cx| v.data_changed(cx)),
@@ -354,6 +354,13 @@ impl DashboardView {
                 _ => v.rebuild(cx),
             }),
         ];
+        // Watched networks' alerts are listed under Needs attention (#30).
+        if let Some(w) = cx
+            .try_global::<crate::network_watch::WatchHandle>()
+            .cloned()
+        {
+            subs.push(cx.observe(&w.0, |_, _, cx| cx.notify()));
+        }
         let visible = dashboard_shown(workbench.read(cx));
         let mut v = DashboardView {
             data,
@@ -1248,7 +1255,14 @@ impl DashboardView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        if m.attention.is_empty() {
+        let watch = cx
+            .try_global::<crate::network_watch::WatchHandle>()
+            .cloned();
+        let alerts = watch
+            .as_ref()
+            .map(|w| w.0.read(cx).open_alerts())
+            .unwrap_or_default();
+        if m.attention.is_empty() && alerts.is_empty() {
             let text = if m.summary.offline {
                 "Offline \u{2014} showing last known values"
             } else if m.no_hosts {
@@ -1310,6 +1324,73 @@ impl DashboardView {
                             .child(a.text.clone()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.reveal(host, cx))),
+            );
+        }
+        for (i, a) in alerts.into_iter().enumerate() {
+            let Some(watch) = watch.clone() else {
+                break;
+            };
+            let small = |id: (&'static str, usize), label: &'static str| {
+                crate::widgets::button(id, label, crate::widgets::ButtonKind::Secondary, theme)
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .text_size(px(11.0))
+            };
+            let can_know = matches!(
+                a.event.kind,
+                opnterm_discovery::watch::EventKind::New
+                    | opnterm_discovery::watch::EventKind::Unknown
+            );
+            let (net, key, at) = (a.network, a.event.key.clone(), a.event.at);
+            let (w1, w2, k1) = (watch.clone(), watch, key.clone());
+            body = body.child(
+                div()
+                    .id(("dash-watch", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .h(px(28.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.warning)
+                            .child("\u{25b2}"),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(a.network_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(theme.text_muted)
+                            .child(a.event.text()),
+                    )
+                    .when(can_know, |d| {
+                        d.child(small(("dash-watch-known", i), "Mark as known").on_click(
+                            move |_, _, cx| {
+                                w1.0.update(cx, |w, cx| w.mark_known(net, &k1, cx));
+                            },
+                        ))
+                    })
+                    .child(small(("dash-watch-dismiss", i), "Dismiss").on_click(
+                        move |_, _, cx| {
+                            w2.0.update(cx, |w, cx| w.dismiss(net, &key, at, cx));
+                        },
+                    )),
             );
         }
         Self::panel("Needs attention", theme).flex_1().child(body)

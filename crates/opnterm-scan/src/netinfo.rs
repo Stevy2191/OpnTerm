@@ -204,6 +204,53 @@ pub fn current(scanned: Network) -> Option<NetworkIdentity> {
     Some(id)
 }
 
+/// The networks this computer is on now, for watching one (#30): each
+/// interface with a default gateway on its own subnet, the gateway's MAC
+/// from the neighbour table, in the gateways' order (the preferred route
+/// first). An interface without a gateway (a direct cable, a VPN's point
+/// to point link) has nothing to recognise it by and is left out.
+pub fn identify_attached(
+    interfaces: &[Interface],
+    gateways: &[Gateway],
+    table: &[Neighbour],
+) -> Vec<NetworkIdentity> {
+    let mut out: Vec<NetworkIdentity> = Vec::new();
+    for g in gateways {
+        let Some(iface) = interfaces
+            .iter()
+            .filter(|i| i.name == g.interface && i.network.contains(g.addr))
+            .max_by_key(|i| i.network.prefix())
+        else {
+            continue;
+        };
+        if out
+            .iter()
+            .any(|o| o.subnet == iface.network && o.interface == iface.name)
+        {
+            continue;
+        }
+        out.push(NetworkIdentity {
+            subnet: iface.network,
+            interface: iface.name.clone(),
+            gateway: Some(g.addr),
+            gateway_mac: gateway_mac(g.addr, &iface.name, table),
+            wifi: None,
+        });
+    }
+    out
+}
+
+/// [`identify_attached`] with this computer's interfaces, gateways and
+/// neighbour table, and the Wi-Fi names. Runs system tools: call it off
+/// the UI thread.
+pub fn attached() -> Vec<NetworkIdentity> {
+    let mut ids = identify_attached(&interfaces(), &gateways(), &crate::neigh::read_table());
+    for id in &mut ids {
+        id.wifi = wifi_name(&id.interface);
+    }
+    ids
+}
+
 /// A Wi-Fi name as a tool printed it, made safe to show: hidden
 /// characters removed and cut to [`MAX_WIFI_CHARS`].
 pub fn clean_wifi(raw: &str) -> Option<String> {

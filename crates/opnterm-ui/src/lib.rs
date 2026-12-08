@@ -26,6 +26,7 @@ pub mod metrics_page;
 pub mod modal;
 pub mod move_dialog;
 pub mod network_dialogs;
+pub mod network_watch;
 pub mod networks;
 pub mod offload;
 pub mod palette;
@@ -54,6 +55,7 @@ pub mod transfer;
 pub mod tunnels_dialog;
 pub mod unlock_anim;
 pub mod vault_dialogs;
+pub mod watch_dialog;
 pub mod widgets;
 pub mod workspace_settings;
 

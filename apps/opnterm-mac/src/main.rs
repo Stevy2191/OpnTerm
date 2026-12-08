@@ -8,6 +8,7 @@ mod files;
 mod host_stats;
 mod install;
 mod menus;
+mod notifications;
 mod prompter;
 mod runtime;
 mod tmux;

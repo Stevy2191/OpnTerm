@@ -349,6 +349,8 @@ pub struct ScanReport {
     pub write: Vec<String>,
     /// Keys to drop: records that moved to a better key.
     pub removed: Vec<String>,
+    /// The records that moved: (old key, new key).
+    pub moved: Vec<(String, String)>,
 }
 
 /// How strong a key is: a MAC of its own beats a shared MAC with an
@@ -553,6 +555,7 @@ impl Inventory {
                     let to = if keep_old { k.clone() } else { own };
                     if &to != k {
                         report.removed.push(k.clone());
+                        report.moved.push((k.clone(), to.clone()));
                     }
                     self.devices.insert(to.clone(), rec);
                     report.write.push(to);

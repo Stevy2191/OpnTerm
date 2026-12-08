@@ -134,6 +134,8 @@ enum Action {
     Rename,
     /// Choose its type.
     ChangeType,
+    /// Mark it known on the watched network (#30), or not.
+    Known(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,7 +373,7 @@ impl DiscoveryView {
         let filter = cx.new(|cx| {
             TextField::new("", cx).placeholder("Filter by name, address, MAC, maker, type or port")
         });
-        let subs = vec![
+        let mut subs = vec![
             cx.subscribe(&targets, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.start(cx),
                 TextFieldEvent::Cancel => {}
@@ -430,6 +432,13 @@ impl DiscoveryView {
                 }
             }),
         ];
+        // The network bar shows the watch's state (#30).
+        if let Some(w) = cx
+            .try_global::<crate::network_watch::WatchHandle>()
+            .cloned()
+        {
+            subs.push(cx.observe(&w.0, |_, _, cx| cx.notify()));
+        }
         let visible = workbench.read(cx).is_shown(tab);
         let db_path = data.read(cx).store().discovery_path();
         let mut view = DiscoveryView {
@@ -711,7 +720,7 @@ impl DiscoveryView {
         self.scan_id += 1;
         let id = self.scan_id;
         let this = cx.weak_entity();
-        let handle = scanner.0.start(
+        let inner = scanner.0.start(
             addrs,
             opts,
             cx,
@@ -723,6 +732,12 @@ impl DiscoveryView {
                 });
             }),
         );
+        // The network watch waits while this runs (#30).
+        let busy = crate::network_watch::ManualScans::enter(cx);
+        let handle = ScanHandle::new(move || {
+            drop(inner);
+            drop(busy);
+        });
         self.running = Some(handle);
         cx.notify();
     }
@@ -1393,8 +1408,33 @@ impl DiscoveryView {
                 self.select(Some(addr), cx);
                 self.menu = Some(Menu::Kind);
             }
+            Action::Known(known) => {
+                if let (Some((row, key, _)), Some(watch)) = (
+                    self.watch_key(addr, cx),
+                    cx.try_global::<crate::network_watch::WatchHandle>()
+                        .cloned(),
+                ) {
+                    watch
+                        .0
+                        .update(cx, |w, cx| w.set_known(&row, &key, known, cx));
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// "Watch…" on the network bar (#30).
+    fn open_watch(&mut self, cx: &mut Context<Self>) {
+        let (Some((net, _, _)), Some(watch)) = (
+            self.network.as_ref(),
+            cx.try_global::<crate::network_watch::WatchHandle>()
+                .cloned(),
+        ) else {
+            return;
+        };
+        let row = net.clone();
+        let dialog = cx.new(|cx| crate::watch_dialog::WatchDialog::new(watch.0, row, cx));
+        self.modals.update(cx, |m, cx| m.show(dialog, cx));
     }
 
     /// The workspaces to look in: the destination's first, then every
@@ -2248,6 +2288,9 @@ impl DiscoveryView {
             } else {
                 self.scan_summary.map(|s| s.text()).unwrap_or_default()
             };
+            let watch = cx
+                .try_global::<crate::network_watch::WatchHandle>()
+                .and_then(|w| w.0.read(cx).status(net));
             return Some(
                 bar.child(crate::chrome::section_header("Network", theme))
                     .child(
@@ -2257,7 +2300,15 @@ impl DiscoveryView {
                     )
                     .child(caption(about.join(" \u{b7} "), theme))
                     .child(div().text_color(theme.accent).child(summary))
+                    .children(watch.map(|w| caption(w, theme)))
                     .child(div().flex_1())
+                    .child(
+                        small("disc-net-watch", "Watch\u{2026}", theme)
+                            .tooltip(tooltip(
+                                "Check this network for new devices while OpnTerm is open",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_watch(cx))),
+                    )
                     .child(
                         small("disc-net-rename", "Rename\u{2026}", theme)
                             .on_click(cx.listener(|this, _, _, cx| this.rename_network(cx))),
@@ -2619,7 +2670,17 @@ impl DiscoveryView {
     }
 
     /// The actions that apply to `d`, with their labels.
-    fn actions(&self, d: &DiscoveredDevice) -> Vec<(Action, String)> {
+    /// The remembered network's id and the device's key in it, with the
+    /// network watch, when the device can be marked known (#30).
+    fn watch_key(&self, addr: Ipv4Addr, cx: &App) -> Option<(NetworkRow, String, bool)> {
+        let (net, _, _) = self.network.as_ref()?;
+        let key = self.keys.get(&addr)?.clone();
+        let watch = cx.try_global::<crate::network_watch::WatchHandle>()?;
+        let known = watch.0.read(cx).is_known(net.id, &key);
+        Some((net.clone(), key, known))
+    }
+
+    fn actions(&self, d: &DiscoveredDevice, cx: &App) -> Vec<(Action, String)> {
         let mut out: Vec<(Action, String)> = ConnectKind::ALL
             .into_iter()
             .map(|k| (Action::Connect(k), format!("Connect: {}", k.label())))
@@ -2627,6 +2688,13 @@ impl DiscoveryView {
         out.push((Action::AddHost, "Add as host\u{2026}".into()));
         out.push((Action::Rename, "Rename\u{2026}".into()));
         out.push((Action::ChangeType, "Change type\u{2026}".into()));
+        if let Some((_, _, known)) = self.watch_key(d.ip(), cx) {
+            out.push(if known {
+                (Action::Known(false), "Not a known device".into())
+            } else {
+                (Action::Known(true), "Mark as known".into())
+            });
+        }
         for url in browser_urls(d) {
             out.push((Action::Browse(url.clone()), format!("Open {url}")));
         }
@@ -2677,7 +2745,7 @@ impl DiscoveryView {
                 this.row_menu = None;
                 cx.notify();
             }));
-        for (i, (action, label)) in self.actions(d).into_iter().enumerate() {
+        for (i, (action, label)) in self.actions(d, cx).into_iter().enumerate() {
             let sep = matches!(action, Action::AddHost | Action::CopyIp | Action::Rescan);
             list = list.child(
                 div()

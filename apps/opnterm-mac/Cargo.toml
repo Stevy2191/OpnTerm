@@ -26,9 +26,12 @@ opnterm-sync = { path = "../../crates/opnterm-sync" }
 uuid.workspace = true
 zeroize.workspace = true
 opnterm-scan = { path = "../../crates/opnterm-scan" }
+opnterm-discovery = { path = "../../crates/opnterm-discovery" }
 opnterm-sysevents = { path = "../../crates/opnterm-sysevents" }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 chrono.workspace = true
+# System notifications for watched networks (#30); already used by GPUI on Linux.
+notify-rust = "4.19"
 # Update check: rustls only (no OpenSSL), the platform's root certificates.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 # "Update now": checks the downloaded dmg against the release's SHA256SUMS.

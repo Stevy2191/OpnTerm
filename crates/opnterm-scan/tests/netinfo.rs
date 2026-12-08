@@ -218,6 +218,32 @@ fn gateway_mac_from_a_table_without_interfaces() {
     );
 }
 
+#[test]
+fn attached_networks_are_those_with_a_gateway() {
+    let ifs = vec![
+        iface("wlan0", "192.168.1.20", "192.168.1.0/24"),
+        iface("eth1", "10.9.0.2", "10.9.0.0/30"),
+        iface("tun0", "10.8.0.2", "10.8.0.0/24"),
+    ];
+    let gws = vec![
+        gw("wlan0", "192.168.1.1"),
+        // Not on its own interface's subnet: no network to watch.
+        gw("tun0", "172.16.0.1"),
+    ];
+    let table = parse_ip_neigh("192.168.1.1 dev wlan0 lladdr a4:83:e7:01:02:03 REACHABLE\n");
+    let ids = identify_attached(&ifs, &gws, &table);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(ids[0].subnet, net("192.168.1.0/24"));
+    assert_eq!(ids[0].gateway, Some(v4("192.168.1.1")));
+    assert_eq!(ids[0].gateway_mac, Some(mac("a4:83:e7:01:02:03")));
+    // No neighbour entry yet: still listed, without the MAC.
+    let ids = identify_attached(&ifs, &gws, &[]);
+    assert_eq!(ids[0].gateway_mac, None);
+    // A second default route on the same interface is not listed twice.
+    let twice = vec![gw("wlan0", "192.168.1.1"), gw("wlan0", "192.168.1.254")];
+    assert_eq!(identify_attached(&ifs, &twice, &[]).len(), 1);
+}
+
 /// Prints what this computer reports, to check the tools on a real system:
 /// `cargo test -p opnterm-scan --test netinfo -- --ignored --nocapture`.
 #[test]
@@ -227,4 +253,5 @@ fn this_computer() {
     for i in opnterm_scan::interfaces() {
         println!("{}: {:?}", i.label(), current(i.network));
     }
+    println!("attached: {:?}", attached());
 }

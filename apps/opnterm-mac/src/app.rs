@@ -614,6 +614,11 @@ impl Shell {
             }
             w
         });
+        // Watched networks (#30): before the Dashboard, which lists their
+        // alerts.
+        let watch =
+            cx.new(|cx| opnterm_ui::network_watch::NetworkWatch::new(&data, data_dir(), cx));
+        cx.set_global(opnterm_ui::network_watch::WatchHandle(watch.clone()));
         let dashboard = cx.new(|cx| DashboardView::new(data.clone(), workbench.clone(), cx));
         let observe = cx.observe(&workbench, |this: &mut Shell, _, cx| {
             this.sync_terminals(cx);
@@ -661,6 +666,12 @@ impl Shell {
             cx.stop_propagation();
         });
         let subs = vec![
+            cx.subscribe(
+                &watch,
+                |_: &mut Shell, _, ev: &opnterm_ui::network_watch::WatchAlerts, _| {
+                    crate::notifications::show(ev)
+                },
+            ),
             cx.subscribe(&snippets, |this: &mut Shell, _, ev: &SnippetsEvent, cx| {
                 this.snippets_event(ev, cx)
             }),
