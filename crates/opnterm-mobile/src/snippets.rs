@@ -144,6 +144,7 @@ impl Core {
                     .ok_or(MobileError::NotFound)?
             }
             None => Snippet {
+                save_output: false,
                 id: SnippetId::new(),
                 workspace: ws,
                 name: String::new(),

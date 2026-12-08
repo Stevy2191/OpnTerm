@@ -45,6 +45,7 @@ type Rgba = [u8; 4];
 
 mod data {
     use super::*;
+    use opnterm_highlight::Paging;
     include!(concat!(env!("OUT_DIR"), "/look_data.rs"));
 }
 
@@ -496,6 +497,11 @@ pub fn profile_choices() -> Vec<(String, String)> {
         .iter()
         .map(|p| (p.id.clone(), p.name.clone()))
         .collect()
+}
+
+/// A built-in profile by id or name (paging for saved output, #17).
+pub fn profile(id: &str) -> Option<&'static Profile> {
+    resolve_profile(id)
 }
 
 /// A profile's name by id (`None`: not built in).

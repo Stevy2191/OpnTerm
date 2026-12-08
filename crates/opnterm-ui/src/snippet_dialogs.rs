@@ -18,7 +18,7 @@ use crate::dialogs::Dismissed;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
-    ButtonKind, backdrop, button, caption, error_text, field, modal_footer, modal_panel,
+    ButtonKind, backdrop, button, caption, checkbox, error_text, field, modal_footer, modal_panel,
 };
 
 /// New or edit snippet.
@@ -33,6 +33,8 @@ pub struct SnippetDialog {
     profile: Option<String>,
     /// Only for these hosts (#103); empty: every host.
     hosts: Vec<HostId>,
+    /// "Save output by default" (#17).
+    save_output: bool,
     /// Types a host's name to add it.
     host_search: Entity<TextField>,
     error: Option<String>,
@@ -62,6 +64,7 @@ impl SnippetDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let start = existing.as_ref().or(copy.as_ref());
+        let save_output = start.is_some_and(|s| s.save_output);
         let name_text = match (&existing, &copy) {
             (Some(s), _) => s.name.clone(),
             (None, Some(c)) => format!("{} copy", c.name),
@@ -104,6 +107,7 @@ impl SnippetDialog {
             profiles,
             profile,
             hosts,
+            save_output,
             host_search,
             error: None,
             _subs: subs,
@@ -158,6 +162,7 @@ impl SnippetDialog {
         }
         let snippet = match &self.existing {
             Some(s) => Snippet {
+                save_output: self.save_output,
                 name,
                 body,
                 profile: self.profile.clone(),
@@ -173,6 +178,7 @@ impl SnippetDialog {
                     .map(|s| s.order_key.clone())
                     .max();
                 Snippet {
+                    save_output: self.save_output,
                     id: SnippetId::new(),
                     workspace: self.workspace,
                     name,
@@ -332,6 +338,19 @@ impl Render for SnippetDialog {
                                 .child(matches),
                             &theme,
                         ))
+                        .child(
+                            checkbox(
+                                "snippet-save-output",
+                                self.save_output,
+                                true,
+                                "Save output by default (Send saves what it prints to a file)",
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_output = !this.save_output;
+                                cx.notify();
+                            })),
+                        )
                         .children(self.error.clone().map(|e| error_text(e, &theme))),
                 )
                 .child(
@@ -456,6 +475,198 @@ impl Render for VariablesDialog {
                             &theme,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                    ),
+            ),
+        )
+    }
+}
+
+type OnPlace = Box<dyn Fn(opnterm_state::output_save::SavePlace, &mut App)>;
+
+/// "Send and save output..." (#17): the folder the files go in and their
+/// name pattern, filled with what this snippet used last time.
+pub struct SaveOutputDialog {
+    title: SharedString,
+    /// What the targets are, for the line under the title ("3 tabs").
+    targets: SharedString,
+    folder: Entity<TextField>,
+    pattern: Entity<TextField>,
+    /// The first target's host, for the preview.
+    sample: opnterm_core::output_name::NameVars,
+    error: Option<String>,
+    on_save: OnPlace,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<Dismissed> for SaveOutputDialog {}
+
+impl Focusable for SaveOutputDialog {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.pattern.focus_handle(cx)
+    }
+}
+
+impl SaveOutputDialog {
+    pub fn new(
+        snippet_name: &str,
+        targets: String,
+        place: opnterm_state::output_save::SavePlace,
+        sample: opnterm_core::output_name::NameVars,
+        on_save: impl Fn(opnterm_state::output_save::SavePlace, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let folder = cx.new(|cx| {
+            TextField::new(&place.folder, cx)
+                .mono()
+                .placeholder("Choose a folder")
+        });
+        let pattern = cx.new(|cx| TextField::new(&place.pattern, cx).mono());
+        let subs = [&folder, &pattern]
+            .into_iter()
+            .map(|f| {
+                cx.subscribe(f, |this: &mut Self, _, e, cx| match e {
+                    TextFieldEvent::Submit => this.save(cx),
+                    TextFieldEvent::Cancel => cx.emit(Dismissed),
+                    TextFieldEvent::Changed => {
+                        this.error = None;
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
+        SaveOutputDialog {
+            title: format!("Send \u{201c}{snippet_name}\u{201d} and save its output").into(),
+            targets: targets.into(),
+            folder,
+            pattern,
+            sample,
+            error: None,
+            on_save: Box::new(on_save),
+            _subs: subs,
+        }
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |v, cx| {
+                    let text = p.to_string_lossy().to_string();
+                    v.folder.update(cx, |f, cx| f.set_text(&text, cx));
+                    v.error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn preview(&self, cx: &App) -> Result<String, String> {
+        let parts = opnterm_core::output_name::expand(self.pattern.read(cx).text(), &self.sample)?;
+        Ok(parts.join("/"))
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let folder = self.folder.read(cx).text().trim().to_string();
+        if folder.is_empty() {
+            self.error = Some("Choose the folder to save in.".into());
+            cx.notify();
+            return;
+        }
+        if !std::path::Path::new(&folder).is_dir() {
+            self.error = Some("That folder does not exist.".into());
+            cx.notify();
+            return;
+        }
+        if let Err(e) = self.preview(cx) {
+            self.error = Some(e);
+            cx.notify();
+            return;
+        }
+        let place = opnterm_state::output_save::SavePlace {
+            folder,
+            pattern: self.pattern.read(cx).text().trim().to_string(),
+        };
+        cx.emit(Dismissed);
+        (self.on_save)(place, cx);
+    }
+}
+
+impl Render for SaveOutputDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let s = &theme.strings;
+        let preview = match self.preview(cx) {
+            Ok(p) => format!("For example: {p}"),
+            Err(e) => e,
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .p(px(20.0))
+            .child(
+                div()
+                    .text_size(px(16.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.title.clone()),
+            )
+            .child(caption(self.targets.to_string(), &theme))
+            .child(field(
+                "Folder",
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(self.folder.clone()))
+                    .child(
+                        button(
+                            "choose-folder",
+                            "Choose\u{2026}".to_string(),
+                            ButtonKind::Secondary,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                    ),
+                &theme,
+            ))
+            .child(field("File name", self.pattern.clone(), &theme))
+            .child(caption(
+                "{host}, {folder} (its folders in OpnTerm), {date} and {time}; a / makes folders. \
+                 Paging is turned off first where the device type knows how."
+                    .to_string(),
+                &theme,
+            ))
+            .child(caption(preview, &theme))
+            .children(self.error.clone().map(|e| error_text(e, &theme)));
+        backdrop().child(
+            modal_panel(520.0, &theme).child(body).child(
+                modal_footer(&theme)
+                    .child(div().flex_1())
+                    .child(
+                        button(
+                            "cancel",
+                            s.get("cancel", false).to_string(),
+                            ButtonKind::Secondary,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
+                    )
+                    .child(
+                        button(
+                            "send-save",
+                            "Send and save".to_string(),
+                            ButtonKind::Primary,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),
             ),
         )

@@ -46,6 +46,8 @@ fn later_rule_wins_overlap() {
         name: "T".into(),
         detect: vec![],
         rules: vec![Rule::new("all", "abcdef"), Rule::new("mid", "cd")],
+
+        paging: None,
     };
     p.rules[0].fg = Some(ColorRef::Hex([1, 1, 1]));
     p.rules[0].bold = true;
@@ -132,6 +134,8 @@ fn long_line_bounded() {
         name: "Slow".into(),
         detect: vec![],
         rules,
+
+        paging: None,
     };
     let hl = Highlighter::new(&p).unwrap();
     let line = "ab ".repeat(7000);

@@ -634,6 +634,10 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             v
         }
         Target::Snippet(ws, id) => vec![
+            act("Send and save output\u{2026}", move || {
+                terms.snippets_open.set(true);
+                terms.save_snippet.set(Some(id));
+            }),
             act("Edit\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Snippet(Some(id)))
             }),

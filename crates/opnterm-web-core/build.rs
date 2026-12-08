@@ -16,6 +16,13 @@ fn color(c: &Option<ColorRef>) -> String {
     }
 }
 
+fn opt_str(o: &Option<String>) -> String {
+    match o {
+        None => "None".into(),
+        Some(s) => format!("Some({s:?}.into())"),
+    }
+}
+
 fn profile(out: &mut String, p: &Profile) {
     let _ = write!(
         out,
@@ -44,7 +51,19 @@ fn profile(out: &mut String, p: &Profile) {
             r.underline,
         );
     }
-    out.push_str("] },\n");
+    out.push_str("], paging: ");
+    match &p.paging {
+        None => out.push_str("None"),
+        Some(pg) => {
+            let _ = write!(
+                out,
+                "Some(Paging {{ off_command: {}, more_pattern: {} }})",
+                opt_str(&pg.off_command),
+                opt_str(&pg.more_pattern),
+            );
+        }
+    }
+    out.push_str(" },\n");
 }
 
 fn rgba(c: opnterm_skin::Rgba) -> String {

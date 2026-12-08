@@ -1034,6 +1034,7 @@ mod tests {
         d.change(&v, Change::Defaults(WS, Box::new(defaults)), 1)
             .unwrap();
         let sn = Snippet {
+            save_output: false,
             hosts: Vec::new(),
             id: SnippetId(Uuid::from_u128(30)),
             workspace: WS,

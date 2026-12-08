@@ -15,6 +15,7 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 opnterm-ui = { path = "../../crates/opnterm-ui" }
 opnterm-skin = { path = "../../crates/opnterm-skin" }
 opnterm-state = { path = "../../crates/opnterm-state" }
+opnterm-highlight = { path = "../../crates/opnterm-highlight" }
 opnterm-vault = { path = "../../crates/opnterm-vault" }
 opnterm-core = { path = "../../crates/opnterm-core" }
 opnterm-term = { path = "../../crates/opnterm-term" }

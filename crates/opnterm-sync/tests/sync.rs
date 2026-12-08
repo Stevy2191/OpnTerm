@@ -338,6 +338,7 @@ fn fill(d: &Device, ws: WorkspaceId) {
     })
     .unwrap();
     r.save_snippet(&Snippet {
+        save_output: false,
         hosts: Vec::new(),
         id: SnippetId::new(),
         workspace: ws,
@@ -636,6 +637,7 @@ async fn pull_page_is_atomic() {
 async fn oversize_item_stays_local() {
     let (server, a, _b, ws, _) = setup();
     let big = Snippet {
+        save_output: false,
         hosts: Vec::new(),
         id: SnippetId::new(),
         workspace: ws,

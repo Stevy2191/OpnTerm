@@ -508,6 +508,7 @@ fn replace_from_plain_export_keeps_existing_secret() {
 
 fn snip(ws: WorkspaceId, id: u128, name: &str, body: &str) -> Snippet {
     Snippet {
+        save_output: false,
         hosts: Vec::new(),
         id: SnippetId(n(id)),
         workspace: ws,

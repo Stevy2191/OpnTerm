@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod builtin;
+pub mod capture;
 pub mod engine;
 
 #[cfg(not(any(feature = "full", feature = "lite")))]
@@ -36,7 +37,23 @@ pub struct Profile {
     pub name: String,
     pub detect: Vec<DetectRule>,
     pub rules: Vec<Rule>,
+    /// How the device pages long output, for saving a command's output
+    /// (#17). None: it does not page, or OpnTerm does not know how.
+    pub paging: Option<Paging>,
 }
+
+/// How a device pages long output, and how to stop it (#17).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Paging {
+    /// Sent before the command to turn paging off for the session
+    /// (`terminal length 0`).
+    pub off_command: Option<String>,
+    /// A pager prompt (`--More--`); it is answered with a space.
+    pub more_pattern: Option<String>,
+}
+
+/// The longest paging-off command.
+pub const MAX_PAGING_COMMAND: usize = 120;
 
 /// A pattern that, when it matches an early output line, picks this profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,8 +297,18 @@ struct RawProfile {
     name: String,
     #[serde(default)]
     detect: Vec<RawDetect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paging: Option<RawPaging>,
     #[serde(default)]
     rule: Vec<RawRule>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawPaging {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    off: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    more: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -331,6 +358,23 @@ pub fn validate(p: &Profile) -> Result<(), ProfileError> {
             rule: r.name.clone(),
             error,
         })?;
+    }
+    if let Some(pg) = &p.paging {
+        if let Some(m) = &pg.more_pattern {
+            compile(m).map_err(|error| ProfileError::BadPattern {
+                rule: "paging".into(),
+                error,
+            })?;
+        }
+        if let Some(c) = &pg.off_command
+            && (c.trim().is_empty()
+                || c.chars().count() > MAX_PAGING_COMMAND
+                || c.chars().any(char::is_control))
+        {
+            return Err(ProfileError::Toml(
+                "paging: the off command must be one line of at most 120 characters".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -391,6 +435,10 @@ pub fn parse_profile(text: &str) -> Result<Profile, ProfileError> {
             .map(|d| DetectRule { pattern: d.pattern })
             .collect(),
         rules,
+        paging: raw.paging.map(|pg| Paging {
+            off_command: pg.off,
+            more_pattern: pg.more,
+        }),
     };
     validate(&p)?;
     Ok(p)
@@ -409,6 +457,10 @@ pub fn to_toml(p: &Profile) -> String {
                 pattern: d.pattern.clone(),
             })
             .collect(),
+        paging: p.paging.as_ref().map(|pg| RawPaging {
+            off: pg.off_command.clone(),
+            more: pg.more_pattern.clone(),
+        }),
         rule: p
             .rules
             .iter()

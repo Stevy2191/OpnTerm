@@ -166,13 +166,21 @@ with Browser(1300, 900) as a:
     a.js("window.__set('Name', 'disk usage')")
     submit(a)
     a.wait(CARDS + ".includes('disk usage')", "renamed")
+    # "Save output by default" (#17) makes saving the card's button.
+    a.js((card % json.dumps("disk usage")) + ".querySelector('.snippet-menu').click()")
+    a.wait("!!document.querySelector('.menu')", "the snippet's menu again")
+    a.js("window.__item('Edit…')")
+    heading(a, "Edit snippet", "the snippet editor for saving")
+    a.js("document.getElementById('snippet-save-output').click()")
+    submit(a)
+    a.wait((card % json.dumps("disk usage")) + "?.querySelector('.snippet-send').innerText == 'Save output'", "the card saves output")
     a.js("window.__context(" + (card % json.dumps("disk usage")) + ")")
     a.wait("!!document.querySelector('.menu')", "the snippet's right-click menu")
     a.js("window.__item('Delete\u2026')")
     a.wait("!" + CARDS + ".some(n => n.includes('disk'))", "deleted")
     assert a.js("window.__asked[window.__asked.length - 1]").startswith("Delete snippet?")
     a.js("document.querySelector('.snippets-toggle').click()")
-    print("7 snippet made, renamed and deleted from the snippets panel")
+    print("7 snippet made, renamed, set to save output and deleted from the snippets panel")
 
     # Workspace defaults.
     section(a, "Workspace")

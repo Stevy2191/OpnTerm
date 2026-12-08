@@ -22,6 +22,16 @@ bold = false            # also italic, underline
 scope = "match"         # or "line" for the whole line
 ```
 
+A profile can also say how its device pages long output, for **Send and save
+output**: the command that turns paging off, sent first, and a pattern for the
+pager's prompt, answered with a space if it shows anyway.
+
+```toml
+[paging]
+off = "terminal length 0"
+more = '-+ ?More ?-+'
+```
+
 Colour slots: `interface`, `up`, `down`, `ip`, `mac`, `vlan`, `log`, `prompt`,
 `error`, `warning`. Each skin gives every slot a colour, so slot rules fit any skin.
 Patterns use Rust's `regex` syntax (no look-around or back-references), which runs in

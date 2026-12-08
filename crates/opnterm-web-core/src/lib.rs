@@ -73,6 +73,7 @@ pub mod view;
 pub use fetch::FetchTransport;
 
 pub use opnterm_core as core;
+pub use opnterm_highlight::capture;
 pub use opnterm_proto as proto;
 pub use opnterm_ssh as ssh;
 pub use opnterm_sync as sync;

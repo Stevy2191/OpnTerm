@@ -2,6 +2,12 @@ version = 1
 id = "cisco-ios"
 name = "Cisco IOS"
 
+# Saving a command's output (#17): paging off for the session, and the
+# pager prompt answered with a space if it still shows.
+[paging]
+off = "terminal length 0"
+more = '-+ ?More ?-+'
+
 [[detect]]
 pattern = '^[\w.-]+(\(config[^)]*\))?[#>]\s*$'
 

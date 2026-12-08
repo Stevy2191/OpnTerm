@@ -527,6 +527,11 @@ pub struct Snippet {
     /// their host editor. Empty: every host.
     #[serde(default)]
     pub hosts: Vec<HostId>,
+    /// "Save output by default" (#17): its main action sends it and saves
+    /// what it prints to a file. Always written, so unticking it is not
+    /// undone by the unknown-field overlay.
+    #[serde(default)]
+    pub save_output: bool,
 }
 
 impl Snippet {

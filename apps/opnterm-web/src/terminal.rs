@@ -77,6 +77,9 @@ extern "C" {
     /// Whether the terminal is in application cursor mode.
     #[wasm_bindgen(method, js_name = appCursor)]
     fn app_cursor(this: &Term) -> bool;
+    /// The text of the line the cursor is on.
+    #[wasm_bindgen(method, js_name = cursorLine)]
+    fn cursor_line(this: &Term) -> String;
     /// `f([{ type, name, bytes }])` gets pasted or dropped images; `null`
     /// leaves them to the browser.
     #[wasm_bindgen(method, js_name = setImageHandler)]
@@ -154,6 +157,17 @@ struct Live {
     /// The terminal's callbacks: kept as long as it is.
     _callbacks: (OnData, OnResize, OnStyle, OnImages),
 }
+
+/// A command whose output is being saved (#17).
+struct Capturing {
+    capture: opnterm_web_core::capture::Capture,
+    started: f64,
+    done: Rc<dyn Fn(opnterm_web_core::capture::Outcome)>,
+    ticker: Option<IntervalHandle>,
+}
+
+/// How often a running capture is checked.
+const CAPTURE_TICK_MS: u64 = 100;
 
 /// Where a new tab goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +255,10 @@ pub struct Terms {
     /// Tabs the server refused at the session limit: the account's
     /// sessions, listed to end one (#116).
     pub limits: RwSignal<HashMap<u32, Limit>>,
+    /// "Send and save output..." picked in a snippet's menu (#17): the
+    /// snippets panel asks for the file name.
+    pub save_snippet: RwSignal<Option<opnterm_web_core::core::ids::SnippetId>>,
+    captures: StoredValue<HashMap<u32, Capturing>, LocalStorage>,
 }
 
 /// A tab's session-limit banner (#116).
@@ -285,6 +303,8 @@ impl Terms {
             styling: RwSignal::new(HashMap::new()),
             snippets_open: RwSignal::new(false),
             limits: RwSignal::new(HashMap::new()),
+            save_snippet: RwSignal::new(None),
+            captures: StoredValue::new_local(HashMap::new()),
             phone: narrow_screen(),
             dragging: RwSignal::new(None),
             sizes: RwSignal::new(HashMap::new()),
@@ -547,6 +567,95 @@ impl Terms {
             }
             None => false,
         }
+    }
+
+    /// Sends `command` to tab `id` and gives what it prints to `done`
+    /// (#17). False when the tab has no session or is saving already.
+    pub fn start_capture(
+        &self,
+        id: u32,
+        command: &str,
+        done: impl Fn(opnterm_web_core::capture::Outcome) + 'static,
+    ) -> bool {
+        if !self.has_session(id) || self.captures.with_value(|c| c.contains_key(&id)) {
+            return false;
+        }
+        let mut prompt = String::new();
+        self.with_term(id, |t| prompt = t.cursor_line());
+        let profile = self
+            .styling
+            .with_untracked(|s| s.get(&id).and_then(|s| s.profile.clone()))
+            .and_then(|p| opnterm_web_core::look::profile(&p));
+        let mut capture = opnterm_web_core::capture::Capture::new(&prompt, command, profile, 0);
+        let Some(first) = capture.start(0) else {
+            return false;
+        };
+        let terms = *self;
+        let ticker = set_interval_with_handle(
+            move || terms.capture_tick(id),
+            std::time::Duration::from_millis(CAPTURE_TICK_MS),
+        )
+        .ok();
+        self.captures.update_value(|c| {
+            c.insert(
+                id,
+                Capturing {
+                    capture,
+                    started: js_sys::Date::now(),
+                    done: Rc::new(done),
+                    ticker,
+                },
+            );
+        });
+        self.send_to(id, &first)
+    }
+
+    fn capture_now(c: &Capturing) -> u64 {
+        (js_sys::Date::now() - c.started).max(0.0) as u64
+    }
+
+    fn capture_tick(&self, id: u32) {
+        let step = self.captures.try_update_value(|c| {
+            c.get_mut(&id).and_then(|c| {
+                let now = Self::capture_now(c);
+                c.capture.tick(now)
+            })
+        });
+        self.capture_step(id, step.flatten());
+    }
+
+    fn capture_feed(&self, id: u32, data: &[u8]) {
+        let step = self.captures.try_update_value(|c| {
+            c.get_mut(&id).and_then(|c| {
+                let now = Self::capture_now(c);
+                c.capture.feed(data, now)
+            })
+        });
+        self.capture_step(id, step.flatten());
+    }
+
+    fn capture_step(&self, id: u32, step: Option<opnterm_web_core::capture::Step>) {
+        use opnterm_web_core::capture::Step;
+        match step {
+            Some(Step::Send(b)) => {
+                self.send_to(id, &b);
+            }
+            Some(Step::Done(outcome)) => self.capture_finish(id, Some(outcome)),
+            None => {}
+        }
+    }
+
+    /// Ends tab `id`'s capture: with `outcome`, or with what came so far
+    /// (the session ended).
+    fn capture_finish(&self, id: u32, outcome: Option<opnterm_web_core::capture::Outcome>) {
+        let Some(mut c) = self.captures.try_update_value(|c| c.remove(&id)).flatten() else {
+            return;
+        };
+        if let Some(t) = c.ticker.take() {
+            t.clear();
+        }
+        let outcome = outcome.unwrap_or_else(|| c.capture.stop());
+        (c.done)(outcome);
     }
 
     /// Whether tab `id` is a terminal with a session.
@@ -1030,8 +1139,12 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
     };
     let ask = page_ask(ctx, terms, workspace, id);
     let events: Rc<dyn Fn(Event)> = Rc::new(move |e| match e {
-        Event::Data(d) => terms.with_term(id, |t| t.print(&d)),
+        Event::Data(d) => {
+            terms.with_term(id, |t| t.print(&d));
+            terms.capture_feed(id, &d);
+        }
         Event::Closed(why) => {
+            terms.capture_finish(id, None);
             // The modes a full-screen program left on are undone, so the
             // reason shows on the main screen (#62).
             terms.with_term(id, |t| {

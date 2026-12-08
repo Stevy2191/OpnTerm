@@ -2209,6 +2209,7 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
     };
     // Only for these hosts (#103); empty: every host.
     let hosts = RwSignal::new(base.as_ref().map(|b| b.hosts.clone()).unwrap_or_default());
+    let save_output = RwSignal::new(base.as_ref().is_some_and(|b| b.save_output));
     let ws_hosts = move || {
         ctx.rev.track();
         let mut v: Vec<(HostId, String)> = ctx
@@ -2277,6 +2278,7 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
             return error.set(Some("Enter the commands to send.".into()));
         }
         let s = Snippet {
+            save_output: save_output.get_untracked(),
             hosts: hosts.get_untracked(),
             id: snippet_id,
             workspace: ws,
@@ -2376,6 +2378,15 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
             </select>
         </label>
         <p class="caption">"Offered only in these hosts\u{2019} terminals. None: every host."</p>
+        <label class="check">
+            <input
+                type="checkbox"
+                id="snippet-save-output"
+                prop:checked=move || save_output.get()
+                on:change=move |ev| save_output.set(event_target_checked(&ev))
+            />
+            "Save output by default (Send saves what it prints to a file)"
+        </label>
     };
     modal(Parts {
         title: Signal::derive(move || {

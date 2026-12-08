@@ -23,6 +23,7 @@ pub mod library;
 pub mod line_edit;
 pub mod metrics_page;
 pub mod networks;
+pub mod output_save;
 pub mod paths;
 pub mod prefs;
 pub mod profile_edit;

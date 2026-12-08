@@ -167,6 +167,7 @@ fn the_app_made_export_for_the_browser_test() {
             folders: vec![folder],
             hosts: vec![web, db],
             snippets: vec![Snippet {
+                save_output: false,
                 hosts: Vec::new(),
                 id: Default::default(),
                 workspace: ws,

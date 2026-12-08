@@ -5348,6 +5348,7 @@ dependencies = [
  "gpui_platform",
  "opnterm-connect",
  "opnterm-core",
+ "opnterm-highlight",
  "opnterm-proto",
  "opnterm-scan",
  "opnterm-skin",

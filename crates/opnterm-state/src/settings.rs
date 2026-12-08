@@ -226,6 +226,8 @@ pub struct Settings {
     pub discovery: DiscoveryPrefs,
     /// Settings > Appearance > Unlock animation.
     pub unlock_animation: UnlockAnimation,
+    /// Where each snippet's saved output goes (#17), this computer only.
+    pub snippet_output: crate::output_save::OutputPrefs,
 }
 
 impl Default for Settings {
@@ -267,6 +269,7 @@ impl Default for Settings {
             start_screen: StartScreen::Dashboard,
             dashboard: DashboardPrefs::default(),
             discovery: DiscoveryPrefs::default(),
+            snippet_output: Default::default(),
             unlock_animation: UnlockAnimation::MatchSkin,
         }
     }
@@ -381,6 +384,7 @@ const KNOWN: &[&str] = &[
     "dashboard",
     "discovery",
     "unlock_animation",
+    "snippet_output",
 ];
 
 /// A light or dark theme for "Match system": never "Match system" itself.
@@ -491,6 +495,7 @@ impl SettingsFile {
             unlock_animation: get("unlock_animation")
                 .and_then(Value::as_str)
                 .map_or(d.unlock_animation, UnlockAnimation::from_key),
+            snippet_output: crate::output_save::OutputPrefs::from_json(get("snippet_output")),
         };
         let version = get("version")
             .and_then(Value::as_u64)
@@ -558,6 +563,7 @@ impl SettingsFile {
             "dashboard": s.dashboard.to_json(),
             "discovery": s.discovery.to_json(),
             "unlock_animation": s.unlock_animation.key(),
+            "snippet_output": s.snippet_output.to_json(),
         });
         if let Value::Object(k) = known {
             obj.extend(k);

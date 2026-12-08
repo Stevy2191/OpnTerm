@@ -2,6 +2,11 @@ version = 1
 id = "junos"
 name = "Junos"
 
+# Saving a command's output (#17).
+[paging]
+off = "set cli screen-length 0"
+more = '-+\(more( \d+%)?\)-+'
+
 [[detect]]
 pattern = '^[\w.-]+@[\w.-]+[>#]\s*$'
 

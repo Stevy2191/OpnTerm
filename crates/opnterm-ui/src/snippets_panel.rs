@@ -36,6 +36,9 @@ pub enum SnippetsEvent {
         name: String,
         text: String,
         target: SendTarget,
+        /// "Send and save output" (#17): the snippet, to save what it
+        /// prints and remember where.
+        save: Option<SnippetId>,
     },
 }
 
@@ -165,9 +168,10 @@ impl SnippetsPanel {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
-    fn send(&mut self, s: Snippet, cx: &mut Context<Self>) {
+    fn send(&mut self, s: Snippet, save: bool, cx: &mut Context<Self>) {
         self.menu = None;
         let target = self.target;
+        let save = save.then_some(s.id);
         let vars = placeholders(&s.body);
         if vars.is_empty() {
             if let Ok(text) = render(&s.body, &Default::default()) {
@@ -175,6 +179,7 @@ impl SnippetsPanel {
                     name: s.name,
                     text,
                     target,
+                    save,
                 });
             }
             return;
@@ -190,7 +195,12 @@ impl SnippetsPanel {
                     if let Ok(text) = render(&body, &values) {
                         let name = name.clone();
                         let _ = this.update(cx, |_, cx| {
-                            cx.emit(SnippetsEvent::Send { name, text, target })
+                            cx.emit(SnippetsEvent::Send {
+                                name,
+                                text,
+                                target,
+                                save,
+                            })
                         });
                     }
                 },
@@ -202,7 +212,13 @@ impl SnippetsPanel {
 
     fn card(&self, s: &Snippet, cx: &mut Context<Self>, theme: &Theme) -> AnyElement {
         let id = s.id;
-        let send_label = theme.strings.get("send", false).to_string();
+        // "Save output by default" (#17) makes saving the main action.
+        let saves = s.save_output;
+        let send_label = if saves {
+            "Save output".to_string()
+        } else {
+            theme.strings.get("send", false).to_string()
+        };
         let colors = crate::chrome::card_colors(theme);
         let mut body = div()
             .flex()
@@ -264,7 +280,9 @@ impl SnippetsPanel {
                         .h(px(24.0))
                         .px(px(10.0))
                         .text_size(px(11.5))
-                        .on_click(cx.listener(move |this, _, _, cx| this.send(send.clone(), cx))),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.send(send.clone(), saves, cx)),
+                        ),
                     ),
             )
             .child(body)
@@ -305,6 +323,8 @@ impl SnippetsPanel {
                 .hover(|h| h.bg(theme.accent_soft))
                 .child(label)
         };
+        let other = s.clone();
+        let saves = s.save_output;
         let (e, d, x) = (s.clone(), s.clone(), s);
         let menu = div()
             .flex()
@@ -320,6 +340,17 @@ impl SnippetsPanel {
                 this.menu = None;
                 cx.notify();
             }))
+            .child(
+                item(
+                    "snippet-save",
+                    if saves {
+                        "Send without saving".into()
+                    } else {
+                        "Send and save output\u{2026}".into()
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.send(other.clone(), !saves, cx))),
+            )
             .child(item("snippet-edit", "Edit\u{2026}".into()).on_click(
                 cx.listener(move |this, _, _, cx| this.open_editor(Some(e.clone()), None, cx)),
             ))

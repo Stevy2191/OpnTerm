@@ -106,6 +106,29 @@ pub enum TerminalEvent {
     /// copies them to the server and types their paths
     /// ([`TerminalView::pasted`]).
     PasteImages(Vec<(&'static str, Vec<u8>)>),
+    /// A capture started with [`TerminalView::start_capture`] ended
+    /// (#17): its tag and the output.
+    CaptureDone {
+        tag: u64,
+        outcome: opnterm_highlight::capture::Outcome,
+    },
+}
+
+/// How often a running capture is checked.
+const CAPTURE_TICK: Duration = Duration::from_millis(100);
+
+/// A command whose output is being saved (#17).
+struct CaptureRun {
+    tag: u64,
+    capture: opnterm_highlight::capture::Capture,
+    started: Instant,
+    _ticker: Task<()>,
+}
+
+impl CaptureRun {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
 }
 
 /// How long a tab must be quiet before "Alert when quiet" fires.
@@ -216,6 +239,8 @@ pub struct TerminalView {
     _bar_timer: Task<()>,
     /// The host's CPU, memory and `/` for the status bar.
     host_stats: HostStatsPoll,
+    /// A command whose output is being saved (#17).
+    capture: Option<CaptureRun>,
 }
 
 /// How often the active tab asks its host for the status bar's figures.
@@ -378,6 +403,7 @@ impl TerminalView {
             in_tmux: false,
             sudo_password: None,
             sudo_offer: false,
+            capture: None,
             sudo_quiet: false,
             mouse_held: None,
             log_name: THIS_COMPUTER_TITLE.into(),
@@ -1210,6 +1236,78 @@ impl TerminalView {
         self.send_bytes(bytes);
     }
 
+    /// Sends `command` (one or more lines) and saves what it prints (#17):
+    /// the line the cursor is on is taken for the prompt, the tab's
+    /// highlighting profile gives the paging. [`TerminalEvent::CaptureDone`]
+    /// comes with `tag` when it ends. False when the tab has ended or is
+    /// capturing already.
+    pub fn start_capture(&mut self, tag: u64, command: &str, cx: &mut Context<Self>) -> bool {
+        if self.closed.is_some() || self.outbox.is_none() || self.capture.is_some() {
+            return false;
+        }
+        let prompt = self.model.cursor_line();
+        let lib = Profiles::lib(cx);
+        let profile = self.hl.choice.id().and_then(|id| lib.get(id)).cloned();
+        let mut capture =
+            opnterm_highlight::capture::Capture::new(&prompt, command, profile.as_ref(), 0);
+        let Some(first) = capture.start(0) else {
+            return false;
+        };
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CAPTURE_TICK).await;
+                let going = this.update(cx, |v, cx| v.tick_capture(cx)).unwrap_or(false);
+                if !going {
+                    break;
+                }
+            }
+        });
+        self.capture = Some(CaptureRun {
+            tag,
+            capture,
+            started: Instant::now(),
+            _ticker: ticker,
+        });
+        self.send_bytes(first);
+        true
+    }
+
+    /// Whether a capture is running.
+    pub fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Checks the running capture; false once there is none.
+    fn tick_capture(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(run) = self.capture.as_mut() else {
+            return false;
+        };
+        let now = run.now_ms();
+        let step = run.capture.tick(now);
+        self.capture_step(step, cx);
+        self.capture.is_some()
+    }
+
+    fn capture_step(
+        &mut self,
+        step: Option<opnterm_highlight::capture::Step>,
+        cx: &mut Context<Self>,
+    ) {
+        use opnterm_highlight::capture::Step;
+        match step {
+            Some(Step::Send(b)) => self.send_bytes(b),
+            Some(Step::Done(outcome)) => {
+                if let Some(run) = self.capture.take() {
+                    cx.emit(TerminalEvent::CaptureDone {
+                        tag: run.tag,
+                        outcome,
+                    });
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Traffic over the last minute.
     pub fn throughput(&self) -> Throughput {
         let now = Instant::now();
@@ -1268,6 +1366,11 @@ impl TerminalView {
                 .borrow_mut()
                 .record(Instant::now(), batch.data.len(), 0);
             self.model.feed(&batch.data);
+            if let Some(run) = self.capture.as_mut() {
+                let now = run.now_ms();
+                let step = run.capture.feed(&batch.data, now);
+                self.capture_step(step, cx);
+            }
             // Written on the log's own thread; never blocks the UI.
             if let Some(log) = &self.log {
                 log.write(&batch.data);
@@ -1302,6 +1405,13 @@ impl TerminalView {
             self.check_sudo_prompt();
         }
         if let Some(reason) = batch.closed {
+            if let Some(mut run) = self.capture.take() {
+                let outcome = run.capture.stop();
+                cx.emit(TerminalEvent::CaptureDone {
+                    tag: run.tag,
+                    outcome,
+                });
+            }
             let text = close_reason_text(&reason);
             self.closed_at = Some((text.clone(), chrono::Local::now()));
             self.closed = Some(text.clone());

@@ -523,6 +523,12 @@ globalThis.opntermTerm = {
       setHighlighter(fn) { hl.set(fn); hl.all(); },
       rehighlight() { hl.all(); },
       appCursor() { return term.modes.applicationCursorKeysMode; },
+      // The text of the line the cursor is on (the prompt, #17).
+      cursorLine() {
+        const b = term.buffer.active;
+        const line = b.getLine(b.baseY + b.cursorY);
+        return line ? line.translateToString(true) : "";
+      },
       // fn([{ type, name, bytes }]) for pasted or dropped images; null: off.
       setImageHandler(fn) { clip.onImages = fn; },
       notice(text) { notice(el, text); },

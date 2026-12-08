@@ -26,6 +26,8 @@ pub struct ProfileDraft {
     pub name: String,
     pub detect: Vec<DetectRule>,
     pub rules: Vec<Rule>,
+    /// Kept as it was (the editor has no fields for it yet).
+    pub paging: Option<opnterm_highlight::Paging>,
 }
 
 impl ProfileDraft {
@@ -35,6 +37,7 @@ impl ProfileDraft {
             name: p.name.clone(),
             detect: p.detect.clone(),
             rules: p.rules.clone(),
+            paging: p.paging.clone(),
         }
     }
 
@@ -45,6 +48,7 @@ impl ProfileDraft {
             name: name.to_string(),
             detect: Vec::new(),
             rules: Vec::new(),
+            paging: None,
         }
     }
 
@@ -148,6 +152,7 @@ impl ProfileDraft {
             name: self.name.trim().to_string(),
             detect: self.detect.clone(),
             rules: self.rules.clone(),
+            paging: self.paging.clone(),
         }
     }
 }

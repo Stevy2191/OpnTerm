@@ -288,6 +288,15 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sends the text `{port}`
 - A snippet can be shown for one device type only; snippets are stored in the
   encrypted vault and included in whole-workspace exports
+- **Send and save output** (#17), in a snippet's menu: sends it and saves what it
+  prints to a file, one per tab when sent to several (a config backup of every switch
+  at once). Choose the folder and a file name pattern with `{host}`, `{folder}` (the
+  host's folders in OpnTerm), `{date}` and `{time}`; a `/` in the pattern makes
+  folders, and an existing file is never replaced (`-2` is added). The folder and
+  pattern are remembered per snippet on this computer. The output ends when the
+  prompt comes back and the tab is quiet; Cisco IOS and Junos turn paging off first
+  and answer `--More--`. **Save output by default** in the snippet's editor makes
+  saving its main button. The web page saves each output as a download
 
 **SSH**
 - Password, private key, keyboard-interactive, and SSH agent sign-in

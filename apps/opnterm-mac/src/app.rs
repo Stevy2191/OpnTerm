@@ -426,6 +426,44 @@ struct FilesTab {
     host: HostId,
 }
 
+/// One tab's part of "Send and save output" (#17).
+struct CaptureJob {
+    batch: u64,
+    folder: std::path::PathBuf,
+    pattern: String,
+    vars: opnterm_core::output_name::NameVars,
+}
+
+/// One "Send and save output": what is left and what came of it.
+#[derive(Default)]
+struct CaptureBatch {
+    left: usize,
+    folder: std::path::PathBuf,
+    saved: Vec<std::path::PathBuf>,
+    /// Ended without the prompt coming back (saved anyway).
+    no_prompt: usize,
+    failed: Vec<String>,
+}
+
+/// The toast when a "Send and save output" is done.
+fn save_output_summary(b: &CaptureBatch) -> String {
+    let mut note = match b.saved.as_slice() {
+        [] => String::new(),
+        [one] => format!("Saved {}.", one.display()),
+        many => format!("Saved {} files in {}.", many.len(), b.folder.display()),
+    };
+    if b.no_prompt > 0 {
+        note.push_str(&format!(
+            " {} did not show the prompt again, so may be cut short.",
+            b.no_prompt
+        ));
+    }
+    if !b.failed.is_empty() {
+        note.push_str(&format!(" Could not save: {}.", b.failed.join("; ")));
+    }
+    note.trim().to_string()
+}
+
 /// The host a tab connects to.
 #[derive(Clone)]
 struct HostTab {
@@ -467,6 +505,11 @@ struct Shell {
     modals: Entity<ModalLayer>,
     prompts: async_channel::Sender<PromptRequest>,
     host_tabs: HashMap<TabId, HostTab>,
+    /// "Send and save output" (#17): running captures by tag, and their
+    /// batches.
+    capture_jobs: HashMap<u64, CaptureJob>,
+    capture_batches: HashMap<u64, CaptureBatch>,
+    next_capture: u64,
     /// Hosts opened with quick connect (not saved), by id: their tabs plan
     /// their connections from here.
     quick_hosts: HashMap<HostId, opnterm_core::model::Host>,
@@ -729,6 +772,9 @@ impl Shell {
             modals,
             prompts,
             host_tabs: HashMap::new(),
+            capture_jobs: HashMap::new(),
+            capture_batches: HashMap::new(),
+            next_capture: 0,
             quick_hosts: HashMap::new(),
             files_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
@@ -1149,6 +1195,7 @@ impl Shell {
                             name: sn.name,
                             text,
                             target: SendTarget::ThisTab,
+                            save: None,
                         },
                         cx,
                     ),
@@ -1175,7 +1222,12 @@ impl Shell {
     /// Sends a snippet's text to the tabs it targets, asking first when it
     /// goes to more than one.
     fn snippets_event(&mut self, ev: &SnippetsEvent, cx: &mut Context<Self>) {
-        let SnippetsEvent::Send { name, text, target } = ev;
+        let SnippetsEvent::Send {
+            name,
+            text,
+            target,
+            save,
+        } = ev;
         let plan = {
             let terminals = &self.content.terminals;
             plan_send(self.workbench.read(cx), *target, &|t| {
@@ -1189,6 +1241,10 @@ impl Shell {
             };
             self.snippets
                 .update(cx, |p, cx| p.show_toast(note.into(), cx));
+            return;
+        }
+        if let Some(snippet) = *save {
+            self.ask_save_output(snippet, name, text, plan, cx);
             return;
         }
         let bytes = to_wire(text);
@@ -1233,6 +1289,195 @@ impl Shell {
             }
         }
         let note = send_summary(sent, skipped);
+        self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
+    }
+
+    /// What `{host}` and `{folder}` are for a tab (#17): its host's name
+    /// and folders, or the tab's title for a local or quick tab.
+    fn name_vars(&self, tab: TabId, cx: &App) -> opnterm_core::output_name::NameVars {
+        let now = chrono::Local::now();
+        let mut vars = opnterm_core::output_name::NameVars {
+            host: String::new(),
+            folder: Vec::new(),
+            date: now.format("%Y-%m-%d").to_string(),
+            time: now.format("%H-%M-%S").to_string(),
+        };
+        let found = self.host_tabs.get(&tab).and_then(|ht| {
+            let snap = self.data.read(cx).snapshot(ht.workspace)?;
+            let host = snap.hosts.iter().find(|h| h.id == ht.host)?;
+            let mut folders: Vec<String> =
+                opnterm_core::inherit::folder_chain(&snap.folders, host.folder)
+                    .into_iter()
+                    .map(|f| f.name.clone())
+                    .collect();
+            folders.reverse();
+            Some((host.name.clone(), folders))
+        });
+        match found {
+            Some((host, folder)) => {
+                vars.host = host;
+                vars.folder = folder;
+            }
+            None => {
+                vars.host = self
+                    .workbench
+                    .read(cx)
+                    .tab(tab)
+                    .map_or_else(|| "terminal".to_string(), |t| t.title.clone());
+            }
+        }
+        vars
+    }
+
+    /// "Send and save output..." (#17): asks where, then sends to each tab
+    /// and saves what it prints.
+    fn ask_save_output(
+        &mut self,
+        snippet: opnterm_core::ids::SnippetId,
+        name: &str,
+        text: &str,
+        plan: opnterm_state::SendPlan,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(first) = plan.send_to.first().copied() else {
+            self.snippets.update(cx, |p, cx| {
+                p.show_toast("Every target tab has disconnected.".into(), cx)
+            });
+            return;
+        };
+        let n = plan.send_to.len();
+        let mut targets = if n == 1 {
+            "To this tab.".to_string()
+        } else {
+            format!("To {n} tabs, a file each.")
+        };
+        if plan.skipped_disconnected > 0 {
+            targets.push_str(&format!(
+                " {} disconnected skipped.",
+                plan.skipped_disconnected
+            ));
+        }
+        let place = AppSettings::get(cx).snippet_output.place(snippet);
+        let sample = self.name_vars(first, cx);
+        let this = cx.weak_entity();
+        let text = text.to_string();
+        let view = cx.new(|cx| {
+            opnterm_ui::snippet_dialogs::SaveOutputDialog::new(
+                name,
+                targets,
+                place,
+                sample,
+                move |place, cx| {
+                    AppSettings::update_quietly(cx, |s| {
+                        s.snippet_output.remember(snippet, place.clone())
+                    });
+                    let (plan, text) = (plan.clone(), text.clone());
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.start_save_output(&plan, &text, place, cx)
+                    });
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn start_save_output(
+        &mut self,
+        plan: &opnterm_state::SendPlan,
+        text: &str,
+        place: opnterm_state::output_save::SavePlace,
+        cx: &mut Context<Self>,
+    ) {
+        self.next_capture += 1;
+        let batch = self.next_capture;
+        let mut started = 0;
+        let mut busy = 0;
+        for tab in &plan.send_to {
+            let Some(view) = self.content.terminals.get(tab).cloned() else {
+                continue;
+            };
+            self.next_capture += 1;
+            let tag = self.next_capture;
+            let vars = self.name_vars(*tab, cx);
+            if view.update(cx, |v, cx| v.start_capture(tag, text, cx)) {
+                self.capture_jobs.insert(
+                    tag,
+                    CaptureJob {
+                        batch,
+                        folder: place.folder.clone().into(),
+                        pattern: place.pattern.clone(),
+                        vars,
+                    },
+                );
+                started += 1;
+            } else {
+                busy += 1;
+            }
+        }
+        if started == 0 {
+            let note = if busy > 0 {
+                "That tab is still saving the last output, or has disconnected."
+            } else {
+                "No terminal tab to send to."
+            };
+            self.snippets
+                .update(cx, |p, cx| p.show_toast(note.into(), cx));
+            return;
+        }
+        self.capture_batches.insert(
+            batch,
+            CaptureBatch {
+                left: started,
+                folder: place.folder.clone().into(),
+                ..Default::default()
+            },
+        );
+        let note = if started == 1 {
+            "Saving the output\u{2026}".to_string()
+        } else {
+            format!("Saving the output of {started} tabs\u{2026}")
+        };
+        self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
+    }
+
+    /// A tab's capture ended: writes its file, and reports when the whole
+    /// batch is done.
+    fn capture_done(
+        &mut self,
+        tag: u64,
+        outcome: &opnterm_highlight::capture::Outcome,
+        cx: &mut Context<Self>,
+    ) {
+        use opnterm_highlight::capture::Ending;
+        let Some(job) = self.capture_jobs.remove(&tag) else {
+            return;
+        };
+        let written = opnterm_core::output_name::expand(&job.pattern, &job.vars)
+            .map_err(std::io::Error::other)
+            .and_then(|parts| {
+                opnterm_state::output_save::write_output(&job.folder, &parts, &outcome.text)
+            });
+        let Some(b) = self.capture_batches.get_mut(&job.batch) else {
+            return;
+        };
+        b.left = b.left.saturating_sub(1);
+        match written {
+            Ok(path) => {
+                b.saved.push(path);
+                if outcome.ending != Ending::Prompt {
+                    b.no_prompt += 1;
+                }
+            }
+            Err(e) => b.failed.push(format!("{}: {e}", job.vars.host)),
+        }
+        if b.left > 0 {
+            return;
+        }
+        let Some(b) = self.capture_batches.remove(&job.batch) else {
+            return;
+        };
+        let note = save_output_summary(&b);
         self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
     }
 
@@ -1981,6 +2226,7 @@ impl Shell {
             TerminalEvent::EndServerSessions(ids) => {
                 self.end_then_connect(tab, ids.clone(), cx);
             }
+            TerminalEvent::CaptureDone { tag, outcome } => self.capture_done(*tag, outcome, cx),
             TerminalEvent::ConnectHere => {
                 self.server_tabs.direct_once.insert(tab);
                 let size = view.read(cx).size();
