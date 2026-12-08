@@ -1422,18 +1422,36 @@ impl SidebarView {
                                 .items_center()
                                 .gap(px(10.0))
                                 .children(mark)
-                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                                .when_some(*badge, |d, badge| {
-                                    d.child(
+                                // A server-run host gets a small server icon
+                                // before its name, where the row's buttons
+                                // never cover it (#119).
+                                .child(
                                     div()
-                                        .id(("host-server", index))
-                                        .child(crate::widgets::pill(badge, theme.accent, theme))
-                                        .tooltip(tooltip(
-                                            "Server sessions: the server runs this host\u{2019}s \
-                                                 sessions when it can be reached",
-                                        )),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .when(badge.is_some(), |d| {
+                                            d.child(
+                                                div()
+                                                    .id(("host-server", index))
+                                                    .flex_shrink_0()
+                                                    .child(crate::device_icons::host_icon(
+                                                        opnterm_core::about::Icon::Server,
+                                                        theme.accent,
+                                                        12.0,
+                                                    ))
+                                                    .tooltip(tooltip(
+                                                        "Server sessions: the server runs this \
+                                                         host\u{2019}s sessions when it can be \
+                                                         reached",
+                                                    )),
+                                            )
+                                        })
+                                        .child(div().min_w_0().truncate().child(name.clone())),
                                 )
-                                })
                                 .children(
                                     self.tunnels
                                         .get(&hid)
