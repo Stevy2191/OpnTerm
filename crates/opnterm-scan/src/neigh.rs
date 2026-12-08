@@ -506,6 +506,7 @@ pub fn attach_neighbours(
     for d in devices.iter_mut() {
         if let Some(&mac) = macs.get(&d.addr) {
             d.mac = Some(mac);
+            d.mac_source = Some(crate::MacSource::Neighbour);
             d.vendor = vendor_of(mac);
         }
     }
@@ -528,6 +529,7 @@ pub fn attach_neighbours(
         }
         devices.push(Device {
             mac: Some(mac),
+            mac_source: Some(crate::MacSource::Neighbour),
             vendor: vendor_of(mac),
             arp_only: true,
             ..Device::new(addr)

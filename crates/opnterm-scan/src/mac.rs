@@ -76,6 +76,35 @@ impl FromStr for MacAddr {
     }
 }
 
+/// Where a device's MAC address came from (#54). The order is the
+/// priority: a better source replaces what a worse one gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MacSource {
+    /// This computer's neighbour table (a directly attached subnet).
+    Neighbour,
+    /// The device's own SNMP: the interface that has the scanned address.
+    DeviceSnmp,
+    /// A router's ARP table, read over SNMP.
+    RouterArp,
+    /// The device's NetBIOS node status (Windows PCs, Samba).
+    NetBios,
+    /// The device's UPnP description.
+    Upnp,
+}
+
+impl MacSource {
+    /// For the details pane: "from the router's ARP table".
+    pub fn label(self) -> &'static str {
+        match self {
+            MacSource::Neighbour => "from this computer's neighbour table",
+            MacSource::DeviceSnmp => "from the device (SNMP)",
+            MacSource::RouterArp => "from the router's ARP table",
+            MacSource::NetBios => "from the device (NetBIOS)",
+            MacSource::Upnp => "from the device (UPnP)",
+        }
+    }
+}
+
 /// Who made a device, from its MAC address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Vendor {

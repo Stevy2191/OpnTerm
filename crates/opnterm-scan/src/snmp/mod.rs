@@ -415,6 +415,12 @@ impl Client {
 
     /// Every row under `root`, in order.
     pub async fn walk(&mut self, root: &[u32]) -> Result<Walk, Error> {
+        self.walk_at_most(root, MAX_ROWS).await
+    }
+
+    /// The first `max` rows under `root` (at most [`MAX_ROWS`]), in order.
+    pub async fn walk_at_most(&mut self, root: &[u32], max: usize) -> Result<Walk, Error> {
+        let max = max.min(MAX_ROWS);
         let mut out: Walk = Vec::new();
         let mut from: Oid = root.to_vec();
         loop {
@@ -430,7 +436,7 @@ impl Client {
                 }
                 from = o.clone();
                 out.push((o, v));
-                if out.len() >= MAX_ROWS {
+                if out.len() >= max {
                     return Ok(out);
                 }
             }

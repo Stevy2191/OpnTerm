@@ -57,7 +57,7 @@ const THIS_COMPUTER: &str = if cfg!(target_os = "macos") {
 };
 
 pub use banner::HttpInfo;
-pub use mac::{MacAddr, Vendor, vendor_of};
+pub use mac::{MacAddr, MacSource, Vendor, vendor_of};
 pub use names::{NameSource, UpnpInfo, best_name};
 pub use neigh::{Neighbour, attach_neighbours};
 pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
@@ -271,8 +271,11 @@ pub struct Device {
     pub http: Vec<HttpInfo>,
     /// Probed ports that accepted a connection, ascending.
     pub open_ports: Vec<u16>,
-    /// From the neighbour table; only for a directly attached subnet.
+    /// From the neighbour table on a directly attached subnet; across a
+    /// router, from SNMP, NetBIOS or UPnP (#54).
     pub mac: Option<MacAddr>,
+    /// Where `mac` came from.
+    pub mac_source: Option<MacSource>,
     /// From `mac`.
     pub vendor: Option<Vendor>,
     /// Found only through the neighbour table: it answered ARP but neither
@@ -300,6 +303,7 @@ impl Device {
             http: Vec::new(),
             open_ports: Vec::new(),
             mac: None,
+            mac_source: None,
             vendor: None,
             arp_only: false,
         }
@@ -508,7 +512,19 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
                         .map(|p| (d.addr, *p))
                 })
                 .collect(),
+            routers: Vec::new(),
         };
+        let mut plan = plan;
+        // A routed subnet: this computer's gateways may know its devices'
+        // MACs (their ARP tables, over SNMP, #54).
+        if plan.snmp.is_some() && plan.multicast_if.is_none() {
+            plan.routers = tokio::task::spawn_blocking(netinfo::gateways)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|g| g.addr)
+                .collect();
+        }
         look_up_names(&mut devices, plan, &events).await;
     }
     let _ = events

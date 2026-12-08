@@ -82,6 +82,9 @@ pub struct UpnpInfo {
     pub model_number: Option<String>,
     /// `urn:schemas-upnp-org:device:MediaRenderer:1`.
     pub device_type: Option<String>,
+    /// The `<macAddress>` some devices publish (#54), when it reads as a
+    /// single device's MAC.
+    pub mac: Option<crate::MacAddr>,
 }
 
 impl UpnpInfo {
@@ -232,6 +235,9 @@ pub enum Finding {
     Http(crate::banner::HttpInfo),
     /// The model it announces over Bonjour (`MacBookPro18,3`).
     Model(String),
+    /// Its MAC address and where it came from (#54); a better source
+    /// replaces a worse one, and only a single device's address is kept.
+    Mac(crate::MacAddr, crate::MacSource),
 }
 
 /// Applies a finding to `d`. Returns whether anything changed.
@@ -332,6 +338,22 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             }
             changed
         }
+        Finding::Mac(mac, source) => {
+            if !mac.is_unicast() {
+                return false;
+            }
+            // A MAC without a source came from the neighbour table.
+            let had = d
+                .mac
+                .map(|_| d.mac_source.unwrap_or(crate::MacSource::Neighbour));
+            if had.is_some_and(|h| h <= source) {
+                return false;
+            }
+            d.mac = Some(mac);
+            d.mac_source = Some(source);
+            d.vendor = crate::vendor_of(mac);
+            true
+        }
     }
 }
 
@@ -349,6 +371,9 @@ pub(crate) struct Plan {
     pub snmp: Option<String>,
     /// Open web ports to read a page from (see [`crate::banner`]).
     pub http: Vec<(Ipv4Addr, u16)>,
+    /// Routers to read the ARP table of over SNMP, besides the devices
+    /// found that route (this computer's gateways, for a routed subnet).
+    pub routers: Vec<Ipv4Addr>,
 }
 
 pub(crate) type Tx = mpsc::Sender<(Ipv4Addr, Finding)>;
@@ -359,7 +384,7 @@ pub(crate) async fn lookup(plan: Plan, tx: Tx) {
     let addrs = &plan.addrs;
     let snmp = async {
         if let Some(c) = &plan.snmp {
-            snmp::lookup(addrs, &known, c, &tx).await;
+            snmp::lookup(addrs, &known, c, &plan.routers, &tx).await;
         }
     };
     let dns = async {

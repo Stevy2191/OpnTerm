@@ -227,6 +227,10 @@ pub struct Device {
     pub open_ports: Vec<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// Where `mac` came from, in words ("from the router's ARP table",
+    /// #54); none for this computer's neighbour table and older servers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
     /// Found only in the neighbour table (it answered ARP, nothing else).

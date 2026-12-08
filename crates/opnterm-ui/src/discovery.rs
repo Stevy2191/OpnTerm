@@ -2093,8 +2093,10 @@ impl DiscoveryView {
                     theme,
                 )
                 .tooltip(tooltip(
-                    "SNMP v2c sends the community in clear text to each device found. It is \
-                     used for this scan only and never saved.",
+                    "SNMP v2c sends the community in clear text to each device found, and to \
+                     this computer's gateway for a subnet behind a router. It gives names, and \
+                     MAC addresses across routers. It is used for this scan only and never \
+                     saved.",
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.snmp = !this.snmp;
@@ -3142,9 +3144,14 @@ impl DiscoveryView {
             .child(section("Hardware"))
             .child(line(
                 "MAC address",
-                d.mac
-                    .clone()
-                    .unwrap_or_else(|| "\u{2014} (only on a directly attached network)".into()),
+                match (&d.mac, &d.mac_source) {
+                    (Some(m), Some(from)) => format!("{m} ({from})"),
+                    (Some(m), None) => m.clone(),
+                    // #54: across a router, SNMP or NetBIOS may tell.
+                    (None, _) => {
+                        "\u{2014} (across a router, only from SNMP, NetBIOS or UPnP)".into()
+                    }
+                },
             ))
             .child(line(
                 "Manufacturer",

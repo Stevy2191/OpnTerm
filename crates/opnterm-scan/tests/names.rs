@@ -315,6 +315,8 @@ fn netbios_query_and_reply() {
     let st = netbios::parse_status(&windows_pc(), Some(0x1234)).unwrap();
     assert_eq!(st.name.as_deref(), Some("DESKTOP-7Q2LM"));
     assert_eq!(st.workgroup.as_deref(), Some("WORKGROUP"));
+    // The unit ID after the names: the adapter's MAC (#54).
+    assert_eq!(st.mac, Some("00:15:5d:01:02:03".parse().unwrap()));
     // Another scan's id is ignored.
     assert_eq!(netbios::parse_status(&windows_pc(), Some(0x4321)), None);
 

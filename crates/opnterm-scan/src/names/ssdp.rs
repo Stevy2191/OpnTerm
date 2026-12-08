@@ -188,6 +188,7 @@ enum Field {
     ModelName,
     ModelNumber,
     DeviceType,
+    MacAddress,
 }
 
 impl Field {
@@ -198,17 +199,24 @@ impl Field {
             b"modelName" => Field::ModelName,
             b"modelNumber" => Field::ModelNumber,
             b"deviceType" => Field::DeviceType,
+            b"macAddress" => Field::MacAddress,
             _ => return None,
         })
     }
 
-    fn slot(self, info: &mut UpnpInfo) -> &mut Option<String> {
+    fn slot<'a>(
+        self,
+        info: &'a mut UpnpInfo,
+        mac: &'a mut Option<String>,
+    ) -> &'a mut Option<String> {
         match self {
             Field::FriendlyName => &mut info.friendly_name,
             Field::Manufacturer => &mut info.manufacturer,
             Field::ModelName => &mut info.model_name,
             Field::ModelNumber => &mut info.model_number,
             Field::DeviceType => &mut info.device_type,
+            // Read as text, then parsed (see `parse_description`).
+            Field::MacAddress => mac,
         }
     }
 }
@@ -224,6 +232,7 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
     let text = std::str::from_utf8(xml).ok()?;
     let mut reader = quick_xml::Reader::from_str(text.trim_start_matches('\u{feff}'));
     let mut info = UpnpInfo::default();
+    let mut mac: Option<String> = None;
     let mut path: Vec<Vec<u8>> = Vec::new();
     // The field being read, its text so far, and whether it is usable.
     let mut cur: Option<(Field, String, bool)> = None;
@@ -238,7 +247,7 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
                     && path[0] == b"root"
                     && path[1] == b"device"
                     && let Some(f) = Field::of(&name)
-                    && f.slot(&mut info).is_none()
+                    && f.slot(&mut info, &mut mac).is_none()
                 {
                     cur = Some((f, String::new(), true));
                 }
@@ -259,7 +268,7 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
                     } else {
                         clean_text(&s, max)
                     };
-                    *f.slot(&mut info) = v;
+                    *f.slot(&mut info, &mut mac) = v;
                 }
                 path.pop();
             }
@@ -299,7 +308,26 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
             Ok(_) => {}
         }
     }
+    info.mac = mac.as_deref().and_then(parse_mac);
     (!info.is_empty()).then_some(info)
+}
+
+/// A MAC as devices write it: `a4:83:e7:01:02:03`, `A4-83-E7-01-02-03` or
+/// `A483E7010203`; only a single device's address.
+fn parse_mac(s: &str) -> Option<crate::MacAddr> {
+    let s = s.trim();
+    let mac = match s.parse::<crate::MacAddr>() {
+        Ok(m) => m,
+        Err(()) if s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            let mut b = [0u8; 6];
+            for (i, x) in b.iter_mut().enumerate() {
+                *x = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+            }
+            crate::MacAddr(b)
+        }
+        Err(()) => return None,
+    };
+    mac.is_unicast().then_some(mac)
 }
 
 /// Fetches a description: plain HTTP/1.0 (so no keep-alive), within
@@ -407,6 +435,9 @@ async fn search(
             Some(r) = fetches.join_next(), if !fetches.is_empty() => {
                 if let Ok((from, Some(info))) = r {
                     tried.entry(from).or_default().1 = true;
+                    if let Some(m) = info.mac {
+                        let _ = tx.send((from, Finding::Mac(m, crate::MacSource::Upnp))).await;
+                    }
                     let _ = tx.send((from, Finding::Upnp(info))).await;
                 }
             }

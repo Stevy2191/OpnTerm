@@ -33,6 +33,7 @@ pub fn to_wire(d: &DiscoveredDevice) -> Device {
         rtt_us: d.rtt_us,
         open_ports: d.open_ports.clone(),
         mac: d.mac.clone(),
+        mac_source: d.mac_source.clone(),
         vendor: d.vendor.clone(),
         arp_only: d.arp_only,
         first_seen_ms: d.first_seen,
@@ -116,6 +117,7 @@ fn fields(d: &Device) -> Option<DiscoveredDevice> {
         rtt_us: d.rtt_us,
         open_ports: d.open_ports.clone(),
         mac: d.mac.clone(),
+        mac_source: d.mac_source.clone(),
         vendor: d.vendor.clone(),
         arp_only: d.arp_only,
         first_seen: d.first_seen_ms,
@@ -191,6 +193,13 @@ mod tests {
         assert_eq!(back.open_ports, d.open_ports);
         assert_eq!(back.web, d.web);
         assert_eq!(back.kind(), d.kind());
+        assert_eq!(back.mac_source, None);
+        let mut routed = d.clone();
+        routed.mac_source = Some("from the router's ARP table".into());
+        assert_eq!(
+            from_wire(&to_wire(&routed)).unwrap().mac_source,
+            routed.mac_source
+        );
         // And through JSON.
         let json = serde_json::to_string(&w).unwrap();
         let again: Device = serde_json::from_str(&json).unwrap();

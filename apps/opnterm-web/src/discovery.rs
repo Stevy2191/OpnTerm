@@ -827,7 +827,10 @@ fn ScanBar(status: Status) -> impl IntoView {
                         on:input=move |ev| d.ports.set(event_target_value(&ev))
                     />
                 </label>
-                <label class="field disc-snmp">
+                <label
+                    class="field disc-snmp"
+                    title="Asks the devices found, and the server's gateway for a subnet behind a router, for names and MAC addresses"
+                >
                     <span class="caption">"SNMP community (this scan only)"</span>
                     <input
                         id="disc-snmp"

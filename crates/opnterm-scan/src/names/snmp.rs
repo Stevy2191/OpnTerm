@@ -3,22 +3,65 @@
 //! switches, printers and UPSes. Off unless the user turns it on for a
 //! scan, with the community string they give (it is never logged).
 //!
+//! MAC addresses across routers (#54), from the devices that answered:
+//! - each device's own: the interface that has the scanned address
+//!   (`ipAdEntIfIndex`, or `ipAddressIfIndex`), then that interface's
+//!   `ifPhysAddress`;
+//! - the ARP tables of the routers among them (`ipForwarding` is 1) and of
+//!   this computer's gateways for a routed subnet: `ipNetToPhysicalPhysAddress`,
+//!   or `ipNetToMediaPhysAddress` on older devices. A MAC that answers for
+//!   more than a few of the scanned addresses (proxy ARP, a next hop) is
+//!   not used.
+//!
 //! The BER ([`crate::snmp::ber`]) is shared with the switch walks; it is
 //! fuzz-tested.
 
-use std::collections::HashSet;
-use std::net::Ipv4Addr;
+use std::collections::{HashMap, HashSet};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use zeroize::Zeroizing;
 
 use super::{Finding, NameSource, Tx, ask_and_listen, request_id, udp_socket};
 use crate::snmp::ber::{
-    Ber, GET_REQUEST, GET_RESPONSE, NULL, OCTET_STRING, OID, SEQUENCE, decode_oid, int, oid, tlv,
+    self as ber, Ber, GET_REQUEST, GET_RESPONSE, NULL, OCTET_STRING, OID, SEQUENCE, decode_oid,
+    int, oid, tlv,
 };
+use crate::snmp::{Client, Security, Walk};
+use crate::{MacAddr, MacSource};
 
 pub const PORT: u16 = 161;
 pub const SYS_DESCR: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 1, 0];
 pub const SYS_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 5, 0];
 /// The longest community string sent.
 pub const MAX_COMMUNITY: usize = 255;
+/// `ipAdEntIfIndex`, then the address's four bytes.
+pub const IP_AD_ENT_IF_INDEX: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 20, 1, 2];
+/// `ipAddressIfIndex`, then `ipv4(1)`, 4 and the address's bytes.
+pub const IP_ADDRESS_IF_INDEX: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 34, 1, 3];
+/// `ipForwarding.0`: 1 when the device routes.
+pub const IP_FORWARDING: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 1, 0];
+/// `ifPhysAddress`, then the interface index.
+pub const IF_PHYS_ADDRESS: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1, 6];
+/// `ipNetToPhysicalPhysAddress`: index ifIndex, type, length, address.
+pub const IP_NET_TO_PHYSICAL: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 35, 1, 4];
+/// `ipNetToMediaPhysAddress`: index ifIndex, address.
+pub const IP_NET_TO_MEDIA: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 22, 1, 2];
+/// Rows read from one router's ARP table, at most.
+pub const MAX_ARP_ROWS: usize = 8192;
+/// Routers whose ARP table is read in one scan, at most.
+pub const MAX_ROUTERS: usize = 4;
+/// Devices asked for their own MAC at once.
+const MAC_CONCURRENCY: usize = 16;
+/// How long the MAC lookups may take in all.
+pub const MAC_STAGE: Duration = Duration::from_secs(10);
+/// A MAC that answers for more than this many scanned addresses in an ARP
+/// table is a proxy or a next hop, not theirs.
+const PROXY_ARP_LIMIT: usize = 4;
+/// How long one SNMP request waits for its answer.
+const MAC_TIMEOUT: Duration = Duration::from_millis(800);
 
 /// SNMP version field for v2c.
 const V2C: i64 = 1;
@@ -87,11 +130,13 @@ pub fn parse_response(b: &[u8], request_id: i32) -> Option<SysInfo> {
     (info != SysInfo::default()).then_some(info)
 }
 
-/// Asks each address for `sysName` and `sysDescr`.
+/// Asks each address for `sysName` and `sysDescr`; then asks those that
+/// answered, and `routers`, for MAC addresses (see the module docs).
 pub(crate) async fn lookup(
     addrs: &[Ipv4Addr],
     known: &HashSet<Ipv4Addr>,
     community: &str,
+    routers: &[Ipv4Addr],
     tx: &Tx,
 ) {
     let Ok(sock) = udp_socket(None, 1) else {
@@ -99,16 +144,241 @@ pub(crate) async fn lookup(
     };
     let id = request_id() as i32;
     let packet = get_request(community.as_bytes(), id);
-    ask_and_listen(&sock, &packet, addrs, known, PORT, tx, |b| {
-        let info = parse_response(b, id)?;
-        let mut out = Vec::new();
-        if let Some(n) = info.sys_name {
-            out.push(Finding::Names(NameSource::Snmp, vec![n]));
+    // Findings pass through here, to learn which devices answered.
+    let (fwd, mut rx) = mpsc::channel::<(Ipv4Addr, Finding)>(64);
+    let mut answered: Vec<Ipv4Addr> = Vec::new();
+    let ask = async move {
+        ask_and_listen(&sock, &packet, addrs, known, PORT, &fwd, |b| {
+            let info = parse_response(b, id)?;
+            let mut out = Vec::new();
+            if let Some(n) = info.sys_name {
+                out.push(Finding::Names(NameSource::Snmp, vec![n]));
+            }
+            if let Some(d) = info.sys_descr {
+                out.push(Finding::SysDescr(d));
+            }
+            Some(out)
+        })
+        .await;
+    };
+    let pass = async {
+        while let Some((addr, f)) = rx.recv().await {
+            if !answered.contains(&addr) {
+                answered.push(addr);
+            }
+            let _ = tx.send((addr, f)).await;
         }
-        if let Some(d) = info.sys_descr {
-            out.push(Finding::SysDescr(d));
-        }
-        Some(out)
-    })
+    };
+    tokio::join!(ask, pass);
+    if answered.is_empty() && routers.is_empty() {
+        return;
+    }
+    let targets: Vec<(SocketAddr, Ipv4Addr)> = answered
+        .iter()
+        .map(|a| (SocketAddr::from((*a, PORT)), *a))
+        .collect();
+    let extra: Vec<SocketAddr> = routers
+        .iter()
+        .filter(|r| !answered.contains(r))
+        .map(|r| SocketAddr::from((*r, PORT)))
+        .collect();
+    let _ = tokio::time::timeout(
+        MAC_STAGE,
+        macs(&targets, &extra, known, community, MAC_TIMEOUT, tx),
+    )
     .await;
+}
+
+/// The MAC lookups: each of `devices` (its SNMP address and the address
+/// scanned) for its own MAC, then the ARP tables of the routers among them
+/// and of `routers`. Findings for addresses in `known` go to `tx`.
+pub async fn macs(
+    devices: &[(SocketAddr, Ipv4Addr)],
+    routers: &[SocketAddr],
+    known: &HashSet<Ipv4Addr>,
+    community: &str,
+    timeout: Duration,
+    tx: &Tx,
+) {
+    let security = || Security::V2c {
+        community: Zeroizing::new(community.to_string()),
+    };
+    let mut forwarding: Vec<SocketAddr> = Vec::new();
+    let mut set = JoinSet::new();
+    let mut queue = devices.iter().copied();
+    loop {
+        while set.len() < MAC_CONCURRENCY
+            && let Some((peer, ip)) = queue.next()
+        {
+            let s = security();
+            set.spawn(async move { (peer, ip, own_mac(peer, ip, s, timeout).await) });
+        }
+        let Some(r) = set.join_next().await else {
+            break;
+        };
+        let Ok((peer, ip, answer)) = r else {
+            continue;
+        };
+        if let Some(m) = answer.mac {
+            let _ = tx.send((ip, Finding::Mac(m, MacSource::DeviceSnmp))).await;
+        }
+        if answer.forwards {
+            forwarding.push(peer);
+        }
+    }
+    let mut asked: Vec<SocketAddr> = Vec::new();
+    for peer in forwarding.into_iter().chain(routers.iter().copied()) {
+        if asked.len() >= MAX_ROUTERS || asked.contains(&peer) {
+            continue;
+        }
+        asked.push(peer);
+        for (ip, m) in trusted(router_arp(peer, security(), timeout).await, known) {
+            let _ = tx.send((ip, Finding::Mac(m, MacSource::RouterArp))).await;
+        }
+    }
+}
+
+/// What a device's SNMP says for the MAC lookups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnMac {
+    /// The MAC of the interface that has the scanned address.
+    pub mac: Option<MacAddr>,
+    /// It routes (`ipForwarding` is 1): its ARP table is worth reading.
+    pub forwards: bool,
+}
+
+fn index_oid(root: &[u32], tail: &[u32]) -> Vec<u32> {
+    [root, tail].concat()
+}
+
+/// Asks the device at `peer` which interface has `ip`, that interface's
+/// MAC, and whether it routes.
+pub async fn own_mac(
+    peer: SocketAddr,
+    ip: Ipv4Addr,
+    security: Security,
+    timeout: Duration,
+) -> OwnMac {
+    let mut out = OwnMac::default();
+    let Ok(mut c) = Client::connect(peer, security, timeout).await else {
+        return out;
+    };
+    let o = ip.octets().map(u32::from);
+    let by_old = index_oid(IP_AD_ENT_IF_INDEX, &o);
+    let by_new = index_oid(IP_ADDRESS_IF_INDEX, &[1, 4, o[0], o[1], o[2], o[3]]);
+    let Ok(p) = c
+        .request(ber::GET_REQUEST, 0, 0, &[&by_old, &by_new, IP_FORWARDING])
+        .await
+    else {
+        return out;
+    };
+    let value = |want: &[u32]| {
+        p.binds
+            .iter()
+            .find(|(o, _)| o == want)
+            .and_then(|(_, v)| v.as_int())
+    };
+    out.forwards = value(IP_FORWARDING) == Some(1);
+    let Some(index) = value(&by_old)
+        .or_else(|| value(&by_new))
+        .and_then(|i| u32::try_from(i).ok())
+        .filter(|i| *i > 0)
+    else {
+        return out;
+    };
+    let phys = index_oid(IF_PHYS_ADDRESS, &[index]);
+    if let Ok(p) = c.request(ber::GET_REQUEST, 0, 0, &[&phys]).await {
+        out.mac = p
+            .binds
+            .iter()
+            .find(|(o, _)| *o == phys)
+            .and_then(|(_, v)| v.as_bytes())
+            .and_then(MacAddr::from_slice)
+            .filter(MacAddr::is_unicast);
+    }
+    out
+}
+
+/// The router's ARP table at `peer`: `ipNetToPhysicalPhysAddress`, or
+/// `ipNetToMediaPhysAddress` when that is empty.
+pub async fn router_arp(
+    peer: SocketAddr,
+    security: Security,
+    timeout: Duration,
+) -> Vec<(Ipv4Addr, MacAddr)> {
+    let Ok(mut c) = Client::connect(peer, security, timeout).await else {
+        return Vec::new();
+    };
+    for root in [IP_NET_TO_PHYSICAL, IP_NET_TO_MEDIA] {
+        if let Ok(w) = c.walk_at_most(root, MAX_ARP_ROWS).await {
+            let rows = arp_rows(&w);
+            if !rows.is_empty() {
+                return rows;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// The IPv4 entries of an ARP table walk (either table), with a single
+/// device's MAC.
+pub fn arp_rows(w: &Walk) -> Vec<(Ipv4Addr, MacAddr)> {
+    let mut out = Vec::new();
+    for (o, v) in w {
+        let addr = if let Some(i) = o.strip_prefix(IP_NET_TO_PHYSICAL) {
+            // ifIndex, ipv4(1), then the address with its length (4), or
+            // without it on some agents.
+            match i {
+                [_, 1, 4, a, b, c, d] | [_, 1, a, b, c, d] => [*a, *b, *c, *d],
+                _ => continue,
+            }
+        } else if let Some(i) = o.strip_prefix(IP_NET_TO_MEDIA) {
+            match i {
+                [_, a, b, c, d] => [*a, *b, *c, *d],
+                _ => continue,
+            }
+        } else {
+            continue;
+        };
+        let Ok(octets) = addr
+            .map(u8::try_from)
+            .into_iter()
+            .collect::<Result<Vec<u8>, _>>()
+        else {
+            continue;
+        };
+        let ip = Ipv4Addr::new(octets[0], octets[1], octets[2], octets[3]);
+        if let Some(m) = v
+            .as_bytes()
+            .and_then(MacAddr::from_slice)
+            .filter(MacAddr::is_unicast)
+        {
+            out.push((ip, m));
+        }
+    }
+    out
+}
+
+/// The rows for `known` addresses, without a MAC that answers for more
+/// than [`PROXY_ARP_LIMIT`] of them.
+pub fn trusted(
+    rows: Vec<(Ipv4Addr, MacAddr)>,
+    known: &HashSet<Ipv4Addr>,
+) -> Vec<(Ipv4Addr, MacAddr)> {
+    let mut per_ip: HashMap<Ipv4Addr, MacAddr> = HashMap::new();
+    for (ip, m) in rows {
+        if known.contains(&ip) {
+            per_ip.entry(ip).or_insert(m);
+        }
+    }
+    let mut per_mac: HashMap<MacAddr, usize> = HashMap::new();
+    for m in per_ip.values() {
+        *per_mac.entry(*m).or_default() += 1;
+    }
+    let mut out: Vec<(Ipv4Addr, MacAddr)> = per_ip
+        .into_iter()
+        .filter(|(_, m)| per_mac.get(m).copied().unwrap_or(0) <= PROXY_ARP_LIMIT)
+        .collect();
+    out.sort();
+    out
 }

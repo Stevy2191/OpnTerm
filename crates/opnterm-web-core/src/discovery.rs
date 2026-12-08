@@ -343,7 +343,13 @@ pub fn detail_lines(item: &Item) -> Vec<(&'static str, String)> {
     }
     out.push(("IP address", d.ip().to_string()));
     if let Some(m) = &d.mac {
-        out.push(("MAC address", m.clone()));
+        out.push((
+            "MAC address",
+            match &d.mac_source {
+                Some(from) => format!("{m} ({from})"),
+                None => m.clone(),
+            },
+        ));
     }
     if let Some(v) = &d.vendor {
         out.push(("Manufacturer", v.clone()));

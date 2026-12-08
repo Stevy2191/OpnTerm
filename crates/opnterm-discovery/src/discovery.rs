@@ -84,6 +84,9 @@ pub struct DiscoveredDevice {
     pub open_ports: Vec<u16>,
     /// `a4:83:e7:01:02:03`.
     pub mac: Option<String>,
+    /// Where `mac` came from across a router, in words ("from the router's
+    /// ARP table", #54); none for this computer's neighbour table.
+    pub mac_source: Option<String>,
     /// The manufacturer, or "Private address".
     pub vendor: Option<String>,
     /// Found only in the neighbour table.
@@ -153,6 +156,10 @@ pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> Discovere
             .map(|t| t.as_micros().min(u128::from(u64::MAX)) as u64),
         open_ports: d.open_ports,
         mac: d.mac.map(|m| m.to_string()),
+        mac_source: d
+            .mac_source
+            .filter(|s| *s != opnterm_scan::MacSource::Neighbour)
+            .map(|s| s.label().to_string()),
         vendor: d.vendor.map(|v| v.to_string()),
         arp_only: d.arp_only,
         first_seen: now,
@@ -295,6 +302,9 @@ impl DiscoveredDevice {
         keep(&mut self.workgroup, newer.workgroup);
         keep(&mut self.sys_descr, newer.sys_descr);
         keep(&mut self.device_model, newer.device_model);
+        if newer.mac.is_some() {
+            self.mac_source = newer.mac_source;
+        }
         keep(&mut self.mac, newer.mac);
         keep(&mut self.vendor, newer.vendor);
         if newer.ssh_banner.is_some() {
@@ -1401,4 +1411,42 @@ pub fn export_file_name(ext: &str, now_ms: i64) -> String {
         .map(|t| t.format("%Y-%m-%d-%H%M").to_string())
         .unwrap_or_default();
     format!("opnterm-discovery-{when}.{ext}")
+}
+
+#[cfg(all(test, feature = "scan"))]
+mod mac_source_tests {
+    use super::*;
+    use opnterm_scan::{Device, MacSource};
+
+    fn scanned(mac: &str, source: MacSource) -> Device {
+        let mut d = Device::new(Ipv4Addr::new(10, 1, 1, 1));
+        d.mac = mac.parse().ok();
+        d.mac_source = Some(source);
+        d
+    }
+
+    #[test]
+    fn where_a_mac_came_from_is_kept() {
+        let d = from_scan(scanned("74:83:c2:12:34:56", MacSource::RouterArp), 1, &[]);
+        assert_eq!(d.mac.as_deref(), Some("74:83:c2:12:34:56"));
+        assert_eq!(d.mac_source.as_deref(), Some("from the router's ARP table"));
+        // The neighbour table needs no note.
+        let local = from_scan(scanned("a4:83:e7:01:02:03", MacSource::Neighbour), 1, &[]);
+        assert_eq!(local.mac_source, None);
+
+        // A later scan's MAC brings its own source; one without a MAC
+        // keeps both.
+        let mut kept = d.clone();
+        kept.merge(
+            from_scan(scanned("74:83:c2:12:34:56", MacSource::DeviceSnmp), 2, &[]),
+            2,
+        );
+        assert_eq!(kept.mac_source.as_deref(), Some("from the device (SNMP)"));
+        kept.merge(
+            from_scan(Device::new(Ipv4Addr::new(10, 1, 1, 1)), 3, &[]),
+            3,
+        );
+        assert_eq!(kept.mac.as_deref(), Some("74:83:c2:12:34:56"));
+        assert_eq!(kept.mac_source.as_deref(), Some("from the device (SNMP)"));
+    }
 }

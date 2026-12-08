@@ -462,6 +462,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   (Connect ports, Common or your own list; hover one to see its ports). Each scan
   starts with an empty table unless "Keep earlier results" is on, and Clear empties
   it without forgetting remembered networks or your names, types and notes.
+  MAC addresses and manufacturers come from this computer's neighbour table on its own
+  subnets. Across a router (#54) they come from the device's own SNMP, a router's ARP
+  table read over SNMP (routers found by the scan, and this computer's gateway), NetBIOS
+  (Windows PCs, Samba) or a UPnP `<macAddress>`, in that order of trust; the details pane
+  says which. The SNMP lookups need "Ask SNMP devices", and nothing more is sent without
+  it.
 - On macOS, Open in browser, terminal links and "View release" open the page where
   the browser already is, without bringing all its windows over OpnTerm. Settings >
   General > "Bring the browser to the front when opening links" restores the old

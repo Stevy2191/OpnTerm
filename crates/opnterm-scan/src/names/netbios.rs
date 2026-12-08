@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! NetBIOS node status (RFC 1002, UDP 137): asks each device for its name
 //! table, which gives a Windows PC's or Samba server's computer name and
-//! workgroup. The parser is strict and bounded, and fuzz-tested.
+//! workgroup, and (the unit ID after the names) the MAC address of the
+//! adapter that answered, even across a router (#54). The parser is strict
+//! and bounded, and fuzz-tested.
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
@@ -39,6 +41,9 @@ pub fn status_query(id: u16) -> Vec<u8> {
 pub struct NodeStatus {
     pub name: Option<String>,
     pub workgroup: Option<String>,
+    /// The unit ID, when it is a single device's MAC (Samba often sends
+    /// zeros).
+    pub mac: Option<crate::MacAddr>,
 }
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
@@ -125,6 +130,12 @@ pub fn parse_status(b: &[u8], id: Option<u16>) -> Option<NodeStatus> {
     if st.name.is_none() {
         st.name = server;
     }
+    // The statistics follow the names; they start with the unit ID.
+    let stats = (count as usize) * 18;
+    st.mac = entries
+        .get(stats..stats + 6)
+        .and_then(crate::MacAddr::from_slice)
+        .filter(crate::MacAddr::is_unicast);
     (st.name.is_some() || st.workgroup.is_some()).then_some(st)
 }
 
@@ -143,6 +154,9 @@ pub(crate) async fn lookup(addrs: &[Ipv4Addr], known: &HashSet<Ipv4Addr>, tx: &T
         }
         if let Some(w) = st.workgroup {
             out.push(Finding::Workgroup(w));
+        }
+        if let Some(m) = st.mac {
+            out.push(Finding::Mac(m, crate::MacSource::NetBios));
         }
         Some(out)
     })
