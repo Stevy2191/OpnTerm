@@ -1,0 +1,76 @@
+version = 1
+id = "windows"
+name = "Windows"
+
+# cmd.exe: "C:\Users\steve>".
+[[detect]]
+pattern = '^[A-Za-z]:\\[^\n]*>\s*$'
+
+# PowerShell: "PS C:\Users\steve>".
+[[detect]]
+pattern = '^PS [A-Za-z]:\\[^\n]*>\s*$'
+
+[[detect]]
+pattern = '^Microsoft Windows \[Version \d+'
+
+[[rule]]
+name = "Interface"
+pattern = '\bvEthernet \([^)\n]*\)|\b(Ethernet|Wi-Fi)( \d+)?\b|\bLoopback Pseudo-Interface \d+'
+fg = "slot:interface"
+
+[[rule]]
+name = "Up / running"
+pattern = '\b(Up|Connected|Running)\b'
+fg = "slot:up"
+
+[[rule]]
+name = "Down / stopped"
+pattern = '\b(Down|Disconnected|Stopped)\b|\bMedia disconnected\b'
+fg = "slot:down"
+bold = true
+
+[[rule]]
+name = "IP address"
+pattern = '\b\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?\b'
+fg = "slot:ip"
+
+# Windows writes MACs with dashes: 00-15-5D-01-02-03.
+[[rule]]
+name = "MAC"
+pattern = '\b([0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}\b|\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b'
+fg = "slot:mac"
+
+[[rule]]
+name = "IPv6 address"
+pattern = '(\b([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|\b([0-9a-fA-F]{1,4}:){1,7}:([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,6})?|::([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,6})?)(%[\w.]+)?(/\d{1,3})?'
+fg = "slot:ip"
+
+[[rule]]
+name = "Error"
+pattern = '\b(?i:error|failed|failure|fatal)\b|\bAccess is denied\b'
+fg = "slot:error"
+bold = true
+
+[[rule]]
+name = "Warning"
+pattern = '\b(?i:warn|warning)\b'
+fg = "slot:warning"
+
+# PowerShell's error details: "+ CategoryInfo : ...".
+[[rule]]
+name = "PowerShell error details"
+pattern = '^\s*\+ (CategoryInfo|FullyQualifiedErrorId)\s*:'
+fg = "slot:error"
+scope = "line"
+
+[[rule]]
+name = "Warning line"
+pattern = '^WARNING:'
+fg = "slot:warning"
+scope = "line"
+
+[[rule]]
+name = "Prompt"
+pattern = '^(PS )?[A-Za-z]:\\[^>\n]*>'
+fg = "slot:prompt"
+bold = true

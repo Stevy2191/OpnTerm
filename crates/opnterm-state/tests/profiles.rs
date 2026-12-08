@@ -11,7 +11,10 @@ fn names(lib: &ProfileLibrary) -> Vec<String> {
 fn load_builtins_only() {
     let dir = tempfile::tempdir().unwrap();
     let lib = ProfileLibrary::load(&dir.path().join("highlight"));
-    assert_eq!(names(&lib), ["Cisco IOS", "Junos", "Linux"]);
+    assert_eq!(
+        names(&lib),
+        ["Cisco IOS", "Junos", "Linux", "macOS", "Windows"]
+    );
     assert!(lib.problems.is_empty());
 }
 
@@ -24,7 +27,10 @@ fn user_overrides_builtin() {
     p.rules.push(Rule::new("extra", "foo"));
     lib.save(p.clone()).unwrap();
     let again = ProfileLibrary::load(dir.path());
-    assert_eq!(names(&again), ["Junos", "Linux", "My IOS"]);
+    assert_eq!(
+        names(&again),
+        ["Junos", "Linux", "macOS", "My IOS", "Windows"]
+    );
     assert_eq!(again.get("cisco-ios"), Some(&p));
     assert!(again.is_override("cisco-ios"));
     #[cfg(unix)]

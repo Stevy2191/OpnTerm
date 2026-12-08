@@ -1,0 +1,75 @@
+version = 1
+id = "macos"
+name = "macOS"
+
+# The default bash prompt: "Host-Name:~ user$".
+[[detect]]
+pattern = '''^[\w .'-]+:[^\n]* [\w.-]+\$\s*$'''
+
+# The default zsh prompt: "user@Host-Name ~ %".
+[[detect]]
+pattern = '''^[\w.-]+@[\w .'-]+ [^\n]* %\s*$'''
+
+[[detect]]
+pattern = '^Darwin [\w.-]+ \d+\.\d+'
+
+[[rule]]
+name = "Interface"
+pattern = '\b((en|utun|bridge|anpi|ap)\d+|lo0|awdl0|llw0)\b'
+fg = "slot:interface"
+
+[[rule]]
+name = "Up / running"
+pattern = '\bstatus: active\b|\b(UP|RUNNING)\b'
+fg = "slot:up"
+
+[[rule]]
+name = "Down / inactive"
+pattern = '\bstatus: inactive\b|\bDOWN\b'
+fg = "slot:down"
+bold = true
+
+[[rule]]
+name = "IP address"
+pattern = '\b\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?\b'
+fg = "slot:ip"
+
+# macOS leaves out leading zeros: a4:83:e7:1:2:3.
+[[rule]]
+name = "MAC"
+pattern = '\b[0-9a-fA-F]{1,2}(:[0-9a-fA-F]{1,2}){5}\b'
+fg = "slot:mac"
+
+# After MAC, so a full IPv6 address with short groups wins.
+[[rule]]
+name = "IPv6 address"
+pattern = '(\b([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|\b([0-9a-fA-F]{1,4}:){1,7}:([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,6})?|::([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,6})?)(%[\w.]+)?(/\d{1,3})?'
+fg = "slot:ip"
+
+[[rule]]
+name = "Error"
+pattern = '\b(?i:error|failed|failure|fatal)\b|\bPermission denied\b|\bOperation not permitted\b'
+fg = "slot:error"
+bold = true
+
+[[rule]]
+name = "Warning"
+pattern = '\b(?i:warn|warning)\b'
+fg = "slot:warning"
+
+[[rule]]
+name = "Log level: error"
+pattern = '<(Error|Fault)>'
+fg = "slot:error"
+bold = true
+
+[[rule]]
+name = "Log level: notice"
+pattern = '<(Notice|Info|Debug)>'
+fg = "slot:log"
+
+[[rule]]
+name = "Prompt"
+pattern = '^([\w.-]+@[\w.-]+|[\w.-]+:\S* [\w.-]+\$)'
+fg = "slot:prompt"
+bold = true

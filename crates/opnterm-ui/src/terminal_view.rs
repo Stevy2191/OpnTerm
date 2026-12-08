@@ -270,6 +270,11 @@ struct HighlightState {
     generation: Option<u64>,
     /// Auto-detection has seen enough lines and stopped.
     detect_done: bool,
+    /// The profile to use while auto-detect finds nothing (a local tab on
+    /// a Mac: macOS).
+    fallback: Option<String>,
+    /// The choice is `fallback`, so auto-detect keeps looking.
+    on_fallback: bool,
     /// The highlight colours the cache was filled with.
     colors: [opnterm_skin::Rgba; 10],
 }
@@ -283,6 +288,8 @@ impl HighlightState {
             cache: HighlightCache::new(512),
             generation: None,
             detect_done: false,
+            fallback: None,
+            on_fallback: false,
             colors: [opnterm_skin::Rgba::default(); 10],
         }
     }
@@ -405,6 +412,18 @@ impl TerminalView {
         }
     }
 
+    /// The profile to use while auto-detect finds nothing.
+    pub fn set_fallback_profile(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.hl.fallback != id {
+            self.hl.fallback = id;
+            self.hl.generation = None;
+            if self.refresh_profile(cx) {
+                cx.emit(TerminalEvent::ProfileChanged);
+            }
+            cx.notify();
+        }
+    }
+
     /// The session runs inside tmux ("Start in tmux").
     pub fn set_in_tmux(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.in_tmux != on {
@@ -442,17 +461,24 @@ impl TerminalView {
         let stale = self.hl.generation != Some(generation);
         let detecting = matches!(self.hl.device, DeviceProfile::Auto)
             && !self.hl.detect_done
-            && self.hl.choice.id().is_none();
+            && (self.hl.choice.id().is_none() || self.hl.on_fallback);
         if !stale && !detecting {
             return false;
         }
         let lib = Profiles::lib(cx);
         let lines = self.detect_lines();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let choice = choose_profile(&self.hl.device, &lib, &refs);
+        let mut choice = choose_profile(&self.hl.device, &lib, &refs);
         let seen = self.model.scrolled_total() + u64::from(self.model.cursor().0);
         if choice.id().is_some() || seen >= DETECT_LINES as u64 {
             self.hl.detect_done = true;
+        }
+        self.hl.on_fallback = false;
+        if choice == ProfileChoice::None
+            && let Some(id) = self.hl.fallback.as_ref().filter(|id| lib.get(id).is_some())
+        {
+            choice = ProfileChoice::Detected(id.clone());
+            self.hl.on_fallback = true;
         }
         let changed = choice != self.hl.choice;
         if stale || changed {

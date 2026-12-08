@@ -1916,6 +1916,11 @@ impl Shell {
                         self.prefs.clone(),
                         cx,
                     );
+                    // A Mac's own shell highlights as macOS even with a
+                    // prompt auto-detect does not know.
+                    if cfg!(target_os = "macos") {
+                        view.update(cx, |v, cx| v.set_fallback_profile(Some("macos".into()), cx));
+                    }
                     self.add_view(tab, view, cx);
                     self.set_status(tab, TabStatus::Connected, cx);
                 }

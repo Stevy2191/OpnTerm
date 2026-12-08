@@ -4,7 +4,7 @@ use opnterm_highlight::*;
 #[test]
 fn builtins_parse_and_validate() {
     let ids: Vec<_> = builtin_profiles().iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["cisco-ios", "junos", "linux"]);
+    assert_eq!(ids, ["cisco-ios", "junos", "linux", "macos", "windows"]);
     for p in builtin_profiles() {
         assert!(!p.rules.is_empty());
         assert!(!p.detect.is_empty());
