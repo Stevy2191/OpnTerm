@@ -341,3 +341,13 @@ fn aur_depends_match_the_pkgbuild() {
         .collect();
     assert_eq!(listed, AUR_DEPENDS);
 }
+
+#[test]
+fn version_badge_shows_the_update() {
+    assert_eq!(version_badge_text("0.4.9", None), "v0.4.9");
+    assert_eq!(version_badge_text("v0.4.9", None), "v0.4.9");
+    assert_eq!(
+        version_badge_text("0.4.9", Some("v0.5.0")),
+        "v0.4.9 \u{2192} v0.5.0"
+    );
+}

@@ -411,3 +411,13 @@ pub fn check_status_text(status: &CheckStatus, current: &str) -> Option<String> 
         CheckStatus::Failed(why) => Some(format!("Could not check: {why}")),
     }
 }
+
+/// The version beside the OpnTerm name in the title bar: `v0.4.9`, or
+/// `v0.4.9 → v0.5.0` when a newer release is out (as on the web page).
+pub fn version_badge_text(current: &str, newer: Option<&str>) -> String {
+    let v = |s: &str| format!("v{}", s.trim().trim_start_matches('v'));
+    match newer {
+        Some(n) => format!("{} \u{2192} {}", v(current), v(n)),
+        None => v(current),
+    }
+}
