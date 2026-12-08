@@ -46,6 +46,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -110,12 +113,12 @@ fun SnippetsScreen(state: AppState) {
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             if (servers.any { it.status == "signed_in" }) {
-                androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                     listOf(false to "Snippets", true to "Scheduled on the server").forEachIndexed { i, (value, label) ->
-                        androidx.compose.material3.SegmentedButton(
+                        SegmentedButton(
                             selected = scheduled == value,
                             onClick = { scheduled = value },
-                            shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, 2),
+                            shape = SegmentedButtonDefaults.itemShape(i, 2),
                         ) { Text(label) }
                     }
                 }
