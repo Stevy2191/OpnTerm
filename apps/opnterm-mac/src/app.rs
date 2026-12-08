@@ -2223,7 +2223,7 @@ impl Shell {
                                     });
                                 }
                                 // The tmux list falls back, even at the limit.
-                                Err(why) => Some(String::from(why)),
+                                Err(why) => why.note(),
                             }
                         }
                     };
@@ -2735,6 +2735,9 @@ impl Shell {
                                 return (Err(ConnectError::Io(why.clone())), None, Some(why));
                             }
                             Err(RouteError::Unavailable(why)) => Some(why),
+                            // Connect from Automatic, and this computer
+                            // reaches it.
+                            Err(RouteError::Direct) => None,
                         },
                     };
                     let opened = opnterm_connect::open(&target, size, prompter).await;
@@ -2814,6 +2817,7 @@ impl Shell {
             attached,
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
+            automatic: opnterm_state::server_route::automatic_check(plan),
         })
     }
 

@@ -155,6 +155,19 @@ pub enum RouteError {
     /// The account (or the server) runs as many sessions as allowed: the
     /// tab stops and lists them, to end one (#116).
     AtLimit(String),
+    /// Connect from Automatic, and this device reaches the host: it
+    /// connects by itself, with nothing to say (#103).
+    Direct,
+}
+
+impl RouteError {
+    /// What the tab says as it connects from this device instead.
+    pub fn note(self) -> Option<String> {
+        match self {
+            Self::Unavailable(why) | Self::AtLimit(why) => Some(why),
+            Self::Direct => None,
+        }
+    }
 }
 
 impl From<String> for RouteError {
@@ -167,6 +180,7 @@ impl From<RouteError> for String {
     fn from(e: RouteError) -> Self {
         match e {
             RouteError::Unavailable(why) | RouteError::AtLimit(why) => why,
+            RouteError::Direct => "this device reaches the host".into(),
         }
     }
 }
@@ -188,6 +202,58 @@ pub struct ServerRoute {
     pub level: ss::Level,
     /// Level 2: the server collects the host's metrics.
     pub metrics: bool,
+    /// Connect from Automatic: where this device looks first (see
+    /// [`automatic_check`]); `None`: Server.
+    pub automatic: Option<Reach>,
+}
+
+/// Where a device checks it can reach a host (Connect from Automatic).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// It goes through a WireGuard network of this device: it can.
+    Network,
+    /// A TCP connection to this address and port answers in time.
+    Tcp(String, u16),
+}
+
+/// How long a device waits for the host to answer before Automatic uses
+/// the server.
+pub const AUTOMATIC_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// What Connect from Automatic checks for `plan`: the first jump host's
+/// address if it goes through one, else the host's; `None` when the host
+/// isn't set to Automatic.
+pub fn automatic_check(plan: &ConnectPlan) -> Option<Reach> {
+    if !plan.host.settings.about.automatic {
+        return None;
+    }
+    if matches!(plan.network, crate::host_draft::NetworkPlan::Through(_)) {
+        return Some(Reach::Network);
+    }
+    let first = match &plan.jumps {
+        Ok(j) => j.first().map(|h| &h.host),
+        Err(_) => None,
+    }
+    .unwrap_or(&plan.host);
+    Some(Reach::Tcp(
+        first.address.clone(),
+        first.effective_port().unwrap_or(22),
+    ))
+}
+
+/// Whether this device reaches `reach` within [`AUTOMATIC_WAIT`].
+pub async fn reaches(reach: &Reach) -> bool {
+    match reach {
+        Reach::Network => true,
+        Reach::Tcp(address, port) => matches!(
+            tokio::time::timeout(
+                AUTOMATIC_WAIT,
+                tokio::net::TcpStream::connect((address.as_str(), *port)),
+            )
+            .await,
+            Ok(Ok(_))
+        ),
+    }
 }
 
 impl ServerRoute {
@@ -228,6 +294,11 @@ impl ServerRoute {
         size: Option<ss::Size>,
     ) -> Result<ss::Running, RouteError> {
         use opnterm_sync::server_run::{Start, StartError, start};
+        if let Some(reach) = &self.automatic
+            && reaches(reach).await
+        {
+            return Err(RouteError::Direct);
+        }
         let target = self
             .target
             .as_ref()
@@ -285,4 +356,29 @@ pub fn with_note(session: SessionHandle, note: String) -> SessionHandle {
         }
     });
     SessionHandle { events: rx, input }
+}
+
+#[cfg(test)]
+mod automatic_tests {
+    use super::*;
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_host_that_answers_is_reached_and_a_closed_port_is_not() {
+        let rt = rt();
+        rt.block_on(async {
+            let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = open.local_addr().unwrap().port();
+            assert!(reaches(&Reach::Tcp("127.0.0.1".into(), port)).await);
+            drop(open);
+            assert!(!reaches(&Reach::Tcp("127.0.0.1".into(), port)).await);
+            assert!(reaches(&Reach::Network).await);
+        });
+    }
 }

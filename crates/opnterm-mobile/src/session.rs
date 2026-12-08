@@ -354,7 +354,7 @@ impl Session {
                         return;
                     }
                     // Files fall back to the phone, even at the limit.
-                    Err(why) => Some(String::from(why)),
+                    Err(why) => why.note(),
                 },
             };
             match opnterm_connect::open_client(&target, prompter).await {
@@ -495,6 +495,13 @@ impl Session {
                             core.note_on_server(&host_id, None);
                         }
                         Some(why)
+                    }
+                    // Connect from Automatic, and the phone reaches it.
+                    Err(RouteError::Direct) => {
+                        if let Some(core) = core.upgrade() {
+                            core.note_on_server(&host_id, None);
+                        }
+                        None
                     }
                 }
             }

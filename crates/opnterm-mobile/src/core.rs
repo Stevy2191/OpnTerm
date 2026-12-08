@@ -813,6 +813,7 @@ impl Core {
             attached,
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
+            automatic: opnterm_state::server_route::automatic_check(&plan),
         }))
     }
 

@@ -337,6 +337,13 @@ pub struct HostAbout {
     /// host. An older version sees only the first.
     #[serde(default)]
     pub then_through: Vec<HostId>,
+    /// Connect from: Automatic (#103). With server sessions on, a device
+    /// that reaches the host (or its first jump host) connects by itself,
+    /// and only one that can't uses a session on the server. Off: Server.
+    /// The web page, which reaches hosts through the server anyway, takes
+    /// it as This device (the relay, end to end).
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// `text`'s tags as kept: trimmed, without a leading `#`, at most
@@ -428,6 +435,7 @@ mod tests {
             "sudo_password",
             "features",
             "then_through",
+            "automatic",
         ] {
             assert!(json.get(key).is_some(), "{key} not written");
         }

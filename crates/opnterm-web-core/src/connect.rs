@@ -314,7 +314,13 @@ pub fn plan(
         tmux_session,
         notes,
         device_profile: eff.device_profile.value.clone(),
-        server_sessions: eff.server_sessions.value,
+        // Connect from Automatic (#103): the browser reaches hosts through
+        // the server's relay, end to end, so it takes it as This device.
+        server_sessions: if host.settings.about.automatic {
+            ServerSessions::Off
+        } else {
+            eff.server_sessions.value
+        },
         metrics: eff.metrics.value,
     })
 }
@@ -657,6 +663,13 @@ mod tests {
         }
         let p = plan(&w, switch, &[]).unwrap();
         assert_eq!(p.server_sessions, ServerSessions::PerSession);
+        // Connect from Automatic: the browser uses the relay (#103).
+        host_mut(&mut w, switch).settings.about.automatic = true;
+        assert_eq!(
+            plan(&w, switch, &[]).unwrap().server_sessions,
+            ServerSessions::Off
+        );
+        host_mut(&mut w, switch).settings.about.automatic = false;
         let t = p.server_target().unwrap();
         // The host, with the jump host it goes through: nothing else.
         assert_eq!(
