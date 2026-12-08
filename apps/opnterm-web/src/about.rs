@@ -333,6 +333,37 @@ pub(crate) fn about_tab(
         </label>
         <p class="caption">"The folder Files shows first on this host, e.g. /var/log."</p>
         <label>
+            "Terminal theme"
+            <select
+                id="host-terminal-theme"
+                on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    f.about.update(|a| a.terminal_theme = (!v.is_empty()).then_some(v));
+                }
+            >
+                <option value="" selected=move || f.about.with(|a| a.terminal_theme.is_none())>
+                    "The page\u{2019}s"
+                </option>
+                {opnterm_web_core::look::every_choice()
+                    .into_iter()
+                    .map(|(k, name)| {
+                        let key = k.clone();
+                        view! {
+                            <option
+                                value=k
+                                selected=move || f.about.with(|a| a.terminal_theme.as_deref() == Some(key.as_str()))
+                            >
+                                {name}
+                            </option>
+                        }
+                    })
+                    .collect_view()}
+            </select>
+        </label>
+        <p class="caption">
+            "This host\u{2019}s terminals use these colours, e.g. red for production."
+        </p>
+        <label>
             "Notes"
             <textarea
                 rows="5"

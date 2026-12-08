@@ -13,6 +13,7 @@ mod files;
 mod host_sections;
 mod hosts_about;
 mod keys;
+mod look;
 mod networks;
 mod quick;
 mod screen;

@@ -1,0 +1,56 @@
+# Tokyo Night: a colour theme (#112) on the default layout.
+# Palette: Tokyo Night, enkia (VS Code theme) and folke (palette), MIT and Apache-2.0 licence.
+ansi = [
+  "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+  "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+]
+
+[manifest]
+name = "Tokyo Night"
+author = "Tokyo Night, enkia (VS Code theme) and folke (palette)"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT and Apache-2.0"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#1a1b26"
+"bg.sidebar" = "#16161e"
+"bg.titlebar" = "#13131a"
+"bg.panel" = "#1f2335"
+"bg.input" = "#16161e"
+"border" = "#292e42"
+"text" = "#c0caf5"
+"text.muted" = "#a9b1d6"
+"accent" = "#7aa2f7"
+"accent.text" = "#1a1b26"
+"accent.soft" = "#7aa2f722"
+"success" = "#9ece6a"
+"warning" = "#ff9e64"
+"danger" = "#f7768e"
+"danger.bg" = "#3d2431"
+"term.bg" = "#1a1b26"
+"term.fg" = "#c0caf5"
+"term.cursor" = "#c0caf5"
+"term.selection" = "#283457"
+
+[variants]
+status_bar = "forge"
+
+[highlight]
+interface = "#7aa2f7"
+up = "#9ece6a"
+down = "#ff9e64"
+ip = "#bb9af7"
+mac = "#ff9ecd"
+vlan = "#e0af68"
+log = "#ff9e64"
+prompt = "#73daca"
+error = "#f7768e"
+warning = "#e0af68"

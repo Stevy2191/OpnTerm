@@ -20,6 +20,8 @@ use opnterm_highlight::{
 pub struct SkinData {
     pub key: &'static str,
     pub name: &'static str,
+    /// A colour theme (#112) rather than a skin with its own layout.
+    pub theme: bool,
     /// `[colors]`: key and RGBA.
     pub colors: &'static [(&'static str, Rgba)],
     pub ansi: [Rgba; 16],
@@ -55,20 +57,154 @@ fn builtin_profiles() -> &'static [Profile] {
 /// The skin setting's value for "follow the system".
 pub const SYSTEM: &str = "system";
 
-/// The skin choices: `(key, name)`, "Match system" first.
+/// The skin choices: `(key, name)`, "Match system" first, then the
+/// skins with their own layout and the account's imported skins.
 pub fn choices() -> Vec<(String, String)> {
     std::iter::once((SYSTEM.to_string(), "Match system".to_string()))
         .chain(
             data::SKINS
                 .iter()
+                .filter(|s| !s.theme)
                 .map(|s| (s.key.to_string(), s.name.to_string())),
         )
+        .chain(user_choices())
         .collect()
+}
+
+/// The colour themes' credits for the About row: "Nord: Nord
+/// (nordtheme.com), Arctic Ice Studio (MIT)".
+pub fn theme_credits() -> Vec<String> {
+    data::THEME_CREDITS
+        .iter()
+        .map(|(name, who, licence)| format!("{name}: {who} ({licence})"))
+        .collect()
+}
+
+/// The colour themes (#112): `(key, name)`.
+pub fn theme_choices() -> Vec<(String, String)> {
+    data::SKINS
+        .iter()
+        .filter(|s| s.theme)
+        .map(|s| (s.key.to_string(), s.name.to_string()))
+        .collect()
+}
+
+/// Every skin and theme, for "Match system"'s pair and terminal themes.
+pub fn every_choice() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = choices().into_iter().skip(1).collect();
+    v.extend(theme_choices());
+    v
+}
+
+/// A theme chip's preview: background, terminal background, accent and
+/// the terminal's red, green, yellow, blue and magenta, as CSS.
+pub fn preview(key: &str) -> Vec<String> {
+    let Some(s) = find(key) else {
+        return Vec::new();
+    };
+    let c = |k: &str| s.colors.iter().find(|(x, _)| *x == k).map(|(_, v)| *v);
+    let bg = c("bg").unwrap_or([0x80, 0x80, 0x80, 255]);
+    let term = c("term.bg").or_else(|| c("bg.input")).unwrap_or(bg);
+    let accent = c("accent").unwrap_or(bg);
+    [
+        bg, term, accent, s.ansi[1], s.ansi[2], s.ansi[3], s.ansi[4], s.ansi[5],
+    ]
+    .into_iter()
+    .map(css)
+    .collect()
+}
+
+std::thread_local! {
+    /// The account's imported skins, made once per version of each.
+    static USER: std::cell::RefCell<Vec<(String, opnterm_core::look::SkinSummary, &'static SkinData)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The account's imported skins (#112), from their synced summaries. A
+/// skin synced by a version that sent none is left out.
+pub fn set_user_skins(skins: &[opnterm_core::look::SyncedSkin]) {
+    USER.with(|u| {
+        let mut u = u.borrow_mut();
+        let mut next = Vec::new();
+        for s in skins {
+            let Some(sum) = &s.summary else { continue };
+            let made = u
+                .iter()
+                .find(|(id, old, _)| *id == s.id && old == sum)
+                .map(|(_, _, d)| *d)
+                .unwrap_or_else(|| user_skin_data(&s.id, sum));
+            next.push((s.id.clone(), sum.clone(), made));
+        }
+        *u = next;
+    });
+}
+
+fn user_choices() -> Vec<(String, String)> {
+    USER.with(|u| {
+        u.borrow()
+            .iter()
+            .map(|(_, _, d)| (d.key.to_string(), d.name.to_string()))
+            .collect()
+    })
+}
+
+fn leak(s: &str) -> &'static str {
+    Box::leak(s.to_string().into_boxed_str())
+}
+
+/// An imported skin as page data. Made once per version of a skin (they
+/// change rarely), so what it keeps stays small.
+fn user_skin_data(id: &str, s: &opnterm_core::look::SkinSummary) -> &'static SkinData {
+    let get = |v: &[[u8; 4]], i: usize| v.get(i).copied().unwrap_or([0x80, 0x80, 0x80, 255]);
+    let mut variants = [("", ""); 9];
+    for (slot, (k, v)) in variants.iter_mut().zip(&s.variants) {
+        *slot = (leak(k), leak(v));
+    }
+    let data = SkinData {
+        key: leak(&format!("{}{id}", opnterm_core::look::USER_PREFIX)),
+        name: leak(&s.name),
+        theme: false,
+        colors: Box::leak(
+            s.colors
+                .iter()
+                .map(|(k, v)| (leak(k), *v))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ),
+        ansi: std::array::from_fn(|i| get(&s.ansi, i)),
+        highlight: std::array::from_fn(|i| get(&s.highlight, i)),
+        ui_font: leak(&s.ui_font),
+        mono_font: leak(&s.mono_font),
+        display_font: leak(&s.display_font),
+        ui_size: if s.ui_size > 0.0 { s.ui_size } else { 13.0 },
+        radius: s.radius,
+        variants,
+        strings: Box::leak(
+            s.strings
+                .iter()
+                .map(|(k, v)| (leak(k), leak(v)))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ),
+    };
+    Box::leak(Box::new(data))
+}
+
+/// The skin or theme `key` names: a built-in or an imported one.
+pub fn find(key: &str) -> Option<&'static SkinData> {
+    data::SKINS.iter().find(|s| s.key == key).or_else(|| {
+        USER.with(|u| {
+            u.borrow()
+                .iter()
+                .find(|(_, _, d)| d.key == key)
+                .map(|(_, _, d)| *d)
+        })
+    })
 }
 
 /// The skin `key` names (an unknown key: the system's default).
 pub fn resolve(key: &str, prefers_dark: bool) -> &'static SkinData {
-    let by_key = |k: &str| data::SKINS.iter().find(|s| s.key == k);
+    let by_key = find;
     by_key(key)
         .or_else(|| {
             by_key(if prefers_dark {
@@ -161,11 +297,63 @@ const MONO_STACK: &str = "\"JetBrains Mono\", ui-monospace, Menlo, Consolas, mon
 
 /// The page's colours from skin `skin`.
 pub fn palette(skin: &SkinData) -> Palette {
-    let c = |key: &str| {
+    palette_with(skin, None, None)
+}
+
+/// Black or white, whichever reads better on `bg` (as the apps).
+fn accent_text(bg: Rgba) -> Rgba {
+    let l = luminance(bg);
+    // Contrast with black: (l + 0.05) / 0.05; with white: 1.05 / (l + 0.05).
+    if (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) {
+        [0, 0, 0, 255]
+    } else {
+        [255, 255, 255, 255]
+    }
+}
+
+/// `#rrggbb` as a colour.
+pub fn parse_hex(s: &str) -> Option<Rgba> {
+    let h = s
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6 && h.is_ascii())?;
+    let b = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some([b(0)?, b(2)?, b(4)?, 255])
+}
+
+/// The terminal's colours from `skin`: its own (`term.*`, colour themes),
+/// else the interface's (as before themes came).
+fn term_of(skin: &SkinData, accent: Option<Rgba>) -> (TermTheme, [u32; 10]) {
+    let get = |key: &str| skin.colors.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    let c = |key: &str| get(key).unwrap_or([0x80, 0x80, 0x80, 255]);
+    let accent = accent.unwrap_or_else(|| c("accent"));
+    let mut selection = accent;
+    selection[3] = 0x55;
+    (
+        TermTheme {
+            background: css(get("term.bg").unwrap_or_else(|| c("bg.input"))),
+            foreground: css(get("term.fg").unwrap_or_else(|| c("text"))),
+            cursor: css(get("term.cursor").unwrap_or(accent)),
+            selection: css(get("term.selection").unwrap_or(selection)),
+            ansi: skin.ansi.map(css),
+        },
+        skin.highlight.map(rgb),
+    )
+}
+
+/// The page's colours from `skin`, with another skin's or theme's
+/// terminal colours (Settings > Terminal) and an accent colour (#112).
+pub fn palette_with(skin: &SkinData, terminal: Option<&SkinData>, accent: Option<Rgba>) -> Palette {
+    let base = |key: &str| {
         skin.colors
             .iter()
             .find(|(k, _)| *k == key)
             .map_or([0x80, 0x80, 0x80, 255], |(_, v)| *v)
+    };
+    let c = |key: &str| match (key, accent) {
+        ("accent", Some(a)) => a,
+        ("accent.text", Some(a)) => accent_text(a),
+        ("accent.soft", Some([r, g, b, _])) => [r, g, b, 0x22],
+        _ => base(key),
     };
     // A decoration colour, or `or` where the skin has none (as the apps'
     // `Theme::color_or`).
@@ -191,7 +379,7 @@ pub fn palette(skin: &SkinData) -> Palette {
         ("--err", css(c("danger"))),
         ("--hover", css(c("bg.sidebar"))),
         ("--selected", css(c("accent.soft"))),
-        ("--term-bg", css(c("bg.input"))),
+        ("--term-bg", String::new()),
         ("--sidebar", css(c("bg.sidebar"))),
         ("--titlebar", css(c("bg.titlebar"))),
         ("--danger-bg", css(c("danger.bg"))),
@@ -231,24 +419,37 @@ pub fn palette(skin: &SkinData) -> Palette {
         ("--ember", css(or("ember", c("warning")))),
         ("--glow", css(or("glow", c("warning")))),
     ]);
-    let mut selection = c("accent");
-    selection[3] = 0x55;
+    let (term, highlight) = match terminal {
+        Some(t) => term_of(t, None),
+        None => term_of(skin, accent),
+    };
+    for (k, v) in &mut css_vars {
+        if *k == "--term-bg" {
+            v.clone_from(&term.background);
+        }
+    }
     Palette {
         name: skin.name.to_string(),
         dark,
-        term: TermTheme {
-            background: css(c("bg.input")),
-            foreground: css(c("text")),
-            cursor: css(c("accent")),
-            selection: css(selection),
-            ansi: skin.ansi.map(css),
-        },
-        highlight: skin.highlight.map(rgb),
+        term,
+        highlight,
         css: css_vars,
         ui_size: skin.ui_size,
         mono_font: skin.mono_font,
         variants: skin.variants,
         strings: skin.strings,
+    }
+}
+
+impl Palette {
+    /// These colours with the terminal of the theme `key` (a host's own
+    /// terminal theme); unchanged for a key this version doesn't know.
+    pub fn with_terminal(&self, key: Option<&str>) -> Palette {
+        let mut p = self.clone();
+        if let Some(t) = key.and_then(find) {
+            (p.term, p.highlight) = term_of(t, None);
+        }
+        p
     }
 }
 
@@ -499,6 +700,86 @@ mod tests {
                 assert_eq!(p.word(k, true), skin.strings.get(k, true));
             }
         }
+    }
+
+    #[test]
+    fn themes_are_apart_from_skins_and_bring_their_terminal_colours() {
+        let skins: Vec<String> = choices().into_iter().map(|c| c.0).collect();
+        let themes: Vec<String> = theme_choices().into_iter().map(|c| c.0).collect();
+        assert!(skins.contains(&"steampunk".to_string()));
+        assert!(!skins.contains(&"dracula".to_string()));
+        assert_eq!(themes.len(), opnterm_skin::themes().len());
+        assert_eq!(themes[0], "dracula");
+        assert_eq!(every_choice().len(), skins.len() - 1 + themes.len());
+        let d = palette(resolve("dracula", true));
+        assert_eq!(d.term.background, "#282a36");
+        assert_eq!(d.term.selection, "#44475a");
+        assert!(d.css.contains(&("--term-bg", "#282a36".to_string())));
+        assert_eq!(preview("nord").len(), 8);
+        assert!(preview("nope").is_empty());
+        // A skin without terminal colours keeps the page's old ones.
+        let dark = palette(resolve("default-dark", true));
+        assert_eq!(dark.term.background, "#16191e");
+    }
+
+    #[test]
+    fn an_accent_and_a_terminal_theme_go_on_top() {
+        let base = resolve("steampunk", true);
+        let p = palette_with(base, resolve("nord", true).into(), parse_hex("#3d7fe0"));
+        assert!(p.css.contains(&("--accent", "#3d7fe0".to_string())));
+        assert!(p.css.contains(&("--accent-text", "#000000".to_string())));
+        assert!(
+            p.css
+                .contains(&("--selected", "rgba(61, 127, 224, 0.133)".to_string()))
+        );
+        assert_eq!(p.term, palette(resolve("nord", true)).term);
+        assert_eq!(p.highlight, palette(resolve("nord", true)).highlight);
+        // Without a terminal theme the accent colours the cursor and the
+        // selection of a skin that has no terminal colours of its own.
+        let q = palette_with(base, None, parse_hex("#1d3f8f"));
+        assert_eq!(q.term.cursor, "#1d3f8f");
+        assert!(q.css.contains(&("--accent-text", "#ffffff".to_string())));
+        assert_eq!(parse_hex("#12345"), None);
+    }
+
+    #[test]
+    fn an_imported_skin_shows_from_its_summary() {
+        use opnterm_core::look::SyncedSkin;
+        let src = include_str!("../../opnterm-skin/skins/cursed/skin.toml");
+        let mut toml = src.replace("name = \"Cursed\"", "name = \"My Cursed\"");
+        toml.push('\n');
+        let strings = include_str!("../../opnterm-skin/skins/cursed/strings.toml");
+        let synced =
+            opnterm_skin::synced_skin("my-cursed", toml, Some(strings.to_string())).unwrap();
+        let old = SyncedSkin {
+            id: "old".into(),
+            skin_toml: String::new(),
+            strings_toml: None,
+            summary: None,
+        };
+        set_user_skins(&[synced.clone(), old]);
+        assert!(choices().contains(&("user:my-cursed".into(), "My Cursed".into())));
+        assert!(!choices().iter().any(|c| c.0 == "user:old"));
+        let mine = palette(resolve("user:my-cursed", true));
+        let cursed = palette(resolve("cursed", true));
+        assert_eq!(mine.css, {
+            let mut c = cursed.css.clone();
+            for (k, v) in &mut c {
+                if *k == "--skin-name" {
+                    *v = String::new();
+                }
+            }
+            c
+        });
+        assert_eq!(mine.term, cursed.term);
+        assert_eq!(mine.variants, cursed.variants);
+        assert_eq!(mine.word("new_host", false), "Summon host");
+        // The same skin again is not made again.
+        let first = find("user:my-cursed").unwrap() as *const SkinData;
+        set_user_skins(&[synced]);
+        assert_eq!(find("user:my-cursed").unwrap() as *const SkinData, first);
+        set_user_skins(&[]);
+        assert!(find("user:my-cursed").is_none());
     }
 
     #[test]

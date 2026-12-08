@@ -78,6 +78,194 @@ impl Skin {
             .copied()
             .unwrap_or_else(|| default_highlight(slot))
     }
+
+    fn color(&self, key: &str) -> Rgba {
+        self.tokens
+            .colors
+            .get(key)
+            .copied()
+            .unwrap_or(Rgba::rgb(0xff, 0x00, 0xff))
+    }
+
+    /// The terminal's own colours. Colour themes set them (`term.bg`,
+    /// `term.fg`, `term.cursor`, `term.selection`); for the other skins
+    /// they come from the interface: the background, the text (also the
+    /// cursor) and the accent (the selection).
+    pub fn term_colors(&self) -> TermColors {
+        let mut selection = self.color("accent");
+        selection.a = 0x55;
+        TermColors {
+            bg: self.color_or("term.bg", self.color("bg")),
+            fg: self.color_or("term.fg", self.color("text")),
+            cursor: self.color_or("term.cursor", self.color("text")),
+            selection: self.color_or("term.selection", selection),
+        }
+    }
+
+    /// This skin with the terminal colours of `other` (Settings >
+    /// Terminal, or a host's own terminal theme): its 16 colours,
+    /// background, text, cursor, selection and output highlighting.
+    pub fn with_terminal_of(&self, other: &Skin) -> Skin {
+        let mut s = self.clone();
+        let t = other.term_colors();
+        for (k, v) in [
+            ("term.bg", t.bg),
+            ("term.fg", t.fg),
+            ("term.cursor", t.cursor),
+            ("term.selection", t.selection),
+        ] {
+            s.tokens.colors.insert(k.to_string(), v);
+        }
+        s.ansi = other.ansi;
+        s.highlight = other.highlight.clone();
+        s
+    }
+
+    /// This skin with `accent` for buttons, selection, switches, active
+    /// tabs and highlights: the accent's text turns black or white,
+    /// whichever reads better, and the soft accent follows.
+    pub fn with_accent(&self, accent: Rgba) -> Skin {
+        let mut s = self.clone();
+        let accent = Rgba { a: 0xff, ..accent };
+        let text = accent_text(accent);
+        let c = &mut s.tokens.colors;
+        c.insert("accent".into(), accent);
+        c.insert("accent.text".into(), text);
+        c.insert("accent.soft".into(), Rgba { a: 0x22, ..accent });
+        s
+    }
+
+    /// Whether the interface is dark (its background is).
+    pub fn is_dark(&self) -> bool {
+        contrast_ratio(self.color("bg"), Rgba::rgb(0, 0, 0))
+            < contrast_ratio(self.color("bg"), Rgba::rgb(0xff, 0xff, 0xff))
+    }
+}
+
+/// A terminal's own colours, besides its 16 ANSI colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermColors {
+    pub bg: Rgba,
+    pub fg: Rgba,
+    pub cursor: Rgba,
+    pub selection: Rgba,
+}
+
+/// Black or white, whichever reads better on `bg`.
+pub fn accent_text(bg: Rgba) -> Rgba {
+    let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(0xff, 0xff, 0xff));
+    if contrast_ratio(black, bg) >= contrast_ratio(white, bg) {
+        black
+    } else {
+        white
+    }
+}
+
+/// The accent colours Settings offers, besides "Theme default".
+pub fn accent_swatches() -> Vec<(&'static str, Rgba)> {
+    opnterm_core::look::ACCENT_SWATCHES
+        .iter()
+        .filter_map(|(n, hex)| Some((*n, Rgba::parse(hex).ok()?)))
+        .collect()
+}
+
+/// A variant's value as `skin.toml` writes it: `IndexCard` is
+/// "index_card".
+fn snake(v: impl std::fmt::Debug) -> String {
+    let mut out = String::new();
+    for (i, ch) in format!("{v:?}").chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// The layout as the web page's `data-*` attributes: name and value.
+pub fn page_variants(v: &Variants) -> [(&'static str, String); 9] {
+    [
+        ("tab", snake(v.tab)),
+        ("status", snake(v.status_bar)),
+        ("button", snake(v.button)),
+        ("section", snake(v.section_header)),
+        ("frame", snake(v.frame)),
+        ("title", snake(v.title)),
+        ("dot", snake(v.status_dot)),
+        ("term-frame", snake(v.terminal_frame)),
+        ("card", snake(v.card)),
+    ]
+}
+
+/// The wording a skin changes: key and its words.
+pub fn changed_strings(strings: &Strings) -> Vec<(String, String)> {
+    default_strings()
+        .keys()
+        .filter_map(|k| {
+            let said = strings.get(k, false);
+            (said != strings.get(k, true)).then(|| (k.clone(), said.to_string()))
+        })
+        .collect()
+}
+
+/// What the web page needs to show a skin (#112): it reads no TOML.
+pub fn summary(skin: &Skin) -> opnterm_core::look::SkinSummary {
+    let rgba = |c: Rgba| [c.r, c.g, c.b, c.a];
+    let t = &skin.tokens;
+    opnterm_core::look::SkinSummary {
+        name: skin.manifest.name.clone(),
+        colors: t
+            .colors
+            .iter()
+            .map(|(k, v)| (k.clone(), rgba(*v)))
+            .collect(),
+        ansi: skin.ansi.iter().map(|c| rgba(*c)).collect(),
+        highlight: Slot::ALL
+            .iter()
+            .map(|s| rgba(skin.highlight_color(*s)))
+            .collect(),
+        ui_font: t.ui_font.clone(),
+        mono_font: t.mono_font.clone(),
+        display_font: t.display_font.clone().unwrap_or_else(|| t.ui_font.clone()),
+        ui_size: t.ui_size,
+        radius: t.radius,
+        variants: page_variants(&skin.variants)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        strings: changed_strings(&skin.strings),
+    }
+}
+
+/// An imported skin's files, ready to sync: `None` if they don't read.
+pub fn synced_skin(
+    id: &str,
+    skin_toml: String,
+    strings_toml: Option<String>,
+) -> Option<opnterm_core::look::SyncedSkin> {
+    let loaded = parse_skin(&skin_toml, strings_toml.as_deref()).ok()?;
+    Some(opnterm_core::look::SyncedSkin {
+        id: id.to_string(),
+        summary: Some(summary(&loaded.skin)),
+        skin_toml,
+        strings_toml,
+    })
+}
+
+/// The colour themes' authors and licences, for the About screen:
+/// `(theme, credit, licence)`.
+pub fn theme_credits() -> Vec<(String, String, String)> {
+    themes()
+        .iter()
+        .map(|b| {
+            let m = builtin(*b).skin.manifest;
+            (m.name, m.author, m.license)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +303,17 @@ pub enum Builtin {
     Copper,
     Steampunk,
     Cursed,
+    // Colour themes (#112): well-known palettes on the default layout.
+    Dracula,
+    CatppuccinMocha,
+    CatppuccinLatte,
+    Nord,
+    SolarizedDark,
+    SolarizedLight,
+    TokyoNight,
+    OneDark,
+    GruvboxDark,
+    GruvboxLight,
 }
 
 impl Builtin {
@@ -127,7 +326,45 @@ impl Builtin {
             Builtin::Copper => "copper",
             Builtin::Steampunk => "steampunk",
             Builtin::Cursed => "cursed",
+            Builtin::Dracula => "dracula",
+            Builtin::CatppuccinMocha => "catppuccin-mocha",
+            Builtin::CatppuccinLatte => "catppuccin-latte",
+            Builtin::Nord => "nord",
+            Builtin::SolarizedDark => "solarized-dark",
+            Builtin::SolarizedLight => "solarized-light",
+            Builtin::TokyoNight => "tokyo-night",
+            Builtin::OneDark => "one-dark",
+            Builtin::GruvboxDark => "gruvbox-dark",
+            Builtin::GruvboxLight => "gruvbox-light",
         }
+    }
+
+    /// The name Settings shows (the skin's manifest name).
+    pub fn title(self) -> &'static str {
+        match self {
+            Builtin::DefaultDark => "Default Dark",
+            Builtin::DefaultLight => "Default Light",
+            Builtin::Classic => "Classic",
+            Builtin::Copper => "Copper Circuit",
+            Builtin::Steampunk => "Steampunk",
+            Builtin::Cursed => "Cursed",
+            Builtin::Dracula => "Dracula",
+            Builtin::CatppuccinMocha => "Catppuccin Mocha",
+            Builtin::CatppuccinLatte => "Catppuccin Latte",
+            Builtin::Nord => "Nord",
+            Builtin::SolarizedDark => "Solarized Dark",
+            Builtin::SolarizedLight => "Solarized Light",
+            Builtin::TokyoNight => "Tokyo Night",
+            Builtin::OneDark => "One Dark",
+            Builtin::GruvboxDark => "Gruvbox Dark",
+            Builtin::GruvboxLight => "Gruvbox Light",
+        }
+    }
+
+    /// A colour theme (Dracula, Nord…) rather than a skin with its own
+    /// layout: it sets colours only and uses the default layout.
+    pub fn is_theme(self) -> bool {
+        !SKINS.contains(&self)
     }
 
     pub fn from_key(key: &str) -> Option<Builtin> {
@@ -151,20 +388,58 @@ impl Builtin {
                 include_str!("../skins/cursed/skin.toml"),
                 Some(include_str!("../skins/cursed/strings.toml")),
             ),
+            Builtin::Dracula => (include_str!("../skins/dracula/skin.toml"), None),
+            Builtin::CatppuccinMocha => (include_str!("../skins/catppuccin-mocha/skin.toml"), None),
+            Builtin::CatppuccinLatte => (include_str!("../skins/catppuccin-latte/skin.toml"), None),
+            Builtin::Nord => (include_str!("../skins/nord/skin.toml"), None),
+            Builtin::SolarizedDark => (include_str!("../skins/solarized-dark/skin.toml"), None),
+            Builtin::SolarizedLight => (include_str!("../skins/solarized-light/skin.toml"), None),
+            Builtin::TokyoNight => (include_str!("../skins/tokyo-night/skin.toml"), None),
+            Builtin::OneDark => (include_str!("../skins/one-dark/skin.toml"), None),
+            Builtin::GruvboxDark => (include_str!("../skins/gruvbox-dark/skin.toml"), None),
+            Builtin::GruvboxLight => (include_str!("../skins/gruvbox-light/skin.toml"), None),
         }
     }
 }
 
-/// Every built-in skin, in the order Settings lists them.
+/// The skins with their own layout, in the order Settings lists them.
+const SKINS: &[Builtin] = &[
+    Builtin::DefaultDark,
+    Builtin::DefaultLight,
+    Builtin::Classic,
+    Builtin::Copper,
+    Builtin::Steampunk,
+    Builtin::Cursed,
+];
+
+/// The colour themes, in the order Settings lists them.
+const THEMES: &[Builtin] = &[
+    Builtin::Dracula,
+    Builtin::CatppuccinMocha,
+    Builtin::CatppuccinLatte,
+    Builtin::Nord,
+    Builtin::SolarizedDark,
+    Builtin::SolarizedLight,
+    Builtin::TokyoNight,
+    Builtin::OneDark,
+    Builtin::GruvboxDark,
+    Builtin::GruvboxLight,
+];
+
+/// Every built-in: the skins, then the colour themes.
 pub fn builtins() -> &'static [Builtin] {
-    &[
-        Builtin::DefaultDark,
-        Builtin::DefaultLight,
-        Builtin::Classic,
-        Builtin::Copper,
-        Builtin::Steampunk,
-        Builtin::Cursed,
-    ]
+    static ALL: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| SKINS.iter().chain(THEMES).copied().collect())
+}
+
+/// The skins with their own layout.
+pub fn skins() -> &'static [Builtin] {
+    SKINS
+}
+
+/// The colour themes (#112).
+pub fn themes() -> &'static [Builtin] {
+    THEMES
 }
 
 #[derive(Deserialize)]

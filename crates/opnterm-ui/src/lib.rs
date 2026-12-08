@@ -21,6 +21,7 @@ pub mod gauges;
 pub mod highlight_editor;
 pub mod host_editor;
 pub mod level2_dialogs;
+pub mod look_sync;
 pub mod metrics_page;
 pub mod modal;
 pub mod move_dialog;

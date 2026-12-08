@@ -3009,6 +3009,7 @@ impl Shell {
                 v.set_log_name(&plan.host.name);
                 v.set_scrollback(plan.scrollback);
                 v.set_base_font(plan.font_size, cx);
+                v.set_terminal_theme(plan.host.settings.about.terminal_theme.clone(), cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
@@ -3031,6 +3032,7 @@ impl Shell {
                 v.set_auto_reconnect(true);
                 v.set_sudo_password(sudo, cx);
                 v.set_base_font(plan.font_size, cx);
+                v.set_terminal_theme(plan.host.settings.about.terminal_theme.clone(), cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
@@ -3057,7 +3059,10 @@ impl Shell {
             let view =
                 TerminalView::disconnected(text.clone(), scrollback, None, self.prefs.clone(), cx);
             if let Some(p) = plan {
-                view.update(cx, |v, cx| v.set_base_font(p.font_size, cx));
+                view.update(cx, |v, cx| {
+                    v.set_base_font(p.font_size, cx);
+                    v.set_terminal_theme(p.host.settings.about.terminal_theme.clone(), cx);
+                });
             }
             self.add_view(tab, view, cx);
         }

@@ -1,35 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.stevy2191.opnterm.ui
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import uniffi.opnterm_mobile.UiColors
 
-/** The desktop's Default Dark skin, in Material terms. */
-private val colors = darkColorScheme(
-    primary = Color(0xFF4FB3BF),
-    onPrimary = Color(0xFF0B1316),
-    primaryContainer = Color(0xFF1E4B52),
-    onPrimaryContainer = Color(0xFFC3EEF3),
-    secondaryContainer = Color(0xFF283A4A),
-    onSecondaryContainer = Color(0xFFD3E4F4),
-    tertiary = Color(0xFFD6A96B),
-    secondary = Color(0xFF7FA6C9),
-    background = Color(0xFF15171C),
-    onBackground = Color(0xFFE3E6EB),
-    surface = Color(0xFF1C1F26),
-    onSurface = Color(0xFFE3E6EB),
-    surfaceVariant = Color(0xFF252932),
-    onSurfaceVariant = Color(0xFFA3A9B4),
-    surfaceContainer = Color(0xFF1C1F26),
-    surfaceContainerHigh = Color(0xFF232731),
-    surfaceContainerHighest = Color(0xFF2A2F3A),
-    outline = Color(0xFF3A404C),
-    error = Color(0xFFE06C75),
-)
+/** An ARGB colour from the core. */
+fun argb(c: UInt): Color = Color(c.toInt())
+
+/**
+ * A skin's or colour theme's interface colours (#112) in Material terms:
+ * the accent is the primary colour, panels are surfaces, borders outlines.
+ */
+fun colorScheme(c: UiColors): ColorScheme {
+    val bg = argb(c.bg)
+    val accent = argb(c.accent)
+    val soft = argb(c.accentSoft).copy(alpha = 0.35f).compositeOver(argb(c.panel))
+    val base = if (c.dark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = accent,
+        onPrimary = argb(c.accentText),
+        primaryContainer = soft,
+        onPrimaryContainer = argb(c.text),
+        secondary = accent,
+        onSecondary = argb(c.accentText),
+        secondaryContainer = soft,
+        onSecondaryContainer = argb(c.text),
+        tertiary = argb(c.warning),
+        background = bg,
+        onBackground = argb(c.text),
+        surface = argb(c.sidebar),
+        onSurface = argb(c.text),
+        surfaceVariant = argb(c.panel),
+        onSurfaceVariant = argb(c.muted),
+        surfaceContainerLowest = bg,
+        surfaceContainerLow = argb(c.sidebar),
+        surfaceContainer = argb(c.sidebar),
+        surfaceContainerHigh = argb(c.panel),
+        surfaceContainerHighest = argb(c.input),
+        surfaceTint = accent,
+        outline = argb(c.border),
+        outlineVariant = argb(c.border),
+        error = argb(c.danger),
+        errorContainer = argb(c.dangerBg),
+        onErrorContainer = argb(c.text),
+    )
+}
 
 @Composable
-fun OpnTermTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = colors, content = content)
+fun OpnTermTheme(colors: UiColors, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = colorScheme(colors), content = content)
 }

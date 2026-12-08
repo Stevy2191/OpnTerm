@@ -97,6 +97,14 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         onDispose { view.session = null }
     }
     LaunchedEffect(revision) { view.refresh() }
+    // The app's terminal theme, or the host's own (#112).
+    val look by state.look.collectAsStateWithLifecycle()
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    LaunchedEffect(open, status, look, dark) {
+        val session = open.session ?: return@LaunchedEffect
+        session.setColors(state.core.termColors(look, dark, open.host.about.terminalTheme))
+        view.refresh()
+    }
     LaunchedEffect(modifiers) { view.modifiers = modifiers }
     LaunchedEffect(status) { if (status == SessionStatus.Connected) view.showKeyboard() }
     // Images shared to OpnTerm for this host: pasted once connected (#94).

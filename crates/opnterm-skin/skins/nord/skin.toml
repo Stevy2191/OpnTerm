@@ -1,0 +1,56 @@
+# Nord: a colour theme (#112) on the default layout.
+# Palette: Nord (nordtheme.com), Arctic Ice Studio, MIT licence.
+ansi = [
+  "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+  "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4",
+]
+
+[manifest]
+name = "Nord"
+author = "Nord (nordtheme.com), Arctic Ice Studio"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#2e3440"
+"bg.sidebar" = "#292e39"
+"bg.titlebar" = "#242933"
+"bg.panel" = "#3b4252"
+"bg.input" = "#292e39"
+"border" = "#434c5e"
+"text" = "#eceff4"
+"text.muted" = "#b1bac9"
+"accent" = "#88c0d0"
+"accent.text" = "#2e3440"
+"accent.soft" = "#88c0d022"
+"success" = "#a3be8c"
+"warning" = "#d08770"
+"danger" = "#bf616a"
+"danger.bg" = "#4a3138"
+"term.bg" = "#2e3440"
+"term.fg" = "#d8dee9"
+"term.cursor" = "#d8dee9"
+"term.selection" = "#434c5e"
+
+[variants]
+status_bar = "forge"
+
+[highlight]
+interface = "#88c0d0"
+up = "#a3be8c"
+down = "#d08770"
+ip = "#b48ead"
+mac = "#d4a6c8"
+vlan = "#ebcb8b"
+log = "#d08770"
+prompt = "#8fbcbb"
+error = "#d57780"
+warning = "#ebcb8b"

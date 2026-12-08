@@ -26,6 +26,8 @@ opnterm-highlight = { path = "../opnterm-highlight" }
 opnterm-sync = { path = "../opnterm-sync", features = ["store"] }
 opnterm-proto = { path = "../opnterm-proto" }
 opnterm-term = { path = "../opnterm-term" }
+# Skins and colour themes (#112): colours only, no .opnskin packages.
+opnterm-skin = { path = "../opnterm-skin", default-features = false }
 opnterm-connect = { path = "../opnterm-connect" }
 opnterm-ssh = { path = "../opnterm-ssh" }
 opnterm-wg = { path = "../opnterm-wg" }

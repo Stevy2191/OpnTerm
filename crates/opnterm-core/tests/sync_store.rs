@@ -263,7 +263,9 @@ fn is_synced_allowlist_exact() {
             "workspace_defaults",
             "snippet",
             "workspace_info",
-            "network"
+            "network",
+            "look",
+            "skin"
         ]
     );
     for k in RecordKind::ALL {

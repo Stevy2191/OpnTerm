@@ -140,6 +140,8 @@ pub struct TerminalView {
     zoom_steps: i32,
     /// Base font size for this tab (a host setting); `None` uses the skin's.
     base_font: Option<f32>,
+    /// The host's own terminal theme (#112): its key and colours.
+    own_term: Option<(String, crate::theme::TermPalette)>,
     pub(crate) selection: Option<Selection>,
     selecting: bool,
     pub(crate) search: Option<SearchState>,
@@ -346,6 +348,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             zoom_steps: 0,
             base_font: None,
+            own_term: None,
             selection: None,
             selecting: false,
             search: None,
@@ -919,6 +922,28 @@ impl TerminalView {
             }
         }
         cx.notify();
+    }
+
+    /// Sets the host's own terminal theme (`None`: the app's).
+    pub fn set_terminal_theme(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        if self.own_term.as_ref().map(|(k, _)| k) == key.as_ref() {
+            return;
+        }
+        self.own_term = key.and_then(|k| {
+            let p = crate::settings::terminal_palette(&k, cx)?;
+            Some((k, p))
+        });
+        cx.notify();
+    }
+
+    /// The theme this terminal paints with: the app's, with the host's own
+    /// terminal colours if it has some.
+    pub(crate) fn theme(&self, cx: &App) -> Theme {
+        let t = Theme::get(cx);
+        match &self.own_term {
+            Some((_, p)) => t.with_terminal(p),
+            None => t.clone(),
+        }
     }
 
     /// Sets the tab's base font size (`None`: the settings' or skin's).
@@ -1925,7 +1950,7 @@ fn button(
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx).clone();
+        let theme = self.theme(cx);
         let focused = self.is_focused(window);
         let view = cx.entity();
 
@@ -1955,7 +1980,7 @@ impl Render for TerminalView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(theme.bg)
+            .bg(theme.term.bg)
             .child(TerminalElement::new(view, focused));
 
         // The scroll bar's strip along the right edge (inside the padding):

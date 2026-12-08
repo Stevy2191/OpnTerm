@@ -39,6 +39,7 @@ struct Cursor {
 
 pub struct PrepaintState {
     background: Hsla,
+    cursor_color: Hsla,
     rects: Vec<(Bounds<Pixels>, Hsla)>,
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<Cursor>,
@@ -67,8 +68,8 @@ fn rgb(c: Rgb) -> Hsla {
 
 fn color(c: TermColor, theme: &Theme) -> Hsla {
     match c {
-        TermColor::DefaultFg => theme.text,
-        TermColor::DefaultBg => theme.bg,
+        TermColor::DefaultFg => theme.term.fg,
+        TermColor::DefaultBg => theme.term.bg,
         TermColor::Palette(i) => theme.ansi[usize::from(i) % 16],
         TermColor::Rgb(c) => rgb(c),
     }
@@ -76,7 +77,7 @@ fn color(c: TermColor, theme: &Theme) -> Hsla {
 
 fn highlight(kind: HighlightKind, theme: &Theme) -> Hsla {
     match kind {
-        HighlightKind::Selection => theme.accent.opacity(0.35),
+        HighlightKind::Selection => theme.term.selection,
         HighlightKind::Match => theme.warning.opacity(0.3),
         HighlightKind::ActiveMatch => theme.accent.opacity(0.6),
     }
@@ -136,7 +137,7 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> PrepaintState {
-        let theme = Theme::get(cx).clone();
+        let theme = self.view.read(cx).theme(cx);
         let font_size = px(self.view.read(cx).font_size(&theme));
         let family = self.view.read(cx).font_family(&theme);
         let ts = window.text_system().clone();
@@ -247,7 +248,7 @@ impl Element for TerminalElement {
                     let run = TextRun {
                         len: text.len(),
                         font: mono_font(&family, cellsnap.bold, cellsnap.italic),
-                        color: theme.bg,
+                        color: theme.term.bg,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
@@ -270,7 +271,8 @@ impl Element for TerminalElement {
         let bar = scroll_bar(v, &theme);
 
         PrepaintState {
-            background: theme.bg,
+            background: theme.term.bg,
+            cursor_color: theme.term.cursor,
             rects,
             lines,
             cursor,
@@ -289,7 +291,7 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let text_color = Theme::get(cx).text;
+        let text_color = state.cursor_color;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, state.background));
             for (b, c) in &state.rects {

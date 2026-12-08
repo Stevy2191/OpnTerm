@@ -141,6 +141,8 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     // Features set here: key to on/off; absent is automatic.
     var features by remember { mutableStateOf<Map<String, Boolean>>(about?.features?.filter { it.set }?.associate { it.key to it.on } ?: emptyMap()) }
     var filesPath by rememberSaveable { mutableStateOf(about?.filesPath ?: "") }
+    // Its terminals' own colour theme (#112); "": the app's.
+    var terminalTheme by rememberSaveable { mutableStateOf(about?.terminalTheme ?: "") }
     // Terminal and keepalive, Tunnels, Metrics (#103): what is inherited,
     // and the host's own values being edited.
     var sectionsInfo by remember { mutableStateOf<uniffi.opnterm_mobile.HostSectionsInfo?>(null) }
@@ -234,6 +236,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             automatic = onServer && automatic,
             features = listOf("terminal", "files", "tmux", "tunnels").map { FeatureSetting(it, features[it]) },
             filesPath = filesPath,
+            terminalTheme = terminalTheme,
         ),
         sections = draft?.input(),
         credentialId = when {
@@ -520,6 +523,13 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                 if (info != null && d != null) {
                     TerminalSettings(info, d, profiles, protocol == "ssh")
                 }
+                val themes = remember { state.core.lookChoices() }
+                Text("Terminal theme", style = MaterialTheme.typography.labelMedium)
+                Picker(
+                    themes.firstOrNull { it.key == terminalTheme }?.name ?: "The app\u2019s",
+                    listOf("The app\u2019s" to "") + themes.map { it.name to it.key },
+                ) { terminalTheme = it }
+                Caption("This host\u2019s terminals use these colours, e.g. red for production.")
                 if (protocol == "ssh") {
                     // ----- Files -----
                     HorizontalDivider()

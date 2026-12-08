@@ -20,6 +20,7 @@ pub mod ids;
 pub mod inherit;
 pub mod json;
 pub mod jump;
+pub mod look;
 #[cfg(feature = "sqlite")]
 pub mod metrics_history;
 #[cfg(feature = "sqlite")]

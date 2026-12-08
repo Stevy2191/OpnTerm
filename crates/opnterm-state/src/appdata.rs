@@ -14,6 +14,7 @@ use opnterm_core::export::{
     apply_import_mapped, export_bundle,
 };
 use opnterm_core::ids::{AccountId, FolderId, HostId, SnippetId, WorkspaceId};
+use opnterm_core::look::{Look, SyncedSkin};
 use opnterm_core::model::{
     Credential, Folder, Host, HostSettings, Snippet, Workspace, WorkspaceKind,
 };
@@ -342,6 +343,8 @@ impl AppData {
     /// deletion still has to be pushed.
     fn sync_workspaces_of(&self, a: AccountId) -> Vec<WorkspaceId> {
         let mut v = self.workspaces_of(a);
+        // The account's look and skins (#112), under their hidden id.
+        v.push(opnterm_core::look::account_look_workspace(a));
         v.extend(
             self.pending_delete
                 .iter()
@@ -362,6 +365,61 @@ impl AppData {
 
     pub fn is_account_unlocked(&self, a: AccountId) -> bool {
         self.account_vaults.contains_key(&a)
+    }
+
+    // ----- the account's look (#112) -----
+
+    fn look_repo(&self, a: AccountId) -> Result<WorkspaceRepo<'_>, DataError> {
+        let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+        Ok(WorkspaceRepo {
+            store: &self.store,
+            vault,
+            workspace: opnterm_core::look::account_look_workspace(a),
+        })
+    }
+
+    /// The account's synced look; `None` until a device saved one.
+    pub fn account_look(&self, a: AccountId) -> Result<Option<Look>, DataError> {
+        Ok(self.look_repo(a)?.look()?)
+    }
+
+    /// Saves the account's look (it syncs to the account's devices).
+    pub fn save_account_look(&mut self, a: AccountId, look: &Look) -> Result<(), DataError> {
+        if self.account_look(a)?.as_ref() == Some(look) {
+            return Ok(());
+        }
+        self.look_repo(a)?.save_look(look)?;
+        self.changed_accounts.insert(a);
+        Ok(())
+    }
+
+    /// The imported skins the account syncs.
+    pub fn account_skins(&self, a: AccountId) -> Result<Vec<SyncedSkin>, DataError> {
+        Ok(self.look_repo(a)?.synced_skins()?)
+    }
+
+    /// Syncs an imported skin's text files; `false` when they are too
+    /// large to sync (the skin stays on this device).
+    pub fn save_account_skin(
+        &mut self,
+        a: AccountId,
+        skin: &SyncedSkin,
+    ) -> Result<bool, DataError> {
+        if self.account_skins(a)?.iter().any(|s| s == skin) {
+            return Ok(true);
+        }
+        let saved = self.look_repo(a)?.save_synced_skin(skin)?;
+        if saved {
+            self.changed_accounts.insert(a);
+        }
+        Ok(saved)
+    }
+
+    /// Stops syncing an imported skin (deleted here: it goes everywhere).
+    pub fn delete_account_skin(&mut self, a: AccountId, id: &str) -> Result<(), DataError> {
+        self.look_repo(a)?.delete_synced_skin(id)?;
+        self.changed_accounts.insert(a);
+        Ok(())
     }
 
     /// The vault of an unlocked account (sync seals and opens items with it).

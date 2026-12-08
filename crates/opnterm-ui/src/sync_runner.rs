@@ -89,6 +89,7 @@ pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {
     };
     let all: Vec<AccountId> = data.read(cx).accounts().iter().map(|r| r.id).collect();
     let driver = SyncRunner::driver(cx);
+    let mut locked = Vec::new();
     for a in &all {
         if ready.contains(a) {
             if !driver.knows(*a) {
@@ -96,12 +97,18 @@ pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {
             }
         } else if driver.knows(*a) {
             driver.on_lock(*a);
+            locked.push(*a);
         }
     }
+    for a in locked {
+        crate::look_sync::forget(a, cx);
+    }
+    let driver = SyncRunner::driver(cx);
     for a in changed {
         driver.on_local_change(a, now);
     }
     let due = driver.on_tick(now);
+    crate::look_sync::tick(data, cx);
     for a in due {
         run_round(data, a, cx);
     }
@@ -117,7 +124,10 @@ fn finish(data: &Entity<AppData>, a: AccountId, r: Result<RoundReport, SyncError
             r
         });
         match done {
-            Ok(removed) => cx.default_global::<SyncRunner>().removed.extend(removed),
+            Ok(removed) => {
+                cx.default_global::<SyncRunner>().removed.extend(removed);
+                crate::look_sync::after_round(data, a, cx);
+            }
             Err(e) => r = Err(SyncError::Protocol(format!("local data: {e}"))),
         }
     }

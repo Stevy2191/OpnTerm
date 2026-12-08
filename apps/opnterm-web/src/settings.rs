@@ -316,6 +316,18 @@ fn General() -> impl IntoView {
             None,
             view! { <span class="setting-value about">{about()}</span> },
         )}
+        {row(
+            "Colour themes",
+            Some("Their published palettes, used under their licences.".to_string()),
+            view! {
+                <ul class="theme-credits">
+                    {opnterm_web_core::look::theme_credits()
+                        .into_iter()
+                        .map(|c| view! { <li class="caption">{c}</li> })
+                        .collect_view()}
+                </ul>
+            },
+        )}
     }
 }
 
@@ -350,35 +362,192 @@ fn size_select(
     }
 }
 
+/// A choice of every skin and theme ("Match system"'s pair, terminal
+/// themes), with `none` first when given.
+fn theme_select(
+    id: &'static str,
+    label: &'static str,
+    none: Option<&'static str>,
+    value: impl Fn() -> Option<String> + Send + Sync + Clone + 'static,
+    set: impl Fn(Option<String>) + 'static,
+) -> impl IntoView {
+    let look = expect_context::<Look>();
+    view! {
+        <select
+            id=id
+            aria-label=label
+            on:change=move |ev| {
+                let v = event_target_value(&ev);
+                set((!v.is_empty()).then_some(v));
+            }
+        >
+            {move || {
+                look.changed.track();
+                let first = none.map(|n| {
+                    let value = value.clone();
+                    view! { <option value="" selected=move || value().is_none()>{n}</option> }
+                });
+                let rest = opnterm_web_core::look::every_choice()
+                    .into_iter()
+                    .map(|(k, name)| {
+                        let value = value.clone();
+                        let key = k.clone();
+                        view! {
+                            <option value=k selected=move || value().as_deref() == Some(key.as_str())>
+                                {name}
+                            </option>
+                        }
+                    })
+                    .collect_view();
+                view! { {first} {rest} }
+            }}
+        </select>
+    }
+}
+
 #[component]
 fn Appearance() -> impl IntoView {
     let look = expect_context::<Look>();
-    let skins = opnterm_web_core::look::choices()
+    let skins = move || {
+        look.changed.track();
+        opnterm_web_core::look::choices()
+            .into_iter()
+            .map(|(key, name)| {
+                let k = key.clone();
+                let on = move || look.key.get() == k;
+                view! {
+                    <button
+                        type="button"
+                        class="segment skin-choice"
+                        data-skin=key.clone()
+                        class:current=on.clone()
+                        role="radio"
+                        aria-checked=move || on().to_string()
+                        on:click=move |_| look.set(key.clone())
+                    >
+                        {name}
+                    </button>
+                }
+            })
+            .collect_view()
+    };
+    let themes = opnterm_web_core::look::theme_choices()
         .into_iter()
         .map(|(key, name)| {
             let k = key.clone();
             let on = move || look.key.get() == k;
+            let strip = opnterm_web_core::look::preview(&key)
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    view! { <span class="theme-swatch" class:wide=i < 3 style:background=c></span> }
+                })
+                .collect_view();
             view! {
                 <button
                     type="button"
-                    class="segment skin-choice"
+                    class="theme-chip"
                     data-skin=key.clone()
                     class:current=on.clone()
                     role="radio"
                     aria-checked=move || on().to_string()
                     on:click=move |_| look.set(key.clone())
                 >
-                    {name}
+                    <span class="theme-name">{name}</span>
+                    <span class="theme-strip" aria-hidden="true">{strip}</span>
                 </button>
             }
         })
         .collect_view();
+    let accents = opnterm_web_core::core::look::ACCENT_SWATCHES
+        .iter()
+        .map(|&(name, hex)| {
+            let on = move || look.accent.get().as_deref() == Some(hex);
+            view! {
+                <button
+                    type="button"
+                    class="swatch accent-swatch"
+                    class:on=on
+                    style:background=hex
+                    title=name
+                    aria-label=name
+                    aria-pressed=move || on().to_string()
+                    on:click=move |_| look.set_accent(Some(hex.to_string()))
+                ></button>
+            }
+        })
+        .collect_view();
+    let accent_hex = move |ev: leptos::ev::Event| {
+        if let Some(a) = opnterm_web_core::core::look::clean_accent(&event_target_value(&ev)) {
+            look.set_accent(Some(a));
+        }
+    };
     view! {
         {group("Look")}
         {row(
             "Skin",
-            Some("Kept in this browser, as the app keeps its skin on each computer.".to_string()),
+            Some("Skins have their own layout and status bar.".to_string()),
             view! { <div class="segments skins" role="radiogroup" aria-label="Skin">{skins}</div> },
+        )}
+        {row(
+            "Colour theme",
+            Some("Well-known palettes on the default layout: the interface and the terminal\u{2019}s colours.".to_string()),
+            view! { <div class="theme-chips" role="radiogroup" aria-label="Colour theme">{themes}</div> },
+        )}
+        {move || (look.key.get() == opnterm_web_core::look::SYSTEM).then(|| view! {
+            {row(
+                "In light mode",
+                None,
+                theme_select(
+                    "system-light",
+                    "In light mode",
+                    None,
+                    move || Some(look.light.get()),
+                    move |v| look.set_pair(false, v.unwrap_or_else(|| "default-light".into())),
+                ),
+            )}
+            {row(
+                "In dark mode",
+                None,
+                theme_select(
+                    "system-dark",
+                    "In dark mode",
+                    None,
+                    move || Some(look.dark.get()),
+                    move |v| look.set_pair(true, v.unwrap_or_else(|| "default-dark".into())),
+                ),
+            )}
+        })}
+        {row(
+            "Accent colour",
+            Some("Buttons, selection, switches, active tabs and the status bar\u{2019}s highlights, on top of any skin or theme.".to_string()),
+            view! {
+                <div class="accent-picker">
+                    <button
+                        type="button"
+                        class="segment accent-default"
+                        class:current=move || look.accent.get().is_none()
+                        on:click=move |_| look.set_accent(None)
+                    >
+                        "Theme default"
+                    </button>
+                    <div class="swatches" role="group" aria-label="Accent colour">{accents}</div>
+                    <input
+                        id="accent-hex"
+                        class="mono"
+                        aria-label="Accent colour (hex)"
+                        placeholder="#3d7fe0"
+                        maxlength="7"
+                        prop:value=move || look.accent.get().unwrap_or_default()
+                        on:input=accent_hex
+                    />
+                </div>
+            },
+        )}
+        {row(
+            "Keep this look in this browser",
+            Some("Off: the skin or theme, the accent colour and the terminal theme follow your account, so every device signed in to it looks the same. On: changes here stay in this browser.".to_string()),
+            toggle("own-look", "Keep this look in this browser", move || look.own.get(), move |on| look.set_own(on)),
         )}
         {row(
             "Plain wording",
@@ -393,6 +562,17 @@ fn Appearance() -> impl IntoView {
             }),
         )}
         {group("Terminals")}
+        {row(
+            "Terminal theme",
+            Some("The terminal\u{2019}s colours, apart from the interface\u{2019}s. A host can have its own (its About tab).".to_string()),
+            theme_select(
+                "terminal-theme",
+                "Terminal theme",
+                Some("Same as the interface"),
+                move || look.terminal.get(),
+                move |v| look.set_terminal(v),
+            ),
+        )}
         {row(
             "Terminal size",
             Some("In this browser, for every terminal.".to_string()),

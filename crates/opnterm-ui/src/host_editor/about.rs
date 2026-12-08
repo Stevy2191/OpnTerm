@@ -334,6 +334,62 @@ impl HostEditor {
             );
         }
 
+        // The terminal's theme on this host (#112).
+        let choices = crate::settings::every_choice(&crate::settings::UserSkins::get(cx));
+        let current = about.terminal_theme.clone();
+        let term_name = current.as_deref().map_or_else(
+            || "The app\u{2019}s".to_string(),
+            |k| {
+                choices
+                    .iter()
+                    .find(|(_, c)| c.key() == k)
+                    .map_or_else(|| k.to_string(), |(l, _)| l.clone())
+            },
+        );
+        let mut term_items = vec![DropdownItem::new(
+            "The app\u{2019}s",
+            current.is_none(),
+            cx.listener(|this, _, _, cx| {
+                this.form.settings.about.terminal_theme = None;
+                this.set_dropdown(None, cx);
+            }),
+        )];
+        for (label, c) in choices {
+            let key = c.key();
+            term_items.push(DropdownItem::new(
+                label,
+                current.as_deref() == Some(key.as_str()),
+                cx.listener(move |this, _, _, cx| {
+                    this.form.settings.about.terminal_theme = Some(key.clone());
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
+        let weak = cx.weak_entity();
+        let term_dd = dropdown(
+            "host-terminal-theme",
+            term_name,
+            self.open_dropdown == Some("host-terminal-theme"),
+            true,
+            term_items,
+            cx.listener(|this, _, _, cx| this.set_dropdown(Some("host-terminal-theme"), cx)),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            theme,
+        );
+        let terminal_theme = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(caption("Terminal theme", theme))
+            .child(div().w(px(320.0)).child(term_dd))
+            .child(caption(
+                "This host\u{2019}s terminals use these colours, e.g. red for production. \
+                 The app\u{2019}s: Settings > Terminal.",
+                theme,
+            ));
+
         let notes = field("Notes", div().h(px(120.0)).child(self.notes.clone()), theme);
         let files_path = field(
             "Files open in",
@@ -358,6 +414,7 @@ impl HostEditor {
             .child(parent)
             .child(features)
             .child(files_path)
+            .child(terminal_theme)
             .child(notes)
             .into_any_element()
     }

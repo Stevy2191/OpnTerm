@@ -1,0 +1,56 @@
+# Catppuccin Latte: a colour theme (#112) on the default layout.
+# Palette: Catppuccin (catppuccin.com), MIT licence.
+ansi = [
+  "#5c5f77", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299", "#acb0be",
+  "#6c6f85", "#d20f39", "#40a02b", "#df8e1d", "#1e66f5", "#ea76cb", "#179299", "#bcc0cc",
+]
+
+[manifest]
+name = "Catppuccin Latte"
+author = "Catppuccin (catppuccin.com)"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#eff1f5"
+"bg.sidebar" = "#e6e9ef"
+"bg.titlebar" = "#dce0e8"
+"bg.panel" = "#ffffff"
+"bg.input" = "#ffffff"
+"border" = "#ccd0da"
+"text" = "#4c4f69"
+"text.muted" = "#5c5f77"
+"accent" = "#8839ef"
+"accent.text" = "#ffffff"
+"accent.soft" = "#8839ef22"
+"success" = "#40a02b"
+"warning" = "#fe640b"
+"danger" = "#d20f39"
+"danger.bg" = "#f7d9df"
+"term.bg" = "#eff1f5"
+"term.fg" = "#4c4f69"
+"term.cursor" = "#dc8a78"
+"term.selection" = "#bcc0cc"
+
+[variants]
+status_bar = "waveform"
+
+[highlight]
+interface = "#1e66f5"
+up = "#2f7a1f"
+down = "#c94f06"
+ip = "#8839ef"
+mac = "#b8459b"
+vlan = "#a96a12"
+log = "#c94f06"
+prompt = "#127277"
+error = "#d20f39"
+warning = "#a96a12"

@@ -871,3 +871,73 @@ fn web_and_app_edit_the_same_vault() {
         );
     });
 }
+
+#[test]
+fn the_look_and_imported_skins_reach_every_device_and_the_web() {
+    use opnterm_core::look::{Look, SyncedSkin};
+    use opnterm_web_core::account::{SignInStep, start_sign_in};
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (me, _) = first_admin(&s).await;
+        let mut a = Device::from(&s.base, me, "Mac A");
+        let ws = a.only_ws();
+        let look = Look {
+            theme: "system".into(),
+            dark: "dracula".into(),
+            accent: Some("#9b5de0".into()),
+            terminal: Some("nord".into()),
+            ..Look::default()
+        };
+        let skin = SyncedSkin {
+            id: "mine".into(),
+            skin_toml: "# a skin\n".into(),
+            strings_toml: Some("[strings]\n".into()),
+            summary: None,
+        };
+        a.data.save_account_look(a.account, &look).unwrap();
+        assert!(a.data.save_account_skin(a.account, &skin).unwrap());
+        a.sync(&s.base).await.unwrap();
+
+        let mut b = Device::from(
+            &s.base,
+            sign_in_again(&s.base, EMAIL, "Mac B").await,
+            "Mac B",
+        );
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(b.data.account_look(b.account).unwrap(), Some(look.clone()));
+        assert_eq!(b.data.account_skins(b.account).unwrap(), vec![skin.clone()]);
+        // Not a workspace on either device.
+        assert_eq!(b.ws(), vec![ws]);
+        assert_eq!(a.ws(), vec![ws]);
+
+        // B changes it; A follows.
+        let dark = Look {
+            theme: "gruvbox-dark".into(),
+            ..look.clone()
+        };
+        b.data.save_account_look(b.account, &dark).unwrap();
+        b.sync(&s.base).await.unwrap();
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.data.account_look(a.account).unwrap(), Some(dark.clone()));
+
+        // The web page reads both, and lists only the real workspace.
+        let base = s.base.clone();
+        let step = start_sign_in(
+            &connect(&s.base),
+            move || connect(&base),
+            EMAIL,
+            PW,
+            &s.base,
+        )
+        .await
+        .unwrap();
+        let SignInStep::Done(mut web) = step else {
+            panic!("expected to be signed in")
+        };
+        web.sync().await.unwrap();
+        assert_eq!(web.view().look, Some(dark));
+        assert_eq!(web.view().skins, vec![skin]);
+        assert_eq!(web.view().workspaces.len(), 1);
+    });
+}

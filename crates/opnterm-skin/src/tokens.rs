@@ -48,6 +48,10 @@ impl Rgba {
             a: if h.len() == 8 { byte(6)? } else { 255 },
         })
     }
+    /// `#rrggbb` (the alpha left out).
+    pub fn hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
 }
 
 #[derive(Debug, Clone)]

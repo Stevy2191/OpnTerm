@@ -380,3 +380,69 @@ fn close_server_tab_defaults_to_end_and_round_trips() {
         CloseServerTab::End
     );
 }
+
+#[test]
+fn colour_themes_the_system_pair_and_the_accent_round_trip() {
+    use opnterm_skin::Builtin;
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    let mut s = Settings::default();
+    assert!(!s.own_look && s.accent.is_none() && s.terminal_theme.is_none());
+    s.skin = SkinChoice::MatchSystem;
+    s.system_light = SkinChoice::Theme(Builtin::SolarizedLight);
+    s.system_dark = SkinChoice::Theme(Builtin::Nord);
+    s.accent = Some("#3d7fe0".into());
+    s.terminal_theme = Some(SkinChoice::Theme(Builtin::Dracula));
+    s.own_look = true;
+    SettingsFile::new(s.clone()).save(&path).unwrap();
+    assert_eq!(SettingsFile::load(&path).settings, s);
+
+    assert_eq!(s.current_skin(true), &SkinChoice::Theme(Builtin::Nord));
+    assert_eq!(
+        s.current_skin(false),
+        &SkinChoice::Theme(Builtin::SolarizedLight)
+    );
+    for c in SkinChoice::themes() {
+        assert_eq!(SkinChoice::from_key(&c.key()), c);
+        assert!(!c.label().is_empty());
+    }
+    assert_eq!(SkinChoice::themes().len(), opnterm_skin::themes().len());
+}
+
+#[test]
+fn the_look_goes_to_and_from_the_account() {
+    use opnterm_skin::Builtin;
+    let s = Settings {
+        skin: SkinChoice::MatchSystem,
+        system_dark: SkinChoice::Theme(Builtin::TokyoNight),
+        accent: Some("#e0a82e".into()),
+        terminal_theme: Some(SkinChoice::User("mine".into())),
+        ..Settings::default()
+    };
+    let look = s.look();
+    assert_eq!(look.theme, "system");
+    assert_eq!(look.dark, "tokyo-night");
+    assert_eq!(look.light, "default-light");
+    assert_eq!(look.accent.as_deref(), Some("#e0a82e"));
+    assert_eq!(look.terminal.as_deref(), Some("user:mine"));
+
+    let mut other = Settings {
+        own_look: true,
+        ..Settings::default()
+    };
+    other.set_look(&look);
+    assert_eq!(other.look(), look);
+    // The device's own switch is not part of the look.
+    assert!(other.own_look);
+
+    // A bad accent or a "system" pair entry from elsewhere is not taken.
+    let mut odd = look.clone();
+    odd.accent = Some("tomato".into());
+    odd.light = "system".into();
+    odd.theme = "aurora".into();
+    other.set_look(&odd);
+    assert_eq!(other.accent, None);
+    assert_eq!(other.system_light, SkinChoice::DefaultLight);
+    assert_eq!(other.skin, SkinChoice::Unknown("aurora".into()));
+    assert_eq!(other.look().theme, "aurora", "an unknown theme is kept");
+}

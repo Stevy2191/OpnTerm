@@ -1,0 +1,56 @@
+# Catppuccin Mocha: a colour theme (#112) on the default layout.
+# Palette: Catppuccin (catppuccin.com), MIT licence.
+ansi = [
+  "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+  "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+]
+
+[manifest]
+name = "Catppuccin Mocha"
+author = "Catppuccin (catppuccin.com)"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#1e1e2e"
+"bg.sidebar" = "#181825"
+"bg.titlebar" = "#11111b"
+"bg.panel" = "#313244"
+"bg.input" = "#181825"
+"border" = "#45475a"
+"text" = "#cdd6f4"
+"text.muted" = "#a6adc8"
+"accent" = "#cba6f7"
+"accent.text" = "#11111b"
+"accent.soft" = "#cba6f722"
+"success" = "#a6e3a1"
+"warning" = "#fab387"
+"danger" = "#f38ba8"
+"danger.bg" = "#45273a"
+"term.bg" = "#1e1e2e"
+"term.fg" = "#cdd6f4"
+"term.cursor" = "#f5e0dc"
+"term.selection" = "#585b70"
+
+[variants]
+status_bar = "forge"
+
+[highlight]
+interface = "#89b4fa"
+up = "#a6e3a1"
+down = "#fab387"
+ip = "#cba6f7"
+mac = "#f5c2e7"
+vlan = "#f9e2af"
+log = "#fab387"
+prompt = "#89dceb"
+error = "#f38ba8"
+warning = "#f9e2af"

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The skin (phase W6): the apps' built-in skins, picked in Settings and
-//! kept in this browser (like the apps' skin, it does not sync). It sets
+//! The skin (phase W6): the apps' built-in skins and colour themes, the
+//! account's imported skins, an accent colour and a terminal theme (#112),
+//! picked in Settings. They follow the account (as on every device signed
+//! in to it) unless "Keep this look in this browser" is on; this browser
+//! keeps a copy, so the page starts in its look before signing in. It sets
 //! the page's colours (CSS variables, through the CSSOM, which the page's
 //! CSP allows) and the terminals' theme and highlight colours. The skin's
 //! variants (tab shape, buttons, section headers...) are `data-*`
@@ -28,6 +31,11 @@ const PASTE_IMAGES: &str = "opnterm.paste-images";
 const HOST_STATS: &str = "opnterm.host-stats";
 const PASTE_FOLDER: &str = "opnterm.paste-folder";
 const CLOSE_SERVER_TAB: &str = "opnterm.close-server-tab";
+const SYSTEM_LIGHT: &str = "opnterm.system-light";
+const SYSTEM_DARK: &str = "opnterm.system-dark";
+const ACCENT: &str = "opnterm.accent";
+const TERMINAL_THEME: &str = "opnterm.terminal-theme";
+const OWN_LOOK: &str = "opnterm.own-look";
 
 /// The size the page's CSS is written at, in px (`--z` scales from it);
 /// a skin's own size is the default in Settings.
@@ -142,6 +150,16 @@ thread_local! {
     static TERM_PX: std::cell::Cell<u32> = const { std::cell::Cell::new(TERM_DEFAULT) };
     static PLAIN_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TERM_PREFS: RefCell<TermPrefs> = RefCell::new(TermPrefs::default());
+    /// Saves a look changed here to the account (set by the app).
+    static PUBLISH: RefCell<Option<Publish>> = const { RefCell::new(None) };
+}
+
+/// Saves a look to the account.
+type Publish = Box<dyn Fn(opnterm_web_core::core::look::Look)>;
+
+/// What saves a look changed here to the account.
+pub fn on_publish(f: impl Fn(opnterm_web_core::core::look::Look) + 'static) {
+    PUBLISH.with(|p| *p.borrow_mut() = Some(Box::new(f)));
 }
 
 /// Settings > Terminal > "When I close a server tab", as set now.
@@ -250,6 +268,19 @@ pub struct Look {
     pub term: RwSignal<TermPrefs>,
     /// The apps' English labels instead of the skin's ("Plain wording").
     pub plain: RwSignal<bool>,
+    /// What "Match system" uses in light and dark mode (#112).
+    pub light: RwSignal<String>,
+    pub dark: RwSignal<String>,
+    /// `#rrggbb` on top of the skin or theme.
+    pub accent: RwSignal<Option<String>>,
+    /// The terminal's theme; None: the interface's colours.
+    pub terminal: RwSignal<Option<String>>,
+    /// This browser keeps its own look instead of the account's.
+    pub own: RwSignal<bool>,
+}
+
+fn stored(key: &str) -> Option<String> {
+    storage().and_then(|s| s.get_item(key).ok().flatten())
 }
 
 impl Look {
@@ -270,6 +301,11 @@ impl Look {
                     .and_then(|s| s.get_item(PLAIN).ok().flatten())
                     .is_some_and(|v| v == "1"),
             ),
+            light: RwSignal::new(stored(SYSTEM_LIGHT).unwrap_or_else(|| "default-light".into())),
+            dark: RwSignal::new(stored(SYSTEM_DARK).unwrap_or_else(|| "default-dark".into())),
+            accent: RwSignal::new(stored(ACCENT)),
+            terminal: RwSignal::new(stored(TERMINAL_THEME)),
+            own: RwSignal::new(stored(OWN_LOOK).is_some_and(|v| v == "1")),
         };
         PLAIN_ON.with(|p| p.set(me.plain.get_untracked()));
         me.apply();
@@ -294,6 +330,95 @@ impl Look {
         }
         self.key.set(key);
         self.apply();
+        self.publish();
+    }
+
+    /// The theme "Match system" uses in light (`dark` false) or dark mode.
+    pub fn set_pair(&self, dark: bool, key: String) {
+        let (signal, k) = if dark {
+            (self.dark, SYSTEM_DARK)
+        } else {
+            (self.light, SYSTEM_LIGHT)
+        };
+        keep(k, Some(key.clone()));
+        signal.set(key);
+        self.apply();
+        self.publish();
+    }
+
+    /// The accent colour (`None`: the theme's own).
+    pub fn set_accent(&self, accent: Option<String>) {
+        keep(ACCENT, accent.clone());
+        self.accent.set(accent);
+        self.apply();
+        self.publish();
+    }
+
+    /// The terminal theme (`None`: the interface's colours).
+    pub fn set_terminal(&self, key: Option<String>) {
+        keep(TERMINAL_THEME, key.clone());
+        self.terminal.set(key);
+        self.apply();
+        self.publish();
+    }
+
+    /// Keep this browser's own look, or follow the account's.
+    pub fn set_own(&self, own: bool) {
+        keep(OWN_LOOK, own.then(|| "1".to_string()));
+        self.own.set(own);
+        self.publish();
+    }
+
+    /// The look as the account keeps it.
+    pub fn record(&self) -> opnterm_web_core::core::look::Look {
+        opnterm_web_core::core::look::Look {
+            theme: self.key.get_untracked(),
+            light: self.light.get_untracked(),
+            dark: self.dark.get_untracked(),
+            accent: self.accent.get_untracked(),
+            terminal: self.terminal.get_untracked(),
+        }
+    }
+
+    /// Takes the account's look (unless this browser keeps its own).
+    pub fn take(&self, l: &opnterm_web_core::core::look::Look) {
+        if self.own.get_untracked() || self.record() == *l {
+            return;
+        }
+        let accent = l
+            .accent
+            .as_deref()
+            .and_then(opnterm_web_core::core::look::clean_accent);
+        keep(KEY, Some(l.theme.clone()));
+        keep(SYSTEM_LIGHT, Some(l.light.clone()));
+        keep(SYSTEM_DARK, Some(l.dark.clone()));
+        keep(ACCENT, accent.clone());
+        keep(TERMINAL_THEME, l.terminal.clone());
+        self.key.set(l.theme.clone());
+        self.light.set(l.light.clone());
+        self.dark.set(l.dark.clone());
+        self.accent.set(accent);
+        self.terminal.set(l.terminal.clone());
+        self.apply();
+    }
+
+    /// The account's imported skins changed: they can be picked, and the
+    /// one in use is redrawn.
+    pub fn user_skins(&self, skins: &[opnterm_web_core::core::look::SyncedSkin]) {
+        look::set_user_skins(skins);
+        self.apply();
+    }
+
+    fn publish(&self) {
+        if self.own.get_untracked() {
+            return;
+        }
+        let l = self.record();
+        PUBLISH.with(|p| {
+            if let Some(f) = p.borrow().as_ref() {
+                f(l)
+            }
+        });
     }
 
     pub fn set_ui_size(&self, size: Option<u32>) {
@@ -341,7 +466,19 @@ impl Look {
     fn apply(&self) {
         TERM_PX.with(|t| t.set(self.term_size.get_untracked().unwrap_or(TERM_DEFAULT)));
         TERM_PREFS.with(|t| *t.borrow_mut() = self.term.get_untracked());
-        let p = look::palette(look::resolve(&self.key.get_untracked(), prefers_dark()));
+        let dark = prefers_dark();
+        let key = self.key.get_untracked();
+        let current = match key.as_str() {
+            SYSTEM if dark => self.dark.get_untracked(),
+            SYSTEM => self.light.get_untracked(),
+            _ => key,
+        };
+        let terminal = self.terminal.get_untracked().and_then(|k| look::find(&k));
+        let accent = self
+            .accent
+            .get_untracked()
+            .and_then(|a| look::parse_hex(&a));
+        let p = look::palette_with(look::resolve(&current, dark), terminal, accent);
         let ui = self.ui_size.get_untracked().map_or(p.ui_size, |s| s as f32);
         let doc = web_sys::window().and_then(|w| w.document());
         // The browser's and the installed app's title bar.

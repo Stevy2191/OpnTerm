@@ -178,6 +178,8 @@ struct State {
     direct: Option<(Weak<opnterm_connect::Client>, tokio::runtime::Handle)>,
     /// The host's CPU, memory and disk for the terminal's status line.
     bar: opnterm_metrics::BarPoller,
+    /// The colours the screen is drawn in (#112).
+    colors: Option<crate::look::TermColors>,
 }
 
 /// A terminal's session on the server, to end it when its tab closes
@@ -348,6 +350,7 @@ impl Session {
                 sudo_quiet: false,
                 direct: None,
                 bar: Default::default(),
+                colors: None,
             }),
             listener,
             on_server: Default::default(),
@@ -466,6 +469,7 @@ impl Session {
                 sudo_quiet: false,
                 direct: None,
                 bar: Default::default(),
+                colors: None,
             }),
             listener,
             on_server: Default::default(),
@@ -716,7 +720,15 @@ impl Session {
     pub fn screen(&self) -> Screen {
         let mut st = self.state();
         st.notified = false;
-        snapshot(&st.model)
+        snapshot(&st.model, st.colors.as_ref())
+    }
+
+    /// The colours to draw this terminal in: the app's theme, or its
+    /// host's own (#112). Takes effect with the next screen.
+    pub fn set_colors(&self, colors: crate::look::TermColors) {
+        let mut st = self.state();
+        st.colors = Some(colors);
+        st.notified = false;
     }
 
     /// A sudo password prompt is on the cursor line and the host's sudo

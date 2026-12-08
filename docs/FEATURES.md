@@ -143,6 +143,27 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
   Skins can be shared as `.opnskin` files (see [Customizing](CUSTOMIZING.md#make-a-skin))
 
+**Colour themes and the look** (desktop, web page and phone)
+- Ten colour themes besides the skins: Dracula, Catppuccin Mocha and Latte, Nord,
+  Solarized Dark and Light, Tokyo Night, One Dark, Gruvbox Dark and Light. They recolour
+  the interface and the terminal (its background, text, cursor, selection and 16 ANSI
+  colours) with the default layout. Settings > Appearance shows each with a strip of
+  its colours; their authors and licences are under About.
+- **Match system** picks one skin or theme for light mode and one for dark mode.
+- **Accent colour:** the theme's own, one of 12 swatches or any hex colour. Text on it
+  turns black or white to stay readable.
+- **Terminal theme:** the terminal can use another theme than the interface, and a host
+  can have its own in its About (e.g. red for production).
+- The look follows your account: with a server linked, the theme, the pair, the accent
+  and the terminal theme are the same on every device; a change on one reaches the others
+  with the next sync. "Keep this look on this computer" (in this browser, on this phone)
+  opts a device out. After the first sync on a device, the account's look wins; an account
+  without one takes that device's.
+- Imported skins sync too, as their colours and words (`skin.toml` and `strings.toml`,
+  without fonts or pictures), so the web page and the phone can show them. Deleting one
+  stops syncing it; other devices keep their copy. On the phone and the web page skins
+  bring their colours; their layouts are for the desktop.
+
 **Highlighting**
 - Output is coloured by device type: interfaces, up/down, IP and MAC addresses, VLANs,
   log messages, prompts, errors. Built-in profiles for Cisco IOS, Junos and Linux.

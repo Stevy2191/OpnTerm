@@ -51,22 +51,6 @@ fn rgba(c: opnterm_skin::Rgba) -> String {
     format!("[{}, {}, {}, {}]", c.r, c.g, c.b, c.a)
 }
 
-/// A variant's value as `skin.toml` writes it: `IndexCard` is "index_card".
-fn snake(v: impl std::fmt::Debug) -> String {
-    let mut out = String::new();
-    for (i, ch) in format!("{v:?}").chars().enumerate() {
-        if ch.is_ascii_uppercase() {
-            if i > 0 {
-                out.push('_');
-            }
-            out.push(ch.to_ascii_lowercase());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     for dir in ["../opnterm-skin/skins", "../opnterm-highlight/profiles"] {
@@ -95,9 +79,10 @@ fn main() {
         let skin = opnterm_skin::builtin(*b).skin;
         let _ = write!(
             out,
-            "SkinData {{ key: {:?}, name: {:?}, colors: &[",
+            "SkinData {{ key: {:?}, name: {:?}, theme: {}, colors: &[",
             b.key(),
-            skin.manifest.name
+            skin.manifest.name,
+            b.is_theme()
         );
         for (k, v) in &skin.tokens.colors {
             let _ = write!(out, "({k:?}, {}),", rgba(*v));
@@ -122,27 +107,21 @@ fn main() {
             t.ui_size,
             t.radius,
         );
-        for (k, value) in [
-            ("tab", snake(v.tab)),
-            ("status", snake(v.status_bar)),
-            ("button", snake(v.button)),
-            ("section", snake(v.section_header)),
-            ("frame", snake(v.frame)),
-            ("title", snake(v.title)),
-            ("dot", snake(v.status_dot)),
-            ("term-frame", snake(v.terminal_frame)),
-            ("card", snake(v.card)),
-        ] {
+        for (k, value) in opnterm_skin::page_variants(v) {
             let _ = write!(out, "({k:?}, {value:?}),");
         }
         out.push_str("], strings: &[");
-        for k in opnterm_skin::default_strings().keys() {
-            let said = skin.strings.get(k, false);
-            if said != skin.strings.get(k, true) {
-                let _ = write!(out, "({k:?}, {said:?}),");
-            }
+        for (k, said) in opnterm_skin::changed_strings(&skin.strings) {
+            let _ = write!(out, "({k:?}, {said:?}),");
         }
         out.push_str("] },\n");
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("/// The colour themes' authors and licences (theme, credit, licence).\n");
+    out.push_str("pub(crate) const THEME_CREDITS: &[(&str, &str, &str)] = &[\n");
+    for (name, who, licence) in opnterm_skin::theme_credits() {
+        let _ = writeln!(out, "({name:?}, {who:?}, {licence:?}),");
     }
     out.push_str("];\n");
 

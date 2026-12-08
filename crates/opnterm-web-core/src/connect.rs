@@ -79,6 +79,8 @@ pub struct ConnectPlan {
     pub server_sessions: ServerSessions,
     /// "Collect metrics" (level 2: the server collects them).
     pub metrics: bool,
+    /// The host's own terminal theme (#112); `None`: the page's.
+    pub terminal_theme: Option<String>,
 }
 
 impl ConnectPlan {
@@ -322,6 +324,7 @@ pub fn plan(
             eff.server_sessions.value
         },
         metrics: eff.metrics.value,
+        terminal_theme: host.settings.about.terminal_theme.clone(),
     })
 }
 

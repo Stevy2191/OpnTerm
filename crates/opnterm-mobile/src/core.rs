@@ -1101,6 +1101,7 @@ mod tests {
             then_through: vec![pve.clone()],
             automatic: true,
             files_path: None,
+            terminal_theme: None,
             features: vec![FeatureSetting {
                 key: "files".into(),
                 on: Some(false),
@@ -1238,6 +1239,7 @@ mod tests {
             then_through: Vec::new(),
             automatic: false,
             files_path: None,
+            terminal_theme: None,
             features: Vec::new(),
         }
     }

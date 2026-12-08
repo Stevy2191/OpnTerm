@@ -149,6 +149,8 @@ struct Live {
     bar: opnterm_web_core::metrics::BarPoller,
     /// The session's highlighting (set when it connects).
     lines: Rc<RefCell<Option<Lines>>>,
+    /// The host's own terminal theme (#112), set when it connects.
+    own_theme: Rc<RefCell<Option<String>>>,
     /// The terminal's callbacks: kept as long as it is.
     _callbacks: (OnData, OnResize, OnStyle, OnImages),
 }
@@ -553,13 +555,14 @@ impl Terms {
             .with_value(|l| l.get(&id).is_some_and(|l| l.session.is_some()))
     }
 
-    /// A new skin: every terminal's colours and highlighting.
+    /// A new skin: every terminal's colours and highlighting (a host's
+    /// own terminal theme stays).
     fn restyle(&self) {
-        let p = palette();
-        let theme = term_theme(&p);
+        let base = palette();
         self.live.with_value(|l| {
             for live in l.values() {
-                live.term.set_theme(&theme);
+                let p = base.with_terminal(live.own_theme.borrow().as_deref());
+                live.term.set_theme(&term_theme(&p));
                 if let Some(lines) = live.lines.borrow_mut().as_mut() {
                     lines.set_colors(p.highlight);
                 }
@@ -981,7 +984,8 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
         .map(|t| t.workspace);
     let Some(workspace) = workspace else { return };
     terms.set_state(id, TabState::Connecting);
-    let lines = Lines::new(&p.device_profile, palette().highlight);
+    let colours = palette().with_terminal(p.terminal_theme.as_deref());
+    let lines = Lines::new(&p.device_profile, colours.highlight);
     terms.styling.update(|s| {
         s.insert(
             id,
@@ -994,6 +998,8 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
     terms.live.with_value(|l| {
         if let Some(l) = l.get(&id) {
             *l.lines.borrow_mut() = Some(lines);
+            *l.own_theme.borrow_mut() = p.terminal_theme.clone();
+            l.term.set_theme(&term_theme(&colours));
             l.term.rehighlight();
         }
     });
@@ -1533,6 +1539,7 @@ fn TerminalView(id: u32) -> impl IntoView {
                     session: None,
                     bar: Default::default(),
                     lines,
+                    own_theme: Rc::default(),
                     _callbacks: (on_data, on_resize, on_style, on_images),
                 },
             );

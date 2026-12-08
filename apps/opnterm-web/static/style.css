@@ -1589,3 +1589,20 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .hops { list-style: none; padding: 0; margin: 4px 0; }
 .hops li { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
 button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
+
+/* Colour themes (#112): chips with a small preview, and the accent. */
+.theme-chips { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.theme-chip {
+  display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: var(--radius); background: transparent;
+  color: var(--text); font: inherit; font-size: calc(12px * var(--z, 1)); text-align: left;
+}
+.theme-chip.current { border-color: var(--accent); background: var(--selected); }
+.theme-strip { display: flex; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+.theme-swatch { display: block; width: 6px; height: 10px; }
+.theme-swatch.wide { width: 12px; }
+.accent-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+.accent-picker .swatches { margin: 0; gap: 6px; }
+.accent-swatch { width: 20px; height: 20px; }
+.accent-picker input { width: 84px; }
+.theme-credits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }

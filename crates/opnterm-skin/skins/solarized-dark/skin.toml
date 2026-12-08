@@ -1,0 +1,56 @@
+# Solarized Dark: a colour theme (#112) on the default layout.
+# Palette: Solarized, Ethan Schoonover, MIT licence.
+ansi = [
+  "#073642", "#dc322f", "#859900", "#b58900", "#268bd2", "#d33682", "#2aa198", "#eee8d5",
+  "#002b36", "#cb4b16", "#586e75", "#657b83", "#839496", "#6c71c4", "#93a1a1", "#fdf6e3",
+]
+
+[manifest]
+name = "Solarized Dark"
+author = "Solarized, Ethan Schoonover"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#002b36"
+"bg.sidebar" = "#00232c"
+"bg.titlebar" = "#001b22"
+"bg.panel" = "#073642"
+"bg.input" = "#00232c"
+"border" = "#0d4654"
+"text" = "#93a1a1"
+"text.muted" = "#839496"
+"accent" = "#1d6fa8"
+"accent.text" = "#ffffff"
+"accent.soft" = "#1d6fa822"
+"success" = "#859900"
+"warning" = "#b58900"
+"danger" = "#dc322f"
+"danger.bg" = "#3b2a2a"
+"term.bg" = "#002b36"
+"term.fg" = "#839496"
+"term.cursor" = "#93a1a1"
+"term.selection" = "#073642"
+
+[variants]
+status_bar = "forge"
+
+[highlight]
+interface = "#268bd2"
+up = "#859900"
+down = "#cb4b16"
+ip = "#6c71c4"
+mac = "#d33682"
+vlan = "#b58900"
+log = "#cb4b16"
+prompt = "#2aa198"
+error = "#dc322f"
+warning = "#b58900"

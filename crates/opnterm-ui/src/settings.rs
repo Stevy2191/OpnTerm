@@ -16,9 +16,10 @@ use gpui::{
     prelude::*, px,
 };
 use opnterm_core::ids::WorkspaceId;
+use opnterm_core::look::clean_accent;
 use opnterm_core::words::THIS_COMPUTER;
 use opnterm_skin::package::{SkinSource, install, read_package, write_package};
-use opnterm_skin::{Builtin, LoadedSkin, UnlockAnimation, builtin, load_skin_dir};
+use opnterm_skin::{Builtin, LoadedSkin, Rgba, Skin, UnlockAnimation, builtin, load_skin_dir};
 use opnterm_state::scrollbar::ScrollBarMode;
 use opnterm_state::{
     AppData, CheckStatus, Settings, SettingsFile, SkinChoice, StartScreen, check_status_text,
@@ -29,7 +30,8 @@ use crate::LockVault;
 use crate::dialogs::Dismissed;
 use crate::highlight_editor::HighlightEditor;
 use crate::modal::ModalLayer;
-use crate::theme::{Theme, ThemeOverrides};
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::{TermPalette, Theme, ThemeOverrides, hsla};
 use crate::vault_dialogs::ChangePasswordDialog;
 use crate::widgets::{
     ButtonKind, DropdownItem, backdrop, button, caption, disabled, dropdown, modal_footer,
@@ -200,35 +202,71 @@ pub fn system_is_dark(cx: &App) -> bool {
     )
 }
 
-/// The built-in skin the settings choose, given the system appearance.
-pub fn chosen_skin(s: &Settings, system_dark: bool) -> Builtin {
-    match s.skin {
+/// The built-in a choice names (an imported or unknown one: Default
+/// Dark; "Match system": the default for `system_dark`).
+pub fn builtin_of(c: &SkinChoice, system_dark: bool) -> Builtin {
+    match c {
         SkinChoice::Classic => Builtin::Classic,
         SkinChoice::Copper => Builtin::Copper,
         SkinChoice::Steampunk => Builtin::Steampunk,
         SkinChoice::Cursed => Builtin::Cursed,
-        _ if s.skin.is_dark(system_dark) => Builtin::DefaultDark,
+        SkinChoice::Theme(b) => *b,
+        _ if c.is_dark(system_dark) => Builtin::DefaultDark,
         _ => Builtin::DefaultLight,
+    }
+}
+
+/// The skin a choice names: a built-in or an imported one. A missing
+/// imported skin falls back to Default Dark; the setting stays.
+fn skin_for(c: &SkinChoice, system_dark: bool, users: &UserSkins) -> Skin {
+    match c {
+        SkinChoice::User(id) => users
+            .find(id)
+            .map(|l| l.skin.clone())
+            .unwrap_or_else(|| builtin(Builtin::DefaultDark).skin),
+        c => builtin(builtin_of(c, system_dark)).skin,
+    }
+}
+
+/// The skin the settings choose ("Match system" worked out), with the
+/// terminal theme and the accent colour applied (#112).
+pub fn chosen_skin(s: &Settings, system_dark: bool, users: &UserSkins) -> Skin {
+    let mut skin = skin_for(s.current_skin(system_dark), system_dark, users);
+    if let Some(t) = &s.terminal_theme {
+        skin = skin.with_terminal_of(&skin_for(t, system_dark, users));
+    }
+    if let Some(a) = s.accent.as_deref().and_then(|a| Rgba::parse(a).ok()) {
+        skin = skin.with_accent(a);
+    }
+    skin
+}
+
+/// The terminal colours of a theme key (a host's own terminal theme);
+/// `None` for a key this version doesn't know.
+pub fn terminal_palette(key: &str, cx: &App) -> Option<TermPalette> {
+    let users = UserSkins::get(cx);
+    let c = SkinChoice::from_key(key);
+    match &c {
+        SkinChoice::Unknown(_) | SkinChoice::MatchSystem => None,
+        SkinChoice::User(id) if users.find(id).is_none() => None,
+        c => Some(TermPalette::from_skin(&skin_for(
+            c,
+            system_is_dark(cx),
+            &users,
+        ))),
     }
 }
 
 /// Installs the theme for the current settings (skin, UI font, wording).
 pub fn apply_appearance(cx: &mut App) {
     let s = AppSettings::get(cx);
-    let skin = match &s.skin {
-        // A missing user skin falls back to the default; the setting stays.
-        SkinChoice::User(id) => UserSkins::get(cx)
-            .find(id)
-            .cloned()
-            .unwrap_or_else(|| builtin(Builtin::DefaultDark)),
-        _ => builtin(chosen_skin(&s, system_is_dark(cx))),
-    };
+    let skin = chosen_skin(&s, system_is_dark(cx), &UserSkins::get(cx));
     let o = ThemeOverrides {
         ui_font: s.ui_font.clone(),
         ui_size: s.ui_size,
         plain_wording: s.plain_wording,
     };
-    Theme::install_with(&skin.skin, &o, cx);
+    Theme::install_with(&skin, &o, cx);
 }
 
 /// Installed font families: all of them, and the monospaced ones.
@@ -277,10 +315,11 @@ enum Section {
     Dashboard,
     Networks,
     Security,
+    About,
 }
 
 impl Section {
-    const ALL: [Section; 7] = [
+    const ALL: [Section; 8] = [
         Section::General,
         Section::Workspaces,
         Section::Appearance,
@@ -288,6 +327,7 @@ impl Section {
         Section::Dashboard,
         Section::Networks,
         Section::Security,
+        Section::About,
     ];
 
     fn label(self) -> &'static str {
@@ -299,6 +339,7 @@ impl Section {
             Section::Dashboard => "Dashboard",
             Section::Networks => "Networks",
             Section::Security => "Security",
+            Section::About => "About",
         }
     }
 }
@@ -315,6 +356,59 @@ enum Menu {
     StatusParallel,
     MetricsParallel,
     UnlockAnimation,
+    SystemLight,
+    SystemDark,
+    TerminalTheme,
+}
+
+/// Every skin and theme one can pick for "Match system" or the terminal:
+/// the skins (not "Match system" itself), the colour themes and the
+/// imported skins.
+pub(crate) fn every_choice(users: &UserSkins) -> Vec<(String, SkinChoice)> {
+    SkinChoice::ALL
+        .into_iter()
+        .filter(|c| *c != SkinChoice::MatchSystem)
+        .chain(SkinChoice::themes())
+        .map(|c| (c.label(), c))
+        .chain(
+            users
+                .skins
+                .iter()
+                .map(|(id, l)| (l.skin.manifest.name.clone(), SkinChoice::User(id.clone()))),
+        )
+        .collect()
+}
+
+/// A theme chip's preview: the background, panel, accent and the terminal's
+/// red, green, yellow, blue and magenta.
+fn preview(b: Builtin) -> [Rgba; 8] {
+    static P: std::sync::OnceLock<Vec<(Builtin, [Rgba; 8])>> = std::sync::OnceLock::new();
+    let all = P.get_or_init(|| {
+        opnterm_skin::builtins()
+            .iter()
+            .map(|b| {
+                let s = builtin(*b).skin;
+                let c = |k: &str| s.tokens.colors[k];
+                let t = s.term_colors();
+                (
+                    *b,
+                    [
+                        c("bg"),
+                        t.bg,
+                        c("accent"),
+                        s.ansi[1],
+                        s.ansi[2],
+                        s.ansi[3],
+                        s.ansi[4],
+                        s.ansi[5],
+                    ],
+                )
+            })
+            .collect()
+    });
+    all.iter()
+        .find(|(x, _)| *x == b)
+        .map_or([Rgba::default(); 8], |(_, p)| *p)
 }
 
 /// Settings > Dashboard choices (each within the collector's ranges).
@@ -408,6 +502,9 @@ pub struct SettingsView {
     networks: Entity<crate::networks::NetworksPane>,
     /// The last skin import/export/delete result.
     skin_note: Option<String>,
+    /// Settings > Appearance > Accent colour's hex field (#112).
+    accent_field: Entity<TextField>,
+    _accent: Subscription,
 }
 
 impl EventEmitter<Dismissed> for SettingsView {}
@@ -425,6 +522,17 @@ impl SettingsView {
         let workspaces = cx.new(|cx| crate::workspace_settings::WorkspacesPane::new(d, m, cx));
         let (d, m) = (data.clone(), modals.clone());
         let networks = cx.new(|cx| crate::networks::NetworksPane::new(d, m, cx));
+        let accent = AppSettings::get(cx).accent.unwrap_or_default();
+        let accent_field = cx.new(|cx| TextField::new(&accent, cx).mono().placeholder("#3d7fe0"));
+        // A typed colour applies as soon as it is one.
+        let _accent = cx.subscribe(&accent_field, |this, f, _: &TextFieldEvent, cx| {
+            let text = f.read(cx).text().to_string();
+            if let Some(a) = clean_accent(&text)
+                && AppSettings::get(cx).accent.as_deref() != Some(a.as_str())
+            {
+                this.set(cx, |s| s.accent = Some(a));
+            }
+        });
         SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
@@ -438,6 +546,8 @@ impl SettingsView {
             workspaces,
             networks,
             skin_note: None,
+            accent_field,
+            _accent,
         }
     }
 
@@ -511,6 +621,7 @@ impl SettingsView {
                 cx.set_global(UserSkins::load(dir));
                 load_user_fonts(cx);
                 let id = p.id.clone();
+                crate::look_sync::skin_imported(&self.data, &id, cx);
                 self.skin_note = Some(format!(
                     "Imported \u{201c}{}\u{201d}.",
                     p.skin.skin.manifest.name
@@ -525,13 +636,14 @@ impl SettingsView {
     fn export_skin(&mut self, cx: &mut Context<Self>) {
         let s = AppSettings::get(cx);
         let users = UserSkins::get(cx);
-        let (src, name) = match &s.skin {
+        let dark = system_is_dark(cx);
+        let (src, name) = match s.current_skin(dark) {
             SkinChoice::User(id) => match &users.dir {
                 Some(d) => (SkinSource::Dir(d.join(id)), id.clone()),
                 None => return,
             },
-            _ => {
-                let b = chosen_skin(&s, system_is_dark(cx));
+            c => {
+                let b = builtin_of(c, dark);
                 (SkinSource::Builtin(b), b.key().to_string())
             }
         };
@@ -587,6 +699,7 @@ impl SettingsView {
         match std::fs::remove_dir_all(dir.join(&id)) {
             Ok(()) => {
                 cx.set_global(UserSkins::load(dir));
+                crate::look_sync::skin_deleted(&self.data, &id, cx);
                 self.skin_note = Some(format!("Deleted \u{201c}{id}\u{201d}."));
                 if AppSettings::get(cx).skin == SkinChoice::User(id) {
                     self.set(cx, |s| s.skin = SkinChoice::DefaultDark);
@@ -964,6 +1077,8 @@ impl SettingsView {
                 })),
             );
         }
+        let themes = self.theme_chips(s, cx, theme);
+        let accent = self.accent_row(s, cx, theme);
         let mut skin_files = div()
             .flex()
             .flex_row()
@@ -1005,14 +1120,8 @@ impl SettingsView {
             .map(|(id, e)| format!("Skin \u{201c}{id}\u{201d} did not load: {e}"))
             .collect();
         skin_notes.extend(self.skin_note.clone());
-        let skin_theme = match &s.skin {
-            SkinChoice::User(id) => users
-                .find(id)
-                .cloned()
-                .unwrap_or_else(|| builtin(Builtin::DefaultDark)),
-            _ => builtin(chosen_skin(s, system_is_dark(cx))),
-        };
-        let tokens = &skin_theme.skin.tokens;
+        let skin_theme = chosen_skin(s, system_is_dark(cx), &users);
+        let tokens = &skin_theme.tokens;
         let font_options = |list: &Arc<Vec<String>>, default: &str| {
             let mut v = vec![(font_choice_label(None, default), None)];
             v.extend(list.iter().map(|f| (f.clone(), Some(f.clone()))));
@@ -1030,7 +1139,68 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .child(Self::row("Skin", None, skins, theme))
+            .child(Self::row(
+                "Skin",
+                Some("Skins have their own layout and status bar."),
+                skins,
+                theme,
+            ))
+            .child(Self::row(
+                "Colour theme",
+                Some("Well-known palettes on the default layout: the interface and the terminal\u{2019}s colours."),
+                themes,
+                theme,
+            ))
+            .children((s.skin == SkinChoice::MatchSystem).then(|| {
+                let users = UserSkins::get(cx);
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(Self::row(
+                        "In light mode",
+                        None,
+                        self.select(
+                            "system-light",
+                            Menu::SystemLight,
+                            s.system_light.label(),
+                            every_choice(&users),
+                            &s.system_light,
+                            |s, v| s.system_light = v,
+                            cx,
+                            theme,
+                        ),
+                        theme,
+                    ))
+                    .child(Self::row(
+                        "In dark mode",
+                        None,
+                        self.select(
+                            "system-dark",
+                            Menu::SystemDark,
+                            s.system_dark.label(),
+                            every_choice(&users),
+                            &s.system_dark,
+                            |s, v| s.system_dark = v,
+                            cx,
+                            theme,
+                        ),
+                        theme,
+                    ))
+            }))
+            .child(Self::row(
+                "Accent colour",
+                Some("Buttons, selection, switches, active tabs and the status bar\u{2019}s highlights, on top of any skin or theme."),
+                accent,
+                theme,
+            ))
+            .child(Self::row(
+                "Keep this look on this computer",
+                Some("Off: the skin or theme, the accent colour and the terminal theme follow your account, so every device signed in to it looks the same. On: changes here stay on this computer."),
+                switch("own-look", s.own_look, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.own_look = !s.own_look),
+                )),
+                theme,
+            ))
             .child(Self::row(
                 "Skin files",
                 Some(".opnskin files hold a skin\u{2019}s colours, wording and fonts."),
@@ -1111,12 +1281,12 @@ impl SettingsView {
                 self.select(
                     "unlock-animation",
                     Menu::UnlockAnimation,
-                    unlock_animation_label(s.unlock_animation, skin_theme.skin.variants.unlock),
+                    unlock_animation_label(s.unlock_animation, skin_theme.variants.unlock),
                     UnlockAnimation::ALL
                         .into_iter()
                         .map(|a| {
                             (
-                                unlock_animation_label(a, skin_theme.skin.variants.unlock),
+                                unlock_animation_label(a, skin_theme.variants.unlock),
                                 a,
                             )
                         })
@@ -1129,6 +1299,125 @@ impl SettingsView {
                 theme,
             ))
             .child(self.highlight.clone())
+    }
+
+    /// The version, the licence and the colour themes' credits (#112).
+    fn about(theme: &Theme) -> gpui::Div {
+        let credits = opnterm_skin::theme_credits().into_iter().fold(
+            div().flex().flex_col().gap(px(4.0)),
+            |d, (name, who, licence)| d.child(caption(format!("{name}: {who} ({licence})"), theme)),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .child(Self::row(
+                "OpnTerm",
+                Some("Free software under the GNU General Public License, version 3 or later. The server is under the GNU Affero General Public License."),
+                div().child(format!("Version {}", opnterm_core::VERSION)),
+                theme,
+            ))
+            .child(Self::row(
+                "Colour themes",
+                Some("Their published palettes, used under their licences."),
+                credits,
+                theme,
+            ))
+    }
+
+    /// The colour themes as chips, each with a small preview.
+    fn theme_chips(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        for (i, c) in SkinChoice::themes().into_iter().enumerate() {
+            let SkinChoice::Theme(b) = c else { continue };
+            let on = s.skin == c;
+            let p = preview(b);
+            let swatch = |c: Rgba, w: f32| div().w(px(w)).h(px(10.0)).bg(hsla(c));
+            let strip = div()
+                .flex()
+                .flex_row()
+                .rounded(px(3.0))
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme.border)
+                .child(swatch(p[0], 14.0))
+                .child(swatch(p[1], 14.0))
+                .child(swatch(p[2], 10.0))
+                .children(p[3..].iter().map(|c| swatch(*c, 6.0)));
+            chips = chips.child(
+                div()
+                    .id(("theme", i))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(if on { theme.accent } else { theme.border })
+                    .when(on, |d| d.bg(theme.accent_soft))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(theme.text)
+                    .child(c.label())
+                    .child(strip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let c = c.clone();
+                        this.set(cx, |s| s.skin = c)
+                    })),
+            );
+        }
+        chips
+    }
+
+    /// Accent swatches, "Theme default" and a hex field.
+    fn accent_row(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        row = row.child(
+            segment(
+                "accent-default",
+                "Theme default",
+                s.accent.is_none(),
+                true,
+                theme,
+            )
+            .flex_none()
+            .border_1()
+            .when(s.accent.is_some(), |d| d.border_color(theme.border))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.accent_field.update(cx, |f, cx| f.set_text("", cx));
+                this.set(cx, |s| s.accent = None)
+            })),
+        );
+        for (i, (name, c)) in opnterm_skin::accent_swatches().into_iter().enumerate() {
+            let hex = c.hex();
+            let on = s.accent.as_deref() == Some(hex.as_str());
+            row = row.child(
+                div()
+                    .id(("accent", i))
+                    .size(px(20.0))
+                    .rounded_full()
+                    .bg(hsla(c))
+                    .border_2()
+                    .border_color(if on {
+                        theme.text
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .tooltip(crate::widgets::tooltip(name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let hex = hex.clone();
+                        this.accent_field.update(cx, |f, cx| f.set_text(&hex, cx));
+                        this.set(cx, |s| s.accent = Some(hex))
+                    })),
+            );
+        }
+        row.child(div().w(px(96.0)).child(self.accent_field.clone()))
     }
 
     fn terminal(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
@@ -1193,6 +1482,30 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child({
+                let users = UserSkins::get(cx);
+                let mut options = vec![("Same as the interface".to_string(), None)];
+                options.extend(every_choice(&users).into_iter().map(|(l, c)| (l, Some(c))));
+                let label = s
+                    .terminal_theme
+                    .as_ref()
+                    .map_or("Same as the interface".to_string(), SkinChoice::label);
+                Self::row(
+                    "Terminal theme",
+                    Some("The terminal\u{2019}s colours, apart from the interface\u{2019}s. A host can have its own (host settings > About)."),
+                    self.select(
+                        "terminal-theme",
+                        Menu::TerminalTheme,
+                        label,
+                        options,
+                        &s.terminal_theme,
+                        |s, v| s.terminal_theme = v,
+                        cx,
+                        theme,
+                    ),
+                    theme,
+                )
+            })
             .child(Self::row(
                 "Scroll bar",
                 Some("When scrolling: shows while you scroll or point at the right edge. Hidden in full-screen programs such as vim and less."),
@@ -1379,6 +1692,7 @@ impl Render for SettingsView {
             Section::Dashboard => self.dashboard(&s, cx, &theme),
             Section::Networks => div().child(self.networks.clone()),
             Section::Security => self.security(&s, cx, &theme),
+            Section::About => Self::about(&theme),
         };
         let title: SharedString = theme.strings.get("settings", false).to_string().into();
         backdrop().child(

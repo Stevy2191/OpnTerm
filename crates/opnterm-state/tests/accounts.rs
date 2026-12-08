@@ -630,3 +630,51 @@ fn a_folder_tree_moves_whole() {
     let inner_there = w.folders.iter().find(|f| f.name == "Inner").unwrap();
     assert_eq!(deep.folder, Some(inner_there.id));
 }
+
+#[test]
+fn the_account_keeps_one_look_and_its_skins_outside_any_workspace() {
+    use opnterm_core::look::{Look, SyncedSkin, account_look_workspace};
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (a, first, _) = account(&mut d, URL, "me@example.com", "pw");
+    assert_eq!(d.account_look(a).unwrap(), None);
+    let look = Look {
+        theme: "nord".into(),
+        accent: Some("#3d7fe0".into()),
+        ..Look::default()
+    };
+    d.take_changed_accounts();
+    d.save_account_look(a, &look).unwrap();
+    assert_eq!(d.account_look(a).unwrap(), Some(look.clone()));
+    assert_eq!(d.take_changed_accounts(), vec![a]);
+    // Saving the same look again changes nothing.
+    d.save_account_look(a, &look).unwrap();
+    assert!(d.take_changed_accounts().is_empty());
+
+    let skin = SyncedSkin {
+        id: "mine".into(),
+        skin_toml: "[manifest]".into(),
+        strings_toml: None,
+        summary: None,
+    };
+    assert!(d.save_account_skin(a, &skin).unwrap());
+    let huge = SyncedSkin {
+        id: "huge".into(),
+        skin_toml: "x".repeat(opnterm_core::look::MAX_SKIN_BYTES + 1),
+        strings_toml: None,
+        summary: None,
+    };
+    assert!(!d.save_account_skin(a, &huge).unwrap(), "too large to sync");
+    assert_eq!(d.account_skins(a).unwrap(), vec![skin]);
+    d.delete_account_skin(a, "mine").unwrap();
+    assert!(d.account_skins(a).unwrap().is_empty());
+
+    // Not a workspace: the account still lists only its own, and its
+    // hidden id syncs with them.
+    assert_eq!(d.workspaces_of(a), vec![first]);
+    let (store, _) = d.account_store(a).unwrap();
+    assert!(store.workspaces.contains(&account_look_workspace(a)));
+    drop(store);
+    // Gone with the account.
+    d.remove_account(a).unwrap();
+    assert!(d.account_look(a).is_err(), "locked: no account");
+}

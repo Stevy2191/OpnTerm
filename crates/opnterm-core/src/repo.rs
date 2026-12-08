@@ -267,6 +267,38 @@ impl WorkspaceRepo<'_> {
         Ok(self.load(RecordKind::WorkspaceInfo)?.into_iter().next())
     }
 
+    /// The account's look (#112), kept in its Personal workspace.
+    pub fn save_look(&self, look: &crate::look::Look) -> Result<(), StoreError> {
+        self.save(RecordKind::Look, crate::look::look_id(self.workspace), look)
+    }
+
+    pub fn look(&self) -> Result<Option<crate::look::Look>, StoreError> {
+        Ok(self.load(RecordKind::Look)?.into_iter().next())
+    }
+
+    /// An imported skin's text files, synced to the account's devices;
+    /// `false` (and nothing saved) when they are too large to sync.
+    pub fn save_synced_skin(&self, skin: &crate::look::SyncedSkin) -> Result<bool, StoreError> {
+        if !skin.fits() {
+            return Ok(false);
+        }
+        self.save(
+            RecordKind::Skin,
+            crate::look::skin_id(self.workspace, &skin.id),
+            skin,
+        )?;
+        Ok(true)
+    }
+
+    pub fn synced_skins(&self) -> Result<Vec<crate::look::SyncedSkin>, StoreError> {
+        self.load(RecordKind::Skin)
+    }
+
+    /// Stops syncing an imported skin (it was deleted).
+    pub fn delete_synced_skin(&self, id: &str) -> Result<(), StoreError> {
+        self.delete(crate::look::skin_id(self.workspace, id))
+    }
+
     pub fn folders(&self) -> Result<Vec<Folder>, StoreError> {
         self.load(RecordKind::Folder)
     }

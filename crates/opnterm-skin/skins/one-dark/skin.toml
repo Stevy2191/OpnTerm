@@ -1,0 +1,56 @@
+# One Dark: a colour theme (#112) on the default layout.
+# Palette: One Dark, the Atom editor (GitHub), MIT licence.
+ansi = [
+  "#3f4451", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+  "#5c6370", "#e9969d", "#b5d59c", "#ecd09f", "#8dc5f4", "#d9a3e8", "#80cad3", "#ffffff",
+]
+
+[manifest]
+name = "One Dark"
+author = "One Dark, the Atom editor (GitHub)"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#282c34"
+"bg.sidebar" = "#21252b"
+"bg.titlebar" = "#1b1e23"
+"bg.panel" = "#2c313a"
+"bg.input" = "#21252b"
+"border" = "#3a3f4b"
+"text" = "#d7dae0"
+"text.muted" = "#abb2bf"
+"accent" = "#61afef"
+"accent.text" = "#1b1e23"
+"accent.soft" = "#61afef22"
+"success" = "#98c379"
+"warning" = "#d19a66"
+"danger" = "#e06c75"
+"danger.bg" = "#4a2d33"
+"term.bg" = "#282c34"
+"term.fg" = "#abb2bf"
+"term.cursor" = "#528bff"
+"term.selection" = "#3e4451"
+
+[variants]
+status_bar = "forge"
+
+[highlight]
+interface = "#61afef"
+up = "#98c379"
+down = "#d19a66"
+ip = "#c678dd"
+mac = "#e5a3c8"
+vlan = "#e5c07b"
+log = "#d19a66"
+prompt = "#56b6c2"
+error = "#e06c75"
+warning = "#e5c07b"

@@ -387,6 +387,10 @@ pub struct HostAbout {
     /// folder.
     #[serde(default)]
     pub files_path: Option<String>,
+    /// The terminal theme this host's terminals use (#112): a built-in
+    /// skin or theme key, or `user:<id>`; `None`: the app's.
+    #[serde(default)]
+    pub terminal_theme: Option<String>,
 }
 
 /// `text`'s tags as kept: trimmed, without a leading `#`, at most

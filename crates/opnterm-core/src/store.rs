@@ -193,6 +193,10 @@ pub enum RecordKind {
     /// This device's own key for a network. Device-local like
     /// `ServerSession`.
     NetworkKey,
+    /// The account's look (`crate::look::Look`), in its Personal workspace.
+    Look,
+    /// An imported skin's text files (`crate::look::SyncedSkin`).
+    Skin,
 }
 
 impl RecordKind {
@@ -209,11 +213,13 @@ impl RecordKind {
             Self::WorkspaceInfo => "workspace_info",
             Self::Network => "network",
             Self::NetworkKey => "network_key",
+            Self::Look => "look",
+            Self::Skin => "skin",
         }
     }
 
     /// Every kind, so tests can check each one is classified on purpose.
-    pub const ALL: [RecordKind; 11] = [
+    pub const ALL: [RecordKind; 13] = [
         Self::Folder,
         Self::Host,
         Self::Credential,
@@ -225,6 +231,8 @@ impl RecordKind {
         Self::WorkspaceInfo,
         Self::Network,
         Self::NetworkKey,
+        Self::Look,
+        Self::Skin,
     ];
 
     pub fn parse(s: &str) -> Option<RecordKind> {
@@ -241,7 +249,9 @@ impl RecordKind {
             | Self::WorkspaceDefaults
             | Self::Snippet
             | Self::WorkspaceInfo
-            | Self::Network => true,
+            | Self::Network
+            | Self::Look
+            | Self::Skin => true,
             Self::ServerSession | Self::SyncConflict | Self::NetworkKey => false,
         }
     }

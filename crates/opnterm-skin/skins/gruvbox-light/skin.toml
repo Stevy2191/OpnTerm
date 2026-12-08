@@ -1,0 +1,56 @@
+# Gruvbox Light: a colour theme (#112) on the default layout.
+# Palette: Gruvbox, Pavel Pertsev (morhetz), MIT licence.
+ansi = [
+  "#fbf1c7", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#7c6f64",
+  "#928374", "#9d0006", "#79740e", "#b57614", "#076678", "#8f3f71", "#427b58", "#3c3836",
+]
+
+[manifest]
+name = "Gruvbox Light"
+author = "Gruvbox, Pavel Pertsev (morhetz)"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#fbf1c7"
+"bg.sidebar" = "#ebdbb2"
+"bg.titlebar" = "#d5c4a1"
+"bg.panel" = "#f9f5d7"
+"bg.input" = "#f9f5d7"
+"border" = "#d5c4a1"
+"text" = "#3c3836"
+"text.muted" = "#5f554b"
+"accent" = "#af3a03"
+"accent.text" = "#ffffff"
+"accent.soft" = "#af3a0322"
+"success" = "#79740e"
+"warning" = "#b57614"
+"danger" = "#9d0006"
+"danger.bg" = "#f4d6c6"
+"term.bg" = "#fbf1c7"
+"term.fg" = "#3c3836"
+"term.cursor" = "#3c3836"
+"term.selection" = "#d5c4a1"
+
+[variants]
+status_bar = "waveform"
+
+[highlight]
+interface = "#076678"
+up = "#79740e"
+down = "#af3a03"
+ip = "#8f3f71"
+mac = "#9b3470"
+vlan = "#b57614"
+log = "#af3a03"
+prompt = "#427b58"
+error = "#9d0006"
+warning = "#b57614"

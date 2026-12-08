@@ -62,6 +62,8 @@ pub struct HostAboutInfo {
     pub credential_id: Option<String>,
     /// The folder Files opens in (#103); empty: home.
     pub files_path: String,
+    /// Its terminals' own colour theme (#112); `None`: the app's.
+    pub terminal_theme: Option<String>,
 }
 
 /// A feature set on the host (`on`) or left automatic (`None`).
@@ -92,6 +94,10 @@ pub struct HostAboutInput {
     /// The folder Files opens in (#103): `None` leaves it, empty: home.
     #[uniffi(default = None)]
     pub files_path: Option<String>,
+    /// Its terminals' colour theme (#112): `None` leaves it, empty: the
+    /// app's.
+    #[uniffi(default = None)]
+    pub terminal_theme: Option<String>,
 }
 
 /// A colour or an icon to choose from.
@@ -172,6 +178,7 @@ pub(crate) fn about_info(h: &Host, hosts: &[Host], tmux: bool) -> HostAboutInfo 
             _ => None,
         },
         files_path: a.files_path.clone().unwrap_or_default(),
+        terminal_theme: a.terminal_theme.clone(),
     }
 }
 
@@ -242,6 +249,9 @@ pub(crate) fn apply_about(
     if let Some(p) = input.files_path {
         let p = p.trim();
         a.files_path = (!p.is_empty() && p != "~").then(|| p.to_string());
+    }
+    if let Some(t) = input.terminal_theme {
+        a.terminal_theme = (!t.is_empty()).then_some(t);
     }
     for f in input.features {
         if let Some(feat) = Feature::ALL.into_iter().find(|x| x.key() == f.key) {

@@ -19,7 +19,8 @@ use crate::discovery::DiscoveryPrefs;
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
 use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
-use opnterm_skin::UnlockAnimation;
+use opnterm_core::look::{Look, SYSTEM, clean_accent};
+use opnterm_skin::{Builtin, UnlockAnimation};
 pub use opnterm_sync::server_page::ListChoice as ServerPageList;
 pub use opnterm_sync::server_tabs::CloseServerTab;
 
@@ -48,6 +49,8 @@ pub enum SkinChoice {
     Copper,
     Steampunk,
     Cursed,
+    /// A colour theme (#112): Dracula, Nord… on the default layout.
+    Theme(Builtin),
     /// A skin imported into `<data>/skins/<id>/`.
     User(String),
     /// A value written by a newer OpnTerm: the default dark skin is used and
@@ -76,6 +79,7 @@ impl SkinChoice {
             Self::Copper => "copper".into(),
             Self::Steampunk => "steampunk".into(),
             Self::Cursed => "cursed".into(),
+            Self::Theme(b) => b.key().into(),
             Self::User(id) => format!("user:{id}"),
             Self::Unknown(k) => k.clone(),
         }
@@ -84,6 +88,12 @@ impl SkinChoice {
     pub fn from_key(s: &str) -> Self {
         if let Some(c) = Self::ALL.into_iter().find(|c| c.key() == s) {
             return c;
+        }
+        if s == SYSTEM {
+            return Self::MatchSystem;
+        }
+        if let Some(b) = Builtin::from_key(s).filter(|b| b.is_theme()) {
+            return Self::Theme(b);
         }
         match s.strip_prefix("user:") {
             Some(id) if !id.is_empty() => Self::User(id.to_string()),
@@ -105,8 +115,25 @@ impl SkinChoice {
             Self::Copper => "Copper Circuit".into(),
             Self::Steampunk => "Steampunk".into(),
             Self::Cursed => "Cursed".into(),
+            Self::Theme(b) => b.title().into(),
             Self::User(id) => id.clone(),
             Self::Unknown(_) => "Default Dark".into(),
+        }
+    }
+
+    /// The colour themes, in the order Settings lists them.
+    pub fn themes() -> Vec<SkinChoice> {
+        opnterm_skin::themes()
+            .iter()
+            .map(|b| SkinChoice::Theme(*b))
+            .collect()
+    }
+
+    /// The key the synced look uses ("Match system" is `system`).
+    pub fn look_key(&self) -> String {
+        match self {
+            Self::MatchSystem => SYSTEM.into(),
+            c => c.key(),
         }
     }
 
@@ -131,6 +158,15 @@ pub struct Settings {
     pub ui_size: Option<f32>,
     pub terminal_size: Option<f32>,
     pub skin: SkinChoice,
+    /// What "Match system" uses in light and dark mode (#112).
+    pub system_light: SkinChoice,
+    pub system_dark: SkinChoice,
+    /// The accent colour, `#rrggbb` (`None`: the theme's own).
+    pub accent: Option<String>,
+    /// The terminal's theme (`None`: the interface's colours).
+    pub terminal_theme: Option<SkinChoice>,
+    /// This device keeps its own look instead of the account's synced one.
+    pub own_look: bool,
     /// Use the built-in English wording instead of the skin's.
     pub plain_wording: bool,
     /// Opening a link brings the browser to the front (macOS; Settings >
@@ -200,6 +236,11 @@ impl Default for Settings {
             ui_size: None,
             terminal_size: None,
             skin: SkinChoice::DefaultDark,
+            system_light: SkinChoice::DefaultLight,
+            system_dark: SkinChoice::DefaultDark,
+            accent: None,
+            terminal_theme: None,
+            own_look: false,
             plain_wording: false,
             raise_browser: false,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
@@ -236,6 +277,35 @@ impl Settings {
     /// [`AUTO_LOCK_NEVER`]).
     pub fn auto_lock(&self) -> Duration {
         Duration::from_secs(u64::from(self.auto_lock_minutes) * 60)
+    }
+
+    /// The look as the account syncs it.
+    pub fn look(&self) -> Look {
+        Look {
+            theme: self.skin.look_key(),
+            light: self.system_light.key(),
+            dark: self.system_dark.key(),
+            accent: self.accent.clone(),
+            terminal: self.terminal_theme.as_ref().map(SkinChoice::key),
+        }
+    }
+
+    /// Takes the account's synced look.
+    pub fn set_look(&mut self, l: &Look) {
+        self.skin = SkinChoice::from_key(&l.theme);
+        self.system_light = pair_choice(&l.light, SkinChoice::DefaultLight);
+        self.system_dark = pair_choice(&l.dark, SkinChoice::DefaultDark);
+        self.accent = l.accent.as_deref().and_then(clean_accent);
+        self.terminal_theme = l.terminal.as_deref().map(SkinChoice::from_key);
+    }
+
+    /// The skin or theme in use, with "Match system" worked out.
+    pub fn current_skin(&self, system_dark: bool) -> &SkinChoice {
+        match self.skin {
+            SkinChoice::MatchSystem if system_dark => &self.system_dark,
+            SkinChoice::MatchSystem => &self.system_light,
+            ref c => c,
+        }
     }
 
     pub fn terminal_prefs(&self) -> TerminalPrefs {
@@ -279,6 +349,11 @@ const KNOWN: &[&str] = &[
     "ui_size",
     "terminal_size",
     "skin",
+    "system_light",
+    "system_dark",
+    "accent",
+    "terminal_theme",
+    "own_look",
     "plain_wording",
     "raise_browser",
     "auto_lock_minutes",
@@ -307,6 +382,14 @@ const KNOWN: &[&str] = &[
     "discovery",
     "unlock_animation",
 ];
+
+/// A light or dark theme for "Match system": never "Match system" itself.
+fn pair_choice(key: &str, default: SkinChoice) -> SkinChoice {
+    match SkinChoice::from_key(key) {
+        SkinChoice::MatchSystem => default,
+        c => c,
+    }
+}
 
 fn font_name(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str)
@@ -347,6 +430,17 @@ impl SettingsFile {
             skin: get("skin")
                 .and_then(Value::as_str)
                 .map_or(d.skin, SkinChoice::from_key),
+            system_light: get("system_light")
+                .and_then(Value::as_str)
+                .map_or(d.system_light.clone(), |k| pair_choice(k, d.system_light)),
+            system_dark: get("system_dark")
+                .and_then(Value::as_str)
+                .map_or(d.system_dark.clone(), |k| pair_choice(k, d.system_dark)),
+            accent: get("accent").and_then(Value::as_str).and_then(clean_accent),
+            terminal_theme: get("terminal_theme")
+                .and_then(Value::as_str)
+                .map(SkinChoice::from_key),
+            own_look: flag("own_look", d.own_look),
             plain_wording: flag("plain_wording", d.plain_wording),
             raise_browser: flag("raise_browser", d.raise_browser),
             auto_lock_minutes: get("auto_lock_minutes")
@@ -432,6 +526,11 @@ impl SettingsFile {
             "ui_size": s.ui_size,
             "terminal_size": s.terminal_size,
             "skin": s.skin.key(),
+            "system_light": s.system_light.key(),
+            "system_dark": s.system_dark.key(),
+            "accent": s.accent,
+            "terminal_theme": s.terminal_theme.as_ref().map(SkinChoice::key),
+            "own_look": s.own_look,
             "plain_wording": s.plain_wording,
             "raise_browser": s.raise_browser,
             "auto_lock_minutes": s.auto_lock_minutes,

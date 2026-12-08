@@ -82,10 +82,39 @@ pub struct Theme {
     pub ansi: [Hsla; 16],
     /// Output-highlighting colours, in `Slot::ALL` order.
     pub highlight: [Rgba; 10],
+    /// The terminal's own colours (a colour theme's, or the interface's).
+    pub term: TermPalette,
     pub strings: Arc<Strings>,
 }
 
 impl Global for Theme {}
+
+/// A terminal's colours: background, text, cursor, selection, the 16 ANSI
+/// colours and output highlighting. From the skin, the terminal theme
+/// (Settings > Terminal) or the host's own terminal theme (#112).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TermPalette {
+    pub bg: Hsla,
+    pub fg: Hsla,
+    pub cursor: Hsla,
+    pub selection: Hsla,
+    pub ansi: [Hsla; 16],
+    pub highlight: [Rgba; 10],
+}
+
+impl TermPalette {
+    pub fn from_skin(skin: &Skin) -> TermPalette {
+        let t = skin.term_colors();
+        TermPalette {
+            bg: hsla(t.bg),
+            fg: hsla(t.fg),
+            cursor: hsla(t.cursor),
+            selection: hsla(t.selection),
+            ansi: skin.ansi.map(hsla),
+            highlight: Slot::ALL.map(|s| skin.highlight_color(s)),
+        }
+    }
+}
 
 /// Converts a skin color to a GPUI color.
 pub fn hsla(c: Rgba) -> Hsla {
@@ -173,8 +202,18 @@ impl Theme {
                 .collect(),
             ansi: skin.ansi.map(hsla),
             highlight: Slot::ALL.map(|s| skin.highlight_color(s)),
+            term: TermPalette::from_skin(skin),
             strings: Arc::new(skin.strings.clone()),
         }
+    }
+
+    /// This theme with another terminal palette (a host's own theme).
+    pub fn with_terminal(&self, p: &TermPalette) -> Theme {
+        let mut t = self.clone();
+        t.ansi = p.ansi;
+        t.highlight = p.highlight;
+        t.term = p.clone();
+        t
     }
 
     /// An optional skin colour ("brass", "blood"…), else `fallback`.

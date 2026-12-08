@@ -757,6 +757,23 @@ impl Ctx {
     }
 }
 
+/// The look follows the account's (#112): a look another device saved is
+/// taken, the account's imported skins can be picked, and a look changed
+/// here is saved for the account (unless this browser keeps its own).
+fn follow_account_look(ctx: Ctx, look: crate::look::Look) {
+    crate::look::on_publish(move |l| ctx.change(Change::Look(Box::new(l)), |_| {}));
+    let synced = Memo::new(move |_| ctx.with_vault(|v| (v.look.clone(), v.skins.clone())));
+    Effect::new(move |_| {
+        let Some((l, skins)) = synced.get() else {
+            return;
+        };
+        look.user_skins(&skins);
+        if let Some(l) = l {
+            look.take(&l);
+        }
+    });
+}
+
 /// Locks after inactivity or a while in the background.
 fn watch_activity(ctx: Ctx) {
     let Some(window) = web_sys::window() else {
@@ -820,7 +837,9 @@ pub fn App() -> impl IntoView {
     provide_context(ctx);
     let terms = ctx.terms;
     provide_context(terms);
-    provide_context(crate::look::Look::new());
+    let look = crate::look::Look::new();
+    provide_context(look);
+    follow_account_look(ctx, look);
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
     watch_page_close(ctx);

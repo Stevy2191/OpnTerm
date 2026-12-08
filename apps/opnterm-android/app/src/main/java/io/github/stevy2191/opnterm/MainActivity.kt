@@ -44,7 +44,14 @@ class MainActivity : FragmentActivity() {
         )
         if (savedInstanceState == null) receive(intent)
         setContent {
-            OpnTermTheme {
+            val look by state.look.collectAsStateWithLifecycle()
+            val servers by state.servers.collectAsStateWithLifecycle()
+            val dark = androidx.compose.foundation.isSystemInDarkTheme()
+            // Imported skins arrive with a sync: the servers list changes.
+            val colors = androidx.compose.runtime.remember(look, dark, servers) {
+                state.core.uiColors(look, dark)
+            }
+            OpnTermTheme(colors) {
                 val screen by state.screen.collectAsStateWithLifecycle()
                 AppRoot(state, screen, this)
             }

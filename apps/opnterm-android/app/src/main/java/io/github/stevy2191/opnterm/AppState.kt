@@ -29,6 +29,8 @@ import uniffi.opnterm_mobile.ServerInfo
 import uniffi.opnterm_mobile.ServerStatusCard
 import uniffi.opnterm_mobile.WorkspaceInfo
 import uniffi.opnterm_mobile.PastedImage
+import uniffi.opnterm_mobile.LookPrefs
+import uniffi.opnterm_mobile.defaultLook
 import io.github.stevy2191.opnterm.session.OpenSession
 import android.net.Uri
 import android.widget.Toast
@@ -130,6 +132,73 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun setPasteImages(on: Boolean) {
         uiPrefs.edit().putBoolean(KEY_PASTE_IMAGES, on).apply()
         _pasteImages.value = on
+    }
+
+    /**
+     * The look (#112): skin or colour theme, the pair "Match system" uses,
+     * accent colour and terminal theme. Kept on the phone and, unless the
+     * phone keeps its own, the account's: a look another device saved is
+     * taken after each sync, and a change here is saved for the account.
+     */
+    private val _look = MutableStateFlow(storedLook())
+    val look: StateFlow<LookPrefs> = _look.asStateFlow()
+    private val _ownLook = MutableStateFlow(uiPrefs.getBoolean(KEY_OWN_LOOK, false))
+    val ownLook: StateFlow<Boolean> = _ownLook.asStateFlow()
+
+    private fun storedLook(): LookPrefs {
+        val d = defaultLook()
+        return LookPrefs(
+            theme = uiPrefs.getString(KEY_LOOK_THEME, null) ?: d.theme,
+            light = uiPrefs.getString(KEY_LOOK_LIGHT, null) ?: d.light,
+            dark = uiPrefs.getString(KEY_LOOK_DARK, null) ?: d.dark,
+            accent = uiPrefs.getString(KEY_LOOK_ACCENT, null),
+            terminal = uiPrefs.getString(KEY_LOOK_TERMINAL, null),
+        )
+    }
+
+    private fun keepLook(l: LookPrefs) {
+        uiPrefs.edit()
+            .putString(KEY_LOOK_THEME, l.theme)
+            .putString(KEY_LOOK_LIGHT, l.light)
+            .putString(KEY_LOOK_DARK, l.dark)
+            .putString(KEY_LOOK_ACCENT, l.accent)
+            .putString(KEY_LOOK_TERMINAL, l.terminal)
+            .apply()
+        _look.value = l
+    }
+
+    /** A look picked here: kept, and saved for the account. */
+    fun setLook(l: LookPrefs) {
+        if (l == _look.value) return
+        keepLook(l)
+        if (!_ownLook.value) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { core.saveAccountLook(l) }
+                if (_servers.value.isNotEmpty()) withContext(Dispatchers.Main) { syncNow() }
+            }
+        }
+    }
+
+    fun setOwnLook(own: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_OWN_LOOK, own).apply()
+        _ownLook.value = own
+        if (!own) followAccountLook()
+    }
+
+    /**
+     * Takes the account's look, unless the phone keeps its own; an account
+     * without one yet takes the phone's (as on the desktop).
+     */
+    private fun followAccountLook() {
+        if (_ownLook.value) return
+        viewModelScope.launch {
+            val synced = withContext(Dispatchers.IO) { runCatching { core.accountLook() }.getOrNull() }
+            if (_ownLook.value) return@launch
+            when {
+                synced == null -> withContext(Dispatchers.IO) { runCatching { core.saveAccountLook(_look.value) } }
+                synced != _look.value -> keepLook(synced)
+            }
+        }
     }
 
     /** The terminal shows the host's CPU, memory and root disk (#115). */
@@ -581,6 +650,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 val changed = withContext(Dispatchers.IO) { core.syncServers() }
                 withContext(Dispatchers.Default) {
                     _servers.value = core.linkedServers()
+                    if (core.isUnlocked()) followAccountLook()
                     if (changed && core.isUnlocked()) {
                         _hosts.value = core.hosts()
                         _workspaces.value = core.workspaces()
@@ -922,6 +992,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
         private const val KEY_HOST_STATS = "host_stats"
+        private const val KEY_LOOK_THEME = "look_theme"
+        private const val KEY_LOOK_LIGHT = "look_light"
+        private const val KEY_LOOK_DARK = "look_dark"
+        private const val KEY_LOOK_ACCENT = "look_accent"
+        private const val KEY_LOOK_TERMINAL = "look_terminal"
+        private const val KEY_OWN_LOOK = "own_look"
         private const val KEY_PINNED = "pinned_hosts"
         private const val KEY_ROW_PARTS = "host_row_parts"
         private const val KEY_HOST_SORT = "host_sort"

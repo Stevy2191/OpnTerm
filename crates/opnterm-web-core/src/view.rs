@@ -121,6 +121,10 @@ pub struct VaultView {
     pub pending: usize,
     /// Conflict notices, newest first.
     pub notices: Vec<crate::edit::Notice>,
+    /// The account's synced look (#112), if a device saved one.
+    pub look: Option<opnterm_core::look::Look>,
+    /// The account's imported skins (their text files).
+    pub skins: Vec<opnterm_core::look::SyncedSkin>,
 }
 
 #[derive(Default)]
@@ -190,6 +194,15 @@ impl VaultView {
                 RecordKind::KnownHost => p.known_hosts.extend(parse(payload, u)),
                 RecordKind::Snippet => p.snippets.extend(parse(payload, u)),
                 RecordKind::Network => p.networks.extend(parse(payload, u)),
+                // The account's look and skins (#112): not a workspace.
+                RecordKind::Look => {
+                    out.look = parse(payload, u);
+                    continue;
+                }
+                RecordKind::Skin => {
+                    out.skins.extend(parse(payload, u));
+                    continue;
+                }
                 // These never sync.
                 RecordKind::ServerSession | RecordKind::SyncConflict | RecordKind::NetworkKey => {
                     continue;

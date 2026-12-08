@@ -1,0 +1,56 @@
+# Dracula: a colour theme (#112) on the default layout.
+# Palette: Dracula Theme (draculatheme.com), MIT licence.
+ansi = [
+  "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+  "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
+]
+
+[manifest]
+name = "Dracula"
+author = "Dracula Theme (draculatheme.com)"
+version = "1.0.0"
+min_app_version = "0.1.0"
+license = "MIT"
+
+[tokens]
+ui_font = "Inter"
+mono_font = "JetBrains Mono"
+ui_size = 13.0
+mono_size = 13.0
+radius = 8.0
+
+[colors]
+"bg" = "#282a36"
+"bg.sidebar" = "#21222c"
+"bg.titlebar" = "#191a21"
+"bg.panel" = "#2f3240"
+"bg.input" = "#21222c"
+"border" = "#44475a"
+"text" = "#f8f8f2"
+"text.muted" = "#a4abcb"
+"accent" = "#bd93f9"
+"accent.text" = "#21222c"
+"accent.soft" = "#bd93f922"
+"success" = "#50fa7b"
+"warning" = "#ffb86c"
+"danger" = "#ff5555"
+"danger.bg" = "#4b2630"
+"term.bg" = "#282a36"
+"term.fg" = "#f8f8f2"
+"term.cursor" = "#f8f8f2"
+"term.selection" = "#44475a"
+
+[variants]
+status_bar = "forge"
+
+[highlight]
+interface = "#8be9fd"
+up = "#50fa7b"
+down = "#ffb86c"
+ip = "#bd93f9"
+mac = "#ff79c6"
+vlan = "#f1fa8c"
+log = "#ffb86c"
+prompt = "#8be9fd"
+error = "#ff5555"
+warning = "#f1fa8c"

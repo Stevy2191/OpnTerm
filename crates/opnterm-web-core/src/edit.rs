@@ -218,6 +218,8 @@ pub enum Change {
     /// A new, named workspace (an account made on the web page gets its
     /// first one this way).
     NewWorkspace(WorkspaceId, String),
+    /// The account's look (#112): theme, accent, terminal theme.
+    Look(Box<opnterm_core::look::Look>),
 }
 
 /// What went wrong with a change, in the user's words.
@@ -254,6 +256,21 @@ pub fn apply(
         save(cache, vault, ws, kind, id, v, now_ms)
     };
     match change {
+        Change::Look(l) => {
+            let ws = opnterm_core::look::account_look_workspace(opnterm_core::ids::AccountId(
+                cache.user,
+            ));
+            if view.look.as_ref() == Some(&*l) {
+                return Ok(());
+            }
+            put(
+                cache,
+                ws,
+                RecordKind::Look,
+                opnterm_core::look::look_id(ws),
+                json(&*l)?,
+            )
+        }
         Change::Host(h) => {
             check_ws(view, h.workspace, h.workspace)?;
             check_settings(view, h.workspace, &h.settings)?;

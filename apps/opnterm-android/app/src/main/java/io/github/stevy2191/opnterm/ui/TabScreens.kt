@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
@@ -173,6 +174,10 @@ fun SettingsScreen(state: AppState) {
     var choosingCloseServerTab by remember { mutableStateOf(false) }
     val update by state.updater.state.collectAsStateWithLifecycle()
     var choosingAutoLock by remember { mutableStateOf(false) }
+    var appearance by remember { mutableStateOf(false) }
+    var credits by remember { mutableStateOf(false) }
+    var terminalTheme by remember { mutableStateOf(false) }
+    val look by state.look.collectAsStateWithLifecycle()
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad)) {
@@ -191,7 +196,16 @@ fun SettingsScreen(state: AppState) {
             item { Section("Security") }
             item { Row(Icons.Filled.Lock, "Lock now", "Open sessions keep running") { state.lock() } }
             item { Row(Icons.Filled.Timer, "Auto-lock", AppState.autoLockLabel(autoLock)) { choosingAutoLock = true } }
+            item { Section("Appearance") }
+            item {
+                val name = remember(look, servers) { lookLabel(state) }
+                Row(Icons.Filled.Palette, "Theme", name + if (look.accent != null) " \u00b7 own accent" else "") { appearance = true }
+            }
             item { Section("Terminal") }
+            item {
+                val name = remember(look, servers) { terminalThemeLabel(state) }
+                Row(Icons.Filled.Palette, "Terminal theme", "$name. A host can have its own, in its About.") { terminalTheme = true }
+            }
             item {
                 Row(
                     Icons.Filled.ContentPaste,
@@ -220,6 +234,7 @@ fun SettingsScreen(state: AppState) {
             item {
                 Row(Icons.Filled.Info, "OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "")
             }
+            item { Row(Icons.Filled.Palette, "Colour themes", "Their authors and licences") { credits = true } }
         }
     }
     if (choosingCloseServerTab) {
@@ -228,6 +243,9 @@ fun SettingsScreen(state: AppState) {
             onChoose = { state.sessions.setCloseServerTab(it); choosingCloseServerTab = false },
         ) { choosingCloseServerTab = false }
     }
+    if (appearance) AppearanceDialog(state) { appearance = false }
+    if (credits) ThemeCreditsDialog { credits = false }
+    if (terminalTheme) TerminalThemeDialog(state) { terminalTheme = false }
     if (choosingAutoLock) {
         AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
     }

@@ -5390,6 +5390,7 @@ dependencies = [
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",
+ "opnterm-skin",
  "opnterm-ssh",
  "opnterm-state",
  "opnterm-sync",

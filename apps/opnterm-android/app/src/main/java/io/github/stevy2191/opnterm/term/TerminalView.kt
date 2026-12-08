@@ -105,7 +105,7 @@ class TerminalView(context: Context) : View(context) {
         // Stay inside the view: hosted in Compose the canvas is not clipped
         // to it, and drawColor() painted over the title bar above.
         canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
-        bgPaint.color = DEFAULT_BG
+        bgPaint.color = if (s != null) OPAQUE or s.bg.toInt() else DEFAULT_BG
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
         if (s == null) return
         for ((y, line) in s.lines.withIndex()) {
@@ -149,7 +149,7 @@ class TerminalView(context: Context) : View(context) {
         val row = s.cursorRow ?: return
         val x = s.cursorCol.toFloat() * cellW
         val top = row.toFloat() * cellH
-        bgPaint.color = CURSOR
+        bgPaint.color = OPAQUE or s.cursor.toInt()
         if (hasFocus()) {
             bgPaint.style = Paint.Style.FILL
             bgPaint.alpha = 0x99
@@ -355,7 +355,6 @@ class TerminalView(context: Context) : View(context) {
     companion object {
         private const val OPAQUE = 0xff000000.toInt()
         private const val DEFAULT_BG = 0xff15171c.toInt()
-        private const val CURSOR = 0xffd0d4dc.toInt()
     }
 }
 

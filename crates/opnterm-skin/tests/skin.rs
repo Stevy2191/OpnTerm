@@ -246,8 +246,8 @@ fn every_builtin_has_its_own_status_bar() {
     for (b, style) in want {
         assert_eq!(builtin(b).skin.variants.status_bar, style, "{b:?}");
     }
-    // No two built-ins share a traffic display.
-    let mut seen: Vec<StatusBarStyle> = builtins()
+    // No two skins share a traffic display (themes use the defaults').
+    let mut seen: Vec<StatusBarStyle> = skins()
         .iter()
         .map(|b| builtin(*b).skin.variants.status_bar)
         .collect();
@@ -505,5 +505,123 @@ fn circuit_skins_ask_for_the_release_that_has_them() {
                 env!("CARGO_PKG_VERSION")
             );
         }
+    }
+}
+
+#[test]
+fn themes_are_listed_after_the_skins_with_credits() {
+    assert_eq!(builtins().len(), skins().len() + themes().len());
+    assert!(themes().iter().all(|t| t.is_theme()));
+    assert!(skins().iter().all(|t| !t.is_theme()));
+    let keys: Vec<&str> = themes().iter().map(|t| t.key()).collect();
+    assert_eq!(
+        keys,
+        [
+            "dracula",
+            "catppuccin-mocha",
+            "catppuccin-latte",
+            "nord",
+            "solarized-dark",
+            "solarized-light",
+            "tokyo-night",
+            "one-dark",
+            "gruvbox-dark",
+            "gruvbox-light"
+        ]
+    );
+    for t in themes() {
+        assert_eq!(Builtin::from_key(t.key()), Some(*t));
+        let s = builtin(*t).skin;
+        // A theme sets the terminal's own colours.
+        for k in ["term.bg", "term.fg", "term.cursor", "term.selection"] {
+            assert!(s.tokens.colors.contains_key(k), "{t:?} {k}");
+        }
+    }
+    let credits = theme_credits();
+    assert_eq!(credits.len(), themes().len());
+    assert!(
+        credits
+            .iter()
+            .all(|(_, who, licence)| !who.is_empty() && !licence.is_empty())
+    );
+    assert!(credits.iter().any(|(n, _, l)| n == "Dracula" && l == "MIT"));
+}
+
+#[test]
+fn light_and_dark_themes_are_told_apart() {
+    for (key, dark) in [
+        ("dracula", true),
+        ("catppuccin-latte", false),
+        ("solarized-dark", true),
+        ("solarized-light", false),
+        ("gruvbox-light", false),
+        ("default-light", false),
+        ("default-dark", true),
+    ] {
+        let s = builtin(Builtin::from_key(key).unwrap()).skin;
+        assert_eq!(s.is_dark(), dark, "{key}");
+    }
+}
+
+#[test]
+fn a_skin_without_terminal_colours_takes_them_from_the_interface() {
+    let s = builtin(Builtin::DefaultDark).skin;
+    let t = s.term_colors();
+    assert_eq!(t.bg, s.tokens.colors["bg"]);
+    assert_eq!(t.fg, s.tokens.colors["text"]);
+    assert_eq!(t.cursor, s.tokens.colors["text"]);
+    assert_eq!(t.selection.a, 0x55);
+    let nord = builtin(Builtin::Nord).skin;
+    assert_eq!(nord.term_colors().bg, Rgba::parse("#2e3440").unwrap());
+}
+
+#[test]
+fn the_terminal_can_take_another_themes_colours() {
+    let ui = builtin(Builtin::Steampunk).skin;
+    let term = builtin(Builtin::Dracula).skin;
+    let s = ui.with_terminal_of(&term);
+    assert_eq!(s.ansi, term.ansi);
+    assert_eq!(s.term_colors(), term.term_colors());
+    assert_eq!(s.highlight_color(Slot::Ip), term.highlight_color(Slot::Ip));
+    // The interface stays the skin's.
+    assert_eq!(s.tokens.colors["bg"], ui.tokens.colors["bg"]);
+    assert_eq!(s.variants, ui.variants);
+    // And a skin's own terminal colours carry over too.
+    let back = term.with_terminal_of(&ui);
+    assert_eq!(back.term_colors(), ui.term_colors());
+}
+
+#[test]
+fn an_accent_colour_recolours_buttons_with_readable_text() {
+    let s = builtin(Builtin::Nord).skin;
+    let swatches = accent_swatches();
+    let (_, yellow) = swatches[2];
+    let (_, indigo) = swatches[8];
+    let y = s.with_accent(yellow);
+    assert_eq!(y.tokens.colors["accent"], yellow);
+    assert_eq!(y.tokens.colors["accent.soft"].a, 0x22);
+    assert!(contrast_ratio(y.tokens.colors["accent.text"], yellow) >= 4.5);
+    // Every swatch gets readable button text.
+    for (name, c) in &swatches {
+        let t = s.with_accent(*c).tokens.colors["accent.text"];
+        assert!(contrast_ratio(t, *c) >= 4.5, "{name}");
+    }
+    let dark_blue = s.with_accent(Rgba::rgb(0x1d, 0x3f, 0x8f));
+    assert_eq!(
+        dark_blue.tokens.colors["accent.text"],
+        Rgba::rgb(0xff, 0xff, 0xff)
+    );
+    // The selection of a skin without terminal colours follows it.
+    let d = builtin(Builtin::DefaultDark).skin.with_accent(indigo);
+    assert_eq!(d.term_colors().selection, Rgba { a: 0x55, ..indigo });
+    assert_eq!(y.term_colors().selection, s.term_colors().selection);
+    assert_eq!(swatches.len(), 12);
+    assert_eq!(indigo.hex(), "#6c6fd8");
+}
+
+#[test]
+fn every_builtin_title_is_its_manifest_name() {
+    for b in builtins() {
+        assert_eq!(b.title(), builtin(*b).skin.manifest.name, "{b:?}");
     }
 }
