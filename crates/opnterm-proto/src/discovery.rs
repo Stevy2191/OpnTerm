@@ -218,6 +218,9 @@ pub struct Device {
     pub workgroup: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sys_descr: Option<String>,
+    /// The model it announces over Bonjour (`MacBookPro18,3`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_model: Option<String>,
     pub ping: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rtt_us: Option<u64>,

@@ -230,6 +230,8 @@ pub enum Finding {
     HostNames(Vec<String>),
     /// What its web server on one port says; replaces what that port said.
     Http(crate::banner::HttpInfo),
+    /// The model it announces over Bonjour (`MacBookPro18,3`).
+    Model(String),
 }
 
 /// Applies a finding to `d`. Returns whether anything changed.
@@ -313,6 +315,14 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             d.http.push(info);
             d.http.sort_by_key(|h| h.port);
             true
+        }
+        Finding::Model(m) => {
+            let m = clean_text(&m, MAX_NAME_CHARS);
+            let changed = m.is_some() && d.model != m;
+            if changed {
+                d.model = m;
+            }
+            changed
         }
         Finding::SysDescr(s) => {
             let s = clean_text(&s, MAX_DESCR_CHARS);

@@ -360,6 +360,9 @@ pub fn detail_lines(item: &Item) -> Vec<(&'static str, String)> {
     if !d.services.is_empty() {
         out.push(("Bonjour", d.services.join(", ")));
     }
+    if let Some(m) = &d.device_model {
+        out.push(("Bonjour model", m.clone()));
+    }
     if let Some(m) = &d.upnp_model {
         out.push(("UPnP model", m.clone()));
     }

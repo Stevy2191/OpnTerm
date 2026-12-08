@@ -253,6 +253,8 @@ pub struct Device {
     pub workgroup: Option<String>,
     /// Its SNMP `sysDescr`.
     pub sys_descr: Option<String>,
+    /// The model it announces over Bonjour (`MacBookPro18,3`), cleaned.
+    pub model: Option<String>,
     /// It answered ping.
     pub ping: bool,
     /// The round-trip time of its first ping reply.
@@ -289,6 +291,7 @@ impl Device {
             mdns_hosts: Vec::new(),
             workgroup: None,
             sys_descr: None,
+            model: None,
             ping: false,
             rtt: None,
             ttl: None,

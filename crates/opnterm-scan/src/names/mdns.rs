@@ -31,6 +31,7 @@ pub const BROWSED: &[&str] = &[
     "_airplay._tcp",
     "_raop._tcp",
     "_companion-link._tcp",
+    "_device-info._tcp",
     "_googlecast._tcp",
     "_spotify-connect._tcp",
     "_hap._tcp",
@@ -72,6 +73,18 @@ pub struct Reply {
     pub hosts: Vec<String>,
     /// Friendly names from TXT records (`fn=` of a Chromecast): (type, name).
     pub friendly: Vec<(String, String)>,
+    /// Models it announces in TXT records: `model=` of `_device-info`
+    /// and `_airplay` (`MacBookPro18,3`, `AppleTV11,1`), `am=` of `_raop`.
+    pub models: Vec<String>,
+}
+
+/// The TXT key that holds the model in a service type's records.
+fn model_key(service: &str) -> Option<&'static [u8]> {
+    match service {
+        "_device-info._tcp" | "_airplay._tcp" => Some(b"model="),
+        "_raop._tcp" => Some(b"am="),
+        _ => None,
+    }
 }
 
 /// The reverse lookup name of an address: `4.1.168.192.in-addr.arpa.`.
@@ -214,12 +227,20 @@ pub fn parse_reply(b: &[u8], from: Ipv4Addr) -> Option<Reply> {
                 let Some((t, _)) = instance(&rec.name) else {
                     continue;
                 };
-                if t != "_googlecast._tcp" || !ours(&rec.name) {
+                if !ours(&rec.name) {
                     continue;
                 }
+                let model = model_key(&t);
                 for s in txt.txt_data.iter().take(64) {
-                    if let Some(v) = s.strip_prefix(b"fn=") {
+                    if t == "_googlecast._tcp"
+                        && let Some(v) = s.strip_prefix(b"fn=")
+                    {
                         push(&mut r.friendly, (t.clone(), label(v)));
+                    }
+                    if let Some(v) = model.and_then(|k| s.strip_prefix(k))
+                        && !v.is_empty()
+                    {
+                        push(&mut r.models, label(v));
                     }
                 }
             }
@@ -284,6 +305,8 @@ struct Heard {
     hosts: Vec<String>,
     /// Types already asked of this device by unicast.
     asked: HashSet<String>,
+    /// The model it announces (`MacBookPro18,3`), the first heard.
+    model: Option<String>,
 }
 
 impl Heard {
@@ -323,6 +346,12 @@ impl Heard {
                 changed = true;
             }
         }
+        if self.model.is_none()
+            && let Some(m) = r.models.first()
+        {
+            self.model = Some(m.clone());
+            changed = true;
+        }
         changed
     }
 
@@ -337,6 +366,9 @@ impl Heard {
             Finding::Services(self.types.iter().cloned().collect()),
             Finding::HostNames(self.hosts.clone()),
         ]
+        .into_iter()
+        .chain(self.model.clone().map(Finding::Model))
+        .collect()
     }
 }
 

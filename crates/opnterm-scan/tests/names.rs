@@ -926,6 +926,39 @@ mod mdns_packets {
         m.to_vec().unwrap()
     }
 
+    fn txt(items: &[&[u8]]) -> RData {
+        RData::TXT(TXT::try_new(items.iter().copied()).unwrap())
+    }
+
+    /// A MacBook's AirPlay and RAOP answers, with its `_device-info` TXT
+    /// (#55).
+    pub fn macbook(addr: Ipv4Addr) -> Vec<u8> {
+        let mut m = Message::new(0, MessageType::Response, OpCode::Query);
+        m.answers.push(rec(
+            "_airplay._tcp.local.",
+            RData::PTR(PTR(name("Steve’s MacBook Pro._airplay._tcp.local."))),
+        ));
+        m.additionals.push(rec(
+            "Steve’s MacBook Pro._airplay._tcp.local.",
+            RData::SRV(SRV::new(0, 0, 7000, name("Steves-MBP.local."))),
+        ));
+        m.additionals.push(rec(
+            "Steve’s MacBook Pro._device-info._tcp.local.",
+            txt(&[b"model=MacBookPro18,3", b"osxvers=24"]),
+        ));
+        m.additionals.push(rec(
+            "Steve’s MacBook Pro._airplay._tcp.local.",
+            txt(&[b"deviceid=AA:BB", b"model=MacBookPro18,3"]),
+        ));
+        m.additionals.push(rec(
+            "A1B2C3D4E5F6@Steve’s MacBook Pro._raop._tcp.local.",
+            txt(&[b"am=MacBookPro18,3", b"model="]),
+        ));
+        m.additionals
+            .push(rec("Steves-MBP.local.", RData::A(A(addr))));
+        m.to_vec().unwrap()
+    }
+
     pub fn reverse(addr: Ipv4Addr, host: &str) -> Vec<u8> {
         let mut m = Message::new(0, MessageType::Response, OpCode::Query);
         m.answers.push(rec(
@@ -1007,6 +1040,20 @@ fn mdns_replies() {
         [("_googlecast._tcp".to_string(), "Living Room TV".to_string())]
     );
 
+    // A Chromecast's TXT says nothing of its model to the type guess.
+    assert!(cast.models.is_empty());
+
+    let mac = ip("192.168.1.41");
+    let r = mdns::parse_reply(&mdns_packets::macbook(mac), mac).unwrap();
+    assert_eq!(r.models, ["MacBookPro18,3"]);
+    let mut d = Device::new(mac);
+    assert!(apply(&mut d, Finding::Model("MacBookPro18,3".into())));
+    assert!(!apply(&mut d, Finding::Model("MacBookPro18,3".into())));
+    assert_eq!(d.model.as_deref(), Some("MacBookPro18,3"));
+    // Control characters are not kept; a model of nothing else is none.
+    assert!(!apply(&mut d, Finding::Model("\u{1b}\u{7}".into())));
+    assert_eq!(d.model.as_deref(), Some("MacBookPro18,3"));
+
     let nas = ip("192.168.1.20");
     let r = mdns::parse_reply(&mdns_packets::reverse(nas, "nas.local."), nas).unwrap();
     assert_eq!(r.hosts, ["nas.local."]);
@@ -1031,8 +1078,9 @@ fn mdns_replies() {
 fn mdns_fuzz() {
     let phone = mdns_packets::iphone(ip("10.0.0.2"));
     let cast = mdns_packets::chromecast();
+    let mac = mdns_packets::macbook(ip("10.0.0.2"));
     let avahi = avahi_reverse();
-    fuzz(&[&phone, &cast, &avahi], 512, |b| {
+    fuzz(&[&phone, &cast, &mac, &avahi], 512, |b| {
         let _ = mdns::parse_reply(b, ip("10.0.0.2"));
     });
 }

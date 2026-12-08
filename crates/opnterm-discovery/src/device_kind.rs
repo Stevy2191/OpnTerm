@@ -164,6 +164,8 @@ pub struct Signals<'a> {
     pub upnp_model: Option<&'a str>,
     /// Its UPnP device type (`urn:schemas-upnp-org:device:MediaRenderer:1`).
     pub upnp_type: Option<&'a str>,
+    /// The model it announces over Bonjour (`MacBookPro18,3`).
+    pub device_model: Option<&'a str>,
     /// Open TCP ports.
     pub open_ports: &'a [u16],
     /// Bonjour service types (`_airplay._tcp`).
@@ -226,6 +228,9 @@ struct RawRule {
     service: Option<String>,
     upnp: Option<String>,
     model: Option<String>,
+    device_model: Option<String>,
+    no_service: Option<String>,
+    no_ports: Option<Vec<u16>>,
     name: Option<String>,
     ssh: Option<String>,
     http_server: Option<String>,
@@ -242,6 +247,7 @@ enum Field {
     Service,
     Upnp,
     Model,
+    DeviceModel,
     Name,
     Ssh,
     HttpServer,
@@ -258,6 +264,7 @@ impl Field {
             Field::Service => s.services.iter().map(String::as_str).find_map(f),
             Field::Upnp => s.upnp_type.into_iter().find_map(f),
             Field::Model => s.upnp_model.into_iter().find_map(f),
+            Field::DeviceModel => s.device_model.into_iter().find_map(f),
             Field::Name => s.names.iter().copied().find_map(f),
             Field::Ssh => s.ssh.into_iter().find_map(f),
             Field::HttpServer => s.http_server.iter().copied().find_map(f),
@@ -276,7 +283,7 @@ impl Field {
                 .trim_end_matches("._udp")
                 .to_string(),
             Field::Upnp => format!("UPnP {matched}"),
-            Field::Model => format!("model \u{201c}{matched}\u{201d}"),
+            Field::Model | Field::DeviceModel => format!("model \u{201c}{matched}\u{201d}"),
             Field::Name => format!("name \u{201c}{matched}\u{201d}"),
             Field::Ssh => format!("SSH \u{201c}{matched}\u{201d}"),
             Field::HttpServer => format!("web server \u{201c}{matched}\u{201d}"),
@@ -290,6 +297,8 @@ impl Field {
 #[derive(Clone, Debug)]
 enum Matcher {
     Text(Field, Regex),
+    /// None of the field's values matches.
+    NotText(Field, Regex),
     PrivateMac(bool),
     /// Every one of these ports is open.
     Ports(Vec<u16>),
@@ -297,6 +306,8 @@ enum Matcher {
     AnyPort(Vec<u16>),
     /// Some ports are open, and all of them are among these.
     OnlyPorts(Vec<u16>),
+    /// None of these ports is open.
+    NoPorts(Vec<u16>),
     Ttl(u8, u8),
 }
 
@@ -307,7 +318,9 @@ impl Matcher {
             Matcher::Text(field, re) => field.find_map(s, |v| {
                 let v = cut(v, MAX_SIGNAL);
                 re.find(v).map(|m| {
-                    let text = if m.as_str().trim().is_empty() {
+                    // A model is shown whole (`MacBookPro18,3`), not just
+                    // the prefix that matched.
+                    let text = if *field == Field::DeviceModel || m.as_str().trim().is_empty() {
                         v
                     } else {
                         m.as_str()
@@ -315,6 +328,10 @@ impl Matcher {
                     field.describe(cut(text.trim(), 40))
                 })
             }),
+            Matcher::NotText(field, re) => field
+                .find_map(s, |v| re.find(cut(v, MAX_SIGNAL)).map(|_| ()))
+                .is_none()
+                .then(|| format!("no {}", field.describe(re.as_str()))),
             Matcher::PrivateMac(want) => {
                 (s.private_mac == *want).then(|| "private MAC address".to_string())
             }
@@ -329,6 +346,8 @@ impl Matcher {
             Matcher::OnlyPorts(ports) => (!s.open_ports.is_empty()
                 && s.open_ports.iter().all(|p| ports.contains(p)))
             .then(|| format!("only {}", port_list(s.open_ports))),
+            Matcher::NoPorts(ports) => (!ports.iter().any(|p| s.open_ports.contains(p)))
+                .then(|| format!("no {}", port_list(ports))),
             Matcher::Ttl(lo, hi) => s
                 .ttl
                 .filter(|t| (*lo..=*hi).contains(t))
@@ -457,6 +476,7 @@ pub fn parse_rules(text: &str) -> Result<RuleSet, String> {
             (Field::Service, &r.service),
             (Field::Upnp, &r.upnp),
             (Field::Model, &r.model),
+            (Field::DeviceModel, &r.device_model),
             (Field::Name, &r.name),
             (Field::Ssh, &r.ssh),
             (Field::HttpServer, &r.http_server),
@@ -468,6 +488,9 @@ pub fn parse_rules(text: &str) -> Result<RuleSet, String> {
             if let Some(p) = pattern {
                 m.push(Matcher::Text(field, compile(p, n)?));
             }
+        }
+        if let Some(p) = &r.no_service {
+            m.push(Matcher::NotText(Field::Service, compile(p, n)?));
         }
         if let Some(b) = r.private_mac {
             m.push(Matcher::PrivateMac(b));
@@ -493,6 +516,12 @@ pub fn parse_rules(text: &str) -> Result<RuleSet, String> {
                 return Err(format!("rule {n}: only_ports is empty or has port 0"));
             }
             m.push(Matcher::OnlyPorts(p));
+        }
+        if let Some(p) = r.no_ports {
+            if p.is_empty() || p.contains(&0) {
+                return Err(format!("rule {n}: no_ports is empty or has port 0"));
+            }
+            m.push(Matcher::NoPorts(p));
         }
         if let Some([lo, hi]) = r.ttl {
             if lo > hi || lo == 0 {

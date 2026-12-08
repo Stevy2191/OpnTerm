@@ -74,6 +74,8 @@ pub struct DiscoveredDevice {
     pub workgroup: Option<String>,
     /// Its SNMP `sysDescr`.
     pub sys_descr: Option<String>,
+    /// The model it announces over Bonjour (`MacBookPro18,3`).
+    pub device_model: Option<String>,
     /// It answered ping.
     pub ping: bool,
     /// Ping round-trip time in microseconds.
@@ -144,6 +146,7 @@ pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> Discovere
         upnp_type: upnp.device_type,
         workgroup: d.workgroup,
         sys_descr: d.sys_descr,
+        device_model: d.model,
         ping: d.ping,
         rtt_us: d
             .rtt
@@ -223,6 +226,7 @@ impl DiscoveredDevice {
             upnp_manufacturer: self.upnp_manufacturer.as_deref(),
             upnp_model: self.upnp_model.as_deref(),
             upnp_type: self.upnp_type.as_deref(),
+            device_model: self.device_model.as_deref(),
             open_ports: &self.open_ports,
             services: &self.services,
             names,
@@ -290,6 +294,7 @@ impl DiscoveredDevice {
         keep(&mut self.upnp_type, newer.upnp_type);
         keep(&mut self.workgroup, newer.workgroup);
         keep(&mut self.sys_descr, newer.sys_descr);
+        keep(&mut self.device_model, newer.device_model);
         keep(&mut self.mac, newer.mac);
         keep(&mut self.vendor, newer.vendor);
         if newer.ssh_banner.is_some() {

@@ -23,6 +23,9 @@
 #   service      a Bonjour service type (_airplay._tcp)
 #   upnp         the UPnP device type (urn:...:device:MediaRenderer:1)
 #   model        the UPnP model
+#   device_model the model a device announces over Bonjour (MacBookPro18,3)
+#   no_service   no Bonjour service type matches this
+#   no_ports     none of these TCP ports is open
 #   name         any name (Bonjour, UPnP, NetBIOS, SNMP, DNS, host names)
 #   ssh          the SSH version line (SSH-2.0-OpenSSH_9.6p1 Ubuntu-3)
 #   http_server  a web server's Server header
@@ -211,6 +214,8 @@ rule = [
   { port = 5900, type = 'mac', weight = 12 },
   { port = 5900, type = 'linux_server', weight = 5 },
   { port = 88, type = 'mac', weight = 10 },
+  { ports = [88, 445], type = 'mac', weight = 20, os = 'macOS', os_weight = 20 },
+  { ports = [445, 5900], type = 'mac', weight = 10 },
   { port = 22, ttl = [1, 64], type = 'linux_server', weight = 10 },
 
   # --- Ping TTL (64: Unix-like, 128: Windows, 255: network gear) -----------
@@ -237,10 +242,17 @@ rule = [
   { service = '^_(ssh|sftp-ssh)\._tcp', type = 'mac', weight = 8 },
   { service = '^_(ssh|sftp-ssh)\._tcp', type = 'linux_server', weight = 8 },
   { service = '^_workstation\._tcp', type = 'linux_server', weight = 25, os = 'Linux', os_weight = 25 },
-  { service = '^_airplay\._tcp', type = 'media_player', weight = 30 },
+  # Every Mac since macOS 12 and every iPhone is an AirPlay receiver, so
+  # AirPlay alone is only a hint; it points to a TV or speaker only without
+  # what a Mac or phone also has.
+  { service = '^_airplay\._tcp', type = 'media_player', weight = 6 },
   { service = '^_airplay\._tcp', type = 'mac', weight = 10 },
-  { service = '^_raop\._tcp', type = 'media_player', weight = 20 },
+  { service = '^_raop\._tcp', type = 'media_player', weight = 4 },
   { service = '^_raop\._tcp', type = 'mac', weight = 5 },
+  { service = '^_airplay\._tcp', no_service = '^_(companion-link|device-info|smb|afpovertcp|ssh|sftp-ssh|rfb|apple-mobdev2)\._tcp', no_ports = [22, 88, 445, 548, 5900, 62078], type = 'media_player', weight = 30, why = 'AirPlay without Mac or phone services' },
+  # On an Apple device, AirPlay points to a TV only with the Apple TV's own
+  # service (or its model or name).
+  { vendor = '(?i)^apple', service = '^_airplay\._tcp', no_service = '^_mediaremotetv\._tcp', type = 'media_player', weight = -30, why = 'AirPlay on an Apple device that is not an Apple TV' },
   { service = '^_mediaremotetv\._tcp', type = 'media_player', weight = 45, os = 'tvOS', os_weight = 60 },
   { service = '^_sleep-proxy\._udp', type = 'media_player', weight = 15 },
   { service = '^_companion-link\._tcp', type = 'phone', weight = 10 },
@@ -285,15 +297,24 @@ rule = [
   { model = '(?i)Sonos|Play:\d|Beam|Arc', type = 'media_player', weight = 35 },
   { model = '(?i)Hue Bridge|SmartThings|\bEcho\b', type = 'smart_home', weight = 45 },
 
+  # --- Models announced over Bonjour (decisive) -------------------------------
+  { device_model = '^i?Mac', type = 'mac', weight = 80, os = 'macOS', os_weight = 80 },
+  { device_model = '^iPhone', type = 'phone', weight = 80, os = 'iOS/iPadOS', os_weight = 80 },
+  { device_model = '^iPad', type = 'tablet', weight = 80, os = 'iOS/iPadOS', os_weight = 80 },
+  { device_model = '^AppleTV', type = 'media_player', weight = 80, os = 'tvOS', os_weight = 80 },
+  { device_model = '^AudioAccessory', type = 'media_player', weight = 80 },
+  { device_model = '^Watch', os = 'watchOS', weight = 0, os_weight = 80 },
+  { device_model = '^AirPort', type = 'access_point', weight = 70 },
+
   # --- Names -----------------------------------------------------------------
   { name = '(?i)iphone', type = 'phone', weight = 55, os = 'iOS/iPadOS', os_weight = 50 },
   { name = '(?i)ipad', type = 'tablet', weight = 55, os = 'iOS/iPadOS', os_weight = 50 },
-  { name = '(?i)macbook|\bimac\b|mac-?mini|mac-?pro|mac-?studio', type = 'mac', weight = 50, os = 'macOS', os_weight = 50 },
+  { name = '(?i)macbook|\bimac\b|mac-?mini|mac-?pro|mac-?studio|mbp|\bmba\b|mbair|mbalt', type = 'mac', weight = 50, os = 'macOS', os_weight = 50 },
   { name = '(?i)apple-?tv', type = 'media_player', weight = 50, os = 'tvOS', os_weight = 50 },
   { name = '(?i)homepod', type = 'media_player', weight = 45 },
   { name = '(?i)^(desktop|laptop)-[a-z0-9]{6,}', type = 'windows_pc', weight = 50, os = 'Windows', os_weight = 50 },
-  { name = '(?i)^android-|galaxy-?s\d|\bpixel-?\d|oneplus|redmi', type = 'phone', weight = 40, os = 'Android', os_weight = 45 },
-  { name = '(?i)galaxy-?tab', type = 'tablet', weight = 50, os = 'Android', os_weight = 40 },
+  { name = '(?i)^android-|\bgalaxy\b|galaxy-?(s|a|z|note)\d|\bpixel\b|\bpixel-?\d|oneplus|redmi', type = 'phone', weight = 40, os = 'Android', os_weight = 45 },
+  { name = '(?i)galaxy-?tab', type = 'tablet', weight = 60, os = 'Android', os_weight = 40 },
   { name = '(?i)playstation|^ps[45]\b|xbox|nintendo', type = 'game_console', weight = 50 },
   { name = '(?i)chromecast|google-?home|nest-?(hub|mini|audio)|\broku|fire-?tv|bravia|webos|samsung-?tv|shield', type = 'media_player', weight = 40 },
   { name = '(?i)printer|laserjet|officejet|deskjet|^npi[0-9a-f]{6}|^brn[0-9a-f]{12}|^epson|^hp[0-9a-f]{6}', type = 'printer', weight = 40 },
@@ -391,6 +412,8 @@ rule = [
   { sys_descr = '(?i)RouterOS', type = 'router', weight = 50, os = 'RouterOS', os_weight = 80 },
   { sys_descr = '(?i)JUNOS', type = 'router', weight = 30, os = 'Junos', os_weight = 80 },
   { sys_descr = '(?i)\bLinux\b', type = 'linux_server', weight = 15, os = 'Linux', os_weight = 40 },
+  { sys_descr = '(?i)\b(UDM|UDR|UXG|USG|UCG|UDW)\b|Dream ?(Machine|Router|Wall)|(Cloud|Security|Next-Gen) Gateway', type = 'router', weight = 55, os = 'UniFi OS', os_weight = 60 },
+  { sys_descr = '(?i)\b(UDM|UDR|UXG|USG|UCG|UDW)\b|Dream ?(Machine|Router|Wall)|(Cloud|Security|Next-Gen) Gateway', type = 'linux_server', weight = -15 },
   { sys_descr = '(?i)Windows', type = 'windows_pc', weight = 25, os = 'Windows', os_weight = 60 },
   { sys_descr = '(?i)VMware ESXi', type = 'hypervisor', weight = 60, os = 'VMware ESXi', os_weight = 80 },
   { sys_descr = '(?i)JetDirect|LaserJet|Printer', type = 'printer', weight = 50 },

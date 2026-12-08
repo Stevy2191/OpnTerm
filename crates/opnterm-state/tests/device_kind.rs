@@ -19,6 +19,9 @@ struct Rec {
     ssh: Option<&'static str>,
     web: Option<(u16, Option<&'static str>, Option<&'static str>)>,
     ttl: Option<u8>,
+    /// The model it announces over Bonjour.
+    model: Option<&'static str>,
+    sys_descr: Option<&'static str>,
 }
 
 fn device(r: Rec) -> DiscoveredDevice {
@@ -47,6 +50,8 @@ fn device(r: Rec) -> DiscoveredDevice {
             .into_iter()
             .collect(),
         ttl: r.ttl,
+        device_model: r.model.map(str::to_string),
+        sys_descr: r.sys_descr.map(str::to_string),
         ping: r.ttl.is_some(),
         answering: true,
         ..DiscoveredDevice::default()
@@ -196,6 +201,130 @@ fn apple_tv() {
         ..Rec::default()
     });
     check(&d, DeviceKind::MediaPlayer, Some("tvOS"));
+}
+
+/// What a MacBook, an iPhone and an Apple TV announce in their Bonjour TXT
+/// records (`model=`) decides their type, AirPlay or not (#55).
+#[test]
+fn apple_devices_from_their_announced_model() {
+    let mac = device(Rec {
+        vendor: Some("Apple, Inc."),
+        services: &[
+            "_airplay._tcp",
+            "_companion-link._tcp",
+            "_device-info._tcp",
+            "_raop._tcp",
+        ],
+        names: &[("Bonjour", "Steve's MacBook Pro")],
+        model: Some("MacBookPro18,3"),
+        ..Rec::default()
+    });
+    check(&mac, DeviceKind::Mac, Some("macOS"));
+    assert!(
+        mac.guess.why_text().contains("MacBookPro18,3"),
+        "{:?}",
+        mac.guess
+    );
+    assert!(mac.guess.confidence >= 75, "{:?}", mac.guess);
+
+    let tv = device(Rec {
+        vendor: Some("Apple, Inc."),
+        services: &["_airplay._tcp", "_companion-link._tcp", "_raop._tcp"],
+        names: &[("Bonjour", "Living Room")],
+        model: Some("AppleTV11,1"),
+        ..Rec::default()
+    });
+    check(&tv, DeviceKind::MediaPlayer, Some("tvOS"));
+
+    let phone = device(Rec {
+        vendor: Some(PRIVATE_ADDRESS),
+        services: &["_airplay._tcp", "_companion-link._tcp"],
+        model: Some("iPhone15,2"),
+        ..Rec::default()
+    });
+    check(&phone, DeviceKind::Phone, Some("iOS/iPadOS"));
+}
+
+/// The MacBook from a real scan that came out as "TV / media player 41%":
+/// no `_device-info`, a name with "MBPLT" in it.
+#[test]
+fn macbook_by_its_abbreviated_name() {
+    let d = device(Rec {
+        vendor: Some("Apple, Inc."),
+        services: &["_airplay._tcp", "_raop._tcp"],
+        names: &[("Bonjour", "ATS-ITB-SSTMBPLT")],
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    check(&d, DeviceKind::Mac, Some("macOS"));
+    let names: [&'static [(&str, &str)]; 4] = [
+        &[("Bonjour", "Steves-MBP")],
+        &[("Bonjour", "jane-mba")],
+        &[("Bonjour", "MBAir-2")],
+        &[("Bonjour", "Sam-MacBook-Pro")],
+    ];
+    for names in names {
+        let d = device(Rec {
+            vendor: Some("Apple, Inc."),
+            services: &["_airplay._tcp"],
+            names,
+            ..Rec::default()
+        });
+        assert_eq!(d.guess.kind, DeviceKind::Mac, "{names:?}: {:?}", d.guess);
+    }
+}
+
+#[test]
+fn airplay_alone_is_not_a_tv() {
+    let d = device(Rec {
+        vendor: Some("Apple, Inc."),
+        services: &["_airplay._tcp", "_raop._tcp"],
+        ..Rec::default()
+    });
+    assert_ne!(d.guess.kind, DeviceKind::MediaPlayer, "{:?}", d.guess);
+    // A Mac that shares files and its screen as well.
+    let d = device(Rec {
+        vendor: Some("Apple, Inc."),
+        ports: &[88, 445, 5900],
+        services: &[
+            "_airplay._tcp",
+            "_companion-link._tcp",
+            "_raop._tcp",
+            "_smb._tcp",
+        ],
+        ..Rec::default()
+    });
+    check(&d, DeviceKind::Mac, Some("macOS"));
+    // An AirPlay speaker, with nothing a Mac or phone has, still is one.
+    let d = device(Rec {
+        vendor: Some("Sonos, Inc."),
+        services: &["_airplay._tcp", "_raop._tcp", "_spotify-connect._tcp"],
+        names: &[("Bonjour", "Kitchen")],
+        ..Rec::default()
+    });
+    check(&d, DeviceKind::MediaPlayer, None);
+    assert!(
+        d.guess
+            .why
+            .iter()
+            .any(|w| w == "AirPlay without Mac or phone services"),
+        "{:?}",
+        d.guess
+    );
+}
+
+/// Quantum-Gate from a real scan: a UniFi gateway across a router (so no
+/// MAC or manufacturer) that answers SNMP.
+#[test]
+fn unifi_gateway_from_snmp() {
+    let d = device(Rec {
+        ports: &[80, 443],
+        names: &[("SNMP", "Quantum-Gate")],
+        sys_descr: Some("Ubiquiti UniFi UDM-SE 4.0.6 Linux 4.19.152 al324"),
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    check(&d, DeviceKind::Router, Some("UniFi OS"));
 }
 
 #[test]
@@ -462,6 +591,8 @@ fn bad_rule_files_are_refused() {
         "rule = [{ port = 22, os_weight = 5, type = 'nas', weight = 10 }]",
         "rule = [{ only_ports = [0, 22], type = 'nas', weight = 10 }]",
         "rule = [{ port = 22, type = 'nas', weight = 10, why = '' }]",
+        "rule = [{ no_ports = [], type = 'nas', weight = 10 }]",
+        "rule = [{ no_service = '(unclosed', type = 'nas', weight = 10 }]",
     ] {
         assert!(parse_rules(&format!("{s}{bad}")).is_err(), "{bad}");
     }
