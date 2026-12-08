@@ -642,6 +642,19 @@ impl Render for FolderPanel {
             cb
         });
 
+        // Its row's colour and icon in the sidebar (#103).
+        let panel = cx.weak_entity();
+        let look = crate::device_icons::look_picker(
+            "folder-look",
+            &self.folder.defaults.about.look,
+            &theme,
+            std::rc::Rc::new(move |look, cx| {
+                let _ = panel.update(cx, |this, cx| {
+                    this.folder.defaults.about.look = look;
+                    cx.notify();
+                });
+            }),
+        );
         let body: AnyElement = div()
             .id("folder-body")
             .flex()
@@ -652,6 +665,7 @@ impl Render for FolderPanel {
             .gap(px(14.0))
             .px(px(22.0))
             .py(px(18.0))
+            .child(Self::row("Colour and icon", look, &theme))
             .child(Self::row("Default credential", cred_dd, &theme))
             .child(Self::row("Default device type", dev_dd, &theme))
             .child(Self::row("Default route", route, &theme))

@@ -279,6 +279,80 @@ pub fn host_icon(icon: Icon, color: Hsla, size: f32) -> Div {
     paint_strokes(host_strokes(icon), color, size)
 }
 
+/// What [`look_picker`] calls with the chosen look.
+pub type OnLook = std::rc::Rc<dyn Fn(opnterm_core::about::Look, &mut gpui::App)>;
+
+/// A colour and an icon to choose (#103): swatches (none first), then the
+/// icons (none first). `on_pick` gets the new look.
+pub fn look_picker(
+    id: &'static str,
+    look: &opnterm_core::about::Look,
+    theme: &crate::theme::Theme,
+    on_pick: OnLook,
+) -> Div {
+    use gpui::{InteractiveElement, StatefulInteractiveElement, prelude::FluentBuilder};
+    use opnterm_core::about::{Colour, Look};
+    let (colour, icon) = (look.colour(), look.icon());
+    let mut swatches = div().flex().flex_row().flex_wrap().gap(px(6.0));
+    for (i, c) in std::iter::once(None)
+        .chain(Colour::ALL.map(Some))
+        .enumerate()
+    {
+        let pick = on_pick.clone();
+        let on = colour == c;
+        swatches = swatches.child(
+            div()
+                .id((id, i))
+                .size(px(20.0))
+                .rounded_full()
+                .cursor_pointer()
+                .map(|d| match c {
+                    Some(c) => d.bg(colour_of(c)),
+                    None => d.border_1().border_color(theme.border),
+                })
+                .when(on, |d| d.border_2().border_color(theme.text))
+                .tooltip(crate::widgets::tooltip(
+                    c.map_or("No colour", Colour::title),
+                ))
+                .on_click(move |_, _, cx| pick(Look::new(c, icon), cx)),
+        );
+    }
+    let tint = colour.map_or(theme.text_muted, colour_of);
+    let mut icons = div().flex().flex_row().flex_wrap().gap(px(4.0));
+    for (i, ic) in std::iter::once(None).chain(Icon::ALL.map(Some)).enumerate() {
+        let pick = on_pick.clone();
+        let on = icon == ic;
+        icons = icons.child(
+            div()
+                .id((id, 100 + i))
+                .size(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(if on { theme.accent } else { theme.border })
+                .when(on, |d| d.bg(theme.accent_soft))
+                .cursor_pointer()
+                .tooltip(crate::widgets::tooltip(ic.map_or("No icon", Icon::title)))
+                .map(|d| match ic {
+                    Some(ic) => d.child(host_icon(ic, tint, 14.0)),
+                    None => d
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child("\u{2205}"),
+                })
+                .on_click(move |_, _, cx| pick(Look::new(colour, ic), cx)),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(swatches)
+        .child(icons)
+}
+
 fn paint_strokes(list: Vec<Stroke>, color: Hsla, size: f32) -> Div {
     let paint = move |b: Bounds<Pixels>, _: (), window: &mut gpui::Window, _: &mut gpui::App| {
         let scale = f32::from(b.size.width.min(b.size.height)) / 16.0;

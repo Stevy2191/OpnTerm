@@ -1240,7 +1240,17 @@ impl SidebarView {
                 name,
                 sort,
                 expanded,
+                look,
             } => {
+                // Its own colour and icon (#103), else the folder's look.
+                let folder_colour = look.colour.map_or_else(
+                    || crate::chrome::folder_color(theme),
+                    crate::device_icons::colour_of,
+                );
+                let glyph = match look.icon {
+                    Some(i) => crate::device_icons::host_icon(i, folder_colour, 13.0),
+                    None => folder_glyph(folder_colour),
+                };
                 let (fid, node) = (*id, NodeRef::Folder(*id));
                 let selected = self.selected == Some((w, node));
                 let place = match hover {
@@ -1298,11 +1308,11 @@ impl SidebarView {
                     // A folder reads as a folder, not a host: a folder icon
                     // and its name in the accent colour, or gold (as the
                     // Dashboard's group headings).
-                    .child(folder_glyph(crate::chrome::folder_color(theme)).flex_shrink_0())
+                    .child(glyph.flex_shrink_0())
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(crate::chrome::folder_color(theme))
+                            .text_color(folder_colour)
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -1339,7 +1349,44 @@ impl SidebarView {
                 protocol,
                 address,
                 badge,
+                look,
+                nested: _,
             } => {
+                // Its icon (in its colour) or a dot of its colour (#103).
+                let mark = match (look.icon, look.colour) {
+                    (Some(i), c) => Some(crate::device_icons::host_icon(
+                        i,
+                        c.map_or(theme.text_muted, crate::device_icons::colour_of),
+                        13.0,
+                    )),
+                    (None, Some(c)) => Some(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(8.0))
+                            .rounded_full()
+                            .bg(crate::device_icons::colour_of(c)),
+                    ),
+                    (None, None) => None,
+                };
+                // Its tags after the address; one sets the search to it.
+                let mut tags = div().flex().flex_row().gap(px(6.0)).flex_shrink_0();
+                for (t, tag) in look.tags.iter().take(3).enumerate() {
+                    let find = format!("#{tag}");
+                    tags = tags.child(
+                        div()
+                            .id(("host-tag", index * 8 + t))
+                            .text_size(px(11.0))
+                            .text_color(theme.accent)
+                            .cursor(CursorStyle::PointingHand)
+                            .child(format!("#{tag}"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.search.update(cx, |f, cx| f.set_text(&find, cx));
+                                cx.notify();
+                            })),
+                    );
+                }
                 let (hid, node) = (*id, NodeRef::Host(*id));
                 let selected = self.selected == Some((w, node));
                 let place = match hover {
@@ -1374,6 +1421,7 @@ impl SidebarView {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(10.0))
+                                .children(mark)
                                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                                 .when_some(*badge, |d, badge| {
                                     d.child(
@@ -1407,11 +1455,19 @@ impl SidebarView {
                         )
                         .child(
                             div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(8.0))
                                 .min_w_0()
-                                .truncate()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child(address.clone()),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child(address.clone()),
+                                )
+                                .child(tags),
                         )
                         // The buttons show on hover or when selected, over the
                         // row's right end, so names get the whole width

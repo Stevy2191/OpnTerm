@@ -349,3 +349,54 @@ fn host_rows_show_user_at_address() {
         .collect();
     assert_eq!(found, vec!["sysadmin@192.168.1.70:2222"]);
 }
+
+#[test]
+fn hosts_show_under_their_parent_host_and_tags_filter() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let lab = folder(w.id, None, "lab", SortMode::Custom, 1);
+    let pve = host(w.id, Some(lab.id), "pve", "10.0.0.2", 1);
+    let mut vm1 = host(w.id, None, "vm1", "10.0.0.11", 2);
+    let mut vm2 = host(w.id, Some(lab.id), "vm2", "10.0.0.12", 3);
+    let mut web = host(w.id, None, "web", "10.0.0.20", 4);
+    vm1.settings.about.parent = Some(pve.id);
+    vm2.settings.about.parent = Some(pve.id);
+    vm2.settings.about.tags = vec!["prod".into()];
+    web.settings.about.tags = vec!["production-ish".into(), "web".into()];
+    // A circle of parents is shown flat.
+    let mut a = host(w.id, None, "a", "x", 5);
+    let mut b = host(w.id, None, "b", "x", 6);
+    a.settings.about.parent = Some(b.id);
+    b.settings.about.parent = Some(a.id);
+    let snap = WorkspaceSnapshot {
+        folders: vec![lab.clone()],
+        hosts: vec![pve, vm1, vm2, web, a, b],
+        ..Default::default()
+    };
+    let expanded: HashSet<_> = [lab.id].into();
+    let v = [view(&w, snap)];
+    let rows = build_rows(&v, "", &expanded);
+    assert_eq!(
+        names(&rows),
+        [
+            "W:Local", "0F:lab", "1H:pve", "2H:vm1", "2H:vm2", "0H:web", "0H:a", "0H:b"
+        ]
+    );
+    assert!(matches!(&rows[3], Row::Host { nested: true, .. }));
+    // A tag matches as text, and "#" matches tags only, from the start.
+    let rows = build_rows(&v, "#prod", &HashSet::new());
+    assert_eq!(
+        names(&rows),
+        ["W:Local", "0F:lab", "1H:pve", "2H:vm2", "0H:web"]
+    );
+    let rows = build_rows(&v, "#web", &HashSet::new());
+    assert_eq!(names(&rows), ["W:Local", "0H:web"]);
+    let rows = build_rows(&v, "tag:prod", &HashSet::new());
+    assert_eq!(
+        names(&rows),
+        ["W:Local", "0F:lab", "1H:pve", "2H:vm2", "0H:web"]
+    );
+    let Row::Host { look, .. } = &rows[3] else {
+        panic!()
+    };
+    assert_eq!(look.tags, ["prod"]);
+}

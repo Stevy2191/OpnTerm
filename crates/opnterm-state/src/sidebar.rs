@@ -127,6 +127,8 @@ pub enum Row {
         name: String,
         sort: SortMode,
         expanded: bool,
+        /// Its colour and icon (#103).
+        look: RowLook,
     },
     Host {
         id: HostId,
@@ -139,7 +141,49 @@ pub enum Row {
         /// Set to server sessions (its own setting or a folder's): the
         /// "Server" badge.
         badge: Option<&'static str>,
+        /// Its colour, icon and tags (#103).
+        look: RowLook,
+        /// Listed under another host (one level deeper than it).
+        nested: bool,
     },
+}
+
+/// A row's colour, icon and tags (#103).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowLook {
+    pub colour: Option<opnterm_core::about::Colour>,
+    pub icon: Option<opnterm_core::about::Icon>,
+    pub tags: Vec<String>,
+}
+
+impl RowLook {
+    pub fn of(about: &opnterm_core::about::HostAbout) -> RowLook {
+        RowLook {
+            colour: about.look.colour(),
+            icon: about.look.icon(),
+            tags: about.tags.clone(),
+        }
+    }
+}
+
+/// The host `h` is listed under, if it is (#103): its parent, when that
+/// is in the same workspace and the parents don't go round in a circle.
+pub fn parent_of_host(h: &Host, hosts: &[Host]) -> Option<HostId> {
+    let first = h.settings.about.parent.filter(|p| *p != h.id)?;
+    let mut cur = Some(first);
+    for _ in 0..=hosts.len().min(64) {
+        let Some(id) = cur else {
+            return Some(first);
+        };
+        if id == h.id {
+            return None;
+        }
+        cur = hosts
+            .iter()
+            .find(|x| x.id == id)
+            .map(|x| x.settings.about.parent)?;
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,6 +243,7 @@ struct Walk<'a> {
     visible: Option<HashSet<FolderId>>,
     expanded: &'a HashSet<FolderId>,
     seen: HashSet<FolderId>,
+    hosts_seen: HashSet<HostId>,
 }
 
 /// The line under a host's name: "user@address[:port]". The user is the
@@ -242,8 +287,20 @@ pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspa
     }
 }
 
+/// Whether host `h` matches the filter: its name, address or a tag;
+/// "#tag" (or "tag:x") matches tags only, from their start (#103).
 fn host_matches(h: &Host, needle: &str) -> bool {
-    h.name.to_lowercase().contains(needle) || h.address.to_lowercase().contains(needle)
+    let tags = &h.settings.about.tags;
+    if let Some(t) = needle
+        .strip_prefix('#')
+        .or_else(|| needle.strip_prefix("tag:"))
+    {
+        let t = t.trim();
+        return tags.iter().any(|x| x.to_lowercase().starts_with(t));
+    }
+    h.name.to_lowercase().contains(needle)
+        || h.address.to_lowercase().contains(needle)
+        || tags.iter().any(|x| x.to_lowercase().contains(needle))
 }
 
 impl Walk<'_> {
@@ -270,6 +327,10 @@ impl Walk<'_> {
                         name: f.name.clone(),
                         sort: f.sort_mode,
                         expanded,
+                        look: RowLook {
+                            tags: Vec::new(),
+                            ..RowLook::of(&f.defaults.about)
+                        },
                     });
                     if expanded {
                         self.emit(Some(fid), f.sort_mode, depth.saturating_add(1), out);
@@ -279,31 +340,72 @@ impl Walk<'_> {
                     let Some(h) = snap.hosts.iter().find(|h| h.id == hid) else {
                         continue;
                     };
-                    if let Some(n) = self.filter
-                        && !host_matches(h, n)
-                    {
+                    // Listed under its parent host instead (#103).
+                    if self.nested_under(h).is_some() {
                         continue;
                     }
-                    let chain = opnterm_core::inherit::folder_chain(&snap.folders, h.folder);
-                    let badge = opnterm_core::inherit::resolve(
-                        h,
-                        &chain,
-                        self.workspace,
-                        &snap.credentials,
-                    )
-                    .server_sessions
-                    .value
-                    .badge();
-                    out.push(Row::Host {
-                        id: hid,
-                        depth,
-                        name: h.name.clone(),
-                        protocol: h.protocol,
-                        address: host_address_line(h, snap, self.workspace),
-                        badge,
-                    });
+                    self.emit_host(h, depth, false, out);
                 }
             }
+        }
+    }
+
+    /// The host `h` shows under: its parent, when the parent shows too.
+    fn nested_under(&self, h: &Host) -> Option<HostId> {
+        let p = parent_of_host(h, &self.snap.hosts)?;
+        let parent = self.snap.hosts.iter().find(|x| x.id == p)?;
+        match self.filter {
+            Some(n) if !self.shows_host(parent, n) => None,
+            _ => Some(p),
+        }
+    }
+
+    /// Whether `h` shows with filter `n`: it matches, or a host under it
+    /// does.
+    fn shows_host(&self, h: &Host, n: &str) -> bool {
+        host_matches(h, n)
+            || self
+                .snap
+                .hosts
+                .iter()
+                .any(|c| parent_of_host(c, &self.snap.hosts) == Some(h.id) && self.shows_host(c, n))
+    }
+
+    /// Host `h`'s row, then the hosts listed under it.
+    fn emit_host(&mut self, h: &Host, depth: u8, nested: bool, out: &mut Vec<Row>) {
+        let snap = self.snap;
+        if let Some(n) = self.filter
+            && !self.shows_host(h, n)
+        {
+            return;
+        }
+        if !self.hosts_seen.insert(h.id) {
+            return;
+        }
+        let hid = h.id;
+        let chain = opnterm_core::inherit::folder_chain(&snap.folders, h.folder);
+        let badge = opnterm_core::inherit::resolve(h, &chain, self.workspace, &snap.credentials)
+            .server_sessions
+            .value
+            .badge();
+        out.push(Row::Host {
+            id: hid,
+            depth,
+            name: h.name.clone(),
+            protocol: h.protocol,
+            address: host_address_line(h, snap, self.workspace),
+            badge,
+            look: RowLook::of(&h.settings.about),
+            nested,
+        });
+        let mut children: Vec<&Host> = snap
+            .hosts
+            .iter()
+            .filter(|c| self.nested_under(c) == Some(hid))
+            .collect();
+        children.sort_by(|a, b| a.order_key.cmp(&b.order_key));
+        for c in children {
+            self.emit_host(c, depth.saturating_add(1), true, out);
         }
     }
 }
@@ -363,6 +465,15 @@ pub fn build_rows(views: &[WorkspaceView], filter: &str, expanded: &HashSet<Fold
             let mut set = HashSet::new();
             for h in snap.hosts.iter().filter(|h| host_matches(h, n)) {
                 mark_chain(snap, h.folder, &mut set);
+                // Shown under its parent hosts (#103): their folders too.
+                let mut cur = parent_of_host(h, &snap.hosts);
+                for _ in 0..64 {
+                    let Some(p) = cur.and_then(|p| snap.hosts.iter().find(|x| x.id == p)) else {
+                        break;
+                    };
+                    mark_chain(snap, p.folder, &mut set);
+                    cur = parent_of_host(p, &snap.hosts);
+                }
             }
             for f in snap
                 .folders
@@ -380,6 +491,7 @@ pub fn build_rows(views: &[WorkspaceView], filter: &str, expanded: &HashSet<Fold
             visible,
             expanded,
             seen: HashSet::new(),
+            hosts_seen: HashSet::new(),
         };
         walk.emit(None, SortMode::Custom, 0, &mut out);
     }
