@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use opnterm_web_core::browser;
+use opnterm_web_core::core::folds::Folds;
 use opnterm_web_core::core::ids::HostId;
 use opnterm_web_core::metrics::ServerMetrics;
 use opnterm_web_core::metrics::{
-    self, Badge, Dashboard, Figure, History, Row, Span, Unchecked, age_text, container_text,
-    percent_text, size_text, uptime_text,
+    self, Badge, DashGroup, Dashboard, Figure, History, Row, Span, Unchecked, age_text,
+    container_text, folds_from_json, folds_to_json, group_by_folder, percent_text, size_text,
+    uptime_text,
 };
 use opnterm_web_core::session::Net;
 
@@ -263,6 +265,71 @@ fn KeepLogins() -> impl IntoView {
 
 /// Where the Dashboard's Cards or Table choice is kept in this browser.
 const LAYOUT_KEY: &str = "opnterm.dashboard-layout";
+/// "folder" or "none": how the Dashboard groups its hosts (#100).
+const GROUP_KEY: &str = "opnterm.dashboard-group";
+/// Which groups are collapsed ([`folds_to_json`]).
+const FOLDS_KEY: &str = "opnterm.dashboard-folds";
+
+fn stored(key: &str) -> Option<String> {
+    storage().and_then(|s| s.get_item(key).ok().flatten())
+}
+
+fn store(key: &str, value: &str) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(key, value);
+    }
+}
+
+/// The Dashboard table's column titles.
+fn table_head() -> impl IntoView {
+    view! {
+        <thead>
+            <tr>
+                <th>"Host"</th>
+                <th>"Status"</th>
+                <th>"CPU"</th>
+                <th>"Memory"</th>
+                <th>"Disk"</th>
+                <th>"Uptime"</th>
+            </tr>
+        </thead>
+    }
+}
+
+/// A group's header: its name and counts (down hosts and those needing
+/// attention in red, so collapsing hides nothing wrong); a click opens or
+/// collapses it.
+fn group_header(g: &DashGroup, collapsed: bool, folds: RwSignal<Folds>) -> AnyView {
+    let key = g.key.clone();
+    let toggle = move |_| {
+        folds.update(|f| f.toggle(&key));
+        store(FOLDS_KEY, &folds_to_json(&folds.get_untracked()));
+    };
+    let counts = g
+        .counts()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (text, problem))| {
+            view! {
+                {(i > 0).then_some(" \u{b7} ")}
+                <span class:err=problem>{text}</span>
+            }
+        })
+        .collect_view();
+    view! {
+        <button
+            type="button"
+            class="dash-group"
+            aria-expanded=(!collapsed).to_string()
+            on:click=toggle
+        >
+            <span class="dash-group-arrow">{if collapsed { "\u{25b8}" } else { "\u{25be}" }}</span>
+            <span class="dash-group-title">{g.title.clone()}</span>
+            <span class="muted small">{counts}</span>
+        </button>
+    }
+    .into_any()
+}
 
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
@@ -396,6 +463,34 @@ pub(crate) fn DashboardTable() -> impl IntoView {
             let _ = s.set_item(LAYOUT_KEY, if as_cards { "cards" } else { "table" });
         }
     };
+    // Grouped by folder unless chosen otherwise, as in the app.
+    let by_folder = RwSignal::new(stored(GROUP_KEY).as_deref() != Some("none"));
+    let set_grouping = move |folder: bool| {
+        by_folder.set(folder);
+        store(GROUP_KEY, if folder { "folder" } else { "none" });
+    };
+    let folds =
+        RwSignal::new(stored(FOLDS_KEY).map_or_else(Folds::default, |t| folds_from_json(&t)));
+    let save_folds = move |f: &mut dyn FnMut(&mut Folds)| {
+        folds.update(|v| f(v));
+        store(FOLDS_KEY, &folds_to_json(&folds.get_untracked()));
+    };
+    // The groups shown now, for Collapse all and Expand all.
+    let group_keys = move || -> Vec<String> {
+        match model(ctx, monitor) {
+            Some(Ok(d)) => ctx
+                .with_ws(|w| group_by_folder(w, d))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|g| g.key)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let set_all = move |collapsed: bool| {
+        let keys = group_keys();
+        save_folds(&mut |f| f.set_all(keys.iter().map(String::as_str), collapsed));
+    };
     let address_of = move |id: HostId| {
         ctx.with_ws(|w| w.host(id).map(|h| h.address.clone()))
             .flatten()
@@ -475,6 +570,47 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                     "Table"
                 </button>
             </div>
+            <div class="segs dash-grouping" role="group" aria-label="Group the hosts by">
+                <button
+                    type="button"
+                    class="seg"
+                    class:current=move || by_folder.get()
+                    aria-pressed=move || by_folder.get().to_string()
+                    on:click=move |_| set_grouping(true)
+                >
+                    "By folder"
+                </button>
+                <button
+                    type="button"
+                    class="seg"
+                    class:current=move || !by_folder.get()
+                    aria-pressed=move || (!by_folder.get()).to_string()
+                    on:click=move |_| set_grouping(false)
+                >
+                    "No groups"
+                </button>
+            </div>
+            <Show when=move || by_folder.get()>
+                <div class="segs dash-folding" role="group" aria-label="Collapse groups">
+                    <button type="button" class="seg" id="dash-collapse-all" on:click=move |_| set_all(true)>
+                        "Collapse all"
+                    </button>
+                    <button type="button" class="seg" id="dash-expand-all" on:click=move |_| set_all(false)>
+                        "Expand all"
+                    </button>
+                    <button
+                        type="button"
+                        class="seg"
+                        id="dash-start-collapsed"
+                        title="New groups start collapsed, showing their counts; groups you open stay open"
+                        class:current=move || folds.with(|f| f.start_collapsed)
+                        aria-pressed=move || folds.with(|f| f.start_collapsed).to_string()
+                        on:click=move |_| save_folds(&mut |f| f.start_collapsed = !f.start_collapsed)
+                    >
+                        "Start collapsed"
+                    </button>
+                </div>
+            </Show>
         </div>
         {move || match model(ctx, monitor) {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
@@ -495,6 +631,50 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                     None => ().into_any(),
                 }
             }
+            Some(Ok(d)) if by_folder.get() => {
+                let groups = ctx.with_ws_tracked(|w| group_by_folder(w, d)).unwrap_or_default();
+                let as_cards = cards.get();
+                let f = folds.get();
+                groups
+                    .into_iter()
+                    .map(|g| {
+                        let collapsed = f.is_collapsed(&g.key);
+                        let header = group_header(&g, collapsed, folds);
+                        let body = (!collapsed).then(|| {
+                            if as_cards {
+                                view! {
+                                    <div class="host-cards">
+                                        {g.rows.into_iter().map(|r| host_card(ctx, r)).collect_view()}
+                                        {g.unchecked
+                                            .into_iter()
+                                            .map(|(id, name, why)| unchecked_card(ctx, id, name, address_of(id), why))
+                                            .collect_view()}
+                                    </div>
+                                }
+                                .into_any()
+                            } else {
+                                view! {
+                                    <div class="table-wrap">
+                                        <table class="dash-table">
+                                            {table_head()}
+                                            <tbody>
+                                                {g.rows.into_iter().map(row_view).collect_view()}
+                                                {g.unchecked
+                                                    .into_iter()
+                                                    .map(|(id, name, why)| unchecked_row(id, name, why))
+                                                    .collect_view()}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                }
+                                .into_any()
+                            }
+                        });
+                        view! { <section class="dash-group-box">{header}{body}</section> }
+                    })
+                    .collect_view()
+                    .into_any()
+            }
             Some(Ok(d)) => {
                 if cards.get() {
                     return view! {
@@ -511,16 +691,7 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                 view! {
                     <div class="table-wrap">
                         <table class="dash-table">
-                            <thead>
-                                <tr>
-                                    <th>"Host"</th>
-                                    <th>"Status"</th>
-                                    <th>"CPU"</th>
-                                    <th>"Memory"</th>
-                                    <th>"Disk"</th>
-                                    <th>"Uptime"</th>
-                                </tr>
-                            </thead>
+                            {table_head()}
                             <tbody>
                                 {d.rows.into_iter().map(row_view).collect_view()}
                                 {d.unchecked

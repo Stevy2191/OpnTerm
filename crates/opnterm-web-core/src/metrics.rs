@@ -714,6 +714,126 @@ impl History {
     }
 }
 
+/// One group of the web Dashboard (#100): a folder's hosts, or the hosts
+/// at the top of the workspace.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DashGroup {
+    /// `f:<folder id>`, or `w:<workspace id>` for hosts in no folder, as on
+    /// the desktop.
+    pub key: String,
+    /// "Servers / Web", or the workspace's name.
+    pub title: String,
+    pub total: usize,
+    pub online: usize,
+    pub down: usize,
+    pub attention: usize,
+    pub rows: Vec<Row>,
+    pub unchecked: Vec<(HostId, String, Unchecked)>,
+}
+
+impl DashGroup {
+    /// The header's counts; `true` marks a problem (shown red): "3/5
+    /// online", "1 down", "2 need attention".
+    pub fn counts(&self) -> Vec<(String, bool)> {
+        let mut out = vec![(format!("{}/{} online", self.online, self.total), false)];
+        if self.down > 0 {
+            out.push((format!("{} down", self.down), true));
+        }
+        if self.attention > 0 {
+            let verb = if self.attention == 1 { "needs" } else { "need" };
+            out.push((format!("{} {verb} attention", self.attention), true));
+        }
+        out
+    }
+}
+
+/// The Dashboard's rows by folder, in the sidebar's order: the hosts in no
+/// folder first, then each folder. Groups with nothing to show are left
+/// out; rows keep their order.
+pub fn group_by_folder(ws: &WorkspaceView, d: Dashboard) -> Vec<DashGroup> {
+    let top = format!("w:{}", ws.id().0);
+    let mut groups = vec![DashGroup {
+        key: top.clone(),
+        title: ws.name().to_string(),
+        ..DashGroup::default()
+    }];
+    let mut index: HashMap<String, usize> = HashMap::new();
+    index.insert(top.clone(), 0);
+    for (id, path) in crate::editing::folder_paths(ws, None) {
+        let key = format!("f:{}", id.0);
+        index.insert(key.clone(), groups.len());
+        groups.push(DashGroup {
+            key,
+            title: path,
+            ..DashGroup::default()
+        });
+    }
+    let group_of = |host: HostId| -> usize {
+        ws.host(host)
+            .and_then(|h| h.folder)
+            .and_then(|f| index.get(&format!("f:{}", f.0)).copied())
+            .unwrap_or(0)
+    };
+    for r in d.rows {
+        let g = &mut groups[group_of(r.host)];
+        g.total += 1;
+        if r.badge == Badge::Down {
+            g.down += 1;
+        } else if r.badge != Badge::Unknown {
+            g.online += 1;
+        }
+        if !r.attention.is_empty() {
+            g.attention += 1;
+        }
+        g.rows.push(r);
+    }
+    for u in d.unchecked {
+        let g = &mut groups[group_of(u.0)];
+        g.total += 1;
+        g.unchecked.push(u);
+    }
+    groups.retain(|g| !g.rows.is_empty() || !g.unchecked.is_empty());
+    groups
+}
+
+/// The web Dashboard's collapsed groups, as kept in the browser.
+pub fn folds_to_json(f: &opnterm_core::folds::Folds) -> String {
+    serde_json::json!({
+        "start_collapsed": f.start_collapsed,
+        "collapsed": f.collapsed,
+        "expanded": f.expanded,
+    })
+    .to_string()
+}
+
+/// Reads [`folds_to_json`] leniently: anything missing or wrong is left
+/// out.
+pub fn folds_from_json(text: &str) -> opnterm_core::folds::Folds {
+    use opnterm_core::folds::{Folds, MAX_FOLD_KEY, MAX_FOLDS};
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let keys = |k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .filter(|s| s.len() <= MAX_FOLD_KEY)
+                    .take(MAX_FOLDS)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Folds {
+        start_collapsed: v
+            .get("start_collapsed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        collapsed: keys("collapsed"),
+        expanded: keys("expanded"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,6 +956,71 @@ mod tests {
         assert_eq!(db.address, "db.lan");
         // The filter matches names and addresses.
         assert_eq!(dashboard(&w, &m, "WEB.l", now).rows.len(), 1);
+    }
+
+    #[test]
+    fn grouped_by_folder_with_counts() {
+        use opnterm_core::ids::FolderId;
+        use opnterm_core::model::Folder;
+        let now = 10_000_000;
+        let servers = FolderId(Uuid::from_u128(100));
+        let mut w = ws(vec![host(1, "web"), host(2, "db"), host(3, "nas")]);
+        w.folders.push(Folder {
+            id: servers,
+            workspace: WorkspaceId(Uuid::nil()),
+            parent: None,
+            name: "Servers".into(),
+            sort_mode: opnterm_core::model::SortMode::Custom,
+            order_key: opnterm_core::order::OrderKey("a".into()),
+            defaults: Default::default(),
+        });
+        w.hosts[0].folder = Some(servers);
+        w.hosts[1].folder = Some(servers);
+        let m = ServerMetrics {
+            hosts: vec![
+                HostMetrics {
+                    latest: sample(1, now, HostStatus::Up, Some(probe(5.0))),
+                    attention: vec![],
+                    alert_since_ms: None,
+                },
+                HostMetrics {
+                    latest: sample(2, now, HostStatus::Down, None),
+                    attention: vec![Attention::Down],
+                    alert_since_ms: None,
+                },
+            ],
+            ..ServerMetrics::default()
+        };
+        let groups = group_by_folder(&w, dashboard(&w, &m, "", now));
+        let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+        // "nas" is in no folder and not checked; Servers has both others.
+        assert_eq!(titles, ["W", "Servers"]);
+        assert_eq!(groups[0].unchecked.len(), 1);
+        let s = &groups[1];
+        assert_eq!((s.total, s.online, s.down, s.attention), (2, 1, 1, 1));
+        assert_eq!(
+            s.counts(),
+            [
+                ("1/2 online".to_string(), false),
+                ("1 down".to_string(), true),
+                ("1 needs attention".to_string(), true),
+            ]
+        );
+        assert_eq!(s.key, format!("f:{}", servers.0));
+    }
+
+    #[test]
+    fn folds_round_trip_in_the_browser() {
+        let f = opnterm_core::folds::Folds {
+            start_collapsed: true,
+            collapsed: vec!["f:a".into()],
+            expanded: vec!["w:b".into()],
+        };
+        assert_eq!(folds_from_json(&folds_to_json(&f)), f);
+        assert_eq!(folds_from_json("not json"), Default::default());
+        let wild = folds_from_json(r#"{"start_collapsed": 3, "collapsed": [1, "ok"]}"#);
+        assert!(!wild.start_collapsed);
+        assert_eq!(wild.collapsed, ["ok"]);
     }
 
     #[test]

@@ -12,7 +12,8 @@ use opnterm_metrics::{
 use opnterm_state::Limits;
 use opnterm_state::dashboard::{
     Attention, Badge, Coverage, Filter, Grouping, HostSort, HostView, Liveness, Options, Scope,
-    age_text, build, build_with, bytes_text, device_offline, push_history, seed_history,
+    age_text, build, build_with, bytes_text, device_offline, group_counts, push_history,
+    seed_history,
 };
 
 const NOW: i64 = 1_000_000_000;
@@ -442,9 +443,27 @@ fn groups_by_folder_with_counts() {
         ]
     );
     // Collapsed state comes from the options.
-    opts.collapsed = HashSet::from([m.groups[0].key.clone()]);
+    opts.folds.toggle(&m.groups[0].key);
     let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
     assert!(m.groups[0].collapsed && !m.groups[1].collapsed);
+    // Groups that start collapsed: all are, but the one opened by hand.
+    opts.folds = opnterm_core::folds::Folds {
+        start_collapsed: true,
+        ..Default::default()
+    };
+    opts.folds.toggle(&m.groups[1].key);
+    let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
+    assert!(m.groups[0].collapsed && !m.groups[1].collapsed && m.groups[2].collapsed);
+    // A collapsed group still says what is wrong in it.
+    let counts = group_counts(&m.groups[0]);
+    assert_eq!(counts[0], ("2/3 online".to_string(), false));
+    assert!(
+        counts
+            .iter()
+            .any(|(t, red)| *red && t.ends_with("attention")),
+        "{counts:?}"
+    );
+    opts.folds = Default::default();
     opts.grouping = Grouping::None;
     let m = build_with(&w.scope(), &w.hosts, &w.samples, &[], NOW, &opts);
     assert_eq!(m.groups.len(), 1);

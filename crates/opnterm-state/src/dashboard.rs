@@ -36,6 +36,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use opnterm_core::folds::{Folds, MAX_FOLD_KEY, MAX_FOLDS};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::metrics_store::Activity;
 use opnterm_core::model::{Protocol, WorkspaceKind};
@@ -216,8 +217,8 @@ pub struct Options {
     pub sort: HostSort,
     pub grouping: Grouping,
     pub filter: Filter,
-    /// Keys of collapsed groups ([`HostGroup::key`]).
-    pub collapsed: HashSet<String>,
+    /// Which groups are collapsed ([`HostGroup::key`]).
+    pub folds: Folds,
     /// Intervals and parallel limits (for the offline rule).
     pub limits: Limits,
     /// A value older than this shows its age.
@@ -239,7 +240,7 @@ impl Options {
             sort: HostSort::Default,
             grouping: Grouping::Folder,
             filter: Filter::default(),
-            collapsed: HashSet::new(),
+            folds: Folds::default(),
             limits: l,
             fresh_ms: 2 * i64::from(l.metrics_interval_s.max(l.status_interval_s)) * 1000,
         }
@@ -421,10 +422,26 @@ pub struct HostGroup {
     /// Counted over every host of the group, filtered or not.
     pub online: usize,
     pub total: usize,
+    pub down: usize,
     pub attention: usize,
     pub collapsed: bool,
     /// The group's rows that pass the filter, sorted.
     pub rows: Vec<HostRow>,
+}
+
+/// A group header's counts: "3/5 online", "1 down", "2 need attention";
+/// `true` marks the ones shown as a problem (red), so collapsing a group
+/// never hides a down host or one that needs attention.
+pub fn group_counts(g: &HostGroup) -> Vec<(String, bool)> {
+    let mut out = vec![(format!("{}/{} online", g.online, g.total), false)];
+    if g.down > 0 {
+        out.push((format!("{} down", g.down), true));
+    }
+    if g.attention > 0 {
+        let verb = if g.attention == 1 { "needs" } else { "need" };
+        out.push((format!("{} {verb} attention", g.attention), true));
+    }
+    out
 }
 
 /// One line of "Needs attention".
@@ -1105,11 +1122,12 @@ pub fn build_from_history(
         let (key, title) = group_of(h);
         let i = *index.entry(key.clone()).or_insert_with(|| {
             groups.push(HostGroup {
-                collapsed: opts.collapsed.contains(&key),
+                collapsed: opts.folds.is_collapsed(&key),
                 key,
                 title,
                 online: 0,
                 total: 0,
+                down: 0,
                 attention: 0,
                 rows: Vec::new(),
             });
@@ -1119,6 +1137,9 @@ pub fn build_from_history(
         g.total += 1;
         if is_online(row.badge) && !offline {
             g.online += 1;
+        }
+        if row.badge == Badge::Down && !offline {
+            g.down += 1;
         }
         if row.needs_attention() {
             g.attention += 1;
@@ -1514,8 +1535,8 @@ pub struct DashboardPrefs {
     pub grouping: Grouping,
     pub sort: HostSort,
     pub attention_only: bool,
-    /// Keys of collapsed groups.
-    pub collapsed: Vec<String>,
+    /// How groups start, and the groups opened or collapsed by hand.
+    pub folds: Folds,
 }
 
 impl Default for DashboardPrefs {
@@ -1526,13 +1547,10 @@ impl Default for DashboardPrefs {
             grouping: Grouping::Folder,
             sort: HostSort::Default,
             attention_only: false,
-            collapsed: Vec::new(),
+            folds: Folds::default(),
         }
     }
 }
-
-/// Collapsed groups remembered at most.
-const COLLAPSED_MAX: usize = 500;
 
 impl DashboardPrefs {
     /// Reads the `dashboard` object of the settings file leniently: a
@@ -1569,18 +1587,11 @@ impl DashboardPrefs {
                 .and_then(Value::as_str)
                 .map_or(d.sort, HostSort::from_key),
             attention_only: flag("attention_only", d.attention_only),
-            collapsed: o
-                .get("collapsed")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .filter(|s| s.len() <= 64)
-                        .take(COLLAPSED_MAX)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            folds: Folds {
+                start_collapsed: o.get("groups_start").and_then(Value::as_str) == Some("collapsed"),
+                collapsed: keys(o.get("collapsed")),
+                expanded: keys(o.get("expanded")),
+            },
         }
     }
 
@@ -1594,9 +1605,26 @@ impl DashboardPrefs {
             "group_by": self.grouping.key(),
             "sort": self.sort.key(),
             "attention_only": self.attention_only,
-            "collapsed": self.collapsed,
+            "groups_start": if self.folds.start_collapsed { "collapsed" } else { "open" },
+            "collapsed": self.folds.collapsed,
+            "expanded": self.folds.expanded,
         })
     }
+}
+
+/// Group keys from a saved list: strings no longer than a key may be, at
+/// most [`MAX_FOLDS`].
+fn keys(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| s.len() <= MAX_FOLD_KEY)
+                .take(MAX_FOLDS)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1609,7 +1637,11 @@ mod tests {
             compact: true,
             grouping: Grouping::Workspace,
             sort: HostSort::Disk,
-            collapsed: vec!["f:x".into()],
+            folds: Folds {
+                start_collapsed: true,
+                collapsed: vec!["f:x".into()],
+                expanded: vec!["w:y".into()],
+            },
             ..Default::default()
         };
         assert_eq!(DashboardPrefs::from_json(Some(&p.to_json())), p);

@@ -13,6 +13,7 @@ pub mod discovery_types;
 pub mod export;
 pub mod export_flow;
 pub mod files;
+pub mod folds;
 pub mod forms;
 pub mod forward;
 pub mod history_point;

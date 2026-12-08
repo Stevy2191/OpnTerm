@@ -525,7 +525,7 @@ impl DashboardView {
             text: self.filter.read(cx).text().to_string(),
             attention_only: p.attention_only,
         };
-        o.collapsed = p.collapsed.into_iter().collect();
+        o.folds = p.folds;
         o
     }
 
@@ -573,20 +573,21 @@ impl DashboardView {
                     d.grouping = p.grouping;
                     d.sort = p.sort;
                     d.attention_only = p.attention_only;
-                    d.collapsed = p.collapsed;
+                    d.folds = p.folds;
                 });
             });
         }));
     }
 
     fn toggle_group(&mut self, key: String, cx: &mut Context<Self>) {
-        self.set_prefs(cx, |p| {
-            if let Some(i) = p.collapsed.iter().position(|k| *k == key) {
-                p.collapsed.remove(i);
-            } else {
-                p.collapsed.push(key);
-            }
-        });
+        self.set_prefs(cx, |p| p.folds.toggle(&key));
+    }
+
+    /// "Collapse all" (`true`) or "Expand all": every group shown now.
+    fn set_all_groups(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        let keys = model.groups.iter().map(|g| g.key.as_str());
+        self.set_prefs(cx, |p| p.folds.set_all(keys, collapsed));
     }
 
     /// Selects a host's row and scrolls to it (its group is opened).
@@ -856,9 +857,31 @@ fn group_header(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let g = &model.groups[gi];
-    let mut counts = format!("{}/{} online", g.online, g.total);
-    if g.attention > 0 {
-        counts.push_str(&format!(" \u{b7} {} needs attention", g.attention));
+    // Down hosts and those needing attention in red, so collapsing a
+    // group hides nothing wrong in it.
+    let mut counts = div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .gap(px(4.0))
+        .whitespace_nowrap()
+        .text_size(px(11.0))
+        .text_color(theme.text_muted);
+    for (i, (text, problem)) in opnterm_state::dashboard::group_counts(g)
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            counts = counts.child("\u{b7}");
+        }
+        counts = counts.child(if problem {
+            div()
+                .text_color(theme.danger)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(text)
+        } else {
+            div().child(text)
+        });
     }
     let key = g.key.clone();
     // A group reads as a heading, not a host: an accent bar and folder on
@@ -906,14 +929,7 @@ fn group_header(
                 .text_color(crate::chrome::folder_color(theme))
                 .child(g.title.clone()),
         )
-        .child(
-            div()
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(counts),
-        )
+        .child(counts)
         .on_click(move |_, _, cx| {
             let key = key.clone();
             let _ = view.update(cx, |v, cx| v.toggle_group(key, cx));
@@ -1419,6 +1435,35 @@ impl DashboardView {
             segment("dash-compact", "Compact", p.compact, true, theme)
                 .on_click(cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.compact = !p.compact))),
         );
+        // Beside "Group:": collapse or open every group, and whether new
+        // groups start collapsed (#100).
+        let grouped = p.grouping != Grouping::None;
+        let folding = segments(theme)
+            .child(
+                segment("dash-collapse-all", "Collapse all", false, true, theme)
+                    .tooltip(tooltip("Collapse every group"))
+                    .on_click(cx.listener(|v, _, _, cx| v.set_all_groups(true, cx))),
+            )
+            .child(
+                segment("dash-expand-all", "Expand all", false, true, theme)
+                    .tooltip(tooltip("Open every group"))
+                    .on_click(cx.listener(|v, _, _, cx| v.set_all_groups(false, cx))),
+            )
+            .child(
+                segment(
+                    "dash-start-collapsed",
+                    "Start collapsed",
+                    p.folds.start_collapsed,
+                    true,
+                    theme,
+                )
+                .tooltip(tooltip(
+                    "New groups start collapsed, showing their counts; groups you open stay open",
+                ))
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.set_prefs(cx, |p| p.folds.start_collapsed = !p.folds.start_collapsed)
+                })),
+            );
         div()
             .flex()
             .flex_row()
@@ -1441,6 +1486,7 @@ impl DashboardView {
                 group_items,
                 self.menu == Some(Menu::GroupBy),
             )))
+            .when(grouped, |d| d.child(folding))
             .child(div().w(px(150.0)).child(menu(
                 "dash-sort",
                 Menu::Sort,
