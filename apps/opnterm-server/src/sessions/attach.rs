@@ -141,7 +141,9 @@ const EXEC_WAIT: Duration = Duration::from_secs(30);
 /// `POST /v1/server-sessions/running/{id}/exec`: runs one command on the
 /// session's SSH connection, as the session's own user, and returns its
 /// output. It counts as the session being used (a Files session stays up
-/// while a tmux browser on it refreshes).
+/// while a tmux browser on it refreshes), except the status line's host
+/// figures, asked for every few seconds: they would keep an idle session
+/// up forever (#115).
 pub async fn exec(
     S(state): S<State>,
     user: AuthUser,
@@ -159,12 +161,17 @@ pub async fn exec(
     let Some(ssh) = r.ssh.clone() else {
         return Err(AppError::bad_request("commands need an SSH host"));
     };
-    r.touch();
+    let used = req.command != opnterm_metrics::BAR_COMMAND;
+    if used {
+        r.touch();
+    }
     let out = tokio::time::timeout(EXEC_WAIT, ssh.exec_output(&req.command))
         .await
         .map_err(|_| AppError::bad_request("the command did not finish"))?
         .map_err(|e| AppError::Told(ErrorCode::BadRequest, format!("the command failed: {e}")))?;
-    r.touch();
+    if used {
+        r.touch();
+    }
     Ok(Json(ExecResponse {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         status: out.status,

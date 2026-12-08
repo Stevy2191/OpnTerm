@@ -155,6 +155,15 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   patterns, colours, bold/italic/underline, whole-line rules, new profiles, import and
   export (see [Customizing](CUSTOMIZING.md#highlighting-profiles))
 
+**Host stats**
+- An SSH terminal shows its host's CPU, memory and root disk ("CPU 12%  MEM 41%  Disk / 62%"):
+  in the status bar on the desktop and the web page, under the host's name on the phone.
+- Read every 3 seconds, only for the terminal in front, with one light read-only command on
+  the terminal's own connection (no second sign-in), or through the server for a session the
+  server runs. These reads don't count as using a server session, so it still ends when idle.
+- A host without a Unix shell (a switch or router) shows none; after three failed reads in a
+  row the terminal stops asking until it reconnects. Turn it off in Settings (Host stats).
+
 **Dashboard**
 - The Dashboard tab (View > Dashboard, ⌘0; Ctrl+Shift+0 on Linux) shows how your
   hosts are doing: hosts online, what needs attention (down, CPU at 90 % or more for 5 minutes,

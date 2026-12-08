@@ -70,6 +70,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.KeyCode
 import uniffi.opnterm_mobile.Prompt
 
@@ -120,6 +123,21 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         }
     }
 
+    // The host's CPU, memory and root disk under its name (#115): asked
+    // for while this terminal is on screen; Rust keeps the 3 s pace and
+    // stops for a host that gives none.
+    val hostStatsOn by state.hostStats.collectAsStateWithLifecycle()
+    var hostStats by remember(open) { mutableStateOf<String?>(null) }
+    LaunchedEffect(open, status, hostStatsOn) {
+        hostStats = null
+        val session = open.session
+        if (!hostStatsOn || status != SessionStatus.Connected || session == null) return@LaunchedEffect
+        while (true) {
+            hostStats = withContext(Dispatchers.IO) { runCatching { session.hostStats() }.getOrNull() }
+            delay(1_000)
+        }
+    }
+
     BackHandler { state.go(Screen.Home) }
 
     Column(Modifier.fillMaxSize().background(Color(0xFF15171C)).safeDrawingPadding().imePadding()) {
@@ -145,7 +163,10 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 val sub = when (val s = status) {
                     SessionStatus.Connecting -> "Connecting…"
                     // Runs on the server: it keeps going while the phone sleeps.
-                    SessionStatus.Connected -> if (open.session?.onServer() == true) "On the server" else null
+                    SessionStatus.Connected -> listOfNotNull(
+                        if (open.session?.onServer() == true) "On the server" else null,
+                        hostStats,
+                    ).joinToString(" \u00b7 ").ifEmpty { null }
                     is SessionStatus.Closed -> s.reason
                 }
                 sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }

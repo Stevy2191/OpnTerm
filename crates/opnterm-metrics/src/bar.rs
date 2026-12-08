@@ -141,4 +141,104 @@ impl BarStats {
             has_cpu: now.cpu.is_some(),
         }
     }
+
+    /// The status line's text: "CPU 12%  MEM 41%  Disk / 62%", leaving out
+    /// what the host doesn't give; `None` when it gives nothing.
+    pub fn label(&self) -> Option<String> {
+        let pct = |p: f32| p.clamp(0.0, 100.0) as u32;
+        let mut parts = Vec::new();
+        match self.cpu_percent {
+            Some(p) => parts.push(format!("CPU {}%", pct(p.round()))),
+            None if self.has_cpu => parts.push("CPU \u{2013}".to_string()),
+            None => {}
+        }
+        if let Some(p) = self.mem_percent {
+            parts.push(format!("MEM {}%", pct(p.round())));
+        }
+        if let Some(p) = self.root_percent {
+            // Rounded up, as `df` does: a nearly full disk never reads lower.
+            parts.push(format!("Disk / {}%", pct(p.ceil())));
+        }
+        (!parts.is_empty()).then(|| parts.join("  "))
+    }
+}
+
+/// How often the front terminal asks its host for the figures, in ms.
+pub const BAR_EVERY_MS: u64 = 3_000;
+/// Failed runs in a row before a terminal stops asking (until it
+/// reconnects).
+pub const BAR_TRIES: u8 = 3;
+
+/// The status line's figures for one terminal, for apps that keep time
+/// themselves (the web page and the phone): asked for every
+/// [`BAR_EVERY_MS`] while the terminal is the one in front.
+#[derive(Clone, Debug, Default)]
+pub struct BarPoller {
+    /// The previous run and when it came (ms): the CPU share is worked out
+    /// against it.
+    last: Option<(BarSample, u64)>,
+    shown: Option<BarStats>,
+    next_at: Option<u64>,
+    running: bool,
+    failures: u8,
+    /// The host has nothing to show (no Unix shell) or kept failing.
+    gave_up: bool,
+}
+
+impl BarPoller {
+    /// Whether a run is due at `now_ms`; when it is, the run counts as
+    /// started: report it with [`BarPoller::done`].
+    pub fn start(&mut self, now_ms: u64) -> bool {
+        if self.running || self.gave_up || self.next_at.is_some_and(|t| now_ms < t) {
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    /// A run ended at `now_ms` with the command's output, or failed.
+    pub fn done(&mut self, now_ms: u64, output: Result<&str, ()>) {
+        self.running = false;
+        self.next_at = Some(now_ms + BAR_EVERY_MS);
+        let Ok(out) = output else {
+            self.failures = self.failures.saturating_add(1);
+            if self.failures >= BAR_TRIES {
+                self.gave_up = true;
+                self.shown = None;
+            }
+            return;
+        };
+        let sample = parse_bar(out);
+        if !sample.found_anything() {
+            // A switch or router command line: nothing to show.
+            self.gave_up = true;
+            self.shown = None;
+            return;
+        }
+        self.failures = 0;
+        // After a while in the background the share would be an average
+        // over all that time: start over instead.
+        let earlier = self
+            .last
+            .as_ref()
+            .filter(|(_, at)| now_ms.saturating_sub(*at) <= BAR_EVERY_MS * 3)
+            .map(|(s, _)| s);
+        let mut stats = BarStats::new(earlier, &sample);
+        if stats.cpu_percent.is_none() && earlier.is_none() {
+            // Keep the last share rather than flicker to "–".
+            stats.cpu_percent = self.shown.and_then(|s| s.cpu_percent);
+        }
+        self.shown = Some(stats);
+        self.last = Some((sample, now_ms));
+    }
+
+    /// The figures to show; `None` before the first run or after giving up.
+    pub fn shown(&self) -> Option<BarStats> {
+        self.shown
+    }
+
+    /// The host gives nothing, or kept failing: no more runs.
+    pub fn gave_up(&self) -> bool {
+        self.gave_up
+    }
 }

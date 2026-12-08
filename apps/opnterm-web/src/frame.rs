@@ -1690,6 +1690,17 @@ pub(crate) fn StatusBar() -> impl IntoView {
             .unwrap_or_else(|| "Synced".into())
     };
     let server = move || status_text(&ctx.server.get());
+    // The front terminal's host: CPU, memory and `/` (#115), asked for
+    // every 3 s while the setting is on.
+    let look = expect_context::<crate::look::Look>();
+    start_host_stats(terms, look);
+    let stats = move || {
+        if !look.term.get().host_stats {
+            return None;
+        }
+        let id = terms.active.get()?;
+        terms.stats.with(|m| m.get(&id).cloned())
+    };
     // What sync could not combine, by workspace (the first one's settings
     // list them).
     let conflicts = move || {
@@ -1728,6 +1739,9 @@ pub(crate) fn StatusBar() -> impl IntoView {
                     }}
                 </button>
             </Show>
+            {move || stats().map(|s| view! {
+                <span class="status-item host-stats" title="The host\u{2019}s CPU, memory and root disk">{s}</span>
+            })}
             {move || size().map(|s| view! {
                 <span class="status-item">{s}</span>
                 <span class="status-item">"UTF-8"</span>
@@ -1748,6 +1762,25 @@ pub(crate) fn StatusBar() -> impl IntoView {
             </a>
         </footer>
     }
+}
+
+/// Starts asking the front terminal's host for its figures, once for the
+/// page's life.
+fn start_host_stats(terms: Terms, look: crate::look::Look) {
+    thread_local! {
+        static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if STARTED.with(|s| s.replace(true)) {
+        return;
+    }
+    leptos::task::spawn_local(async move {
+        loop {
+            opnterm_web_core::browser::sleep_ms(1_000).await;
+            if look.term.get_untracked().host_stats {
+                terms.poll_host_stats();
+            }
+        }
+    });
 }
 
 /// The page shown when no session tab is: the Dashboard, a host's

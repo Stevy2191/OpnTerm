@@ -145,6 +145,8 @@ type OnImages = Closure<dyn FnMut(js_sys::Array)>;
 struct Live {
     term: Term,
     session: Option<Session>,
+    /// The host's figures for the status bar (#115), per connection.
+    bar: opnterm_web_core::metrics::BarPoller,
     /// The session's highlighting (set when it connects).
     lines: Rc<RefCell<Option<Lines>>>,
     /// The terminal's callbacks: kept as long as it is.
@@ -226,6 +228,9 @@ pub struct Terms {
     pub dragging: RwSignal<Option<u32>>,
     /// Each terminal's size in columns and rows (for the status bar).
     pub sizes: RwSignal<HashMap<u32, (u16, u16)>>,
+    /// Each SSH terminal's host figures ("CPU 12%  MEM 41%  Disk / 62%"),
+    /// for the status bar (#115).
+    pub stats: RwSignal<HashMap<u32, String>>,
     live: StoredValue<HashMap<u32, Live>, LocalStorage>,
     next: StoredValue<u32>,
     /// Questions, oldest first; the first is shown.
@@ -281,11 +286,51 @@ impl Terms {
             phone: narrow_screen(),
             dragging: RwSignal::new(None),
             sizes: RwSignal::new(HashMap::new()),
+            stats: RwSignal::new(HashMap::new()),
             live: StoredValue::new_local(HashMap::new()),
             next: StoredValue::new(1),
             questions: RwSignal::new(Vec::new()),
             replies: StoredValue::new_local(HashMap::new()),
         }
+    }
+
+    /// Asks the front terminal's host for its figures when they are due
+    /// (every 3 s; nothing for a host that gives none or kept failing).
+    /// Background tabs ask nothing (#115).
+    pub(crate) fn poll_host_stats(&self) {
+        let Some(id) = self.active.get_untracked() else {
+            return;
+        };
+        let now = browser::unix_ms().max(0) as u64;
+        let runner = self.live.try_update_value(|l| {
+            let l = l.get_mut(&id)?;
+            let runner = l.session.as_ref()?.runner()?;
+            l.bar.start(now).then_some(runner)
+        });
+        let Some(Some(runner)) = runner else {
+            return;
+        };
+        let me = *self;
+        leptos::task::spawn_local(async move {
+            let out = runner.run(opnterm_web_core::metrics::BAR_COMMAND).await;
+            let now = browser::unix_ms().max(0) as u64;
+            let label = me.live.try_update_value(|l| {
+                let l = l.get_mut(&id)?;
+                l.bar
+                    .done(now, out.as_ref().map(|(o, _)| o.as_str()).map_err(|_| ()));
+                Some(l.bar.shown().and_then(|s| s.label()))
+            });
+            if let Some(Some(label)) = label {
+                me.stats.update(|m| match label {
+                    Some(l) => {
+                        m.insert(id, l);
+                    }
+                    None => {
+                        m.remove(&id);
+                    }
+                });
+            }
+        });
     }
 
     /// A number for a question (tabs take theirs from the layout).
@@ -447,6 +492,9 @@ impl Terms {
             s.remove(&id);
         });
         self.sizes.update(|s| {
+            s.remove(&id);
+        });
+        self.stats.update(|s| {
             s.remove(&id);
         });
         if self.active.get_untracked().is_some() {
@@ -990,6 +1038,9 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                     l.session = None;
                 }
             });
+            terms.stats.update(|m| {
+                m.remove(&id);
+            });
             terms.set_state(id, TabState::Closed(why));
         }
     });
@@ -1007,6 +1058,7 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                     .try_update_value(|l| match l.get_mut(&id) {
                         Some(l) => {
                             l.session = Some(s.clone());
+                            l.bar = Default::default();
                             // Resized while connecting (a text size, the
                             // font arriving, a hidden tab shown): the
                             // session started with the old size, and
@@ -1479,6 +1531,7 @@ fn TerminalView(id: u32) -> impl IntoView {
                 Live {
                     term,
                     session: None,
+                    bar: Default::default(),
                     lines,
                     _callbacks: (on_data, on_resize, on_style, on_images),
                 },

@@ -17,7 +17,9 @@ pub mod sample;
 pub mod status;
 
 pub use attention::{Attention, attention};
-pub use bar::{BAR_COMMAND, BarSample, BarStats, RootDisk, parse_bar};
+pub use bar::{
+    BAR_COMMAND, BAR_EVERY_MS, BAR_TRIES, BarPoller, BarSample, BarStats, RootDisk, parse_bar,
+};
 pub use detail::{
     BlockDevice, CpuDetail, CpuSplit, DETAIL_COMMAND, Filesystem, HostDetail, Login, Logins,
     MemDetail, NetInterface, SystemInfo, parse_detail,

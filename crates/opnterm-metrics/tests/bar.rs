@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The status bar's host figures: parsing and the CPU share between runs.
 
-use opnterm_metrics::{BarStats, RootDisk, parse_bar};
+use opnterm_metrics::{BAR_EVERY_MS, BarPoller, BarStats, RootDisk, parse_bar};
 
 const LINUX: &str = "@@cpu
 cpu  1000 0 500 8000 500 0 0 0 0 0
@@ -91,4 +91,43 @@ fn a_router_cli_gives_nothing() {
 fn a_banner_before_the_markers_is_ignored() {
     let s = parse_bar(&format!("cpu 1 2 3 4\nWelcome!\r\n{LINUX}"));
     assert_eq!(s.cpu.map(|c| c.total), Some(10000));
+}
+
+#[test]
+fn the_poller_keeps_the_pace_and_the_label() {
+    let mut p = BarPoller::default();
+    assert!(p.start(0));
+    // One run at a time.
+    assert!(!p.start(10));
+    p.done(100, Ok(LINUX));
+    assert_eq!(
+        p.shown().and_then(|s| s.label()).as_deref(),
+        Some("CPU \u{2013}  MEM 38%  Disk / 62%")
+    );
+    // Not again before 3 s.
+    assert!(!p.start(100 + BAR_EVERY_MS - 1));
+    assert!(p.start(100 + BAR_EVERY_MS));
+    let busier = LINUX.replace("cpu  1000 0 500 8000 500", "cpu  1500 0 750 8200 550");
+    p.done(200 + BAR_EVERY_MS, Ok(&busier));
+    assert_eq!(
+        p.shown().and_then(|s| s.label()).as_deref(),
+        Some("CPU 75%  MEM 38%  Disk / 62%")
+    );
+}
+
+#[test]
+fn the_poller_gives_up_after_three_failures_or_nothing_to_show() {
+    let mut p = BarPoller::default();
+    for i in 0..3 {
+        assert!(p.start(i * 10_000));
+        p.done(i * 10_000, Err(()));
+    }
+    assert!(p.gave_up());
+    assert!(!p.start(100_000));
+
+    let mut p = BarPoller::default();
+    assert!(p.start(0));
+    p.done(0, Ok("% Unknown command\n"));
+    assert!(p.gave_up());
+    assert_eq!(p.shown(), None);
 }

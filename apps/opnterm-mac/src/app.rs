@@ -441,6 +441,11 @@ struct HostTab {
     /// sessions), attached to again on reconnect. Closing the tab leaves
     /// it running there.
     server: Option<uuid::Uuid>,
+    /// Where the host stats run for a tab on the server (#115).
+    server_exec: Option<(
+        std::sync::Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
+        opnterm_sync::SharedSession,
+    )>,
 }
 
 /// The port forwards running on a terminal tab's connection.
@@ -2357,6 +2362,7 @@ impl Shell {
                 connection: None,
                 tmux,
                 server,
+                server_exec: None,
             },
         );
         Rc::make_mut(&mut self.content)
@@ -2739,8 +2745,11 @@ impl Shell {
                     let note = match server {
                         Ok(None) => None,
                         Err(why) => Some(why),
-                        Ok(Some(route)) => match route.open(size).await {
-                            Ok((id, session)) => {
+                        Ok(Some(route)) => match (
+                            (route.client.clone(), route.shared.clone()),
+                            route.open(size).await,
+                        ) {
+                            (exec, Ok((id, session))) => {
                                 let opened = Opened {
                                     session,
                                     new_known_host: None,
@@ -2749,17 +2758,17 @@ impl Shell {
                                     network: None,
                                     connection: None,
                                 };
-                                return (Ok(opened), Some(id), None);
+                                return (Ok(opened), Some((id, exec)), None);
                             }
                             // At the limit the tab stops and lists the
                             // sessions to end one (#116).
-                            Err(RouteError::AtLimit(why)) => {
+                            (_, Err(RouteError::AtLimit(why))) => {
                                 return (Err(ConnectError::Io(why.clone())), None, Some(why));
                             }
-                            Err(RouteError::Unavailable(why)) => Some(why),
+                            (_, Err(RouteError::Unavailable(why))) => Some(why),
                             // Connect from Automatic, and this computer
                             // reaches it.
-                            Err(RouteError::Direct) => None,
+                            (_, Err(RouteError::Direct)) => None,
                         },
                     };
                     let opened = opnterm_connect::open(&target, size, prompter).await;
@@ -2781,8 +2790,13 @@ impl Shell {
                 move |(result, server, at_limit), cx| {
                     let trusted = verified.take_trusted_keys();
                     let _ = this.update(cx, |shell, cx| {
+                        let (server, exec) = match server {
+                            Some((id, exec)) => (Some(id), Some(exec)),
+                            None => (None, None),
+                        };
                         if let Some(ht) = shell.host_tabs.get_mut(&tab) {
                             ht.server = server;
+                            ht.server_exec = exec;
                         }
                         shell.update(cx, |w| w.set_on_server(tab, server.is_some()));
                         if let Some(why) = at_limit {
@@ -2960,9 +2974,21 @@ impl Shell {
             self.watch_forwards(tab, plan.host.id, watch, cx);
         }
         let in_tmux = self.host_tabs.get(&tab).is_some_and(|h| h.tmux.is_some());
-        let exec = opened.connection.map(|connection| {
-            Rc::new(crate::host_stats::TabExec { connection }) as Rc<dyn opnterm_ui::RemoteExec>
+        // The tab's own connection, or the server's session (#115).
+        let on_server = self.host_tabs.get(&tab).and_then(|h| {
+            let (client, shared) = h.server_exec.clone()?;
+            Some(Rc::new(crate::host_stats::ServerExec {
+                client,
+                shared,
+                session: h.server?,
+            }) as Rc<dyn opnterm_ui::RemoteExec>)
         });
+        let exec = opened
+            .connection
+            .map(|connection| {
+                Rc::new(crate::host_stats::TabExec { connection }) as Rc<dyn opnterm_ui::RemoteExec>
+            })
+            .or(on_server);
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
             // Reconnect (or first success after a failed attempt): apply
             // the host's current settings, including starting a log.

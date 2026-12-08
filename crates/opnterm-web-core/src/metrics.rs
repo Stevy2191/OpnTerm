@@ -12,7 +12,6 @@ use std::collections::HashMap;
 
 use opnterm_core::ids::HostId;
 use opnterm_core::model::Host;
-pub use opnterm_metrics::DockerState;
 pub use opnterm_metrics::api::{NotChecking, ServerMetrics};
 pub use opnterm_metrics::containers::{
     ContainerLine, container_lines, container_text, docker_summary,
@@ -20,6 +19,7 @@ pub use opnterm_metrics::containers::{
 use opnterm_metrics::{
     Attention, ContainerState, HistoryPoint, HostSample, HostStatus, MetricsIssue,
 };
+pub use opnterm_metrics::{BAR_COMMAND, BarPoller, DockerState};
 
 use crate::view::WorkspaceView;
 

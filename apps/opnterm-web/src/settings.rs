@@ -491,6 +491,20 @@ fn Appearance() -> impl IntoView {
             ),
         )}
         {row(
+            "Host stats in the status bar",
+            Some(
+                "SSH terminals show the host\u{2019}s CPU, memory and root disk (/), read every 3 \
+                 seconds while the terminal is in front. Hosts without a Unix shell show none."
+                    .to_string(),
+            ),
+            toggle(
+                "host-stats",
+                "Host stats in the status bar",
+                move || look.term.get().host_stats,
+                move |on| look.set_term(|t| t.host_stats = on),
+            ),
+        )}
+        {row(
             "Paste images",
             Some(
                 "Pasting or dropping an image on an SSH terminal copies it to the host and types \

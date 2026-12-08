@@ -337,7 +337,8 @@ pub async fn attach(
         };
         events(Event::Closed(why));
     });
-    Ok((Session::new(input_tx), running))
+    let session = Session::new(input_tx).on_server(net.clone(), running.id);
+    Ok((session, running))
 }
 
 /// Starts a Files session for `plan`'s host on the server and opens SFTP

@@ -89,11 +89,67 @@ pub(crate) enum Input {
 #[derive(Clone)]
 pub struct Session {
     input: mpsc::UnboundedSender<Input>,
+    exec: Exec,
+}
+
+/// Where a session's side commands (the status bar's host stats, #115)
+/// run: its own SSH connection, or the server's session.
+#[derive(Clone)]
+enum Exec {
+    None,
+    Direct(Rc<Conn>, String),
+    Server(Net, uuid::Uuid),
+}
+
+/// Runs commands beside a terminal, on the same SSH connection (no
+/// terminal, no second sign-in), or on the server's session.
+#[derive(Clone)]
+pub struct Runner(Exec);
+
+/// How long one command beside the terminal may take.
+const RUN_WAIT_MS: u32 = 10_000;
+
+impl Runner {
+    /// Runs `command`: its output and exit status.
+    pub async fn run(&self, command: &str) -> Result<(String, Option<u32>), String> {
+        let run = async {
+            match &self.0 {
+                Exec::None => Err("not an SSH session".into()),
+                Exec::Direct(conn, name) => run_on(conn, name, command).await,
+                Exec::Server(net, id) => {
+                    opnterm_sync::server_session_exec(&net.client, &net.shared, *id, command)
+                        .await
+                        .map(|o| (o.stdout, o.status))
+                        .map_err(|e| e.user_message())
+                }
+            }
+        };
+        let wait = crate::browser::sleep_ms(RUN_WAIT_MS);
+        match select(Box::pin(run), Box::pin(wait)).await {
+            Either::Left((r, _)) => r,
+            Either::Right(_) => Err("timed out".into()),
+        }
+    }
 }
 
 impl Session {
     pub(crate) fn new(input: mpsc::UnboundedSender<Input>) -> Session {
-        Session { input }
+        Session {
+            input,
+            exec: Exec::None,
+        }
+    }
+
+    /// A session the server runs (`id`): commands run there.
+    pub(crate) fn on_server(mut self, net: Net, id: uuid::Uuid) -> Session {
+        self.exec = Exec::Server(net, id);
+        self
+    }
+
+    /// Where commands beside the terminal run (an SSH session); `None`
+    /// for anything else.
+    pub fn runner(&self) -> Option<Runner> {
+        (!matches!(self.exec, Exec::None)).then(|| Runner(self.exec.clone()))
     }
 
     pub fn send(&self, data: Vec<u8>) {
@@ -667,13 +723,25 @@ pub struct CommandConn {
 impl CommandConn {
     /// Runs `command`; its output (stdout then stderr) and exit status.
     pub async fn run(&self, command: &str) -> Result<(String, Option<u32>), String> {
-        let fail = |e: russh::Error| ssh_error(&self.name, e.into());
-        let mut ch = self
-            .conn
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(fail)?;
+        run_on(&self.conn, &self.name, command).await
+    }
+
+    /// Whether the connection is gone.
+    pub fn closed(&self) -> bool {
+        self.conn.handle.is_closed()
+    }
+
+    pub async fn close(&self) {
+        self.conn.close().await;
+    }
+}
+
+/// Runs `command` on `conn` (host `name`); its output (stdout then stderr)
+/// and exit status.
+async fn run_on(conn: &Conn, name: &str, command: &str) -> Result<(String, Option<u32>), String> {
+    {
+        let fail = |e: russh::Error| ssh_error(name, e.into());
+        let mut ch = conn.handle.channel_open_session().await.map_err(fail)?;
         ch.exec(true, command.as_bytes()).await.map_err(fail)?;
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -691,7 +759,7 @@ impl CommandConn {
                         }
                         ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
                         ChannelMsg::Failure => {
-                            return Err(format!("{} refused to run the command.", self.name));
+                            return Err(format!("{name} refused to run the command."));
                         }
                         ChannelMsg::Close => break,
                         _ => {}
@@ -708,20 +776,11 @@ impl CommandConn {
             Some(Err(e)) => return Err(e),
             None => {
                 let _ = ch.close().await;
-                return Err(format!("{} did not answer in time.", self.name));
+                return Err(format!("{name} did not answer in time."));
             }
         }
         out.extend_from_slice(&err);
         Ok((String::from_utf8_lossy(&out).into_owned(), status))
-    }
-
-    /// Whether the connection is gone.
-    pub fn closed(&self) -> bool {
-        self.conn.handle.is_closed()
-    }
-
-    pub async fn close(&self) {
-        self.conn.close().await;
     }
 }
 
@@ -900,6 +959,8 @@ async fn shell(
         let _ = write.eof().await;
         let _ = write.close().await;
     });
+    // Side commands (host stats) on the same connection.
+    let exec = Exec::Direct(conn.clone(), hop.name.clone());
     // Host -> page; ends the session.
     let name = hop.name.clone();
     wasm_bindgen_futures::spawn_local(async move {
@@ -946,7 +1007,10 @@ async fn shell(
         };
         events(Event::Closed(why));
     });
-    Ok(Session { input: input_tx })
+    Ok(Session {
+        input: input_tx,
+        exec,
+    })
 }
 
 // ----- Telnet -----
@@ -1016,5 +1080,5 @@ fn telnet(
         };
         events(Event::Closed(why));
     });
-    Session { input: input_tx }
+    Session::new(input_tx)
 }

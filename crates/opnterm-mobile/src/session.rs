@@ -173,6 +173,11 @@ struct State {
     sudo: Option<Secret>,
     /// The offer was used or dismissed for the prompt on screen.
     sudo_quiet: bool,
+    /// The phone's own SSH connection of a terminal, for the host's
+    /// figures (#115).
+    direct: Option<(Weak<opnterm_connect::Client>, tokio::runtime::Handle)>,
+    /// The host's CPU, memory and disk for the terminal's status line.
+    bar: opnterm_metrics::BarPoller,
 }
 
 /// A terminal's session on the server, to end it when its tab closes
@@ -187,6 +192,50 @@ struct OnServer {
     tmux: bool,
     core: Weak<Core>,
     handle: tokio::runtime::Handle,
+}
+
+/// Where the host's figures are asked for (#115).
+enum StatsExec {
+    Direct(Weak<opnterm_connect::Client>, tokio::runtime::Handle),
+    Server(OnServer),
+}
+
+/// How long one run for the host's figures may take.
+const STATS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl StatsExec {
+    fn run(&self, command: &str) -> Result<String, String> {
+        match self {
+            StatsExec::Direct(conn, handle) => {
+                let client = conn.upgrade().ok_or("disconnected")?;
+                handle
+                    .block_on(tokio::time::timeout(
+                        STATS_WAIT,
+                        client.exec_output(command),
+                    ))
+                    .map_err(|_| "timed out".to_string())?
+                    .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+                    .map_err(|e| e.to_string())
+            }
+            StatsExec::Server(on) => on
+                .handle
+                .block_on(tokio::time::timeout(
+                    STATS_WAIT,
+                    opnterm_sync::server_session_exec(&on.client, &on.shared, on.id, command),
+                ))
+                .map_err(|_| "timed out".to_string())?
+                .map(|out| out.stdout)
+                .map_err(|e| e.user_message()),
+        }
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 /// Where a command connection's commands run.
@@ -297,6 +346,8 @@ impl Session {
                 server: None,
                 sudo: None,
                 sudo_quiet: false,
+                direct: None,
+                bar: Default::default(),
             }),
             listener,
             on_server: Default::default(),
@@ -413,6 +464,8 @@ impl Session {
                 server: None,
                 sudo: None,
                 sudo_quiet: false,
+                direct: None,
+                bar: Default::default(),
             }),
             listener,
             on_server: Default::default(),
@@ -534,7 +587,14 @@ impl Session {
                 return;
             }
         };
-        self.state().sudo = opened.sudo_password.clone();
+        {
+            let mut st = self.state();
+            st.sudo = opened.sudo_password.clone();
+            st.direct = opened
+                .connection
+                .clone()
+                .map(|c| (c, tokio::runtime::Handle::current()));
+        }
         let handle = match note {
             Some(why) => with_note(
                 opened.session,
@@ -689,6 +749,35 @@ impl Session {
     /// Hides the offer for the prompt on screen.
     pub fn dismiss_sudo(&self) {
         self.state().sudo_quiet = true;
+    }
+
+    /// The host's CPU, memory and root disk for the terminal's status line
+    /// ("CPU 12%  MEM 41%  Disk / 62%"), asking the host when due (every
+    /// 3 s) over the terminal's own connection or its session on the
+    /// server (#115). `None` until known, for a host that gives none, or
+    /// after three failures. Blocking: call it off the main thread, while
+    /// the terminal is on screen.
+    pub fn host_stats(&self) -> Option<String> {
+        let label = |st: &State| st.bar.shown().and_then(|s| s.label());
+        let exec = {
+            let mut st = self.state();
+            if st.closed || st.input.is_none() {
+                return None;
+            }
+            let exec = match (&st.server, &st.direct) {
+                (Some(on), _) => StatsExec::Server(on.clone()),
+                (None, Some((conn, handle))) => StatsExec::Direct(conn.clone(), handle.clone()),
+                (None, None) => return None,
+            };
+            if !st.bar.start(now_ms()) {
+                return label(&st);
+            }
+            exec
+        };
+        let out = exec.run(opnterm_metrics::BAR_COMMAND);
+        let mut st = self.state();
+        st.bar.done(now_ms(), out.as_deref().map_err(|_| ()));
+        label(&st)
     }
 
     /// Text from the keyboard (IME). A newline is sent as Enter.

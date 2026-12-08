@@ -132,6 +132,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _pasteImages.value = on
     }
 
+    /** The terminal shows the host's CPU, memory and root disk (#115). */
+    private val _hostStats = MutableStateFlow(uiPrefs.getBoolean(KEY_HOST_STATS, true))
+    val hostStats: StateFlow<Boolean> = _hostStats.asStateFlow()
+
+    fun setHostStats(on: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_HOST_STATS, on).apply()
+        _hostStats.value = on
+    }
+
     /**
      * Images shared to OpnTerm ("Share > OpnTerm"), waiting to be pasted.
      * `hostId` null: the host isn't chosen yet; else the terminal of that
@@ -912,6 +921,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         const val END_DELAY_MS = 5_000L
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
+        private const val KEY_HOST_STATS = "host_stats"
         private const val KEY_PINNED = "pinned_hosts"
         private const val KEY_ROW_PARTS = "host_row_parts"
         private const val KEY_HOST_SORT = "host_sort"

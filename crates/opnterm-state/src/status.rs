@@ -143,19 +143,5 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
 /// a host without `/proc` (macOS) shows only the disk. `None` when there
 /// is nothing to show.
 pub fn host_stats_label(s: &opnterm_metrics::BarStats) -> Option<String> {
-    let pct = |p: f32| p.clamp(0.0, 100.0) as u32;
-    let mut parts = Vec::new();
-    match s.cpu_percent {
-        Some(p) => parts.push(format!("CPU {}%", pct(p.round()))),
-        None if s.has_cpu => parts.push("CPU \u{2013}".to_string()),
-        None => {}
-    }
-    if let Some(p) = s.mem_percent {
-        parts.push(format!("MEM {}%", pct(p.round())));
-    }
-    if let Some(p) = s.root_percent {
-        // Rounded up, as `df` does: a nearly full disk never reads lower.
-        parts.push(format!("Disk / {}%", pct(p.ceil())));
-    }
-    (!parts.is_empty()).then(|| parts.join("  "))
+    s.label()
 }

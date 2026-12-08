@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
@@ -167,6 +168,7 @@ fun SettingsScreen(state: AppState) {
     val servers by state.servers.collectAsStateWithLifecycle()
     val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
     val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
+    val hostStats by state.hostStats.collectAsStateWithLifecycle()
     val closeServerTab by state.sessions.closeSetting.collectAsStateWithLifecycle()
     var choosingCloseServerTab by remember { mutableStateOf(false) }
     val update by state.updater.state.collectAsStateWithLifecycle()
@@ -197,6 +199,14 @@ fun SettingsScreen(state: AppState) {
                     "Copy a pasted or shared image to the host and type its path",
                     trailing = { Switch(checked = pasteImages, onCheckedChange = { state.setPasteImages(it) }) },
                 ) { state.setPasteImages(!pasteImages) }
+            }
+            item {
+                Row(
+                    Icons.Filled.Memory,
+                    "Host stats",
+                    "Show the host's CPU, memory and root disk under its name, every 3 seconds",
+                    trailing = { Switch(checked = hostStats, onCheckedChange = { state.setHostStats(it) }) },
+                ) { state.setHostStats(!hostStats) }
             }
             item {
                 Row(Icons.Filled.CloudOff, "When I close a server tab", closeServerTabLabel(closeServerTab)) {
