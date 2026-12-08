@@ -225,14 +225,41 @@ with Browser(1300, 900) as b:
     b.js("document.querySelector('.menu-backdrop').click()")
     b.js("document.querySelector('.server-toggle').click()")
     b.wait("!!document.querySelector('.server-page')", "the Server page")
-    b.wait("document.querySelector('.server-page [aria-label=\"Running on the server\"] .rows')"
-           "?.innerText.includes('cred-gone')", "the running session", 30)
-    b.wait("document.querySelector('.server-page [aria-label=\"Kept hosts\"] .rows')"
-           "?.innerText.includes('cred-gone')", "the kept host", 45)
-    assert b.js("!!document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')")
+    # #117: three cards; the chosen one's list shows under them.
+    running = ".server-page [aria-label=\"Running sessions\"] tbody"
+    b.wait(f"document.querySelector('{running}')?.innerText.includes('cred-gone')",
+           "the running session", 30)
+    card = "[...document.querySelectorAll('.server-card')].find(c => c.innerText.includes('{}'))"
+    assert "1 of 20 allowed" in b.js(card.format("Running sessions") + ".innerText")
+    assert b.js(card.format("Running sessions") + ".classList.contains('chosen')")
+    assert "A session nobody attaches to ends by itself after 8 h" in b.js(
+        "document.querySelector('.server-page .server-list-head').innerText")
     assert b.js("document.querySelector('.server-toggle').getAttribute('aria-pressed')") == "true"
     b.shot("w17-6-server.png")
-    print("6b the Server page: running, kept and scheduled, out of the sidebar; Attach")
+    # End: the row and the count go at once; Undo brings them back, and
+    # nothing reached the server.
+    b.js(f"[...document.querySelectorAll('{running} button')].find(x => x.innerText == 'End').click()")
+    b.wait(f"!document.querySelector('{running}')", "the row gone at once", 5)
+    b.wait("!document.querySelector('.server-toggle .server-count')", "the count gone at once", 5)
+    b.wait("document.querySelector('.toast')?.innerText.includes('Ended cred-gone session')", "the note")
+    b.js("[...document.querySelectorAll('.toast button')].find(x => x.innerText == 'Undo').click()")
+    b.wait(f"document.querySelector('{running}')?.innerText.includes('cred-gone')", "the row back", 30)
+    b.wait("document.querySelector('.server-toggle .server-count')?.innerText.trim() == '1'",
+           "the count back", 30)
+    b.shot("w17-6a-undo.png")
+    # The Kept hosts card shows its table; the choice is kept.
+    b.wait("!!" + card.format("Kept hosts"), "the Kept hosts card", 45)
+    b.js(card.format("Kept hosts") + ".click()")
+    kept = ".server-page [aria-label=\"Kept hosts\"] tbody"
+    b.wait(f"document.querySelector('{kept}')?.innerText.includes('cred-gone')", "the kept host", 45)
+    assert b.js("localStorage.getItem('opnterm.server-page-list')") == "kept"
+    assert b.js(f"!!document.querySelector('{kept} button')"), "Forget on the row"
+    b.shot("w17-6b-kept.png")
+    b.js(card.format("Scheduled snippets") + ".click()")
+    b.wait("document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')"
+           "?.innerText.includes('No scheduled snippets')", "the scheduled empty state")
+    b.js(card.format("Running sessions") + ".click()")
+    print("6b the Server page: cards, running (End and Undo), kept and scheduled; Attach")
 
     b.sync_now()
     b.assert_clean("7")

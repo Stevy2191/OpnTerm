@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Server page (#76): what runs and is kept on the OpnTerm server for
-//! this account, out of the host sidebar. Three sections: Running
-//! sessions, Kept hosts (with their tunnels) and Scheduled snippets. The
+//! this account, out of the host sidebar: three cards (Running sessions,
+//! Kept hosts with their tunnels, Scheduled snippets) and the chosen
+//! card's list under them (#117). The
 //! title bar's Server button opens it, with a badge counting the running
 //! sessions; the sidebar keeps only the hosts, each with a small marker
 //! when it has a session running or a credential kept on the server.
@@ -16,6 +17,9 @@ use opnterm_web_core::server::{self, Kept};
 use opnterm_web_core::session::Net;
 
 use crate::app::{Ctx, Pane};
+use opnterm_web_core::sync::server_page::{
+    Fill, ListChoice, allowed_text, fill, fill_share, kept_card, scheduled_card,
+};
 
 /// How often "Running on the server" refreshes.
 const RUNNING_MS: u64 = 20_000;
@@ -194,11 +198,99 @@ pub(crate) fn ServerButton() -> impl IntoView {
     }
 }
 
-/// The Server page.
+/// Where the chosen list is kept between visits.
+const CHOSEN_KEY: &str = "opnterm.server-page-list";
+
+fn chosen_at_start() -> ListChoice {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(CHOSEN_KEY).ok().flatten())
+        .map_or(ListChoice::Running, |k| ListChoice::from_key(&k))
+}
+
+fn remember_chosen(c: ListChoice) {
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(CHOSEN_KEY, c.key());
+    }
+}
+
+/// The Server page (#117): three cards, and the chosen card's list.
 #[component]
 pub(crate) fn ServerPage() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let on = ctx.on_server;
+    // Fresh lists when the page opens, not at the next refresh.
+    load_running(ctx);
+    load_kept(ctx);
+    let chosen = RwSignal::new(chosen_at_start());
+    let choose = move |c: ListChoice| {
+        chosen.set(c);
+        remember_chosen(c);
+    };
+    let kept_rows = move || crate::kept::rows(ctx);
+    let card = move |c: ListChoice| {
+        let body = move || match c {
+            ListChoice::Running => on.running.get().map(|l| {
+                let n = l.sessions.len();
+                let fill = match fill(n, l.max_per_user) {
+                    Fill::Room => "room",
+                    Fill::Nearly => "nearly",
+                    Fill::Full => "full",
+                };
+                let width = format!("{:.0}%", fill_share(n, l.max_per_user) * 100.0);
+                view! {
+                    <span class="card-big">{n.to_string()}</span>
+                    <span class="card-line">{allowed_text(&l)}</span>
+                    <span class=format!("bar {fill}") aria-hidden="true">
+                        <span style:width=width></span>
+                    </span>
+                }
+                .into_any()
+            }),
+            ListChoice::Kept => on.kept.get().map(|_| {
+                let rows = kept_rows();
+                let (line, orphans) = kept_card(&rows);
+                view! {
+                    <span class="card-big">{rows.len().to_string()}</span>
+                    <span class="card-line">{line}</span>
+                    {orphans.map(|o| view! { <span class="card-line warn">{o}</span> })}
+                }
+                .into_any()
+            }),
+            ListChoice::Scheduled => on.kept.get().map(|k| {
+                let all = k.schedules.schedules.len();
+                let enabled = k.schedules.schedules.iter().filter(|s| s.enabled).count();
+                view! {
+                    <span class="card-big">{all.to_string()}</span>
+                    <span class="card-line">{scheduled_card(enabled, all)}</span>
+                }
+                .into_any()
+            }),
+        };
+        let offered = move || match c {
+            ListChoice::Running => on.running.with(Option::is_some),
+            _ => on.kept.with(Option::is_some),
+        };
+        view! {
+            <Show when=offered>
+                <button
+                    type="button"
+                    class="server-card"
+                    class:chosen=move || chosen.get() == c
+                    aria-pressed=move || (chosen.get() == c).to_string()
+                    on:click=move |_| choose(c)
+                >
+                    <span class="card-title">{c.title()}</span>
+                    {body}
+                </button>
+            </Show>
+        }
+    };
+    // A card the server doesn't offer can't stay chosen.
+    let shown = move || match chosen.get() {
+        ListChoice::Running if on.running.with(Option::is_none) => ListChoice::Kept,
+        c => c,
+    };
     view! {
         <div class="page-body server-page">
             <h1>"Server"</h1>
@@ -213,14 +305,31 @@ pub(crate) fn ServerPage() -> impl IntoView {
                      Settings, Server sessions."
                 </p>
             </Show>
-            <Show when=move || on.running.with(Option::is_some)>
-                <section class="card">
-                    <crate::running::RunningOnServer />
-                </section>
-            </Show>
-            <Show when=move || on.kept.with(Option::is_some)>
-                <crate::kept::KeptOnServer />
-            </Show>
+            <div class="server-cards">
+                {card(ListChoice::Running)}
+                {card(ListChoice::Kept)}
+                {card(ListChoice::Scheduled)}
+            </div>
+            {move || match shown() {
+                ListChoice::Running => view! {
+                    <Show when=move || on.running.with(Option::is_some)>
+                        <crate::running::RunningOnServer />
+                    </Show>
+                }
+                .into_any(),
+                ListChoice::Kept => view! {
+                    <Show when=move || on.kept.with(Option::is_some)>
+                        <crate::kept::KeptHosts />
+                    </Show>
+                }
+                .into_any(),
+                ListChoice::Scheduled => view! {
+                    <Show when=move || on.kept.with(Option::is_some)>
+                        <crate::kept::ScheduledSnippets />
+                    </Show>
+                }
+                .into_any(),
+            }}
         </div>
     }
 }

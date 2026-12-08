@@ -24,6 +24,7 @@ pub mod merge;
 pub mod passkey;
 pub mod pin;
 mod recover;
+pub mod server_page;
 pub mod server_run;
 pub mod server_tabs;
 #[cfg(feature = "test-util")]

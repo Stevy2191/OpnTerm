@@ -18,6 +18,10 @@ use uuid::Uuid;
 use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
 use crate::server_page::{load_kept, net};
+use opnterm_web_core::sync::server_page::{
+    KEPT_EMPTY, KeptRow, SCHEDULED_EMPTY_BODY, SCHEDULED_EMPTY_TITLE, filter_kept, kept_labels,
+    kept_rows, tunnels_text,
+};
 
 /// A call to the server made by a button.
 type Call = Box<dyn FnOnce(Net) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>>>>>;
@@ -110,10 +114,55 @@ impl Draft {
     }
 }
 
+/// Which list of the Server page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Hosts,
+    Scheduled,
+}
+
+/// The Kept hosts table (#117).
 #[component]
-pub fn KeptOnServer() -> impl IntoView {
+pub(crate) fn KeptHosts() -> impl IntoView {
+    view! { <KeptOnServer part=Part::Hosts /> }
+}
+
+/// The Scheduled snippets list.
+#[component]
+pub(crate) fn ScheduledSnippets() -> impl IntoView {
+    view! { <KeptOnServer part=Part::Scheduled /> }
+}
+
+/// The Kept hosts rows, as the cards and the table show them.
+pub(crate) fn rows(ctx: Ctx) -> Vec<KeptRow> {
+    ctx.on_server.kept.with(|k| {
+        k.as_ref()
+            .map(|k| {
+                kept_rows(
+                    &k.stored,
+                    &k.tunnels,
+                    |h| host_name(ctx, h),
+                    |h| {
+                        ctx.with_vault(|v| {
+                            v.workspaces
+                                .iter()
+                                .any(|w| opnterm_web_core::connect::wants_kept(w, HostId(h)))
+                        })
+                        .unwrap_or(false)
+                    },
+                )
+            })
+            .unwrap_or_default()
+    })
+}
+
+#[component]
+fn KeptOnServer(part: Part) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let kept = ctx.on_server.kept;
+    let filter = RwSignal::new(String::new());
+    // The host whose tunnels the dialog shows: (id, name).
+    let tunnels_for = RwSignal::new(None::<(Uuid, String)>);
     let error = RwSignal::new(None::<String>);
     let draft = RwSignal::new(None::<Draft>);
     let runs = RwSignal::new(None::<(Uuid, Result<Vec<Run>, String>)>);
@@ -221,111 +270,137 @@ pub fn KeptOnServer() -> impl IntoView {
     };
 
     let hosts = move || {
-        let Some(k) = kept.get() else {
-            return Vec::new();
-        };
-        k.stored
-            .credentials
-            .iter()
-            .map(|c| {
-                let host = c.host;
-                let name = host_name(ctx, host)
-                    .unwrap_or_else(|| format!("{}:{}", c.address, c.port));
-                let tunnels: Vec<Tunnel> = k
-                    .tunnels
-                    .tunnels
-                    .iter()
-                    .filter(|t| t.host == host)
-                    .cloned()
-                    .collect();
-                let still = ctx
-                    .with_vault(|v| {
-                        v.workspaces
-                            .iter()
-                            .any(|w| opnterm_web_core::connect::wants_kept(w, HostId(host)))
-                    })
-                    .unwrap_or(false);
-                let detail = format!(
-                    "{}:{}{}{}",
-                    c.address,
-                    c.port,
-                    if still {
-                        ""
-                    } else {
-                        " \u{b7} no longer set to Kept here: Forget deletes it"
-                    },
-                    if c.metrics { " \u{b7} monitored" } else { "" }
-                );
-                let ssh = c.protocol == Protocol::Ssh;
-                let fname = name.clone();
-                let tunnel_rows = tunnels
+        let all = rows(ctx);
+        filter_kept(&all, &filter.get())
+            .into_iter()
+            .map(|r| {
+                let host = r.host;
+                let (fname, tname) = (r.name.clone(), r.name.clone());
+                let labels = kept_labels(&r)
                     .into_iter()
-                    .map(|t| {
-                        let gone = TunnelForward {
-                            to_host: t.to_host.clone(),
-                            to_port: t.to_port,
-                        };
-                        view! {
-                            <li class="tunnel">
-                                <span class="mono">{gone.text()}</span>
-                                <span class="muted small">{tunnel_text(&t)}</span>
+                    .map(|(l, warn)| view! { <span class="pill" class:warn=warn>{l}</span> })
+                    .collect_view();
+                view! {
+                    <tr class:orphan=r.orphan>
+                        <td class="name">{r.name.clone()}</td>
+                        <td class="mono muted">{r.address.clone()}</td>
+                        <td class="labels">{labels}</td>
+                        <td class="muted">{tunnels_text(r.tunnels)}</td>
+                        <td class="act">
+                            {r.ssh.then(|| view! {
                                 <button
                                     class="secondary"
-                                    on:click=move |_| {
-                                        let mut f = forwards_of(host);
-                                        f.retain(|x| *x != gone);
-                                        set_tunnels(host, f);
-                                    }
+                                    on:click=move |_| tunnels_for.set(Some((host, tname.clone())))
                                 >
-                                    "Remove"
+                                    "Add tunnel"
                                 </button>
-                            </li>
-                        }
-                    })
-                    .collect_view();
-                let add = move || {
-                    let text = tunnel_input.get_untracked();
-                    match TunnelForward::parse(&text) {
-                        Ok(t) => {
-                            let mut f = forwards_of(host);
-                            if !f.contains(&t) {
-                                f.push(t);
-                            }
-                            tunnel_input.set(String::new());
-                            set_tunnels(host, f);
-                        }
-                        Err(e) => error.set(Some(e)),
-                    }
-                };
-                view! {
-                    <li class="running">
-                        <span class="name">{name}</span>
-                        <span class="muted small">{detail}</span>
-                        <ul class="tunnels">{tunnel_rows}</ul>
-                        <span class="actions">
-                            {ssh.then(|| view! {
-                                <input
-                                    class="mono"
-                                    placeholder="tunnel to host:port"
-                                    aria-label="Add a tunnel on the server to host:port"
-                                    prop:value=move || tunnel_input.get()
-                                    on:input=move |e| tunnel_input.set(event_target_value(&e))
-                                    on:keydown=move |e| if e.key() == "Enter" { add() }
-                                />
-                                <button class="secondary" on:click=move |_| add()>"Add tunnel"</button>
                             })}
                             <button class="secondary" on:click=move |_| forget(host, fname.clone())>
                                 "Forget"
                             </button>
-                        </span>
-                    </li>
+                        </td>
+                    </tr>
                 }
             })
             .collect_view()
-            .into_iter()
-            .collect::<Vec<_>>()
     };
-
+    // The tunnels dialog: the host's tunnels with Remove, and host:port to
+    // add one.
+    let tunnels_dialog = move || {
+        tunnels_for.get().map(|(host, name)| {
+            let close: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+                tunnel_input.set(String::new());
+                tunnels_for.set(None);
+            });
+            let add: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+                match TunnelForward::parse(&tunnel_input.get_untracked()) {
+                    Ok(t) => {
+                        let mut f = forwards_of(host);
+                        if !f.contains(&t) {
+                            f.push(t);
+                        }
+                        tunnel_input.set(String::new());
+                        error.set(None);
+                        set_tunnels(host, f);
+                    }
+                    Err(e) => error.set(Some(e)),
+                }
+            });
+            let list = move || {
+                kept.with(|k| {
+                    k.as_ref()
+                        .map(|k| {
+                            k.tunnels
+                                .tunnels
+                                .iter()
+                                .filter(|t| t.host == host)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+                .into_iter()
+                .map(|t| {
+                    let gone = TunnelForward {
+                        to_host: t.to_host.clone(),
+                        to_port: t.to_port,
+                    };
+                    view! {
+                        <li class="tunnel">
+                            <span class="mono">{gone.text()}</span>
+                            <span class="muted small">{tunnel_text(&t)}</span>
+                            <button
+                                type="button"
+                                class="secondary"
+                                on:click=move |_| {
+                                    let mut f = forwards_of(host);
+                                    f.retain(|x| *x != gone);
+                                    set_tunnels(host, f);
+                                }
+                            >
+                                "Remove"
+                            </button>
+                        </li>
+                    }
+                })
+                .collect_view()
+            };
+            crate::modal::modal(crate::modal::Parts {
+                title: Signal::derive(move || format!("Tunnels of {name}")),
+                subtitle: None,
+                tabs: None,
+                actions: None,
+                width: 420,
+                class: "tunnels-dialog",
+                body: view! {
+                    <p class="muted small">
+                        "The server listens on a port of its own and forwards each connection \
+                         to host:port, seen from this host."
+                    </p>
+                    <ul class="tunnels">{list}</ul>
+                    <label>
+                        "Tunnel to host:port"
+                        <input
+                            class="mono"
+                            placeholder="localhost:8080"
+                            prop:value=move || tunnel_input.get()
+                            on:input=move |e| tunnel_input.set(event_target_value(&e))
+                        />
+                    </label>
+                }
+                .into_any(),
+                error: Some(error),
+                left: None,
+                save: Some((
+                    Signal::derive(|| "Add tunnel".to_string()),
+                    Signal::derive(|| false),
+                )),
+                on_save: add,
+                on_close: close,
+                fixed: false,
+            })
+        })
+    };
     let schedules = move || {
         let Some(k) = kept.get() else {
             return Vec::new();
@@ -489,37 +564,71 @@ pub fn KeptOnServer() -> impl IntoView {
         move || kept.with(|k| k.as_ref().is_none_or(|k| k.stored.credentials.is_empty()));
     let no_schedules =
         move || kept.with(|k| k.as_ref().is_none_or(|k| k.schedules.schedules.is_empty()));
+    let kept_view = move || {
+        view! {
+            <section class="server-list" aria-label="Kept hosts">
+                <div class="server-list-head">
+                    <p class="muted small">
+                        "Hosts set to Kept: the server keeps their credential, sealed with its \
+                         key, and runs their tunnels and scheduled snippets with no device on."
+                    </p>
+                    <input
+                        type="search"
+                        class="filter"
+                        placeholder="Filter"
+                        aria-label="Filter kept hosts"
+                        prop:value=move || filter.get()
+                        on:input=move |e| filter.set(event_target_value(&e))
+                    />
+                </div>
+                <Show
+                    when=move || !no_hosts()
+                    fallback=|| view! { <p class="empty muted">{KEPT_EMPTY}</p> }
+                >
+                    <div class="table-wrap">
+                        <table class="server-table">
+                            <thead>
+                                <tr>
+                                    <th>"Host"</th>
+                                    <th>"Address"</th>
+                                    <th>"Status"</th>
+                                    <th>"Tunnels"</th>
+                                    <th class="act"><span class="sr-only">"Actions"</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>{hosts}</tbody>
+                        </table>
+                    </div>
+                </Show>
+                {tunnels_dialog}
+                <Show when=move || error.get().is_some() && tunnels_for.with(Option::is_none)>
+                    <p class="err small" role="alert">{move || error.get()}</p>
+                </Show>
+            </section>
+        }
+    };
+    if part == Part::Hosts {
+        return kept_view().into_any();
+    }
     view! {
-        <section class="card running-list kept-list" aria-label="Kept hosts">
-            <h2 title="Hosts set to \u{201c}Kept\u{201d}: the server keeps their credential, \
-                       sealed with its key, and runs their tunnels and scheduled snippets \
-                       with no device on.">
-                "Kept hosts"
-            </h2>
-            <Show when=no_hosts>
-                <p class="muted small">
-                    "No host is kept on the server. Set a host\u{2019}s Server sessions to Kept \
-                     (its editor, Advanced) to have its tunnels and scheduled snippets run with \
-                     no device on."
-                </p>
-            </Show>
-            <ul class="rows">{hosts}</ul>
-        </section>
-        <section class="card running-list kept-list" aria-label="Scheduled snippets">
-            <h2>"Scheduled snippets"</h2>
+        <section class="server-list" aria-label="Scheduled snippets">
             <Show when=move || no_schedules() && draft.with(Option::is_none)>
-                <p class="muted small">"No scheduled snippets. They run on kept SSH hosts."</p>
+                <div class="empty">
+                    <strong>{SCHEDULED_EMPTY_TITLE}</strong>
+                    <p class="muted">{SCHEDULED_EMPTY_BODY}</p>
+                </div>
             </Show>
             <ul class="rows">{schedules}</ul>
             <Show when=move || draft.with(Option::is_none) && !ssh_hosts().is_empty()>
-                <button class="secondary" on:click=new_schedule>"New scheduled snippet"</button>
+                <button on:click=new_schedule>"New scheduled snippet"</button>
             </Show>
             {form}
+            <Show when=move || error.get().is_some()>
+                <p class="err small" role="alert">{move || error.get()}</p>
+            </Show>
         </section>
-        <Show when=move || error.get().is_some()>
-            <p class="err small" role="alert">{move || error.get()}</p>
-        </Show>
     }
+    .into_any()
 }
 
 /// A host's tunnels on the server, in its editor's Forwarding tab: a web

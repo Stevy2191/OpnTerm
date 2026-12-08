@@ -1499,3 +1499,58 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .term-limit .ok { color: var(--ok); }
 .term-limit .limit-actions { display: flex; gap: 8px; align-items: center; }
 .term-limit .limit-actions .grow { flex: 1; }
+
+/* The Server page (#117): three cards, and the chosen card's list. */
+.server-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.server-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  text-align: left; padding: 14px 16px; border-radius: var(--radius);
+  background: var(--card); color: var(--text); border: 1px solid var(--border);
+  font-weight: normal; cursor: pointer;
+}
+.server-card:hover { background: var(--hover); }
+.server-card.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.server-card .card-title { font-size: calc(12px * var(--z)); color: var(--muted); }
+.server-card .card-big { font-size: calc(24px * var(--z)); font-weight: 600; line-height: 1.2; }
+.server-card .card-line { font-size: calc(12.5px * var(--z)); color: var(--muted); }
+.server-card .card-line.warn { color: var(--warn); }
+.server-card .bar {
+  display: block; width: 100%; height: 6px; margin-top: 6px; border-radius: 3px;
+  background: var(--border); overflow: hidden;
+}
+.server-card .bar > span { display: block; height: 100%; border-radius: 3px; background: var(--ok); }
+.server-card .bar.nearly > span { background: var(--warn); }
+.server-card .bar.full > span { background: var(--err); }
+.server-list {
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+}
+.server-list-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.server-list-head > p { flex: 1 1 240px; margin: 0; }
+.server-list-head .filter { flex: 0 1 220px; }
+.server-list .empty { margin: 8px 0; }
+.server-list .empty p { margin: 4px 0 10px; }
+.table-wrap { overflow-x: auto; }
+.server-table { width: 100%; border-collapse: collapse; font-size: calc(13px * var(--z)); }
+.server-table th {
+  text-align: left; font-weight: 500; color: var(--muted); font-size: calc(12px * var(--z));
+  padding: 6px 10px; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.server-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
+.server-table tr:last-child td { border-bottom: 0; }
+.server-table .name { font-weight: 500; }
+.server-table .where { max-width: 280px; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+.server-table .act { text-align: right; }
+.server-table .act button { margin-left: 6px; }
+.server-table .labels .pill { margin-right: 4px; }
+.server-table .status { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.server-table .status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border); }
+.server-table .status.attached { color: var(--text); }
+.server-table .status.attached .dot { background: var(--ok); }
+.tunnels-dialog .tunnels { list-style: none; padding: 0; margin: 8px 0; }
+.tunnels-dialog .tunnel { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+.tunnels-dialog .tunnel .muted { flex: 1; }
+.tunnels-dialog label { display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 700px) {
+  .server-cards { grid-template-columns: 1fr; }
+}
