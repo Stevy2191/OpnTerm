@@ -6,6 +6,7 @@
 //! tokio runtime; errors are shown with `SyncError::user_message`.
 
 mod level2;
+mod server_page;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -26,8 +27,8 @@ use opnterm_proto::{AdminSettings, AdminUser, BackupStatus, CreateInviteResponse
 use opnterm_state::{
     AppData, ServerStatus, StatusTone, SyncStatus, account_state_text, admin_forbidden, admin_rows,
     backup_rows, backup_summary, clock, conflict_reason_text, invite_expiry_text, invite_link_view,
-    pin_sessions_key, rejected_text, running_row, schedule_text, server_version_text,
-    sessions_key_view, target_text,
+    pin_sessions_key, rejected_text, schedule_text, server_version_text, sessions_key_view,
+    target_text,
 };
 use opnterm_sync::{
     ServerAddress, SyncError, admin_backup_run, admin_backup_status, admin_create_invite,
@@ -103,6 +104,8 @@ pub struct WorkspacesPane {
     busy: Option<&'static str>,
     note: Option<String>,
     error: Option<String>,
+    /// The Server tab's Kept hosts filter (#117).
+    kept_filter: Option<Entity<crate::text_field::TextField>>,
     _subs: Vec<Subscription>,
 }
 
@@ -178,6 +181,7 @@ impl WorkspacesPane {
             kept: HashMap::new(),
             admin_tunnels: HashMap::new(),
             page: false,
+            kept_filter: None,
             busy: None,
             note: None,
             error: None,
@@ -268,9 +272,8 @@ impl WorkspacesPane {
                         .child(account),
                 );
             }
-            let running = self.running_group(ws, cx, theme);
-            let kept = self.kept_group(ws, cx, theme);
-            if running.is_none() && kept.is_none() {
+            let shown = self.server_page_for(ws, cx, theme);
+            if shown.is_none() {
                 let text = match self.sessions.get(&ws) {
                     Some(None) | None => "Asking the server\u{2026}",
                     Some(Some(Ok(st))) if !st.allowed => {
@@ -282,7 +285,7 @@ impl WorkspacesPane {
                 };
                 out = out.child(caption(text, theme));
             }
-            out = out.children(running).children(kept);
+            out = out.children(shown);
         }
         out.children(self.note.clone().map(|n| caption(n, theme).pt(px(8.0))))
             .children(self.error.clone().map(|e| error_text(e, theme)))
@@ -500,78 +503,6 @@ impl WorkspacesPane {
             });
         })
         .detach();
-    }
-
-    /// "Running on the server" (signed in, while there are any).
-    fn running_group(
-        &mut self,
-        ws: WorkspaceId,
-        cx: &mut Context<Self>,
-        theme: &Theme,
-    ) -> Option<gpui::Div> {
-        let allowed = matches!(self.sessions.get(&ws), Some(Some(Ok(st))) if st.allowed);
-        if !allowed {
-            return None;
-        }
-        self.load_running(ws, false, cx);
-        let list = match self.running.get(&ws)? {
-            None => return None,
-            Some(Err(e)) => {
-                return Some(row(
-                    "Running sessions",
-                    Some(e.clone()),
-                    small("run-retry", "Try again", ButtonKind::Secondary, theme).on_click(
-                        cx.listener(move |this, _, _, cx| this.load_running(ws, true, cx)),
-                    ),
-                    theme,
-                ));
-            }
-            Some(Ok(l)) => l.clone(),
-        };
-        let now = chrono::Utc::now().timestamp();
-        let snapshot = self.data.read(cx).snapshot(ws).cloned();
-        let name_of = |host: uuid::Uuid| {
-            snapshot.as_ref().and_then(|s| {
-                s.hosts
-                    .iter()
-                    .find(|h| h.id.0 == host)
-                    .map(|h| h.name.clone())
-            })
-        };
-        let mut out = div().flex().flex_col().child(row(
-            "Running sessions",
-            Some(opnterm_sync::server_tabs::running_line(&list)),
-            small("run-refresh", "Refresh", ButtonKind::Secondary, theme)
-                .on_click(cx.listener(move |this, _, _, cx| this.load_running(ws, true, cx))),
-            theme,
-        ));
-        for (i, r) in list.sessions.iter().enumerate() {
-            let name = name_of(r.host);
-            let v = running_row(r, name.as_deref(), now);
-            let (id, host) = (r.id, opnterm_core::ids::HostId(r.host));
-            let end_name = v.name.clone();
-            let control = div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .children(v.can_attach.then(|| {
-                    small_i(("run-attach", i), "Attach", ButtonKind::Secondary, theme).on_click(
-                        cx.listener(move |_, _, window, cx| {
-                            crate::server_sessions::AttachRequest::set(ws, host, id, cx);
-                            window.dispatch_action(Box::new(crate::AttachServerSession), cx);
-                        }),
-                    )
-                }))
-                .child(
-                    small_i(("run-end", i), "End", ButtonKind::Secondary, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.end_running(ws, vec![id], format!("Ended {end_name} session"), cx)
-                        }),
-                    ),
-                );
-            out = out.child(row(&v.name, Some(v.details), control, theme));
-        }
-        Some(out)
     }
 
     fn pinned_key(&self, ws: WorkspaceId, cx: &App) -> Option<[u8; 32]> {

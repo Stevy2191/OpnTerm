@@ -15,19 +15,18 @@ use uuid::Uuid;
 use super::{WorkspacesPane, row, small, small_i};
 use crate::dialogs::ConfirmDialog;
 use crate::level2_dialogs::{
-    OnSaved, RunsDialog, ScheduleDialog, ServerTunnelsDialog, local_offset_minutes, run_text,
-    tunnel_text,
+    OnSaved, RunsDialog, ScheduleDialog, local_offset_minutes, run_text, tunnel_text,
 };
 use crate::server_sessions::session_call;
 use crate::theme::Theme;
-use crate::widgets::{ButtonKind, caption};
+use crate::widgets::ButtonKind;
 
 /// What the server keeps for this account.
 #[derive(Clone, Debug)]
 pub(super) struct Kept {
-    stored: StoredList,
-    tunnels: TunnelList,
-    schedules: ScheduleList,
+    pub(super) stored: StoredList,
+    pub(super) tunnels: TunnelList,
+    pub(super) schedules: ScheduleList,
 }
 
 type Loaded<T> = Option<Result<T, String>>;
@@ -64,7 +63,7 @@ impl WorkspacesPane {
         .detach();
     }
 
-    fn refresher(&self, ws: WorkspaceId, cx: &mut Context<Self>) -> OnSaved {
+    pub(super) fn refresher(&self, ws: WorkspaceId, cx: &mut Context<Self>) -> OnSaved {
         let pane = cx.weak_entity();
         Rc::new(move |cx| {
             let _ = pane.update(cx, |this, cx| this.load_kept(ws, true, cx));
@@ -100,7 +99,12 @@ impl WorkspacesPane {
         .detach();
     }
 
-    fn host_name(&self, ws: WorkspaceId, host: Uuid, cx: &Context<Self>) -> Option<String> {
+    pub(super) fn host_name(
+        &self,
+        ws: WorkspaceId,
+        host: Uuid,
+        cx: &Context<Self>,
+    ) -> Option<String> {
         self.data.read(cx).snapshot(ws).and_then(|s| {
             s.hosts
                 .iter()
@@ -111,7 +115,7 @@ impl WorkspacesPane {
 
     /// Whether `host` is still set to "Kept" in this vault (directly or from
     /// its folder or workspace).
-    fn wants_kept(&self, ws: WorkspaceId, host: Uuid, cx: &Context<Self>) -> bool {
+    pub(super) fn wants_kept(&self, ws: WorkspaceId, host: Uuid, cx: &Context<Self>) -> bool {
         let d = self.data.read(cx);
         let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
             return false;
@@ -124,7 +128,7 @@ impl WorkspacesPane {
         })
     }
 
-    fn confirm_forget(
+    pub(super) fn confirm_forget(
         &mut self,
         ws: WorkspaceId,
         host: Uuid,
@@ -213,118 +217,26 @@ impl WorkspacesPane {
         self.show(view, cx);
     }
 
-    /// "Kept on the server": shown when level 2 is on and this account may
-    /// use it.
-    pub(super) fn kept_group(
+    /// The scheduled snippets' rows, and the New button.
+    pub(super) fn schedule_rows(
         &mut self,
         ws: WorkspaceId,
+        k: &Kept,
         cx: &mut Context<Self>,
         theme: &Theme,
-    ) -> Option<gpui::Div> {
-        let on = matches!(self.sessions.get(&ws), Some(Some(Ok(st))) if st.allowed && st.stored);
-        if !on {
-            return None;
-        }
-        self.load_kept(ws, false, cx);
-        let refresh = small("kept-refresh", "Refresh", ButtonKind::Secondary, theme)
-            .on_click(cx.listener(move |this, _, _, cx| this.load_kept(ws, true, cx)));
-        let k = match self.kept.get(&ws)? {
-            None => return None,
-            Some(Err(e)) => {
-                return Some(row("Kept hosts", Some(e.clone()), refresh, theme));
-            }
-            Some(Ok(k)) => k.clone(),
-        };
-        let mut out = div().flex().flex_col().child(row(
-            "Kept hosts",
-            Some(
-                "Hosts set to \u{201c}Kept\u{201d} keep their credential here, sealed with the \
-                 server\u{2019}s key, so the server can run tunnels, checks and scheduled \
-                 snippets with no device on. It is sent again each time you connect."
-                    .into(),
-            ),
-            refresh,
-            theme,
-        ));
-        if k.stored.credentials.is_empty() {
-            out = out.child(caption(
-                "Nothing yet: set a host\u{2019}s Server sessions to \u{201c}Kept\u{201d} and \
-                 connect to it once.",
-                theme,
-            ));
-        }
-        let mut ssh_hosts = Vec::new();
-        for (i, c) in k.stored.credentials.iter().enumerate() {
-            let name = self
-                .host_name(ws, c.host, cx)
-                .unwrap_or_else(|| format!("{}:{}", c.address, c.port));
-            if c.protocol == Protocol::Ssh {
-                ssh_hosts.push((c.host, name.clone()));
-            }
-            let tunnels: Vec<_> = k
-                .tunnels
-                .tunnels
-                .iter()
-                .filter(|t| t.host == c.host)
-                .cloned()
-                .collect();
-            let mut details = vec![format!("{}:{}", c.address, c.port)];
-            if !self.wants_kept(ws, c.host, cx) {
-                details.push("no longer set to Kept here: Forget deletes it".into());
-            }
-            if c.metrics {
-                details.push("monitored".into());
-            }
-            match tunnels.len() {
-                0 => {}
-                1 => details.push("1 tunnel".into()),
-                n => details.push(format!("{n} tunnels")),
-            }
-            if tunnels
-                .iter()
-                .any(|t| t.state == opnterm_proto::level2::TunnelState::Failed)
-            {
-                details.push("a tunnel failed".into());
-            }
-            let host = c.host;
-            let (tn, fname) = (name.clone(), name.clone());
-            let data = self.data.clone();
-            let on_saved = self.refresher(ws, cx);
-            let control = div()
-                .flex()
-                .flex_row()
-                .gap(px(8.0))
-                .when(c.protocol == Protocol::Ssh, |d| {
-                    d.child(
-                        small_i(
-                            ("kept-tunnels", i),
-                            "Tunnels\u{2026}",
-                            ButtonKind::Secondary,
-                            theme,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let (data, on_saved, live, tn) =
-                                (data.clone(), on_saved.clone(), tunnels.clone(), tn.clone());
-                            let view = cx.new(|cx| {
-                                ServerTunnelsDialog::new(data, ws, host, tn, live, on_saved, cx)
-                            });
-                            this.show(view, cx);
-                        })),
-                    )
-                })
-                .child(
-                    small_i(
-                        ("kept-forget", i),
-                        "Forget\u{2026}",
-                        ButtonKind::Secondary,
-                        theme,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm_forget(ws, host, fname.clone(), cx)
-                    })),
-                );
-            out = out.child(row(&name, Some(details.join(" \u{b7} ")), control, theme));
-        }
+    ) -> (gpui::Stateful<gpui::Div>, gpui::Div) {
+        let ssh_hosts: Vec<(Uuid, String)> = k
+            .stored
+            .credentials
+            .iter()
+            .filter(|c| c.protocol == Protocol::Ssh)
+            .map(|c| {
+                let name = self
+                    .host_name(ws, c.host, cx)
+                    .unwrap_or_else(|| format!("{}:{}", c.address, c.port));
+                (c.host, name)
+            })
+            .collect();
         // Scheduled snippets.
         let new_btn = small("sched-new", "New\u{2026}", ButtonKind::Secondary, theme);
         let new_btn = if ssh_hosts.is_empty() {
@@ -338,15 +250,7 @@ impl WorkspacesPane {
                 this.show(view, cx);
             }))
         };
-        out = out.child(row(
-            "Scheduled snippets",
-            Some(format!(
-                "Run by the server on a kept SSH host. {} of 20.",
-                k.schedules.schedules.len()
-            )),
-            new_btn,
-            theme,
-        ));
+        let mut out = div().flex().flex_col();
         let now = chrono::Utc::now().timestamp();
         let offset = local_offset_minutes();
         for (i, s) in k.schedules.schedules.iter().enumerate() {
@@ -433,7 +337,7 @@ impl WorkspacesPane {
                 );
             out = out.child(row(&name, Some(details.join(" \u{b7} ")), control, theme));
         }
-        Some(out)
+        (new_btn, out)
     }
 
     pub(super) fn load_admin_tunnels(
