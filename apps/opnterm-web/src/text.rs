@@ -278,6 +278,32 @@ pub fn delete_folder_text(name: &str, folders: usize, hosts: usize) -> String {
     }
 }
 
+/// Asked before deleting a workspace (#96): what goes with it.
+pub fn delete_workspace_text(name: &str, hosts: usize, folders: usize, snippets: usize) -> String {
+    let mut inside = Vec::new();
+    if hosts > 0 {
+        inside.push(count(hosts, "host", "hosts"));
+    }
+    if folders > 0 {
+        inside.push(count(folders, "folder", "folders"));
+    }
+    if snippets > 0 {
+        inside.push(count(snippets, "snippet", "snippets"));
+    }
+    let with = match inside.len() {
+        0 => String::new(),
+        1 => format!(" with its {}", inside[0]),
+        _ => {
+            let last = inside.pop().unwrap_or_default();
+            format!(" with its {} and {last}", inside.join(", "))
+        }
+    };
+    format!(
+        "Delete the workspace \u{201c}{name}\u{201d}{with}, and its credentials, on every \
+         device signed in to this account? This can\u{2019}t be undone."
+    )
+}
+
 /// Asked before deleting a saved credential.
 pub fn delete_credential_text(name: &str, used_by: &str, hosts: usize) -> String {
     if hosts == 0 {
@@ -454,6 +480,17 @@ mod tests {
             "Delete the folder \u{201c}Empty\u{201d}?"
         );
         assert!(delete_credential_text("Admin", "3 hosts", 3).contains("used by 3 hosts"));
+        assert_eq!(
+            delete_workspace_text("Lab", 3, 1, 2),
+            "Delete the workspace \u{201c}Lab\u{201d} with its 3 hosts, 1 folder and 2 \
+             snippets, and its credentials, on every device signed in to this account? This \
+             can\u{2019}t be undone."
+        );
+        assert!(
+            delete_workspace_text("New", 0, 0, 0)
+                .starts_with("Delete the workspace \u{201c}New\u{201d}, and")
+        );
+        assert!(delete_workspace_text("One", 1, 0, 0).contains("with its 1 host, and"));
         assert_eq!(restore_label(ConflictReason::DeletedElsewhere), "Delete");
         assert!(conflict_reason_text(ConflictReason::BothEdited).contains("this version lost"));
     }

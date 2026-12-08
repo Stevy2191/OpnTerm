@@ -37,7 +37,8 @@ pub(crate) enum Dialog {
     Credential(Option<CredentialId>),
     /// The snippet editor: a snippet, or a new one.
     Snippet(Option<SnippetId>),
-    /// Rename… from a host's or folder's menu.
+    /// Rename… from a host's or folder's menu, Rename… in Workspace
+    /// settings, and Add workspace….
     Rename(Renaming),
     /// Duplicate…: the host editor with a copy of this host.
     Duplicate(HostId),
@@ -64,11 +65,14 @@ pub(crate) enum Dialog {
     Switch,
 }
 
-/// What Rename… renames.
+/// What the name dialog names: Rename… renames, Add workspace… makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Renaming {
     Host(WorkspaceId, HostId),
     Folder(WorkspaceId, FolderId),
+    Workspace(WorkspaceId),
+    /// A new workspace of this account (#96); it syncs like any other.
+    NewWorkspace,
 }
 
 /// A question with a yes and a no, as the apps' confirm dialog.

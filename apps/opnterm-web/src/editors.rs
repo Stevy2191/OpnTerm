@@ -98,6 +98,7 @@ fn gone(me: Dialog, what: &'static str) -> AnyView {
     let text = match what {
         "host" => "This host was deleted.",
         "folder" => "This folder was deleted.",
+        "workspace" => "This workspace was deleted.",
         "credential" => "This credential was deleted.",
         _ => "This snippet was deleted.",
     };
@@ -2409,7 +2410,8 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
     .into_any()
 }
 
-/// Rename… from a host's or folder's menu: the apps' name dialog.
+/// Rename… from a host's or folder's menu, Rename… in Workspace settings,
+/// and Add workspace…: the apps' name dialog.
 #[component]
 fn Rename(what: Renaming) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -2425,17 +2427,24 @@ fn Rename(what: Renaming) -> impl IntoView {
             ctx.with_workspace(ws, |w| w.folder(f).map(|f| f.name.clone()))
                 .flatten(),
         ),
+        Renaming::Workspace(ws) => (
+            "Rename workspace",
+            ctx.with_workspace(ws, |w| w.name().to_string()),
+        ),
+        Renaming::NewWorkspace => ("New workspace", Some(String::new())),
     };
     let Some(current) = current else {
         return gone(
             me,
-            if matches!(what, Renaming::Host(..)) {
-                "host"
-            } else {
-                "folder"
+            match what {
+                Renaming::Host(..) => "host",
+                Renaming::Folder(..) => "folder",
+                _ => "workspace",
             },
         );
     };
+    // The new workspace's id, to open it once made.
+    let new_id = WorkspaceId::new();
     let name = RwSignal::new(current);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
@@ -2462,6 +2471,10 @@ fn Rename(what: Renaming) -> impl IntoView {
                     f.name = n;
                     Change::Folder(Box::new(f))
                 }),
+            Renaming::Workspace(ws) => ctx
+                .with_workspace(ws, |_| ())
+                .map(|()| Change::RenameWorkspace(ws, n)),
+            Renaming::NewWorkspace => Some(Change::NewWorkspace(new_id, n)),
         };
         let Some(change) = change else {
             return error.set(Some("It was deleted meanwhile.".into()));
@@ -2470,9 +2483,19 @@ fn Rename(what: Renaming) -> impl IntoView {
         ctx.change(change, move |r| {
             let _ = saving.try_set(false);
             match r {
-                Ok(()) => ctx.close(me),
+                Ok(()) => {
+                    ctx.close(me);
+                    if what == Renaming::NewWorkspace {
+                        ctx.workspace.set(Some(new_id));
+                    }
+                }
                 Err(e) => {
-                    let _ = error.try_set(Some(format!("Not renamed: {e}.")));
+                    let verb = if what == Renaming::NewWorkspace {
+                        "Not made"
+                    } else {
+                        "Not renamed"
+                    };
+                    let _ = error.try_set(Some(format!("{verb}: {e}.")));
                 }
             }
         });
@@ -2499,7 +2522,17 @@ fn Rename(what: Renaming) -> impl IntoView {
         body: body.into_any(),
         error: Some(error),
         left: None,
-        save: Some((Signal::derive(|| "Rename".to_string()), saving.into())),
+        save: Some((
+            Signal::derive(move || {
+                if what == Renaming::NewWorkspace {
+                    "Create"
+                } else {
+                    "Rename"
+                }
+                .to_string()
+            }),
+            saving.into(),
+        )),
         on_save: Rc::new(save),
         on_close: Rc::new(move || ctx.close(me)),
         fixed: false,
@@ -2644,6 +2677,32 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
                 </Show>
             </div>
         </form>
+        <div class="field-group workspace-name-group">
+            <span class="caption-head">"Workspace"</span>
+            <p>
+                <strong class="ws-settings-name">
+                    {move || ctx.with_workspace(ws, |w| w.name().to_string()).unwrap_or_default()}
+                </strong>
+            </p>
+            <div class="actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    id="rename-workspace"
+                    on:click=move |_| ctx.open(Dialog::Rename(Renaming::Workspace(ws)))
+                >
+                    "Rename\u{2026}"
+                </button>
+                <button
+                    type="button"
+                    class="secondary danger"
+                    id="delete-workspace"
+                    on:click=move |_| crate::frame::delete_workspace(ctx, ws)
+                >
+                    "Delete workspace\u{2026}"
+                </button>
+            </div>
+        </div>
         <SessionsKey />
         <div class="field-group conflicts-group">
             <span class="caption-head">{move || format!("Conflicts ({})", notices().len())}</span>

@@ -11,7 +11,8 @@ use crate::modal::{Ask, Dialog, Renaming, ask_then};
 use crate::settings::Section;
 use crate::terminal::{Place, TabState, Terms, open_host};
 use crate::text::{
-    TERMINALS_OFF, delete_folder_text, delete_text, notices, status_text, unsynced_note,
+    TERMINALS_OFF, delete_folder_text, delete_text, delete_workspace_text, notices, status_text,
+    unsynced_note,
 };
 use leptos::prelude::*;
 use opnterm_web_core::browser;
@@ -259,6 +260,55 @@ fn delete_folder(ctx: Ctx, ws: WorkspaceId, f: FolderId) {
             Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
         })
     });
+}
+
+/// Delete workspace… (#96): after a confirmation naming what goes with
+/// it, every record and its name are deleted (every device removes it), and
+/// its tabs here close.
+pub(crate) fn delete_workspace(ctx: Ctx, ws: WorkspaceId) {
+    let Some((name, hosts, folders, snippets)) = ctx.with_workspace(ws, |w| {
+        (
+            w.name().to_string(),
+            w.hosts.len(),
+            w.folders.len(),
+            w.snippets.len(),
+        )
+    }) else {
+        return;
+    };
+    let q = Ask::new(
+        &format!("Delete {name}?"),
+        &delete_workspace_text(&name, hosts, folders, snippets),
+        "Delete",
+        true,
+    );
+    ask_then(q, move || {
+        ctx.change(Change::DeleteWorkspace(ws), move |r| match r {
+            Ok(()) => {
+                let terms = ctx.terms;
+                let tabs: Vec<u32> = terms.tabs.with_untracked(|t| {
+                    t.iter()
+                        .filter(|t| t.workspace == ws)
+                        .map(|t| t.id)
+                        .collect()
+                });
+                for id in tabs {
+                    terms.close(id);
+                }
+                ctx.selected.set(None);
+                if ctx.workspace.get_untracked() == Some(ws) {
+                    ctx.workspace.set(None);
+                }
+            }
+            Err(e) => ctx.error.set(Some(format!("Not deleted: {e}."))),
+        })
+    });
+}
+
+/// Add workspace…: a new workspace of this account (#96).
+fn add_workspace(ctx: Ctx) {
+    ctx.open(Dialog::Rename(Renaming::NewWorkspace));
+    leave_drawer(ctx);
 }
 
 fn delete_snippet(ctx: Ctx, ws: WorkspaceId, id: SnippetId) {
@@ -579,6 +629,8 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     crate::discovery::open(ctx, ws, None)
                 }));
             }
+            v.push(Item::Line);
+            v.push(act("Add workspace\u{2026}", move || add_workspace(ctx)));
             v
         }
         Target::Snippet(ws, id) => vec![
@@ -860,6 +912,16 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         })
                         .collect_view()
                 }}
+                <Show when=move || ctx.filter.get().trim().is_empty() && ctx.with_vault(|_| ()).is_some()>
+                    <button
+                        type="button"
+                        class="add-workspace"
+                        id="add-workspace"
+                        on:click=move |_| add_workspace(ctx)
+                    >
+                        "+ Add workspace\u{2026}"
+                    </button>
+                </Show>
                 <Show when=move || sections().iter().all(|(_, _, r)| r.is_empty())>
                     {move || {
                         if ctx.busy.get() {

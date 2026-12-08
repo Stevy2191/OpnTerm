@@ -218,6 +218,12 @@ pub enum Change {
     /// A new, named workspace (an account made on the web page gets its
     /// first one this way).
     NewWorkspace(WorkspaceId, String),
+    /// A workspace's new name; it syncs to every device (#96).
+    RenameWorkspace(WorkspaceId, String),
+    /// A workspace with everything in it: every record and then its name
+    /// are deleted, so every device of the account removes it, as the
+    /// apps delete a server workspace (#96).
+    DeleteWorkspace(WorkspaceId),
     /// The account's look (#112): theme, accent, terminal theme.
     Look(Box<opnterm_core::look::Look>),
 }
@@ -325,6 +331,39 @@ pub fn apply(
             let id = opnterm_core::repo::workspace_info_id(ws);
             put(cache, ws, RecordKind::WorkspaceInfo, id, json(&info)?)
         }
+        Change::RenameWorkspace(ws, name) => {
+            check_ws(view, ws, ws)?;
+            let name = opnterm_core::workspace_names::validate_workspace_name(&name)
+                .map_err(name_error)?;
+            if view.workspace(ws).is_some_and(|w| w.name() == name) {
+                return Ok(());
+            }
+            let info = opnterm_core::repo::WorkspaceInfo { name };
+            let id = opnterm_core::repo::workspace_info_id(ws);
+            put(cache, ws, RecordKind::WorkspaceInfo, id, json(&info)?)
+        }
+        Change::DeleteWorkspace(ws) => {
+            check_ws(view, ws, ws)?;
+            let info = opnterm_core::repo::workspace_info_id(ws);
+            let ids: std::collections::BTreeSet<Uuid> = cache
+                .items
+                .keys()
+                .chain(cache.pending.keys())
+                .copied()
+                .filter(|id| *id != info)
+                .collect();
+            for id in ids {
+                let ours = cache
+                    .current(&id)
+                    .and_then(|item| open(vault, id, item).ok())
+                    .is_some_and(|env| env.workspace == ws.0 && !env.deleted);
+                if ours {
+                    delete(cache, vault, ws, id, now_ms)?;
+                }
+            }
+            // The name last, as the apps do.
+            delete(cache, vault, ws, info, now_ms)
+        }
         Change::Defaults(ws, d) => {
             check_ws(view, ws, ws)?;
             check_settings(view, ws, &d)?;
@@ -383,6 +422,16 @@ pub fn apply(
             cache.notices.remove(&id);
             Ok(())
         }
+    }
+}
+
+/// What is wrong with a workspace name, in the words of a change error.
+fn name_error(e: opnterm_core::workspace_names::NameError) -> ChangeError {
+    use opnterm_core::workspace_names::NameError;
+    match e {
+        NameError::Empty => "the workspace needs a name".into(),
+        NameError::TooLong => "a workspace name has at most 64 characters".into(),
+        NameError::BadCharacter => "a workspace name cannot hold control characters".into(),
     }
 }
 
@@ -753,6 +802,61 @@ mod tests {
         d.change(&v, Change::Host(Box::new(host(1, "a"))), 3)
             .unwrap();
         assert_eq!(d.view(&v).workspaces[0].hosts.len(), 1);
+    }
+
+    #[test]
+    fn a_workspace_renamed_and_deleted_on_the_web_reaches_another_device() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut a = seeded(&v, &mut s);
+        let mut b = seeded(&v, &mut s);
+        a.change(&v, Change::Host(Box::new(host(1, "nas"))), 10)
+            .unwrap();
+        a.round(&v, &mut s);
+        b.round(&v, &mut s);
+
+        assert!(
+            a.change(&v, Change::RenameWorkspace(WS, " ".into()), 11)
+                .is_err()
+        );
+        let long = "x".repeat(65);
+        assert!(a.change(&v, Change::RenameWorkspace(WS, long), 11).is_err());
+        a.change(&v, Change::RenameWorkspace(WS, "  Office ".into()), 11)
+            .unwrap();
+        assert_eq!(a.view(&v).workspaces[0].name(), "Office");
+        a.round(&v, &mut s);
+        b.round(&v, &mut s);
+        assert_eq!(b.view(&v).workspaces[0].name(), "Office");
+        // The rename kept the hosts.
+        assert_eq!(b.view(&v).workspaces[0].hosts.len(), 1);
+
+        // A host added on b, not pushed yet, goes with the workspace too.
+        b.change(&v, Change::Host(Box::new(host(2, "web"))), 12)
+            .unwrap();
+        b.change(&v, Change::DeleteWorkspace(WS), 13).unwrap();
+        assert!(b.view(&v).workspaces.is_empty());
+        b.round(&v, &mut s);
+        a.round(&v, &mut s);
+        assert!(a.view(&v).workspaces.is_empty());
+        assert!(a.cache.pending.is_empty() && b.cache.pending.is_empty());
+        // Gone: nothing more to change in it.
+        assert!(a.change(&v, Change::DeleteWorkspace(WS), 14).is_err());
+    }
+
+    #[test]
+    fn a_workspace_made_and_deleted_before_a_sync_leaves_nothing() {
+        let v = vault();
+        let mut s = Server::default();
+        let mut d = seeded(&v, &mut s);
+        let other = WorkspaceId(Uuid::from_u128(0xb000));
+        d.change(&v, Change::NewWorkspace(other, "Lab".into()), 1)
+            .unwrap();
+        assert_eq!(d.view(&v).workspaces.len(), 2);
+        d.change(&v, Change::DeleteWorkspace(other), 2).unwrap();
+        assert_eq!(d.view(&v).workspaces.len(), 1);
+        assert!(d.cache.pending.is_empty());
+        // Home was not touched.
+        assert_eq!(d.view(&v).workspaces[0].name(), "Home");
     }
 
     #[test]

@@ -122,6 +122,13 @@ button:disabled { opacity: 0.6; cursor: default; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .quick-connect:hover { background: var(--hover); }
+/* Add workspace… under the workspaces (#96). */
+.add-workspace {
+  display: block; width: 100%; margin: 10px 0 4px; padding: 6px 10px; border: 0;
+  border-radius: 6px; background: transparent; color: var(--muted); text-align: left;
+  font-size: calc(12px * var(--z)); cursor: pointer;
+}
+.add-workspace:hover { background: var(--hover); color: var(--text); }
 .quick-connect .mono { color: var(--accent); font-size: calc(11px * var(--z)); }
 .ws-head {
   display: flex; align-items: center; gap: 6px; padding: 14px 8px 4px;
@@ -352,6 +359,16 @@ button:disabled { opacity: 0.6; cursor: default; }
 .dash-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
 .dash-head h2 { margin: 0; flex: 1; }
 .dash-layout { flex: none; }
+/* Dashboard groups (#100): a header that opens or collapses its hosts. */
+.dash-group-box { margin-top: 12px; }
+.dash-group {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  padding: 6px 10px; margin-bottom: 8px; border: 0; border-left: 3px solid var(--accent);
+  border-radius: 4px; background: var(--hover); color: inherit; cursor: pointer;
+}
+.dash-group-title { font-weight: 700; color: var(--accent); }
+.dash-group-arrow { width: 1em; color: var(--muted); }
+.dash-group .err { font-weight: 600; }
 .host-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .host-card {
   display: flex; flex-direction: column; gap: 6px; padding: 12px; cursor: pointer;

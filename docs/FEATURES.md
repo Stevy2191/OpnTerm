@@ -34,6 +34,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with its tunnels and **Forget**, and **Snippets** has **Scheduled on the server**.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
+- **Workspaces on the web page** (#96): **Add workspace...** (under the workspaces in the
+  sidebar, and in a workspace's menu) makes a new workspace of the account; Workspace
+  settings has **Rename...** and **Delete workspace...**, which says how many hosts, folders
+  and snippets go with it. All three sync to the apps and phones like any other change.
 - **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after
@@ -166,7 +170,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Highlighting**
 - Output is coloured by device type: interfaces, up/down, IP and MAC addresses, VLANs,
-  log messages, prompts, errors. Built-in profiles for Cisco IOS, Junos and Linux.
+  log messages, prompts, errors. Built-in profiles for Cisco IOS, Junos, Linux, macOS and
+  Windows; a local shell tab on a Mac uses macOS when its prompt is not recognised.
 - The profile is set per host or folder (Device type), or auto-detected from the first
   lines of the session; the status bar shows it ("Cisco IOS · auto-detected")
 - Only text the device left uncoloured is changed, so `ls --color` and coloured prompts
@@ -194,8 +199,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   uptime. Disk is all of the host's filesystems together (for example "51 % of 100
   GiB"); Fullest disk is the single fullest one and where it is mounted ("57 % /var"),
   which is the one that warns when it passes 90 %. Filter it (⌘F), show only hosts that need attention, group by folder, sort,
-  or switch to compact rows. Double-click a host for a terminal; right-click for files,
-  copying the address or turning its metrics off.
+  or switch to compact rows. Grouped, each group's header counts its hosts online, down
+  and needing attention; Collapse all, Expand all and Start collapsed fold the groups
+  (the web page groups by folder too). Double-click a host for a terminal; right-click for
+  files, copying the address or turning its metrics off.
   The same machine in two workspaces (same address, port, user and route) is one
   row in All workspaces, marked "also in ...", counted once, and checked over one
   connection; each workspace on its own still lists its copy.

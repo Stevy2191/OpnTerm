@@ -336,5 +336,62 @@ with Browser(1300, 900) as a:
     closed(a, "the editor closed")
     print("12 the Dashboard; unchecked hosts say why and open their editor:", why)
 
+    # Grouped by folder (#100): a header per group with its counts; Collapse
+    # all and Expand all, a click on a header, and No groups.
+    a.wait("!!document.querySelector('.dash-group')", "the Dashboard's groups")
+    head = a.js("document.querySelector('.dash-group').innerText")
+    assert "online" in head, head
+    a.js("document.querySelector('#dash-collapse-all').click()")
+    a.wait("!document.querySelector('.unchecked-row') && "
+           "[...document.querySelectorAll('.dash-group')].every(g => g.getAttribute('aria-expanded') == 'false')",
+           "every group collapsed")
+    assert json.loads(a.js("localStorage.getItem('opnterm.dashboard-folds')"))["collapsed"]
+    a.js("document.querySelector('.dash-group').click()")
+    a.wait("document.querySelector('.dash-group').getAttribute('aria-expanded') == 'true'", "a group opened")
+    a.js("document.querySelector('#dash-expand-all').click()")
+    a.wait("!!document.querySelector('.unchecked-row')", "every group open")
+    a.click(".dash-grouping .seg", "No groups")
+    a.wait("!document.querySelector('.dash-group') && !!document.querySelector('.unchecked-row')", "no groups")
+    assert a.js("localStorage.getItem('opnterm.dashboard-group')") == "none"
+    a.click(".dash-grouping .seg", "By folder")
+    a.wait("!!document.querySelector('.dash-group')", "grouped again")
+    print("12b the Dashboard grouped by folder, with counts; collapse, expand and no groups")
+
+    # Add workspace, Rename and Delete workspace (#96), reaching the second tab.
+    WS_NAMES = "[...document.querySelectorAll('.ws-name')].map(n => n.textContent)"
+    a.js("document.querySelector('#add-workspace').click()")
+    heading(a, "New workspace", "the new workspace dialog")
+    a.js("window.__set('Name', 'Lab space')")
+    submit(a)
+    closed(a, "the workspace made")
+    a.wait(WS_NAMES + ".includes('Lab space')", "the new workspace in the sidebar")
+    time.sleep(3)
+    b.sync_now()
+    b.wait(WS_NAMES + ".includes('Lab space')", "the new workspace in the second tab", 15)
+    a.js("window.__context([...document.querySelectorAll('.ws-head')]"
+         ".find(h => h.textContent.includes('Lab space')))")
+    a.wait("!!document.querySelector('.menu')", "the workspace menu")
+    a.js("window.__item('Workspace settings…')")
+    a.wait("document.querySelector('.ws-settings-name')?.textContent == 'Lab space'", "its settings")
+    a.js("document.querySelector('#rename-workspace').click()")
+    heading(a, "Rename workspace", "the rename dialog")
+    a.js("window.__set('Name', 'Lab renamed')")
+    submit(a)
+    a.wait(WS_NAMES + ".includes('Lab renamed')", "renamed")
+    time.sleep(3)
+    b.sync_now()
+    b.wait(WS_NAMES + ".includes('Lab renamed')", "renamed in the second tab", 15)
+    a.js("window.__asked = []")
+    a.js("document.querySelector('#delete-workspace').click()")
+    asked = a.wait("window.__asked[0]", "the question")
+    assert asked.startswith("Delete Lab renamed?"), asked
+    a.wait("!" + WS_NAMES + ".includes('Lab renamed')", "the workspace gone")
+    a.close_settings()
+    time.sleep(3)
+    b.sync_now()
+    b.wait("!" + WS_NAMES + ".includes('Lab renamed')", "the workspace gone in the second tab", 15)
+    assert a.js(WS_NAMES + ".length") >= 1
+    print("12c a workspace added, renamed and deleted, on both tabs")
+
     a.assert_clean("13 first tab:")
     b.assert_clean("14 second tab:")
