@@ -272,6 +272,7 @@ fn roundtrip_every_type() {
         remember_days: None,
         monitoring: None,
         device_unlock: None,
+        session_limits: None,
     });
     rt(AdminSettings {
         account_unlock: None,
@@ -289,6 +290,12 @@ fn roundtrip_every_type() {
         remember_days: None,
         monitoring: None,
         device_unlock: None,
+        session_limits: Some(opnterm_proto::server_sessions::Limits {
+            max_per_user: 20,
+            max_total: 200,
+            idle_hours: 8,
+            idle_tmux_hours: 24,
+        }),
     });
     // Older peers neither send nor expect the field.
     let old: AdminSettings =
@@ -296,6 +303,7 @@ fn roundtrip_every_type() {
     assert_eq!(old.web_client, None);
     assert!(!serde_json::to_string(&old).unwrap().contains("web_client"));
     assert_eq!(old.server_sessions, None);
+    assert_eq!(old.session_limits, None);
     assert!(
         !serde_json::to_string(&old)
             .unwrap()

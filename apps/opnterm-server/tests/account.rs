@@ -256,6 +256,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
             remember_days: None,
             monitoring: None,
             device_unlock: None,
+            session_limits: None,
         },
     )
     .await
@@ -303,6 +304,7 @@ async fn admin_with(s: &Server) {
             remember_days: None,
             monitoring: None,
             device_unlock: None,
+            session_limits: None,
         };
         // The server always says where server sessions stand (off here).
         let got = admin_set_settings(&c, &shared, &want).await.unwrap();
@@ -326,12 +328,50 @@ async fn admin_with(s: &Server) {
                 device_unlock: Some(true),
                 // And unlock with the account (off unless turned on).
                 account_unlock: Some(false),
+                // And the session limits in force (the defaults, #116).
+                session_limits: Some(DEFAULT_LIMITS),
                 ..want
             }
         );
         let info = check_server(&c).await.unwrap();
         assert_eq!((info.registration_open, info.require_2fa), (reg, tfa));
     }
+
+    // Session limits an admin saves are the ones in force (#116); ones out
+    // of range are refused and change nothing.
+    let mut st = admin_settings(&c, &shared).await.unwrap();
+    assert_eq!(st.session_limits, Some(DEFAULT_LIMITS));
+    let mine = opnterm_proto::server_sessions::Limits {
+        max_per_user: 7,
+        max_total: 70,
+        idle_hours: 2,
+        idle_tmux_hours: 48,
+    };
+    st.session_limits = Some(mine);
+    let got = admin_set_settings(&c, &shared, &st).await.unwrap();
+    assert_eq!(got.session_limits, Some(mine));
+    let running = opnterm_sync::running_server_sessions(&c, &shared)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            running.max_per_user,
+            running.idle_secs,
+            running.idle_tmux_secs
+        ),
+        (7, 2 * 3600, 48 * 3600)
+    );
+    st.session_limits = Some(opnterm_proto::server_sessions::Limits {
+        max_per_user: 0,
+        ..mine
+    });
+    assert!(admin_set_settings(&c, &shared, &st).await.is_err());
+    assert_eq!(
+        admin_settings(&c, &shared).await.unwrap().session_limits,
+        Some(mine)
+    );
+    st.session_limits = Some(DEFAULT_LIMITS);
+    admin_set_settings(&c, &shared, &st).await.unwrap();
 
     // An invite lets a second user register (registration is closed).
     let invite = admin_create_invite(&c, &shared).await.unwrap();
@@ -589,3 +629,12 @@ async fn backups_with(s: &Server) {
         &secrets_of("admin", PW, &me.header, &me, &rk),
     );
 }
+
+/// The session limits of a server started without the environment's.
+const DEFAULT_LIMITS: opnterm_proto::server_sessions::Limits =
+    opnterm_proto::server_sessions::Limits {
+        max_per_user: 20,
+        max_total: 200,
+        idle_hours: 8,
+        idle_tmux_hours: 24,
+    };

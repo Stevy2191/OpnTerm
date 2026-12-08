@@ -30,8 +30,21 @@ pub async fn get_settings(
     _admin: AdminUser,
 ) -> Result<Json<AdminSettings>, AppError> {
     let web = state.web_dir.is_some();
-    let s = state.db.call(move |c| read_settings(c, web)).await?;
+    let mut s = state.db.call(move |c| read_settings(c, web)).await?;
+    s.session_limits = Some(state.live.limits());
     Ok(Json(s))
+}
+
+/// The admin's session limits, as saved (#116); `None` until one saves
+/// them, when the environment's apply.
+pub(crate) const SESSION_LIMITS_SETTING: &str = "session_limits";
+
+pub(crate) fn saved_limits(
+    c: &rusqlite::Connection,
+) -> Result<Option<opnterm_proto::server_sessions::Limits>, AppError> {
+    Ok(db::get_text_setting(c, SESSION_LIMITS_SETTING)?
+        .and_then(|v| serde_json::from_str::<opnterm_proto::server_sessions::Limits>(&v).ok())
+        .filter(|l| l.check().is_ok()))
 }
 
 /// `web_client` is `None` when this server has no web client files, so the
@@ -57,6 +70,8 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
         monitoring: Some(crate::sessions::monitoring_on(c)?),
         device_unlock: Some(super::passkey::device_unlock_on(c)?),
         account_unlock: Some(super::passkey::account_unlock_on(c)?),
+        // Filled in from the limits in force.
+        session_limits: None,
     })
 }
 
@@ -101,11 +116,15 @@ pub async fn put_settings(
             "server sessions need OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
         ));
     }
+    if let Some(l) = &req.session_limits {
+        l.check().map_err(AppError::bad_request)?;
+    }
     if req.account_unlock == Some(true) && state.sessions_key.is_none() {
         return Err(AppError::bad_request(
             "unlocking with the account needs OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
         ));
     }
+    let req_limits = req.session_limits;
     let s = state
         .db
         .call(move |c| {
@@ -160,6 +179,10 @@ pub async fn put_settings(
             if let Some(d) = req.remember_days {
                 put(super::auth::REMEMBER_DAYS_SETTING, &d.to_string())?;
             }
+            if let Some(l) = &req.session_limits {
+                let json = serde_json::to_string(l).unwrap_or_default();
+                put(SESSION_LIMITS_SETTING, &json)?;
+            }
             if let Some(d) = &req.discovery {
                 crate::discovery::save_settings(&tx, d)?;
             }
@@ -169,6 +192,11 @@ pub async fn put_settings(
         })
         .await?;
     // A level turned off ends its handoffs and its sessions at once.
+    let mut s = s;
+    if let Some(l) = req_limits {
+        state.live.set_limits(l);
+    }
+    s.session_limits = Some(state.live.limits());
     let policy = s.server_sessions.unwrap_or_default();
     for (on, level) in [
         (
@@ -209,6 +237,15 @@ pub async fn put_settings(
         s.device_unlock.unwrap_or(true),
         s.account_unlock.unwrap_or(false)
     );
+    if let Some(l) = req_limits {
+        tracing::info!(
+            "session limits: {} per account, {} in all, idle {} h ({} h with tmux)",
+            l.max_per_user,
+            l.max_total,
+            l.idle_hours,
+            l.idle_tmux_hours
+        );
+    }
     Ok(Json(s))
 }
 

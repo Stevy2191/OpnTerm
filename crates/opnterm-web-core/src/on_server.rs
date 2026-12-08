@@ -80,6 +80,7 @@ mod tests {
             sessions,
             max_per_user: 5,
             idle_secs: 86_400,
+            idle_tmux_secs: 0,
         }
     }
 

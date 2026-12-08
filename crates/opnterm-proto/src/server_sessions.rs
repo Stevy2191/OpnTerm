@@ -307,6 +307,47 @@ pub struct RunningList {
     pub max_per_user: u32,
     /// A terminal nobody has attached to for this long ends, in seconds.
     pub idle_secs: u64,
+    /// The same for a terminal that runs tmux (#116); 0 from a server that
+    /// predates it.
+    #[serde(default)]
+    pub idle_tmux_secs: u64,
+}
+
+/// The server's session limits (#116), set by an admin on the server's
+/// Settings (`AdminSettings::session_limits`). The environment variables
+/// give the values until an admin saves others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Sessions an account may have running at once (1 to 1000).
+    pub max_per_user: u32,
+    /// Sessions running on the whole server (1 to 10000).
+    pub max_total: u32,
+    /// A terminal nobody attached to for this many hours ends (1 to 8760).
+    pub idle_hours: u32,
+    /// The same for one that runs tmux (1 to 8760).
+    pub idle_tmux_hours: u32,
+}
+
+impl Limits {
+    pub const MAX_PER_USER: u32 = 1000;
+    pub const MAX_TOTAL: u32 = 10_000;
+    pub const MAX_HOURS: u32 = 24 * 365;
+
+    /// Why these limits can't be saved, if they can't.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if !(1..=Self::MAX_PER_USER).contains(&self.max_per_user) {
+            return Err("sessions per account must be 1 to 1000");
+        }
+        if !(1..=Self::MAX_TOTAL).contains(&self.max_total) {
+            return Err("sessions on the server must be 1 to 10000");
+        }
+        if !(1..=Self::MAX_HOURS).contains(&self.idle_hours)
+            || !(1..=Self::MAX_HOURS).contains(&self.idle_tmux_hours)
+        {
+            return Err("idle times must be 1 to 8760 hours");
+        }
+        Ok(())
+    }
 }
 
 /// What an attachment carries.

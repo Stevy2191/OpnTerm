@@ -495,13 +495,7 @@ impl WorkspacesPane {
         };
         let mut out = div().flex().flex_col().child(row(
             "Running sessions",
-            Some(format!(
-                "{} of {} running. A terminal nobody attaches to for {} h ends by itself; \
-                 closing a tab leaves its session running.",
-                list.sessions.len(),
-                list.max_per_user,
-                list.idle_secs / 3600
-            )),
+            Some(opnterm_sync::server_tabs::running_line(&list)),
             small("run-refresh", "Refresh", ButtonKind::Secondary, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.load_running(ws, true, cx))),
             theme,
@@ -1750,6 +1744,7 @@ impl WorkspacesPane {
                                 ws,
                                 AdminSettings {
                                     account_unlock: None,
+                                    session_limits: None,
                                     registration_open: !reg,
                                     require_2fa: tfa,
                                     web_client: None,
@@ -1781,6 +1776,7 @@ impl WorkspacesPane {
                                 ws,
                                 AdminSettings {
                                     account_unlock: None,
+                                    session_limits: None,
                                     registration_open: reg,
                                     require_2fa: !tfa,
                                     web_client: None,
@@ -1817,6 +1813,7 @@ impl WorkspacesPane {
                                 ws,
                                 AdminSettings {
                                     account_unlock: None,
+                                    session_limits: None,
                                     registration_open: reg,
                                     require_2fa: tfa,
                                     web_client: Some(!web),
@@ -1840,6 +1837,7 @@ impl WorkspacesPane {
             if let Some(p) = s.server_sessions {
                 let set = move |policy: opnterm_proto::server_sessions::Policy| AdminSettings {
                     account_unlock: None,
+                    session_limits: None,
                     registration_open: reg,
                     require_2fa: tfa,
                     web_client: None,

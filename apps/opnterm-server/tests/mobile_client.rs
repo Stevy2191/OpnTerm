@@ -445,6 +445,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             &shared,
             &opnterm_proto::AdminSettings {
                 account_unlock: None,
+                session_limits: None,
                 registration_open: false,
                 require_2fa: false,
                 web_client: None,

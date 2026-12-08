@@ -115,14 +115,8 @@ pub fn RunningOnServer() -> impl IntoView {
     };
     let empty = move || list.with(|l| l.as_ref().is_none_or(|l| l.sessions.is_empty()));
     let limits = move || {
-        list.get().map(|l| {
-            format!(
-                "{} of {} running. A terminal nobody attaches to for {} h ends by itself.",
-                l.sessions.len(),
-                l.max_per_user,
-                l.idle_secs / 3600
-            )
-        })
+        list.get()
+            .map(|l| opnterm_web_core::sync::server_tabs::running_line(&l))
     };
     view! {
         <section class="running-list" aria-label="Running on the server">

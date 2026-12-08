@@ -45,6 +45,14 @@ impl OnServer {
         self.kept.set(None);
     }
 
+    /// "4 of 20 running", once the list is in.
+    pub(crate) fn running_of(self) -> Option<String> {
+        self.running.with(|r| {
+            r.as_ref()
+                .map(opnterm_web_core::sync::server_tabs::running_count)
+        })
+    }
+
     /// The number of sessions running now (the title bar's badge).
     pub(crate) fn running_count(self) -> usize {
         self.running
@@ -119,10 +127,11 @@ pub(crate) fn ServerButton() -> impl IntoView {
     let on = ctx.on_server;
     let current = move || ctx.terms.active.get().is_none() && ctx.pane.get() == Pane::Server;
     let count = move || on.running_count();
-    let title = move || match count() {
-        0 => "Server: sessions, kept hosts and scheduled snippets on the server".to_string(),
-        1 => "Server: 1 session running on the server".to_string(),
-        n => format!("Server: {n} sessions running on the server"),
+    let title = move || match (count(), on.running_of()) {
+        (0, _) | (_, None) => {
+            "Server: sessions, kept hosts and scheduled snippets on the server".to_string()
+        }
+        (_, Some(of)) => format!("Server: {of} on the server"),
     };
     view! {
         <Show when=move || on.offered()>

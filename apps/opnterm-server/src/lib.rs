@@ -130,6 +130,12 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         updates: api::update::Updates::new(config.test_releases_url.clone(), &config.data_dir),
         discovery: discovery::Discovery::new(config.discovery.clone()),
     });
+    // Session limits an admin saved win over the environment's (#116).
+    match state.db.call(|c| api::admin::saved_limits(c)).await {
+        Ok(Some(l)) => state.live.set_limits(l),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("could not read the saved session limits: {e}"),
+    }
     backups.spawn_scheduler();
     sessions::spawn_sweeper(state.clone());
     match sessions::stored::rotate(&state).await {

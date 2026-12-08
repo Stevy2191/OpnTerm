@@ -122,6 +122,9 @@ pub struct Running {
     pub address: String,
     pub port: u16,
     pub started: i64,
+    /// It runs tmux (started with a command): it may stay unattended for
+    /// longer (#116).
+    pub tmux: bool,
     active: AtomicI64,
     viewers: AtomicU32,
     pub terminal: Option<Terminal>,
@@ -216,9 +219,22 @@ struct Inner {
     starting: HashMap<String, usize>,
 }
 
+/// The limits the environment sets (until an admin saves others).
+pub fn limits_of(c: &SessionsConfig) -> opnterm_proto::server_sessions::Limits {
+    let hours = |s: u64| u32::try_from(s / 3600).unwrap_or(u32::MAX).max(1);
+    opnterm_proto::server_sessions::Limits {
+        max_per_user: c.max_per_user as u32,
+        max_total: c.max_total as u32,
+        idle_hours: hours(c.idle_secs),
+        idle_tmux_hours: hours(c.idle_tmux_secs),
+    }
+}
+
 /// Every session running on the server.
 pub struct Live {
     pub config: SessionsConfig,
+    /// The limits in force: the environment's, or what an admin saved.
+    limits: Mutex<opnterm_proto::server_sessions::Limits>,
     inner: Mutex<Inner>,
 }
 
@@ -243,9 +259,21 @@ impl Drop for Reserved<'_> {
 impl Live {
     pub fn new(config: SessionsConfig) -> Live {
         Live {
+            limits: Mutex::new(limits_of(&config)),
             config,
             inner: Mutex::new(Inner::default()),
         }
+    }
+
+    /// The limits in force.
+    pub fn limits(&self) -> opnterm_proto::server_sessions::Limits {
+        *lock(&self.limits)
+    }
+
+    /// An admin saved other limits (or the server read them at start).
+    /// Sessions already running keep running; new ones count against them.
+    pub fn set_limits(&self, l: opnterm_proto::server_sessions::Limits) {
+        *lock(&self.limits) = l;
     }
 
     /// Takes a place for a new session of `user`, within the limits.
@@ -254,10 +282,11 @@ impl Live {
         let total = i.running.len() + i.starting.values().sum::<usize>();
         let mine = i.running.values().filter(|r| r.user == user).count()
             + i.starting.get(user).copied().unwrap_or(0);
-        if total >= self.config.max_total {
+        let limits = self.limits();
+        if total >= limits.max_total as usize {
             return Err("the server runs as many sessions as it allows");
         }
-        if mine >= self.config.max_per_user {
+        if mine >= limits.max_per_user as usize {
             return Err("you have as many sessions running on the server as it allows");
         }
         *i.starting.entry(user.to_string()).or_default() += 1;
@@ -332,14 +361,27 @@ impl Live {
 
     /// Ends idle terminals and Files sessions nobody uses any more.
     fn sweep_idle(&self, now: i64) {
+        let limits = self.limits();
         for r in self.all() {
             if r.viewers.load(Ordering::Acquire) > 0 {
                 continue;
             }
             let quiet = now - r.active.load(Ordering::Relaxed);
             match r.kind {
-                Kind::Terminal if quiet >= self.config.idle_secs as i64 => {
-                    let hours = self.config.idle_secs / 3600;
+                Kind::Terminal
+                    if quiet
+                        >= 3600
+                            * i64::from(if r.tmux {
+                                limits.idle_tmux_hours
+                            } else {
+                                limits.idle_hours
+                            }) =>
+                {
+                    let hours = if r.tmux {
+                        limits.idle_tmux_hours
+                    } else {
+                        limits.idle_hours
+                    };
                     r.end(format!(
                         "nobody attached for {hours} hour{}",
                         if hours == 1 { "" } else { "s" }
@@ -633,6 +675,8 @@ pub async fn start(
         .map_err(|why| AppError::Api(ErrorCode::ServerSessionsBusy, why))?;
     let (address, port, protocol) = (target.address.clone(), target.port, target.protocol);
     let size = req.size.unwrap_or(DEFAULT_SIZE).clamped();
+    // Only tmux terminals start with a command.
+    let tmux = req.command.is_some();
     // The target (and its credential) is moved in and dropped once signed in.
     let opened = tokio::time::timeout(
         OPEN_TIMEOUT,
@@ -684,6 +728,7 @@ pub async fn start(
         address,
         port,
         started: now,
+        tmux,
         active: AtomicI64::new(now),
         viewers: AtomicU32::new(0),
         terminal,
@@ -720,10 +765,12 @@ pub async fn start(
 
 /// `GET /v1/server-sessions/running`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Json<RunningList> {
+    let limits = state.live.limits();
     Json(RunningList {
         sessions: state.live.of(&user.uid).iter().map(|r| r.info()).collect(),
-        max_per_user: state.live.config.max_per_user as u32,
-        idle_secs: state.live.config.idle_secs,
+        max_per_user: limits.max_per_user,
+        idle_secs: u64::from(limits.idle_hours) * 3600,
+        idle_tmux_secs: u64::from(limits.idle_tmux_hours) * 3600,
     })
 }
 
@@ -759,6 +806,7 @@ mod tests {
             address: "h".into(),
             port: 22,
             started: 0,
+            tmux: user == "tmux",
             active: AtomicI64::new(active),
             viewers: AtomicU32::new(viewers),
             terminal: None,
@@ -774,6 +822,7 @@ mod tests {
             max_per_user: per_user,
             max_total: total,
             idle_secs: 3600,
+            idle_tmux_secs: 2 * 3600,
             scrollback: 10,
             ..SessionsConfig::default()
         }
@@ -798,7 +847,8 @@ mod tests {
         let watched = running("a", Kind::Terminal, 0, 1);
         let recent = running("a", Kind::Terminal, 3000, 0);
         let files = running("a", Kind::Files, 3500, 0);
-        for r in [&idle, &watched, &recent, &files] {
+        let tmux = running("tmux", Kind::Terminal, 0, 0);
+        for r in [&idle, &watched, &recent, &files, &tmux] {
             live.insert(r.clone());
         }
         live.sweep_idle(3600);
@@ -809,6 +859,13 @@ mod tests {
         assert!(watched.stop.borrow().is_none());
         assert!(recent.stop.borrow().is_none());
         assert_eq!(files.stop.borrow().as_deref(), Some("the Files tab closed"));
+        // A terminal running tmux has its own, longer time (#116).
+        assert!(tmux.stop.borrow().is_none());
+        live.sweep_idle(2 * 3600);
+        assert_eq!(
+            tmux.stop.borrow().as_deref(),
+            Some("nobody attached for 2 hours")
+        );
     }
 
     #[test]

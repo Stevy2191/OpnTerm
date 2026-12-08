@@ -735,10 +735,17 @@ project's own.
 
   | Variable | Default | |
   |---|---|---|
-  | `OPNTERM_SESSIONS_MAX_PER_USER` | `5` | sessions an account can have running |
-  | `OPNTERM_SESSIONS_MAX_TOTAL` | `50` | sessions on the whole server |
-  | `OPNTERM_SESSIONS_IDLE_HOURS` | `24` | a terminal nobody attaches to or types in for this long ends |
+  | `OPNTERM_SESSIONS_MAX_PER_USER` | `20` | sessions an account can have running (1–1000) |
+  | `OPNTERM_SESSIONS_MAX_TOTAL` | `200` | sessions on the whole server (1–10000) |
+  | `OPNTERM_SESSIONS_IDLE_HOURS` | `8` | a terminal nobody attaches to or types in for this long ends |
+  | `OPNTERM_SESSIONS_IDLE_TMUX_HOURS` | `24` | the same for a terminal that runs tmux (Start in tmux) |
   | `OPNTERM_SESSIONS_SCROLLBACK` | `2000` | lines of scrollback kept per terminal |
+
+  An admin can change the first four on the web page, **Settings** > server features (under
+  **Server sessions**), without a restart; what is saved there wins over `.env` from
+  then on. Each person sees their own count ("4 of 20 running"). At the limit, a
+  tab lists that person's sessions to end one (it doesn't connect from the device
+  instead).
 
   At most 8 devices attach to one session. A Files session ends a minute after
   its tab closes.

@@ -190,6 +190,28 @@ pub fn detached(
     list.sessions.iter().filter(|r| r.viewers == 0).collect()
 }
 
+/// The line under "Running sessions": "4 of 20 running. A terminal nobody
+/// attaches to for 8 h ends by itself (24 h with tmux)."
+pub fn running_line(list: &opnterm_proto::server_sessions::RunningList) -> String {
+    let h = |s: u64| s / 3600;
+    let tmux = if list.idle_tmux_secs > 0 && list.idle_tmux_secs != list.idle_secs {
+        format!(" ({} h with tmux)", h(list.idle_tmux_secs))
+    } else {
+        String::new()
+    };
+    format!(
+        "{} of {} running. A terminal nobody attaches to for {} h ends by itself{tmux}.",
+        list.sessions.len(),
+        list.max_per_user,
+        h(list.idle_secs)
+    )
+}
+
+/// "4 of 20 running" (the Server button's count).
+pub fn running_count(list: &opnterm_proto::server_sessions::RunningList) -> String {
+    format!("{} of {} running", list.sessions.len(), list.max_per_user)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +267,7 @@ mod tests {
             ],
             max_per_user: 5,
             idle_secs: 3600,
+            idle_tmux_secs: 0,
         };
         assert_eq!(detached_for(&list, host).map(|r| r.started), Some(20));
         assert!(detached_for(&list, uuid::Uuid::new_v4()).is_none());
@@ -259,6 +282,7 @@ mod tests {
             sessions: vec![],
             max_per_user: 0,
             idle_secs: 0,
+            idle_tmux_secs: 0,
         };
         assert_eq!(
             limit_title(&list),
@@ -272,5 +296,13 @@ mod tests {
         assert_eq!(viewers_text(0), "Detached");
         assert_eq!(viewers_text(2), "2 devices attached");
         assert_eq!(end_all_detached_label(3), "End all detached (3)");
+        list.idle_secs = 8 * 3600;
+        list.idle_tmux_secs = 24 * 3600;
+        assert_eq!(
+            running_line(&list),
+            "0 of 20 running. A terminal nobody attaches to for 8 h ends by itself \
+             (24 h with tmux)."
+        );
+        assert_eq!(running_count(&list), "0 of 20 running");
     }
 }

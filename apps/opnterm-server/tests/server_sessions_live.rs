@@ -295,7 +295,10 @@ fn a_terminal_keeps_running_and_shows_its_screen_to_each_device() {
         (Some("127.0.0.1"), Some(port as u64))
     );
     assert_eq!(r["viewers"], 0);
-    assert_eq!(list["max_per_user"], 5);
+    // The defaults (#116).
+    assert_eq!(list["max_per_user"], 20);
+    assert_eq!(list["idle_secs"], 8 * 3600);
+    assert_eq!(list["idle_tmux_secs"], 24 * 3600);
 
     // The first device types; what the host said before it attached is in
     // the screen it gets.

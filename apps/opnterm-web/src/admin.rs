@@ -16,7 +16,7 @@ use leptos::prelude::*;
 use opnterm_web_core::anim::{self, ANIMATIONS, OFF};
 use opnterm_web_core::browser;
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
-use opnterm_web_core::proto::server_sessions::{Level, LogEntry, Policy};
+use opnterm_web_core::proto::server_sessions::{Level, Limits, LogEntry, Policy};
 use opnterm_web_core::proto::{
     AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
     CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
@@ -697,6 +697,53 @@ fn SignInRules() -> impl IntoView {
     }
 }
 
+/// A number in the server's session limits (#116), saved when changed;
+/// the values in force until then (the environment's, or saved before).
+fn limit_row(
+    ad: Admin,
+    id: &'static str,
+    title: &'static str,
+    about: String,
+    get: fn(&Limits) -> u32,
+    set: fn(&mut Limits, u32),
+) -> impl IntoView {
+    let loaded = move || ad.settings.get().is_some() && !ad.working.get();
+    crate::settings::row(
+        title,
+        Some(about),
+        view! {
+            <input
+                type="text"
+                inputmode="numeric"
+                id=id
+                class="days"
+                aria-label=title
+                disabled=move || !loaded()
+                prop:value=move || {
+                    ad.settings
+                        .get()
+                        .and_then(|s| s.session_limits)
+                        .map(|l| get(&l).to_string())
+                        .unwrap_or_default()
+                }
+                on:change=move |ev| {
+                    match event_target_value(&ev).trim().parse::<u32>() {
+                        Ok(v) if v > 0 => {
+                            ad.save(move |s| {
+                                if let Some(l) = &mut s.session_limits {
+                                    set(l, v);
+                                }
+                            });
+                        }
+                        // Show the saved value again.
+                        _ => ad.settings.update(|_| {}),
+                    }
+                }
+            />
+        },
+    )
+}
+
 // ----- Features -----
 
 #[component]
@@ -792,6 +839,43 @@ fn Features() -> impl IntoView {
                     },
                     move || loaded() && policy().per_session,
                     move |on| ad.save(move |s| s.server_sessions_new_accounts = Some(on)),
+                )}
+            </Show>
+            // None: a server that predates editable limits (#116).
+            <Show when=move || ad.settings.get().is_some_and(|s| s.session_limits.is_some())>
+                {limit_row(
+                    ad,
+                    "limit-per-account",
+                    "Server sessions per account",
+                    "Each person may have this many sessions running on the server at once \
+                     (1 to 1000); a closed tab kept running counts. Each sees their own count."
+                        .into(),
+                    |l| l.max_per_user,
+                    |l, v| l.max_per_user = v.min(Limits::MAX_PER_USER),
+                )}
+                {limit_row(
+                    ad,
+                    "limit-total",
+                    "Server sessions in all",
+                    "Sessions running on the whole server (1 to 10000).".into(),
+                    |l| l.max_total,
+                    |l, v| l.max_total = v.min(Limits::MAX_TOTAL),
+                )}
+                {limit_row(
+                    ad,
+                    "limit-idle",
+                    "A detached terminal ends after",
+                    "Hours with nobody attached or typing (1 to 8760).".into(),
+                    |l| l.idle_hours,
+                    |l, v| l.idle_hours = v.min(Limits::MAX_HOURS),
+                )}
+                {limit_row(
+                    ad,
+                    "limit-idle-tmux",
+                    "A detached terminal running tmux ends after",
+                    "Hours, for terminals opened with Start in tmux (1 to 8760).".into(),
+                    |l| l.idle_tmux_hours,
+                    |l, v| l.idle_tmux_hours = v.min(Limits::MAX_HOURS),
                 )}
             </Show>
             // None: a server that predates the switch (#83).

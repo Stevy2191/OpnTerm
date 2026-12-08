@@ -242,6 +242,7 @@ async fn two_factor_setup_and_sign_in_with(s: &Server) {
         admin.session.access_token.expose(),
         &opnterm_proto::AdminSettings {
             account_unlock: None,
+            session_limits: None,
             registration_open: true,
             require_2fa: true,
             web_client: None,

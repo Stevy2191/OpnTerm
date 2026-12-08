@@ -452,6 +452,8 @@ pub struct SessionsConfig {
     /// `OPNTERM_SESSIONS_IDLE_HOURS`: a terminal nobody has attached to for
     /// this long ends.
     pub idle_secs: u64,
+    /// `OPNTERM_SESSIONS_IDLE_TMUX_HOURS`: the same for one that runs tmux.
+    pub idle_tmux_secs: u64,
     /// `OPNTERM_SESSIONS_SCROLLBACK`: lines of scrollback kept per terminal.
     pub scrollback: usize,
     /// `OPNTERM_TUNNELS_PORTS`: the ports tunnels listen on (level 2), on
@@ -468,9 +470,10 @@ pub struct SessionsConfig {
 impl Default for SessionsConfig {
     fn default() -> Self {
         SessionsConfig {
-            max_per_user: 5,
-            max_total: 50,
-            idle_secs: 24 * 60 * 60,
+            max_per_user: 20,
+            max_total: 200,
+            idle_secs: 8 * 60 * 60,
+            idle_tmux_secs: 24 * 60 * 60,
             scrollback: 2000,
             tunnel_ports: (20000, 20999),
             published_ports: None,
@@ -530,6 +533,12 @@ impl SessionsConfig {
             idle_secs: number(
                 "OPNTERM_SESSIONS_IDLE_HOURS",
                 d.idle_secs / 3600,
+                1,
+                24 * 365,
+            )? * 3600,
+            idle_tmux_secs: number(
+                "OPNTERM_SESSIONS_IDLE_TMUX_HOURS",
+                d.idle_tmux_secs / 3600,
                 1,
                 24 * 365,
             )? * 3600,
@@ -827,13 +836,26 @@ mod tests {
             ("OPNTERM_SESSIONS_MAX_PER_USER", "2"),
             ("OPNTERM_SESSIONS_MAX_TOTAL", "9"),
             ("OPNTERM_SESSIONS_IDLE_HOURS", "3"),
+            ("OPNTERM_SESSIONS_IDLE_TMUX_HOURS", "30"),
             ("OPNTERM_SESSIONS_SCROLLBACK", "0"),
         ])
         .unwrap()
         .sessions;
         assert_eq!(
-            (c.max_per_user, c.max_total, c.idle_secs, c.scrollback),
-            (2, 9, 3 * 3600, 0)
+            (
+                c.max_per_user,
+                c.max_total,
+                c.idle_secs,
+                c.idle_tmux_secs,
+                c.scrollback
+            ),
+            (2, 9, 3 * 3600, 30 * 3600, 0)
+        );
+        // #116: room for closed tabs, and plain terminals end sooner.
+        let d = cfg(&[]).unwrap().sessions;
+        assert_eq!(
+            (d.max_per_user, d.max_total, d.idle_secs, d.idle_tmux_secs),
+            (20, 200, 8 * 3600, 24 * 3600)
         );
         for (k, v) in [
             ("OPNTERM_SESSIONS_MAX_PER_USER", "0"),

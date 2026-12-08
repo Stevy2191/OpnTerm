@@ -1016,6 +1016,9 @@ pub struct AdminSettings {
     /// for the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_unlock: Option<bool>,
+    /// Session limits and idle times (#116). `None` as for the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_limits: Option<server_sessions::Limits>,
 }
 
 /// "Remember me" on a server where no admin set its period.
