@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use opnterm_core::about::host_matches;
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::folder_chain;
 use opnterm_core::model::{
@@ -148,43 +149,7 @@ pub enum Row {
     },
 }
 
-/// A row's colour, icon and tags (#103).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RowLook {
-    pub colour: Option<opnterm_core::about::Colour>,
-    pub icon: Option<opnterm_core::about::Icon>,
-    pub tags: Vec<String>,
-}
-
-impl RowLook {
-    pub fn of(about: &opnterm_core::about::HostAbout) -> RowLook {
-        RowLook {
-            colour: about.look.colour(),
-            icon: about.look.icon(),
-            tags: about.tags.clone(),
-        }
-    }
-}
-
-/// The host `h` is listed under, if it is (#103): its parent, when that
-/// is in the same workspace and the parents don't go round in a circle.
-pub fn parent_of_host(h: &Host, hosts: &[Host]) -> Option<HostId> {
-    let first = h.settings.about.parent.filter(|p| *p != h.id)?;
-    let mut cur = Some(first);
-    for _ in 0..=hosts.len().min(64) {
-        let Some(id) = cur else {
-            return Some(first);
-        };
-        if id == h.id {
-            return None;
-        }
-        cur = hosts
-            .iter()
-            .find(|x| x.id == id)
-            .map(|x| x.settings.about.parent)?;
-    }
-    None
-}
+pub use opnterm_core::about::{RowLook, parent_of_host};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropPlan {
@@ -285,22 +250,6 @@ pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspa
         Some(u) => format!("{u}@{addr}{port}"),
         None => format!("{addr}{port}"),
     }
-}
-
-/// Whether host `h` matches the filter: its name, address or a tag;
-/// "#tag" (or "tag:x") matches tags only, from their start (#103).
-fn host_matches(h: &Host, needle: &str) -> bool {
-    let tags = &h.settings.about.tags;
-    if let Some(t) = needle
-        .strip_prefix('#')
-        .or_else(|| needle.strip_prefix("tag:"))
-    {
-        let t = t.trim();
-        return tags.iter().any(|x| x.to_lowercase().starts_with(t));
-    }
-    h.name.to_lowercase().contains(needle)
-        || h.address.to_lowercase().contains(needle)
-        || tags.iter().any(|x| x.to_lowercase().contains(needle))
 }
 
 impl Walk<'_> {

@@ -4,6 +4,7 @@
 //! synced yet show as they will be (`crate::edit`).
 
 use crate::cache::ItemCache;
+use opnterm_core::about::{RowLook, host_matches, parent_of_host};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{ResolvedCredential, folder_chain, resolve, source_label};
 use opnterm_core::model::{
@@ -254,6 +255,8 @@ pub enum Row {
         /// How its contents are ordered: "Custom" or "A\u{2013}Z", as in the
         /// apps' sidebar.
         sort: &'static str,
+        /// Its colour and icon (#103).
+        look: RowLook,
     },
     Host {
         id: HostId,
@@ -263,6 +266,10 @@ pub enum Row {
         protocol: &'static str,
         /// Set to server sessions (here or by a folder): "Server".
         badge: Option<&'static str>,
+        /// Its colour, icon and tags (#103).
+        look: RowLook,
+        /// Listed under another host, one level deeper.
+        nested: bool,
     },
 }
 
@@ -282,10 +289,6 @@ pub fn protocol_label(p: Protocol) -> &'static str {
         Protocol::Rdp => "RDP",
         Protocol::Vnc => "VNC",
     }
-}
-
-fn host_matches(h: &Host, needle: &str) -> bool {
-    h.name.to_lowercase().contains(needle) || h.address.to_lowercase().contains(needle)
 }
 
 /// Marks `start` and its ancestors; bounded, so a parent cycle cannot hang.
@@ -308,6 +311,15 @@ pub fn rows(ws: &WorkspaceView, filter: &str, expanded: &HashSet<FolderId>) -> V
         let mut set = HashSet::new();
         for h in ws.hosts.iter().filter(|h| host_matches(h, n)) {
             mark_chain(&ws.folders, h.folder, &mut set);
+            // Shown under its parent hosts (#103): their folders too.
+            let mut cur = parent_of_host(h, &ws.hosts);
+            for _ in 0..64 {
+                let Some(p) = cur.and_then(|p| ws.hosts.iter().find(|x| x.id == p)) else {
+                    break;
+                };
+                mark_chain(&ws.folders, p.folder, &mut set);
+                cur = parent_of_host(p, &ws.hosts);
+            }
         }
         for f in ws
             .folders
@@ -362,6 +374,10 @@ fn emit(
                     name: f.name.clone(),
                     expanded: open,
                     sort: sort_label(f.sort_mode),
+                    look: RowLook {
+                        tags: Vec::new(),
+                        ..RowLook::of(&f.defaults.about)
+                    },
                 });
                 if open {
                     let d = depth.saturating_add(1);
@@ -380,24 +396,74 @@ fn emit(
             }
             NodeRef::Host(hid) => {
                 let Some(h) = ws.host(hid) else { continue };
-                if filter.is_some_and(|n| !host_matches(h, n)) {
+                // Listed under its parent host instead (#103).
+                if nested_under(ws, h, filter).is_some() {
                     continue;
                 }
-                let chain = folder_chain(&ws.folders, h.folder);
-                let badge = resolve(h, &chain, ws.ws(), &ws.credentials)
-                    .server_sessions
-                    .value
-                    .badge();
-                out.push(Row::Host {
-                    id: hid,
-                    depth,
-                    name: h.name.clone(),
-                    address: h.address.clone(),
-                    protocol: protocol_label(h.protocol),
-                    badge,
-                });
+                emit_host(ws, h, depth, false, filter, out);
             }
         }
+    }
+}
+
+/// The host `h` shows under: its parent, when the parent shows too.
+fn nested_under(ws: &WorkspaceView, h: &Host, filter: Option<&str>) -> Option<HostId> {
+    let p = parent_of_host(h, &ws.hosts)?;
+    let parent = ws.host(p)?;
+    match filter {
+        Some(n) if !shows_host(ws, parent, n) => None,
+        _ => Some(p),
+    }
+}
+
+/// Whether `h` shows with filter `n`: it matches, or a host under it does.
+fn shows_host(ws: &WorkspaceView, h: &Host, n: &str) -> bool {
+    host_matches(h, n)
+        || ws
+            .hosts
+            .iter()
+            .any(|c| parent_of_host(c, &ws.hosts) == Some(h.id) && shows_host(ws, c, n))
+}
+
+/// Host `h`'s row, then the hosts listed under it.
+fn emit_host(
+    ws: &WorkspaceView,
+    h: &Host,
+    depth: u8,
+    nested: bool,
+    filter: Option<&str>,
+    out: &mut Vec<Row>,
+) {
+    if filter.is_some_and(|n| !shows_host(ws, h, n))
+        || out
+            .iter()
+            .any(|r| matches!(r, Row::Host { id, .. } if *id == h.id))
+    {
+        return;
+    }
+    let chain = folder_chain(&ws.folders, h.folder);
+    let badge = resolve(h, &chain, ws.ws(), &ws.credentials)
+        .server_sessions
+        .value
+        .badge();
+    out.push(Row::Host {
+        id: h.id,
+        depth,
+        name: h.name.clone(),
+        address: h.address.clone(),
+        protocol: protocol_label(h.protocol),
+        badge,
+        look: RowLook::of(&h.settings.about),
+        nested,
+    });
+    let mut children: Vec<&Host> = ws
+        .hosts
+        .iter()
+        .filter(|c| nested_under(ws, c, filter) == Some(h.id))
+        .collect();
+    children.sort_by(|a, b| a.order_key.cmp(&b.order_key));
+    for c in children {
+        emit_host(ws, c, depth.saturating_add(1), true, filter, out);
     }
 }
 

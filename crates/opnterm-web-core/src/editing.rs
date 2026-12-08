@@ -32,8 +32,12 @@ pub struct Inherited {
     pub credential: String,
     /// "gateway (From folder “Lab”)" or "Direct connection (App default)".
     pub jump: String,
+    /// The jump host itself, when there is one.
+    pub jump_value: Option<HostId>,
     /// "Off (App default)".
     pub tmux: String,
+    /// The value itself.
+    pub tmux_value: bool,
     /// "Auto-detect (App default)".
     pub device: String,
     /// "Off (App default)".
@@ -165,6 +169,8 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
     Inherited {
         credential: credential_text(&e.credential, from(&e.credential.source)),
         jump: format!("{jump_name} ({})", from(&e.jump_host.source)),
+        jump_value: e.jump_host.value.filter(|j| *j != id),
+        tmux_value: e.tmux.value,
         tmux: format!(
             "{} ({})",
             if e.tmux.value { "On" } else { "Off" },

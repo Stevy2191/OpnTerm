@@ -290,6 +290,34 @@ with Browser(1300, 900) as a:
     closed(a, "the editor closed")
     print("11 folder and credential made inside the host editor, typed fields kept; algorithms and metrics saved")
 
+    # About (#103): tags, a colour and an icon, Listed under; the row shows
+    # them, a tag searches, and the host sits under its parent.
+    a.row_menu("inline-made", "Edit\u2026")
+    heading(a, "inline-made", "the host editor for About")
+    a.js("window.__tab('About')")
+    a.wait("!!window.__label('Tags')", "the About tab")
+    a.js("""(() => { const i = window.__label('Tags').querySelector('input');
+        i.value = 'prod, web'; i.dispatchEvent(new Event('input', {bubbles: true}));
+        i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); })()""")
+    a.wait("[...document.querySelectorAll('.chips .chip')].length == 2", "two tags")
+    a.js("document.querySelector('.swatch[title=Moss]').click()")
+    a.js("document.querySelector('.icon-pick[title=Database]').click()")
+    a.js("window.__pick('Listed under', 'modern')")
+    submit(a)
+    closed(a, "the host saved with About")
+    a.wait("window.__row('inline-made')?.querySelector('.host-ico') != null", "the icon on the row")
+    tags = a.js("[...window.__row('inline-made').querySelectorAll('.row-tag')].map(t => t.innerText)")
+    assert tags == ["#prod", "#web"], tags
+    depth = a.js("[window.__row('modern').style.paddingLeft, window.__row('inline-made').style.paddingLeft]")
+    assert depth[0] != depth[1], depth
+    a.js("window.__row('inline-made').querySelector('.row-tag').click()")
+    a.wait("document.querySelector('.side-search input, input[type=search]')?.value == '#prod'", "the tag search")
+    names = a.js("[...document.querySelectorAll('.host-row .name')].map(n => n.innerText)")
+    assert "inline-made" in names and "modern" in names and len(names) == 2, names
+    a.js("""(() => { const i = document.querySelector('.side-search input, input[type=search]');
+        i.value = ''; i.dispatchEvent(new Event('input', {bubbles: true})); })()""")
+    print("11b About: tags, colour, icon and Listed under saved and shown; a tag searches")
+
     # The Dashboard: hosts the server does not check, each with a way to
     # set it up.
     a.js("document.querySelector('.page-tab').click()")

@@ -8,6 +8,8 @@
 //! the server only passes on the encrypted connection.
 
 #[cfg(target_arch = "wasm32")]
+mod about;
+#[cfg(target_arch = "wasm32")]
 mod admin;
 #[cfg(target_arch = "wasm32")]
 mod app;

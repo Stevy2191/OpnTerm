@@ -1019,13 +1019,16 @@ fn section(
             {rows
                 .into_iter()
                 .map(|r| match r {
-                    Row::Folder { id, depth, name, expanded, sort } => {
-                        folder_row(ctx, ws, id, depth, name, expanded, sort).into_any()
+                    Row::Folder { id, depth, name, expanded, sort, look } => {
+                        folder_row(ctx, ws, id, depth, name, expanded, sort, look).into_any()
                     }
-                    Row::Host { id, depth, name, address, protocol, badge } => host_row(
-                        ctx, ws, id, depth, name, address, protocol, badge, tones, terminals,
-                    )
-                    .into_any(),
+                    Row::Host { id, depth, name, address, protocol, badge, look, .. } => {
+                        host_row(
+                            ctx, ws, id, depth, name, address, protocol, badge, look, tones,
+                            terminals,
+                        )
+                        .into_any()
+                    }
                 })
                 .collect_view()}
         </ul>
@@ -1040,6 +1043,7 @@ fn toggle(ctx: Ctx, id: FolderId) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn folder_row(
     ctx: Ctx,
     ws: WorkspaceId,
@@ -1048,7 +1052,14 @@ fn folder_row(
     name: String,
     expanded: bool,
     sort: &'static str,
+    look: opnterm_web_core::core::about::RowLook,
 ) -> impl IntoView {
+    // Its own colour and icon (#103).
+    let tint = look.colour.map(crate::about::css);
+    let glyph = match look.icon {
+        Some(i) => crate::about::icon_svg(i, tint.clone().unwrap_or_default()).into_any(),
+        None => view! { <span class="glyph-folder" style:color=tint.clone()></span> }.into_any(),
+    };
     let menu = context_menu(ctx, Target::Folder(ws, id));
     let selected = move || ctx.selected.get() == Some(Sel::Folder(id));
     view! {
@@ -1089,8 +1100,8 @@ fn folder_row(
             >
                 {if expanded { "\u{25be}" } else { "\u{25b8}" }}
             </button>
-            <span class="glyph-folder"></span>
-            <span class="folder-name">{name}</span>
+            {glyph}
+            <span class="folder-name" style:color=tint>{name}</span>
             <span class="sort">{sort}</span>
         </li>
     }
@@ -1125,9 +1136,34 @@ fn host_row(
     address: String,
     protocol: &'static str,
     badge: Option<&'static str>,
+    look: opnterm_web_core::core::about::RowLook,
     tones: Memo<HashMap<HostId, &'static str>>,
     terminals: bool,
 ) -> impl IntoView {
+    // Its icon or colour, and its tags (#103); a tag searches for it.
+    let mark = crate::about::mark(&look);
+    let tags = look
+        .tags
+        .iter()
+        .take(3)
+        .map(|t| {
+            let find = format!("#{t}");
+            view! {
+                <button
+                    type="button"
+                    class="row-tag"
+                    tabindex="-1"
+                    title=format!("Show hosts tagged {t}")
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        ctx.filter.set(find.clone());
+                    }
+                >
+                    {format!("#{t}")}
+                </button>
+            }
+        })
+        .collect_view();
     let menu = context_menu(ctx, Target::Host(ws, id));
     let selected = move || ctx.selected.get() == Some(Sel::Host(id));
     let connectable = terminals && (protocol == "SSH" || protocol == "Telnet");
@@ -1174,6 +1210,7 @@ fn host_row(
             on:contextmenu=menu
         >
             <div class="line">
+                {mark}
                 <span class="name">{name}</span>
                 {badge.map(|b| view! {
                     <span
@@ -1188,6 +1225,7 @@ fn host_row(
             </div>
             <div class="line sub">
                 <div class="addr">{address}</div>
+                <span class="row-tags">{tags}</span>
                 <div class="row-btns">
                     {connectable.then(|| view! {
                         <button

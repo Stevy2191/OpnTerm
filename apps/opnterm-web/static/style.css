@@ -1554,3 +1554,38 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 @media (max-width: 700px) {
   .server-cards { grid-template-columns: 1fr; }
 }
+
+/* A host's About (#103): marks and tags in the list, and the editor. */
+.ico.host-ico { width: calc(14px * var(--z)); height: calc(14px * var(--z)); flex: none; }
+.host-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.row-tags { display: flex; gap: 6px; flex: none; }
+.host-row:hover .row-tags, .host-row.selected .row-tags, .host-row:focus-within .row-tags { display: none; }
+.row-tag {
+  background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer;
+  font-size: calc(11px * var(--z));
+}
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 4px 0 10px; height: 24px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--input); font-size: 12px;
+}
+.chip-x { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 4px; }
+.swatches, .icon-picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.swatch {
+  width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; padding: 0; cursor: pointer;
+}
+.swatch.none { border: 1px solid var(--border); background: transparent; }
+.swatch.on { border: 2px solid var(--text); }
+.icon-pick {
+  width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 6px; background: transparent; cursor: pointer; padding: 0;
+}
+.icon-pick.on { border-color: var(--accent); }
+.field-label { display: block; font-weight: 600; margin-bottom: 2px; }
+.feature-row { display: flex; align-items: center; gap: 12px; min-height: 30px; }
+.feature-row .switch-row { min-width: 110px; }
+.switch-row { display: inline-flex; align-items: center; gap: 8px; }
+.inline-row { display: flex; gap: 8px; align-items: center; }
+.hops { list-style: none; padding: 0; margin: 4px 0; }
+.hops li { display: flex; align-items: center; gap: 10px; padding: 2px 0; }
+button.link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }

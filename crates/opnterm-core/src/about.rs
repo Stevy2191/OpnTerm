@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::HostId;
-use crate::model::Protocol;
+use crate::model::{Host, Protocol};
 use crate::secret::Secret;
 
 /// The most tags a host keeps, and the longest tag.
@@ -146,6 +146,45 @@ impl Icon {
 
     pub fn from_key(key: &str) -> Option<Icon> {
         Icon::ALL.into_iter().find(|i| i.key() == key)
+    }
+
+    /// The icon as SVG path data on a 16 × 16 grid, drawn as 1.25-wide
+    /// strokes with no fill: the same drawing on every app.
+    pub fn svg_path(self) -> &'static str {
+        match self {
+            Icon::Server => {
+                "M1.5 2L14.5 2L14.5 7L1.5 7ZM1.5 9L14.5 9L14.5 14L1.5 14ZM3.5 4.5L6 4.5M3.5 11.5L6 11.5M12.6 4.5L12.52 4.8L12.3 5.02L12 5.1L11.7 5.02L11.48 4.8L11.4 4.5L11.48 4.2L11.7 3.98L12 3.9L12.3 3.98L12.52 4.2L12.6 4.5ZM12.6 11.5L12.52 11.8L12.3 12.02L12 12.1L11.7 12.02L11.48 11.8L11.4 11.5L11.48 11.2L11.7 10.98L12 10.9L12.3 10.98L12.52 11.2L12.6 11.5Z"
+            }
+            Icon::Vm => "M1.5 2L14.5 2L14.5 14L1.5 14ZM4 4.5L12 4.5L12 11.5L4 11.5ZM4 8L12 8",
+            Icon::Router => {
+                "M1.5 8.5L14.5 8.5L14.5 13L1.5 13ZM4.5 8.5L3.5 3M11.5 8.5L12.5 3M4 10.75L5.5 10.75M7 10.75L8.5 10.75"
+            }
+            Icon::Switch => {
+                "M1 5.5L15 5.5L15 11L1 11ZM3 8.75L4.5 8.75M6 8.75L7.5 8.75M9 8.75L10.5 8.75M12 8.75L13 8.75"
+            }
+            Icon::Firewall => {
+                "M1.5 3L14.5 3L14.5 13L1.5 13ZM1.5 6.33L14.5 6.33M1.5 9.67L14.5 9.67M8 3L8 6.33M5 6.33L5 9.67M11 6.33L11 9.67M8 9.67L8 13"
+            }
+            Icon::Nas => {
+                "M3.5 1.5L12.5 1.5L12.5 14.5L3.5 14.5ZM5.5 4.5L10.5 4.5M5.5 7L10.5 7M9 11L8.87 11.5L8.5 11.87L8 12L7.5 11.87L7.13 11.5L7 11L7.13 10.5L7.5 10.13L8 10L8.5 10.13L8.87 10.5L9 11Z"
+            }
+            Icon::Desktop => {
+                "M1.5 2L14.5 2L14.5 11L1.5 11ZM8 11L8 14M5 14L11 14M5.5 4L10.5 4L10.5 9L5.5 9ZM8 4L8 9M5.5 6.5L10.5 6.5"
+            }
+            Icon::Laptop => "M2.5 3L13.5 3L13.5 10L2.5 10ZM2.5 10L0.75 13L15.25 13L13.5 10Z",
+            Icon::Pi => {
+                "M1.5 3L14.5 3L14.5 13L1.5 13ZM5.5 6L10.5 6L10.5 10.5L5.5 10.5ZM3.5 3L3.5 1.5M6.5 3L6.5 1.5M9.5 3L9.5 1.5M12.5 3L12.5 1.5"
+            }
+            Icon::Cloud => {
+                "M4 12.5L2 11.5L1.5 9.5L2.75 7.75L4.5 7.25L5.5 4.75L8 3.5L10.5 4.25L11.75 6.5L13.75 7.25L14.75 9.25L14 11.5L12 12.5Z"
+            }
+            Icon::Container => {
+                "M8 1.5L14.5 4.75L14.5 11.25L8 14.5L1.5 11.25L1.5 4.75ZM1.5 4.75L8 8L14.5 4.75M8 8L8 14.5"
+            }
+            Icon::Database => {
+                "M14 3.75L13.54 4.61L12.24 5.34L10.3 5.83L8 6L5.7 5.83L3.76 5.34L2.46 4.61L2 3.75L2.46 2.89L3.76 2.16L5.7 1.67L8 1.5L10.3 1.67L12.24 2.16L13.54 2.89L14 3.75M2 3.75L2 12.25M14 3.75L14 12.25M14 12.25L13.88 12.69L13.54 13.11L12.99 13.5L12.24 13.84L11.33 14.12L10.3 14.33L9.17 14.46L8 14.5L6.83 14.46L5.7 14.33L4.67 14.12L3.76 13.84L3.01 13.5L2.46 13.11L2.12 12.69L2 12.25M14 8L13.88 8.44L13.54 8.86L12.99 9.25L12.24 9.59L11.33 9.87L10.3 10.08L9.17 10.21L8 10.25L6.83 10.21L5.7 10.08L4.67 9.87L3.76 9.59L3.01 9.25L2.46 8.86L2.12 8.44L2 8"
+            }
+        }
     }
 
     pub fn title(self) -> &'static str {
@@ -373,9 +412,124 @@ pub fn has_tag(tags: &[String], wanted: &str) -> bool {
     tags.iter().any(|t| t.eq_ignore_ascii_case(wanted.trim()))
 }
 
+/// A row's colour, icon and tags (#103).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowLook {
+    pub colour: Option<Colour>,
+    pub icon: Option<Icon>,
+    pub tags: Vec<String>,
+}
+
+impl RowLook {
+    pub fn of(about: &HostAbout) -> RowLook {
+        RowLook {
+            colour: about.look.colour(),
+            icon: about.look.icon(),
+            tags: about.tags.clone(),
+        }
+    }
+}
+
+/// The host `h` is listed under, if it is (#103): its parent, when that
+/// is in the same workspace and the parents don't go round in a circle.
+pub fn parent_of_host(h: &Host, hosts: &[Host]) -> Option<HostId> {
+    let first = h.settings.about.parent.filter(|p| *p != h.id)?;
+    let mut cur = Some(first);
+    for _ in 0..=hosts.len().min(64) {
+        let Some(id) = cur else {
+            return Some(first);
+        };
+        if id == h.id {
+            return None;
+        }
+        cur = hosts
+            .iter()
+            .find(|x| x.id == id)
+            .map(|x| x.settings.about.parent)?;
+    }
+    None
+}
+
+/// Whether host `me` may be listed under `candidate`: not itself, nor a
+/// host listed under it (at any depth).
+pub fn can_list_under(me: HostId, candidate: &Host, hosts: &[Host]) -> bool {
+    let mut cur = Some(candidate.id);
+    for _ in 0..=hosts.len().min(64) {
+        match cur {
+            None => return true,
+            Some(id) if id == me => return false,
+            Some(id) => {
+                cur = hosts
+                    .iter()
+                    .find(|x| x.id == id)
+                    .and_then(|x| x.settings.about.parent)
+            }
+        }
+    }
+    false
+}
+
+/// Whether host `h` matches a list's filter (lower case): its name, its
+/// address or a tag; "#tag" (or "tag:x") matches tags only, from their
+/// start. The same on every app.
+pub fn host_matches(h: &Host, needle: &str) -> bool {
+    let tags = &h.settings.about.tags;
+    if let Some(t) = needle
+        .strip_prefix('#')
+        .or_else(|| needle.strip_prefix("tag:"))
+    {
+        let t = t.trim();
+        return tags.iter().any(|x| x.to_lowercase().starts_with(t));
+    }
+    h.name.to_lowercase().contains(needle)
+        || h.address.to_lowercase().contains(needle)
+        || tags.iter().any(|x| x.to_lowercase().contains(needle))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn host(name: &str) -> Host {
+        Host {
+            id: HostId::new(),
+            workspace: crate::ids::WorkspaceId::new(),
+            folder: None,
+            name: name.into(),
+            protocol: Protocol::Ssh,
+            address: format!("{name}.lan"),
+            port: None,
+            order_key: crate::order::OrderKey::first(),
+            settings: Default::default(),
+        }
+    }
+
+    #[test]
+    fn listing_under_never_makes_a_circle_and_tags_filter() {
+        let pve = host("pve");
+        let mut vm = host("vm");
+        let mut inner = host("inner");
+        vm.settings.about.parent = Some(pve.id);
+        inner.settings.about.parent = Some(vm.id);
+        vm.settings.about.tags = vec!["Prod".into()];
+        let hosts = vec![pve.clone(), vm.clone(), inner.clone()];
+        assert!(can_list_under(vm.id, &pve, &hosts));
+        // pve can't go under vm or inner (both under it), nor under itself.
+        assert!(!can_list_under(pve.id, &vm, &hosts));
+        assert!(!can_list_under(pve.id, &inner, &hosts));
+        assert!(!can_list_under(pve.id, &pve, &hosts));
+        assert_eq!(parent_of_host(&inner, &hosts), Some(vm.id));
+        assert_eq!(parent_of_host(&pve, &hosts), None);
+        assert!(host_matches(&vm, "#pro"));
+        assert!(host_matches(&vm, "tag:prod"));
+        assert!(!host_matches(&vm, "#rod"));
+        assert!(host_matches(&vm, "rod"));
+        assert!(host_matches(&vm, "vm.lan"));
+        assert!(!host_matches(&pve, "#prod"));
+        for i in Icon::ALL {
+            assert!(i.svg_path().starts_with('M'), "{}", i.key());
+        }
+    }
 
     #[test]
     fn keys_round_trip_and_unknown_names_read_as_none() {

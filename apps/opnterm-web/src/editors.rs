@@ -1042,6 +1042,7 @@ fn HostEditor(
     let protocol = RwSignal::new(protocol_value(form.protocol).to_string());
     let in_folder = RwSignal::new(form.folder.map(|f| f.0.to_string()).unwrap_or_default());
     let settings = Settings::new(&form.settings);
+    let about = crate::about::AboutForm::new(&form.settings.about);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     // Opened from an error's fix: on its tab, once.
@@ -1099,10 +1100,11 @@ fn HostEditor(
             return;
         }
         error.set(None);
-        let s = match settings.build(&base_settings, ws) {
+        let mut s = match settings.build(&base_settings, ws) {
             Ok(s) => s,
             Err(e) => return error.set(Some(e)),
         };
+        s.about = about.build();
         let f = HostForm {
             name: name.get_untracked(),
             address: address.get_untracked(),
@@ -1140,6 +1142,7 @@ fn HostEditor(
             match r {
                 Ok(()) => {
                     settings.clear_secrets();
+                    about.clear_secrets();
                     ctx.selected.set(Some(Sel::Host(host_id)));
                     ctx.close(me);
                 }
@@ -1218,6 +1221,28 @@ fn HostEditor(
         }
     });
     let forwards = form.settings.forwards.len();
+    // For the About fields (#103).
+    let proto = Signal::derive(move || protocol_of(&protocol.get()));
+    let has = Signal::derive(move || opnterm_web_core::core::about::HostHas {
+        protocol: proto.get(),
+        tmux: match settings.tmux.get().as_str() {
+            "on" => true,
+            "off" => false,
+            _ => inh.get().is_some_and(|i| i.tmux_value),
+        },
+        forwards: forwards > 0,
+    });
+    let has_first = Signal::derive(move || match settings.jump.get().as_str() {
+        "direct" => false,
+        "inherit" => inh.get().is_some_and(|i| i.jump_value.is_some()),
+        _ => true,
+    });
+    let server_on = Signal::derive(move || match server_of(&settings.server.get()) {
+        Inheritable::Value(v) => v != ServerSessions::Off,
+        Inheritable::Inherit => inh
+            .get()
+            .is_some_and(|i| i.server_sessions_value != ServerSessions::Off),
+    });
     let general = view! {
         {segments(
             "Protocol",
@@ -1269,6 +1294,7 @@ fn HostEditor(
             </label>
         </div>
         {credential_fields(ctx, settings, inh, kind)}
+        {crate::about::sudo_field(about, proto)}
     };
     let forwarding = view! {
         <p class="caption">
@@ -1295,17 +1321,23 @@ fn HostEditor(
             .into_any(),
         }}
     };
+    let about_tab = crate::about::about_tab(ctx, about, host_id, proto, has);
+    let route = crate::about::route_fields(ctx, about, host_id, has_first, server_on);
     let body = view! {
         {dup_note}
         {panel(0, tab, general)}
-        {panel(1, tab, terminal_fields(settings, inh, kind))}
-        {panel(2, tab, forwarding)}
-        {panel(3, tab, advanced_fields(ctx, settings, inh, kind))}
+        {panel(1, tab, about_tab)}
+        {panel(2, tab, terminal_fields(settings, inh, kind))}
+        {panel(3, tab, forwarding)}
+        {panel(4, tab, view! { {advanced_fields(ctx, settings, inh, kind)} {route} })}
     };
     modal(Parts {
         title: Signal::derive(move || title.clone()),
         subtitle: Some(subtitle),
-        tabs: Some((&["General", "Terminal", "Forwarding", "Advanced"], tab)),
+        tabs: Some((
+            &["General", "About", "Terminal", "Forwarding", "Advanced"],
+            tab,
+        )),
         actions: None,
         width: 640,
         class: "host-editor",
@@ -1613,6 +1645,7 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
         .map(|b| b.defaults.clone())
         .unwrap_or_default();
     let settings = Settings::new(&defaults);
+    let look = RwSignal::new(defaults.about.look.clone());
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let tab = RwSignal::new(0usize);
@@ -1632,10 +1665,11 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
         if n.is_empty() {
             return error.set(Some("Enter a name.".into()));
         }
-        let d = match settings.build(&defaults, ws) {
+        let mut d = match settings.build(&defaults, ws) {
             Ok(d) => d,
             Err(e) => return error.set(Some(e)),
         };
+        d.about.look = look.get_untracked();
         let parent = parse_id(&in_parent.get_untracked()).map(FolderId);
         let order_key = match &save_base {
             Some(b) if b.parent == parent => b.order_key.clone(),
@@ -1733,6 +1767,7 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
             None,
             None,
         )}
+        {crate::about::look_picker(look.into(), Callback::new(move |l| look.set(l)))}
         <p class="caption">"Hosts in this folder (and folders inside it) get these unless they set their own."</p>
         {credential_fields(ctx, settings, inh, kind)}
     };
