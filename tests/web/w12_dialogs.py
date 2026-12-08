@@ -154,7 +154,7 @@ with Browser(1400, 900) as b:
                    "Activity", "Server backups", "Recovery", "Server and updates",
                    "Your admin account has no two-factor sign-in.Set up two-factor"], nav
     labels = b.js("[...document.querySelectorAll('.setting-label')].map(x => x.innerText)")
-    assert labels == ["Lock after inactivity", "Sync", "Back up and restore", "About"], labels
+    assert labels == ["Lock after inactivity", "Sync", "Back up and restore", "About", "Colour themes"], labels
     groups = b.js("[...document.querySelectorAll('.settings-body .settings-sub')].map(x => x.innerText)")
     assert [g.lower() for g in groups] == ["this browser", "your data"], groups
     # The control on the right of its label.
