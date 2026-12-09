@@ -76,6 +76,32 @@ pub struct Capture {
     last_byte_ms: u64,
     bytes: usize,
     finished: bool,
+    /// [`Capture::prompt_may_change`]: the start of the prompt that stays
+    /// (the device's name).
+    stem: Option<String>,
+}
+
+/// The part of a prompt that stays when the device's mode changes: up to
+/// the first `(`, `:`, `#`, `>`, `$` or `%` (`core-1(config)#` and
+/// `core-1>` give `core-1`; `steve@box:~$` gives `steve@box`).
+pub fn prompt_stem(prompt: &str) -> &str {
+    let p = prompt.trim_end();
+    let end = p
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| matches!(c, '(' | ':' | '#' | '>' | '$' | '%'))
+        .map_or(p.len(), |(i, _)| i);
+    p[..end].trim_end()
+}
+
+/// Whether `line` looks like a prompt with `stem`: it starts with it, ends
+/// in a prompt character, and is short.
+fn like_prompt(line: &str, stem: &str) -> bool {
+    let l = line.trim_end();
+    stem.chars().count() >= 2
+        && l.starts_with(stem)
+        && l.len() <= stem.len() + 64
+        && l.ends_with(['#', '>', '$', '%', ']'])
 }
 
 impl Capture {
@@ -107,7 +133,22 @@ impl Capture {
             last_byte_ms: now_ms,
             bytes: 0,
             finished: false,
+            stem: None,
         }
+    }
+
+    /// The prompt may change (`enable`, `configure terminal`, `cd`): a line
+    /// that starts as the prompt did and ends in a prompt character also
+    /// ends the output.
+    pub fn prompt_may_change(mut self) -> Capture {
+        let stem = prompt_stem(&self.prompt);
+        self.stem = Some(stem.to_string());
+        self
+    }
+
+    /// The line the terminal shows now (the prompt, once done).
+    pub fn current_line(&self) -> String {
+        self.screen.current_text()
     }
 
     /// The first bytes to send; `None` when there is nothing to send.
@@ -150,9 +191,11 @@ impl Capture {
 
     /// Whether the prompt is back as the last line.
     fn at_prompt(&self) -> bool {
-        !self.prompt.is_empty()
-            && !self.screen.lines.is_empty()
-            && self.screen.current_text() == self.prompt
+        if self.prompt.is_empty() || self.screen.lines.is_empty() {
+            return false;
+        }
+        let line = self.screen.current_text();
+        line == self.prompt || self.stem.as_deref().is_some_and(|s| like_prompt(&line, s))
     }
 
     /// Called now and then: ends the capture, or sends the next line.
@@ -230,6 +273,39 @@ impl Capture {
             text.push('\n');
         }
         Step::Done(Outcome { text, ending })
+    }
+}
+
+/// The lines a terminal shows, with carriage returns, backspaces and
+/// erase-line applied and other escape sequences dropped: for finding a
+/// device's prompt before a [`Capture`] (a script's session, #19).
+#[derive(Default)]
+pub struct Lines {
+    screen: Screen,
+}
+
+const KEPT_LINES: usize = 200;
+
+impl Lines {
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.screen.feed(bytes);
+        let n = self.screen.lines.len();
+        if n > KEPT_LINES {
+            self.screen.lines.drain(..n - KEPT_LINES);
+        }
+    }
+
+    /// The line being written (the prompt, once the device waits), its
+    /// trailing spaces removed.
+    pub fn current(&self) -> String {
+        self.screen.current_text()
+    }
+
+    /// The finished lines (the last 200), then the current one.
+    pub fn all(&self) -> Vec<String> {
+        let mut v = self.screen.lines.clone();
+        v.push(self.current());
+        v
     }
 }
 

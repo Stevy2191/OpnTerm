@@ -270,3 +270,36 @@ fn profiles_know_their_paging_and_keep_it_through_toml() {
     assert!(!old.contains("paging"));
     assert!(parse_profile(&old).is_ok());
 }
+
+#[test]
+fn prompt_stems() {
+    use opnterm_highlight::capture::prompt_stem;
+    assert_eq!(prompt_stem("core-1#"), "core-1");
+    assert_eq!(prompt_stem("core-1(config-if)#"), "core-1");
+    assert_eq!(prompt_stem("steve@box:~$ "), "steve@box");
+    assert_eq!(prompt_stem("[admin@MikroTik] >"), "[admin@MikroTik]");
+}
+
+#[test]
+fn a_changed_prompt_ends_the_output_when_allowed() {
+    use opnterm_highlight::capture::{Capture, Ending, Step};
+    let mut c = Capture::new("sw1#", "configure terminal", None, 0).prompt_may_change();
+    assert_eq!(c.start(0).unwrap(), b"configure terminal\r");
+    assert_eq!(
+        c.feed(b"configure terminal\r\nEnter commands.\r\nsw1(config)#", 10),
+        None
+    );
+    match c.tick(500) {
+        Some(Step::Done(o)) => {
+            assert_eq!(o.ending, Ending::Prompt);
+            assert_eq!(o.text, "Enter commands.\n");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(c.current_line(), "sw1(config)#");
+    // Without it, the changed prompt is just output.
+    let mut c = Capture::new("sw1#", "configure terminal", None, 0);
+    c.start(0);
+    c.feed(b"configure terminal\r\nsw1(config)#", 10);
+    assert_eq!(c.tick(500), None);
+}

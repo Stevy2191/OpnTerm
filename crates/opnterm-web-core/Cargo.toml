@@ -24,6 +24,8 @@ opnterm-ssh = { path = "../opnterm-ssh", default-features = false, features = ["
 # Output highlighting, as in the apps, with the small regex engine (build.rs
 # turns the built-in profiles and skins into data).
 opnterm-highlight = { path = "../opnterm-highlight", default-features = false, features = ["lite"] }
+# Running scripts (#19): host script plans and Rhai device scripts.
+opnterm-run = { path = "../opnterm-run", default-features = false, features = ["lite"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

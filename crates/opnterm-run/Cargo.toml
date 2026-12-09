@@ -1,0 +1,24 @@
+[package]
+name = "opnterm-run"
+description = "OpnTerm script runs: host script plans and Rhai device scripts, without I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The regex engine of opnterm-highlight: `full` for the apps, `lite` for
+# the web client (as opnterm-highlight's own features).
+default = ["full"]
+full = ["opnterm-highlight/full"]
+lite = ["opnterm-highlight/lite"]
+
+[dependencies]
+opnterm-core = { path = "../opnterm-core", default-features = false }
+opnterm-highlight = { path = "../opnterm-highlight", default-features = false }
+# Device scripts (#19). `sync`: a run can move between threads (the apps'
+# runtimes); `no_time`: no clock, so a script replays the same way (see
+# `device`); `no_module`: no `import` (scripts are single files).
+rhai = { version = "1.23", default-features = false, features = ["std", "sync", "no_time", "no_module"] }
+zeroize.workspace = true

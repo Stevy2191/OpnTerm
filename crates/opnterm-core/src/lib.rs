@@ -39,6 +39,7 @@ pub mod proxy;
 pub mod quick;
 pub mod reconnect;
 pub mod repo;
+pub mod run_history;
 pub mod same_machine;
 pub mod scripts;
 pub mod secret;
