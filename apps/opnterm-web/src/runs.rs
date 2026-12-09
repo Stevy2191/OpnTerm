@@ -74,8 +74,11 @@ const OUTPUT_FILE: &str = "output.txt";
 
 thread_local! {
     static HISTORY: ArcRwSignal<LocalHistory> = ArcRwSignal::new(LocalHistory::default());
-    /// The account whose history is loaded.
+    /// The account whose history is loaded (or loading).
     static LOADED: RefCell<Option<Uuid>> = const { RefCell::new(None) };
+    /// The account whose saved history has been read in: saving waits for
+    /// it, so a save can't replace the saved runs with a partly loaded list.
+    static READY: RefCell<Option<Uuid>> = const { RefCell::new(None) };
     static LIVE: RefCell<HashMap<Uuid, Rc<Live>>> = RefCell::new(HashMap::new());
     /// Device scripts' files, by run and host (this page only).
     static FILES: RefCell<HashMap<(Uuid, usize), Vec<DeviceFile>>> = RefCell::new(HashMap::new());
@@ -115,14 +118,25 @@ pub(crate) fn load(ctx: Ctx) {
         return;
     }
     LOADED.with(|l| *l.borrow_mut() = Some(user));
+    READY.with(|r| *r.borrow_mut() = None);
     history().set(LocalHistory::default());
     leptos::task::spawn_local(async move {
-        let Some(text) = browser::load(&history_key(user)).await else {
+        let opened = match browser::load(&history_key(user)).await {
+            // A sync may have the account: wait for it.
+            Some(text) => {
+                with_account(ctx, user, move |a| Some(a.open_local(HISTORY_ID, &text))).await
+            }
+            None => Some(None),
+        };
+        if LOADED.with(|l| *l.borrow() != Some(user)) {
+            return;
+        }
+        let Some(opened) = opened else {
+            // The account never came back (signed out): read it next time.
+            LOADED.with(|l| *l.borrow_mut() = None);
             return;
         };
-        let opened = ctx
-            .account
-            .with_value(|a| a.as_ref().and_then(|a| a.open_local(HISTORY_ID, &text)));
+        READY.with(|r| *r.borrow_mut() = Some(user));
         if let Some(json) = opened {
             let loaded = LocalHistory::from_json(&json);
             // Runs started while it loaded stay first.
@@ -135,10 +149,9 @@ pub(crate) fn load(ctx: Ctx) {
             });
         }
         let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
-        if !pending.is_empty() {
-            history().update(|h| pending.into_iter().for_each(|r| h.put(r)));
-            save(ctx);
-        }
+        history().update(|h| pending.into_iter().for_each(|r| h.put(r)));
+        // Also keeps runs started while it loaded.
+        save(ctx);
         // This browser's runs from before #108 go to the account (once).
         history().with_untracked(|h| crate::run_book::backfill(ctx, user, h));
     });
@@ -150,7 +163,7 @@ pub(crate) fn remember(ctx: Ctx, entry: RunEntry) {
     let user = ctx
         .account
         .with_value(|a| a.as_ref().filter(|a| !a.is_locked()).map(|a| a.user().id));
-    if user.is_some() && LOADED.with(|l| *l.borrow() == user) {
+    if user.is_some() && READY.with(|r| *r.borrow() == user) {
         history().update(|h| h.put(entry));
         save(ctx);
     } else {
@@ -160,22 +173,45 @@ pub(crate) fn remember(ctx: Ctx, entry: RunEntry) {
     }
 }
 
-/// Saves the history, sealed (best effort).
+/// Runs `f` on `user`'s open account, waiting (up to 15 s) while a sync
+/// has it. `None`: it did not come back, or another account is open.
+async fn with_account<T>(
+    ctx: Ctx,
+    user: Uuid,
+    f: impl Fn(&crate::app::Account) -> Option<T>,
+) -> Option<T> {
+    for _ in 0..150 {
+        let r = ctx.account.with_value(|a| {
+            a.as_ref()
+                .map(|a| (a.user().id == user && !a.is_locked()).then(|| f(a)))
+        });
+        match r {
+            Some(Some(v)) => return v,
+            Some(None) => return None,
+            None if ctx.screen.get_untracked() == crate::app::Screen::SignIn => return None,
+            None => browser::sleep_ms(100).await,
+        }
+    }
+    None
+}
+
+/// Saves the history, sealed (best effort; waits while a sync has the
+/// account). Not before the saved history has been read in.
 fn save(ctx: Ctx) {
-    let Some(user) = LOADED.with(|l| *l.borrow()) else {
+    let Some(user) = READY.with(|r| *r.borrow()) else {
         return;
     };
-    let json = history().with_untracked(|h| h.to_json());
-    let sealed = ctx.account.with_value(|a| {
-        a.as_ref()
-            .filter(|a| a.user().id == user)
-            .and_then(|a| a.seal_local(HISTORY_ID, &json))
-    });
-    if let Some(text) = sealed {
-        leptos::task::spawn_local(async move {
+    leptos::task::spawn_local(async move {
+        // Sealed as it is when the account is free, so the newest state goes.
+        let sealed = with_account(ctx, user, |a| {
+            let json = history().with_untracked(|h| h.to_json());
+            a.seal_local(HISTORY_ID, &json)
+        })
+        .await;
+        if let Some(text) = sealed {
             browser::save(&history_key(user), &text).await;
-        });
-    }
+        }
+    });
 }
 
 /// Forgets this browser's history of `user` (signing out on this device).
@@ -183,6 +219,7 @@ pub(crate) async fn forget(user: Uuid) {
     browser::remove(&history_key(user)).await;
     if LOADED.with(|l| *l.borrow() == Some(user)) {
         LOADED.with(|l| *l.borrow_mut() = None);
+        READY.with(|r| *r.borrow_mut() = None);
         history().set(LocalHistory::default());
         FILES.with(|f| f.borrow_mut().clear());
         PENDING.with(|p| p.borrow_mut().clear());
