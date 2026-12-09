@@ -136,6 +136,8 @@ pub struct Core {
     /// Quick connect with a password or key, not saved (#103): the host
     /// by its "quick:" id, in memory only.
     pub(crate) quick_hosts: Mutex<HashMap<String, Host>>,
+    /// Scripts run on hosts (#19), kept in the files folder.
+    runs: Mutex<crate::runs::Runs>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -166,6 +168,10 @@ pub(crate) fn parse_id(id: &str) -> Result<Uuid, MobileError> {
 }
 
 impl Core {
+    pub(crate) fn runs_state(&self) -> MutexGuard<'_, crate::runs::Runs> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) fn data(&self) -> MutexGuard<'_, AppData> {
         // A panic while holding the lock leaves the data intact (every write
         // is one transaction), so a poisoned lock is still usable.
@@ -305,7 +311,8 @@ impl Core {
     /// files folder. Every workspace starts locked.
     #[uniffi::constructor]
     pub fn open(data_dir: String) -> Result<Arc<Self>, MobileError> {
-        let path = PathBuf::from(data_dir).join(DB_FILE);
+        let dir = PathBuf::from(data_dir);
+        let path = dir.join(DB_FILE);
         let data = AppData::open(&path)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -322,6 +329,7 @@ impl Core {
             on_server: Mutex::default(),
             direct_once: Mutex::default(),
             quick_hosts: Mutex::default(),
+            runs: Mutex::new(crate::runs::Runs::new(dir)),
         }))
     }
 

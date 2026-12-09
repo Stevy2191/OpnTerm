@@ -5427,6 +5427,7 @@ dependencies = [
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",
+ "opnterm-run",
  "opnterm-skin",
  "opnterm-ssh",
  "opnterm-state",
@@ -5441,6 +5442,7 @@ dependencies = [
  "uniffi",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

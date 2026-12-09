@@ -274,6 +274,7 @@ fun ScriptsScreen(state: AppState) {
             ) {
                 note?.let { (t, err) -> NoteLine(t, err) }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !dirty(), onClick = { state.go(Screen.Runs(e.id)) }) { Text("Run on…") }
                     Button(enabled = dirty(), onClick = {
                         val input = ScriptInput(e.id, null, name, description, kind, body, e.profile)
                         call("Saved ${name.trim()}.") { state.core.saveScript(input) }

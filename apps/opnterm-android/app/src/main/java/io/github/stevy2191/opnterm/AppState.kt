@@ -65,6 +65,8 @@ sealed interface Screen {
     data class Docker(val hostId: String) : Screen
     /** The script library (#18); Back returns to Tools. */
     data object Scripts : Screen
+    /** Scripts run on hosts (#19); `scriptId`: start a new run of it. */
+    data class Runs(val scriptId: String?) : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */

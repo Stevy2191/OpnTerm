@@ -26,11 +26,27 @@ desktop app and the web page to offer the same features.
 | #30, #17, #100, #96, #119, #95, #13, #14 | Done and closed (outside the #101 to #117 range, but on main). |
 | #54 | Mostly done (`1cbff05`). Left: MAC from mDNS `_device-info`/HomeKit `id=`, and UPnP `<serialNumber>`. |
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
-| #19, #21 (automation tier 4, #24) | Next, in that order, then #108. Decided (below). |
-| #108 run history | **Not started.** Decided (below). |
+| #19 | Done: desktop, web and phone (Runs). Close once CI is green. |
+| #21 (automation tier 4, #24) | Next, then #108. Decided (below). |
+| #108 run history | **Not started.** Decided (below). #19 already writes its entries (`opnterm_core::run_history`) and keeps them on the device. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
+
+### #19: where the code is
+
+- `crates/opnterm-core/src/run_history.rs`: the run entry (#108's format) and the
+  device's history (last 100 runs, 3 MiB of logs).
+- `crates/opnterm-run`: no I/O. `host.rs` plans a host script (file, command, sudo,
+  Cancel), `device.rs` runs Rhai by replay (the script re-runs with every answer so far
+  when `send` needs a new one; this works in the browser, where nothing can block).
+- I/O: `opnterm-connect/src/script.rs` (desktop and phone, tokio),
+  `opnterm-web-core/src/script.rs` (browser). `SshClient::exec_streamed` streams output
+  and stops on Cancel.
+- UIs: `opnterm-ui` `runs.rs`, `run_dialog.rs`, `runs_view.rs`; web `runs.rs`
+  (`Pane::Runs`); phone `opnterm-mobile/src/runs.rs` and `RunsScreen.kt`.
+- Tests: `opnterm-connect/tests/script.rs` and the phone's `session.rs` (docker),
+  browser `tests/web/w31_runs.py`.
 
 ### #19, #21 and #108: the owner's decisions (2026-12-09)
 

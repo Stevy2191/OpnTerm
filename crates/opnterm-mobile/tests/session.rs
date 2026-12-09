@@ -884,3 +884,123 @@ fn docker_list_act_through_sudo_and_read() {
         .unwrap();
     assert_eq!(said, "Removed unused networks.");
 }
+
+/// Waits until run `id` is over; its detail.
+fn run_over(core: &Core, id: &str) -> opnterm_mobile::RunDetail {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let d = core.run_detail(id.into()).expect("the run");
+        if !d.run.live {
+            return d;
+        }
+        assert!(Instant::now() < deadline, "the run never ended: {d:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn runs_scripts_on_hosts_keeps_files_and_cancels() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let a = host(&core, Some("opnterm"));
+    let b = host(&core, Some("opnterm"));
+    // Runs sign in without asking: trust the host key first.
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(a.clone(), 80, 24, listener).unwrap();
+    connect(&session, &events, None);
+    session.disconnect();
+
+    let hello = core
+        .import_script(
+            None,
+            "hello.sh".into(),
+            b"#!/bin/sh\n# @param who\necho \"hello {who} from $(id -un)\"\n".to_vec(),
+        )
+        .unwrap();
+    let id = core
+        .clone()
+        .start_run(opnterm_mobile::RunInput {
+            script_id: hello.clone(),
+            host_ids: vec![a.clone(), b.clone()],
+            values: [("who".to_string(), "phone".to_string())].into(),
+            sudo: false,
+            sudo_password: None,
+            parallel: 2,
+        })
+        .unwrap();
+    let d = run_over(&core, &id);
+    assert_eq!(d.run.outcome, "Done", "{d:?}");
+    assert_eq!(d.hosts.len(), 2);
+    for h in &d.hosts {
+        assert!(h.log.contains("hello phone from opnterm"), "{}", h.log);
+        assert!(h.summary.contains("exit 0"), "{}", h.summary);
+    }
+    let targets = core.run_targets(hello).unwrap();
+    assert_eq!(targets.len(), 2);
+
+    // A device script: its file is kept on the phone.
+    let grab = core
+        .import_script(
+            None,
+            "grab.rhai".into(),
+            b"let out = send(\"echo rhai-$((40+2))\");\nwrite_file(\"out.txt\", out);\n".to_vec(),
+        )
+        .unwrap();
+    let id = core
+        .clone()
+        .start_run(opnterm_mobile::RunInput {
+            script_id: grab,
+            host_ids: vec![a.clone()],
+            values: Default::default(),
+            sudo: false,
+            sudo_password: None,
+            parallel: 1,
+        })
+        .unwrap();
+    let d = run_over(&core, &id);
+    assert_eq!(d.run.outcome, "Done", "{d:?}");
+    assert_eq!(d.hosts[0].files, vec!["out.txt".to_string()]);
+    let f = core.run_file(id.clone(), 0, "out.txt".into()).unwrap();
+    assert!(String::from_utf8_lossy(&f.bytes).contains("rhai-42"));
+
+    // Cancel.
+    let wait = core
+        .import_script(
+            None,
+            "wait.sh".into(),
+            b"#!/bin/sh\necho started\nsleep 60\n".to_vec(),
+        )
+        .unwrap();
+    let id = core
+        .clone()
+        .start_run(opnterm_mobile::RunInput {
+            script_id: wait,
+            host_ids: vec![a],
+            values: Default::default(),
+            sudo: false,
+            sudo_password: None,
+            parallel: 1,
+        })
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    while !core.run_detail(id.clone()).unwrap().hosts[0]
+        .log
+        .contains("started")
+    {
+        assert!(Instant::now() < deadline, "never started");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    core.cancel_run(id.clone());
+    let d = run_over(&core, &id);
+    assert_eq!(d.run.outcome, "Cancelled", "{d:?}");
+
+    // Kept: a new Core on the same folder lists the three runs.
+    assert_eq!(core.runs().len(), 3);
+    drop(core);
+    let again = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    let runs = again.runs();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[0].outcome, "Cancelled");
+}

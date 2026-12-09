@@ -464,8 +464,41 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with CRLF).
 - Scripts are kept encrypted in the workspace's vault, sync with server workspaces,
   and go in workspace exports and backups. A script may be up to 128 KiB. Host
-  scripts run with the rights of the user OpnTerm signs in as. Running scripts is
-  #19; this release keeps, edits and syncs them.
+  scripts run with the rights of the user OpnTerm signs in as.
+
+**Running scripts on hosts** (#19)
+- **Run on…** in the Scripts tab (the Scripts page, the phone's script editor), or
+  **Run script…** in a host's or folder's menu on the desktop: pick the script, check
+  the hosts (by folder; a folder's box checks all its hosts), fill in its parameters
+  and choose how many hosts run at once (4 by default, up to 32). **Run** starts it and
+  shows it in **Runs** (View > Runs on the desktop, the palette on the web page,
+  **Tools > Runs** on the phone).
+- **Host scripts** (Shell, Bash, PowerShell, Python) run on SSH hosts: the script is
+  copied over SFTP to a hidden file in the home folder, run with its interpreter
+  (`sh`, `bash`, `pwsh` or `powershell`, `python3`) and removed when it ends.
+  Parameters are passed as environment variables, `{name}` in the text is filled in,
+  and PowerShell gets them as `-name value`. **Run with sudo** runs it as root with
+  the host's saved sudo password, or one typed for the hosts without one (sent to sudo
+  on its input, never on the command line). Windows hosts (OpenSSH) run PowerShell and
+  Python scripts.
+- **Device scripts** (Rhai) run on SSH and Telnet hosts, switches and routers
+  included: `send("show running-config")` types a command into a terminal session and
+  returns its output once the prompt is back (pages are turned, a changed prompt such
+  as `(config)#` is followed); `write_file(name, text)` saves a file; `print` adds to
+  the log; `host.name`, `host.address` and `params.<name>` are there. Rhai here has
+  functions (`fn`) but no closures, `import` or clock, and its integers are 64-bit.
+  The files go in
+  `~/OpnTerm Runs/<script> <date>/` on the desktop, are offered as downloads on the
+  web page (while it is open) and kept on the phone until the run is deleted.
+- Each host's output shows as it comes, with its state (Queued, Running, Done,
+  Failed, Cancelled), exit status and time. **Cancel** stops every host: queued hosts
+  don't start; on a running host the script's processes are stopped and its file
+  removed. **Run again…** opens the form with the same script and hosts.
+- Runs sign in with saved credentials only and refuse a host key not trusted yet
+  (connect once to trust it); the web page asks as for a terminal.
+- The last 100 runs and their output (64 KiB a host) are kept on the device that ran
+  them: `run-history.json` in the data folder on the desktop and the phone, sealed
+  with the account key in the browser. Syncing them to your server (#108) comes later.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

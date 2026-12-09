@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -146,6 +147,9 @@ fun ToolsScreen(state: AppState) {
             Row(Icons.Filled.Code, "Snippets", "Commands to send to a session in one tap") { state.go(Screen.Snippets) }
             Row(Icons.Filled.Description, "Scripts", "Your script library: import, edit and export .sh, .ps1, .py and .rhai files") {
                 state.go(Screen.Scripts)
+            }
+            Row(Icons.Filled.PlayArrow, "Runs", "Run a script on hosts; the runs and their output") {
+                state.go(Screen.Runs(null))
             }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
             Row(Icons.Filled.Dns, "Services", "Start, stop and read the logs of a host's systemd services") {

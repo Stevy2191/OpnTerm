@@ -29,6 +29,9 @@ opnterm-term = { path = "../opnterm-term" }
 # Skins and colour themes (#112): colours only, no .opnskin packages.
 opnterm-skin = { path = "../opnterm-skin", default-features = false }
 opnterm-connect = { path = "../opnterm-connect" }
+# Running scripts on hosts (#19).
+opnterm-run = { path = "../opnterm-run" }
+zeroize.workspace = true
 opnterm-ssh = { path = "../opnterm-ssh" }
 opnterm-wg = { path = "../opnterm-wg" }
 uniffi = { version = "0.33", features = ["cli"] }

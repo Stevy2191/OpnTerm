@@ -17,6 +17,7 @@ mod keys;
 mod look;
 mod networks;
 mod quick;
+mod runs;
 mod screen;
 mod scripts;
 mod server;
@@ -44,6 +45,7 @@ pub use networks::{
     NetworkInfo, NetworkPick, NetworkTone, QrCode, TestStepInfo, UseChoice, network_use_choices,
     preview_network_conf,
 };
+pub use runs::{RunDetail, RunHost, RunInput, RunSummary, RunTargetChoice};
 pub use screen::{Run, Screen, ScreenRow};
 pub use server::{LinkCheck, LinkStep, PairInfo, ServerInfo, WorkspaceInfo, read_pair_code};
 pub use server_sessions::{ServerSessionRow, ServerSessionsInfo};
