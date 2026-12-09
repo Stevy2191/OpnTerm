@@ -262,6 +262,12 @@ impl<T: Transport> WebAccount<T> {
         self.shared.clone()
     }
 
+    /// A second handle to the account key, for calls made alongside this
+    /// account that seal with it (run history, #108). `None` while locked.
+    pub fn vault_handle(&self) -> Option<UnlockedVault> {
+        self.vault.as_ref().map(UnlockedVault::duplicate)
+    }
+
     /// The server ended this session (signed out elsewhere, disabled).
     pub fn is_signed_out(&self) -> bool {
         self.shared.is_signed_out()

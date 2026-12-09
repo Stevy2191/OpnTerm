@@ -133,6 +133,26 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Keeps a finished run of another kind (Docker, Services, a tunnel) in
+/// this computer's history.
+pub fn remember(entry: RunEntry, cx: &mut App) {
+    let r = runs(cx);
+    r.history.put(entry);
+    r.save();
+}
+
+/// Every run kept on this computer, newest first.
+pub fn all(cx: &mut App) -> Vec<RunEntry> {
+    runs(cx).history.runs.clone()
+}
+
+/// Passes run `id` as it is now to its account's book (#108).
+fn publish(id: Uuid, cx: &mut App) {
+    if let Some(e) = runs(cx).history.get(id).cloned() {
+        crate::run_books::record(e, cx);
+    }
+}
+
 fn runs(cx: &mut App) -> &mut ScriptRuns {
     if !cx.has_global::<ScriptRuns>() {
         cx.set_global(ScriptRuns::default());
@@ -183,7 +203,7 @@ pub fn start(data: &Entity<AppData>, req: RunRequest, cx: &mut App) -> Uuid {
     entry.detail = detail(&req);
     entry.workspace = Some(req.workspace);
     entry.script = Some(req.script.id);
-    entry.device = gethostname::gethostname().to_string_lossy().into_owned();
+    entry.device = crate::run_books::device_name();
     let id = entry.id;
     let (stop, _) = watch::channel(false);
     let r = runs(cx);
@@ -198,6 +218,7 @@ pub fn start(data: &Entity<AppData>, req: RunRequest, cx: &mut App) -> Uuid {
         },
     );
     r.save();
+    publish(id, cx);
     schedule(data, id, cx);
     id
 }
@@ -262,6 +283,7 @@ fn finish_if_over(id: Uuid, cx: &mut App) {
     if over {
         r.live.remove(&id);
         r.save();
+        publish(id, cx);
     }
 }
 
@@ -623,6 +645,7 @@ fn record(data: &Entity<AppData>, id: Uuid, index: usize, end: ScriptEnd, cx: &m
         save_files(id, index, files, cx);
     }
     runs(cx).save();
+    publish(id, cx);
     schedule(data, id, cx);
 }
 

@@ -17,6 +17,7 @@ use gpui::{
     prelude::*, px,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::run_history::{Again, RunEntry, RunKind};
 use opnterm_core::services::{
     LogQuery, NO_SYSTEMD_STATUS, NO_SYSTEMD_TEXT, Service, ServiceAction, ServiceDetail,
     ServiceFilter, ServiceState, action_command, action_error, detail_command, detail_rows,
@@ -477,7 +478,22 @@ impl ServicesView {
         self.acting = true;
         self.note = Some((format!("{}\u{2026}", action.label()), false));
         cx.notify();
+        let mut entry = RunEntry::action(
+            RunKind::Service,
+            &format!("{} {}", action.label(), s.name()),
+            self.workspace,
+            self.host,
+            &self.host_name,
+            &crate::run_books::device_name(),
+            Some(Again::Service {
+                unit: s.unit.clone(),
+                action,
+            }),
+            opnterm_state::now_ms(),
+        );
         self.run(cmd, cx, move |v, r, cx| {
+            entry.action_result(&r, opnterm_state::now_ms());
+            crate::run_books::log(entry, cx);
             v.acting = false;
             v.note = Some(match r {
                 Ok((_, Some(0))) | Ok((_, None)) => (action.done_text(&s), false),

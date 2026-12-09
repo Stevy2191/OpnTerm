@@ -488,6 +488,9 @@ impl Ctx {
         self.rev.update(|r| *r += 1);
         crate::welcome::after_unlock(self);
         leptos::task::spawn_local(self.sync());
+        // This browser's runs, sent once to the account's history (#108).
+        crate::runs::load(self);
+        crate::run_book::kick(self);
     }
 
     pub(crate) async fn sync(self) {
@@ -810,6 +813,8 @@ fn watch_activity(ctx: Ctx) {
         vis.forget();
     }
     set_interval(check, Duration::from_secs(15));
+    // Run history (#108): sent and read every minute while unlocked.
+    crate::run_book::start(ctx);
     // Changes from other devices, as the apps pick them up (every minute
     // while unlocked).
     set_interval(

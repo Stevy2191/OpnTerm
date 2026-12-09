@@ -39,6 +39,8 @@ pub enum SnippetsEvent {
         /// "Send and save output" (#17): the snippet, to save what it
         /// prints and remember where.
         save: Option<SnippetId>,
+        /// The snippet sent, for the run history's Run again (#108).
+        snippet: Option<SnippetId>,
     },
 }
 
@@ -172,6 +174,7 @@ impl SnippetsPanel {
         self.menu = None;
         let target = self.target;
         let save = save.then_some(s.id);
+        let snippet = Some(s.id);
         let vars = placeholders(&s.body);
         if vars.is_empty() {
             if let Ok(text) = render(&s.body, &Default::default()) {
@@ -180,6 +183,7 @@ impl SnippetsPanel {
                     text,
                     target,
                     save,
+                    snippet,
                 });
             }
             return;
@@ -200,6 +204,7 @@ impl SnippetsPanel {
                                 text,
                                 target,
                                 save,
+                                snippet,
                             })
                         });
                     }

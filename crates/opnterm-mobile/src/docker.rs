@@ -19,6 +19,9 @@ use opnterm_core::docker::{
     prune_done, resources_command, shell_command, shown_logs, stats_command,
 };
 
+use opnterm_core::run_history::{Again, RunEntry, RunKind};
+use opnterm_state::now_ms;
+
 use crate::core::Core;
 use crate::error::MobileError;
 use crate::session::{Session, SessionListener};
@@ -494,9 +497,19 @@ impl Core {
     ) -> Result<String, MobileError> {
         let action: ContainerAction = action.into();
         let c = Container::from(&container);
+        let entry = self.run_action(
+            RunKind::Docker,
+            &format!("{} {}", action.label(), c.name),
+            &host_id,
+            Some(Again::Container {
+                name: c.name.clone(),
+                action,
+            }),
+        );
         let r = self.docker_run(&session, &host_id, sudo, |a| {
             action_command(action, &c.id, a)
-        })?;
+        });
+        let r = self.log_docker(entry, r)?;
         done(r, || action.done_text(&c))
     }
 
@@ -511,7 +524,17 @@ impl Core {
     ) -> Result<String, MobileError> {
         let action: ProjectAction = action.into();
         let p = Project::from(&project);
-        let r = self.docker_run(&session, &host_id, sudo, |a| project_command(action, &p, a))?;
+        let entry = self.run_action(
+            RunKind::Docker,
+            &format!("{} {}", action.label(), p.name),
+            &host_id,
+            Some(Again::Project {
+                name: p.name.clone(),
+                action,
+            }),
+        );
+        let r = self.docker_run(&session, &host_id, sudo, |a| project_command(action, &p, a));
+        let r = self.log_docker(entry, r)?;
         done(r, || action.done_text(&p))
     }
 
@@ -605,7 +628,14 @@ impl Core {
         kind: DockerResourceKind,
     ) -> Result<String, MobileError> {
         let kind: ResourceKind = kind.into();
-        let r = self.docker_run(&session, &host_id, sudo, |a| Some(prune_command(kind, a)))?;
+        let entry = self.run_action(
+            RunKind::Docker,
+            &format!("Remove unused {}", kind.label().to_lowercase()),
+            &host_id,
+            Some(Again::Prune { kind }),
+        );
+        let r = self.docker_run(&session, &host_id, sudo, |a| Some(prune_command(kind, a)));
+        let r = self.log_docker(entry, r)?;
         let out = r.0.clone();
         done(r, || prune_done(kind, &out))
     }
@@ -630,6 +660,23 @@ impl Core {
 }
 
 impl Core {
+    /// Keeps a Docker change in the run history (#108); passes `r` on.
+    fn log_docker(
+        &self,
+        entry: Option<RunEntry>,
+        r: Result<Ran, MobileError>,
+    ) -> Result<Ran, MobileError> {
+        if let Some(mut e) = entry {
+            let kept = match &r {
+                Ok((out, status, _)) => Ok((out.clone(), *status)),
+                Err(err) => Err(err.to_string()),
+            };
+            e.action_result(&kept, now_ms());
+            self.log_run(e);
+        }
+        r
+    }
+
     /// Runs the command `make` builds; when the user may not use Docker and
     /// a sudo password is saved, through sudo. Returns whether sudo ran it.
     fn docker_run(
@@ -638,7 +685,7 @@ impl Core {
         host_id: &str,
         sudo: bool,
         make: impl Fn(&Access) -> Option<String>,
-    ) -> Result<(String, Option<u32>, bool), MobileError> {
+    ) -> Result<Ran, MobileError> {
         let password = self
             .host_about(host_id)?
             .sudo_password
@@ -658,10 +705,10 @@ impl Core {
     }
 }
 
-fn done(
-    (out, status, _): (String, Option<u32>, bool),
-    text: impl FnOnce() -> String,
-) -> Result<String, MobileError> {
+/// A command's output, exit status, and whether sudo ran it.
+type Ran = (String, Option<u32>, bool);
+
+fn done((out, status, _): Ran, text: impl FnOnce() -> String) -> Result<String, MobileError> {
     match status {
         Some(0) | None => Ok(text()),
         _ => Err(MobileError::Invalid(error_text(&out, status))),

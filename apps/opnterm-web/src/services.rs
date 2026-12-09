@@ -15,6 +15,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use opnterm_web_core::connect::plan;
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
+use opnterm_web_core::core::run_history::{Again, RunKind};
 use opnterm_web_core::core::services::{
     DEFAULT_LOG_LINES, LogQuery, NO_SYSTEMD_STATUS, NO_SYSTEMD_TEXT, Service, ServiceAction,
     ServiceDetail, ServiceFilter, ServiceState, action_command, action_error, detail_command,
@@ -422,10 +423,23 @@ impl Sv {
         self.busy.set(true);
         self.note
             .set(Some((format!("{}\u{2026}", action.label()), false)));
+        let mut entry = crate::run_book::action(
+            self.ctx,
+            RunKind::Service,
+            &format!("{} {}", action.label(), s.name()),
+            self.workspace,
+            self.host,
+            Some(Again::Service {
+                unit: s.unit.clone(),
+                action,
+            }),
+        );
         leptos::task::spawn_local(async move {
             let Some(r) = self.run(cmd).await else {
                 return;
             };
+            entry.action_result(&r, opnterm_web_core::browser::unix_ms());
+            crate::run_book::log(self.ctx, entry);
             self.note.set(Some(match r {
                 Ok((_, Some(0) | None)) => (action.done_text(&s), false),
                 Ok((text, status)) => (action_error(&text, status), true),

@@ -28,6 +28,7 @@ use opnterm_core::docker::{
     prune_done, resources_command, shell_command, shown_logs, stats_command,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::run_history::{Again, RunEntry, RunKind};
 use opnterm_state::AppData;
 
 use crate::dialogs::ConfirmDialog;
@@ -486,17 +487,31 @@ impl DockerView {
     }
 
     /// Runs a command that changes something, says how it went, lists again.
+    /// `title` and `again` are what the run history keeps (#108).
     fn change(
         &mut self,
         make: impl Fn(&Access) -> Option<String> + 'static,
         working: String,
         done: impl FnOnce(&str) -> String + 'static,
+        (title, again): (String, Again),
         cx: &mut Context<Self>,
     ) {
         self.busy = true;
         self.note = Some((working, false));
         cx.notify();
+        let mut entry = RunEntry::action(
+            RunKind::Docker,
+            &title,
+            self.workspace,
+            self.host,
+            &self.host_name,
+            &crate::run_books::device_name(),
+            Some(again),
+            opnterm_state::now_ms(),
+        );
         self.run(make, cx, move |v, r, cx| {
+            entry.action_result(&r, opnterm_state::now_ms());
+            crate::run_books::log(entry, cx);
             v.busy = false;
             v.note = Some(match r {
                 Ok((out, Some(0) | None)) => (done(&out), false),
@@ -522,6 +537,13 @@ impl DockerView {
                 move |a| action_command(action, &id, a),
                 format!("{}\u{2026}", action.label()),
                 move |_| action.done_text(&c2),
+                (
+                    format!("{} {}", action.label(), c.name),
+                    Again::Container {
+                        name: c.name.clone(),
+                        action,
+                    },
+                ),
                 cx,
             );
         });
@@ -534,6 +556,13 @@ impl DockerView {
                 move |a| project_command(action, &p1, a),
                 format!("{} {}\u{2026}", action.label(), p.name),
                 move |_| action.done_text(&p2),
+                (
+                    format!("{} {}", action.label(), p.name),
+                    Again::Project {
+                        name: p.name.clone(),
+                        action,
+                    },
+                ),
                 cx,
             );
         });
@@ -545,6 +574,10 @@ impl DockerView {
                 move |a| Some(prune_command(kind, a)),
                 "Removing\u{2026}".into(),
                 move |out| prune_done(kind, out),
+                (
+                    format!("Remove unused {}", kind.label().to_lowercase()),
+                    Again::Prune { kind },
+                ),
                 cx,
             );
         });

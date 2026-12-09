@@ -292,13 +292,37 @@ impl Core {
             .map(|t| TunnelForward::parse(t))
             .collect::<Result<Vec<_>, _>>()
             .map_err(MobileError::Invalid)?;
-        self.wait(opnterm_sync::level2::set_tunnels(
-            &client,
-            &shared,
-            uuid,
-            &TunnelRequest { forwards },
-        ))
-        .map(|_| ())
+        // The run history (#108): they run on the server, so the entry is
+        // the change.
+        let texts: Vec<String> = forwards.iter().map(|f| f.text()).collect();
+        let title = if texts.is_empty() {
+            "Stop tunnels on the server"
+        } else {
+            "Tunnels on the server"
+        };
+        let entry = self.run_action(
+            opnterm_core::run_history::RunKind::Tunnel,
+            title,
+            &host_id,
+            Some(opnterm_core::run_history::Again::ServerTunnels {
+                forwards: texts.clone(),
+            }),
+        );
+        let r = self
+            .wait(opnterm_sync::level2::set_tunnels(
+                &client,
+                &shared,
+                uuid,
+                &TunnelRequest { forwards },
+            ))
+            .map(|_| ());
+        if let Some(mut e) = entry {
+            e.detail = texts.join(", ");
+            let failed = r.as_ref().err().map(|e| e.to_string());
+            e.action_ended(failed.as_deref(), opnterm_state::now_ms());
+            self.log_run(e);
+        }
+        r
     }
 
     /// Deletes host `host_id`'s credential on the server, with its tunnels

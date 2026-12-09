@@ -35,6 +35,7 @@ pub mod palette;
 pub mod panes;
 pub mod profiles;
 pub mod recover_dialog;
+pub mod run_books;
 pub mod run_dialog;
 pub mod runs;
 pub mod runs_view;

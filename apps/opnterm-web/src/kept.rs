@@ -205,7 +205,9 @@ fn KeptOnServer(part: Part) -> impl IntoView {
     };
     let set_tunnels = move |host: Uuid, forwards: Vec<TunnelForward>| {
         act(Box::new(move |net| {
-            Box::pin(async move { server::set_tunnels(&net, host, forwards).await })
+            Box::pin(
+                async move { crate::run_book::set_server_tunnels(ctx, &net, host, forwards).await },
+            )
         }));
     };
     let forwards_of = move |host: Uuid| -> Vec<TunnelForward> {
@@ -667,7 +669,7 @@ pub fn HostTunnels(host: HostId) -> impl IntoView {
         let Some(net) = net(ctx) else { return };
         busy.set(true);
         leptos::task::spawn_local(async move {
-            let r = server::set_tunnels(&net, host.0, f).await;
+            let r = crate::run_book::set_server_tunnels(ctx, &net, host.0, f).await;
             let _ = busy.try_set(false);
             let _ = error.try_set(r.err());
             load();

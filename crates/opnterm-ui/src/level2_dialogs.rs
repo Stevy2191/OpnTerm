@@ -174,10 +174,17 @@ impl ServerTunnelsDialog {
         };
         self.saving = true;
         cx.notify();
+        let entry = server_tunnels_entry(self);
         cx.spawn(async move |this, cx| {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
+                let mut entry = entry;
+                entry.action_ended(
+                    r.as_ref().err().map(|e| e.user_message()).as_deref(),
+                    opnterm_state::now_ms(),
+                );
+                crate::run_books::log(entry, cx);
                 match r {
                     Ok(_) => {
                         (this.on_saved)(cx);
@@ -192,6 +199,32 @@ impl ServerTunnelsDialog {
         })
         .detach();
     }
+}
+
+/// The run history entry (#108) of setting a host's tunnels on the
+/// server (they run there, so the entry is the change, not the tunnel).
+fn server_tunnels_entry(d: &ServerTunnelsDialog) -> opnterm_core::run_history::RunEntry {
+    use opnterm_core::run_history::{Again, RunEntry, RunKind};
+    let forwards: Vec<String> = d.forwards.iter().map(|f| f.text()).collect();
+    let title = if forwards.is_empty() {
+        "Stop tunnels on the server"
+    } else {
+        "Tunnels on the server"
+    };
+    let mut e = RunEntry::action(
+        RunKind::Tunnel,
+        title,
+        d.ws,
+        opnterm_core::ids::HostId(d.host),
+        &d.name,
+        &crate::run_books::device_name(),
+        Some(Again::ServerTunnels {
+            forwards: forwards.clone(),
+        }),
+        opnterm_state::now_ms(),
+    );
+    e.detail = forwards.join(", ");
+    e
 }
 
 impl Render for ServerTunnelsDialog {

@@ -388,7 +388,8 @@ pub fn grouped<'a>(
     groups
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ContainerAction {
     Start,
     Stop,
@@ -480,7 +481,8 @@ pub fn action_command(action: ContainerAction, id: &str, access: &Access) -> Opt
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProjectAction {
     Up,
     Down,
@@ -978,7 +980,8 @@ fn short_id(id: &str) -> &str {
     &id[..id.len().min(12)]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
     Images,
     Volumes,

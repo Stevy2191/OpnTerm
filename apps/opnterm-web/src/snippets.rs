@@ -18,6 +18,7 @@ use opnterm_web_core::core::destinations::{Destination, Saved};
 use opnterm_web_core::core::ids::SnippetId;
 use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::output_name::{DEFAULT_PATTERN, NameVars, download_name, expand};
+use opnterm_web_core::core::run_history::{Again, RunEntry, RunKind, RunTarget};
 use opnterm_web_core::core::snippets::{
     SendTarget, placeholders, plan_send, preview_lines, render, send_summary, to_wire,
 };
@@ -121,6 +122,51 @@ fn name_vars(ctx: Ctx, terms: Terms, id: u32) -> NameVars {
         }
     }
     vars
+}
+
+/// A snippet's run history entry, with each tab's host index in it.
+type SnippetRun = (RunEntry, Vec<(u32, usize)>);
+
+/// The run history entries (#108) of a snippet typed into terminal tabs
+/// `ids`: one per workspace (an account may hold several), each tab's
+/// host running in it at the index given with the tab.
+fn snippet_entries(
+    ctx: Ctx,
+    terms: Terms,
+    ids: &[u32],
+    name: &str,
+    snippet: SnippetId,
+    detail: &str,
+) -> Vec<SnippetRun> {
+    let now = opnterm_web_core::browser::unix_ms();
+    let mut out: Vec<SnippetRun> = Vec::new();
+    for id in ids {
+        let Some((ws, host)) = terms.tabs.with_untracked(|t| {
+            t.iter()
+                .find(|t| t.id == *id)
+                .map(|t| (t.workspace, t.host))
+        }) else {
+            continue;
+        };
+        let i = match out.iter().position(|(e, _)| e.workspace == Some(ws)) {
+            Some(i) => i,
+            None => {
+                let mut e = RunEntry::new(RunKind::Snippet, name, Vec::new(), now);
+                e.workspace = Some(ws);
+                e.device = crate::run_book::DEVICE.into();
+                e.detail = detail.into();
+                e.again = Some(Again::Snippet { snippet });
+                out.push((e, Vec::new()));
+                out.len() - 1
+            }
+        };
+        let mut t = RunTarget::new(Some(host), &name_vars(ctx, terms, *id).host);
+        t.start(now);
+        let (e, places) = &mut out[i];
+        e.targets.push(t);
+        places.push((*id, e.targets.len() - 1));
+    }
+    out
 }
 
 /// One "Send and save output": what is left and what came of it.
@@ -273,14 +319,26 @@ pub fn SnippetsPanel() -> impl IntoView {
             ..Batch::default()
         }));
         let mut started = 0;
+        // The run history (#108): each tab's host is done when its output is.
+        let ids: Vec<u32> = plan.send_to.iter().map(|t| t.0 as u32).collect();
+        let runs = std::rc::Rc::new(std::cell::RefCell::new(snippet_entries(
+            ctx,
+            terms,
+            &ids,
+            &n.name,
+            n.id,
+            "Typed into the terminal, output saved",
+        )));
         for t in &plan.send_to {
             let id = t.0 as u32;
+            let tab_runs = runs.clone();
             let mut vars = name_vars(ctx, terms, id);
             vars.job = n.name.clone();
             vars.file = OUTPUT_FILE.into();
             let (batch, pattern, to) = (batch.clone(), pattern.clone(), to.clone());
             let done = move |o: opnterm_web_core::capture::Outcome| {
                 let cut = o.ending != opnterm_web_core::capture::Ending::Prompt;
+                tab_done(ctx, &tab_runs, id, Some((&o.text, cut)));
                 let Some(d) = to.clone() else {
                     let r = expand(&pattern, &vars)
                         .map(|p| download_name(&p))
@@ -309,6 +367,8 @@ pub fn SnippetsPanel() -> impl IntoView {
             };
             if terms.start_capture(id, &n.text, done) {
                 started += 1;
+            } else {
+                tab_done(ctx, &runs, id, None);
             }
         }
         if started == 0 {
@@ -322,8 +382,9 @@ pub fn SnippetsPanel() -> impl IntoView {
             format!("Saving the output of {started} tabs\u{2026}")
         });
     };
-    let deliver = move |name: String, text: String, save: Option<SnippetId>| {
-        if let Some(id) = save {
+    let deliver = move |name: String, text: String, snippet: SnippetId, save: bool| {
+        if save {
+            let id = snippet;
             pattern.set(saved_pattern(id));
             dest.set(saved_dest(id));
             naming.set(Some(Naming { id, name, text }));
@@ -344,17 +405,29 @@ pub fn SnippetsPanel() -> impl IntoView {
         let bytes = to_wire(&text);
         let count = plan.send_to.len();
         let needs_confirm = plan.needs_confirm;
+        let question = format!("Send \u{201c}{name}\u{201d} to {count} tabs?");
         let go = move || {
-            let sent = plan
+            let sent: Vec<u32> = plan
                 .send_to
                 .iter()
-                .filter(|t| terms.send_to(t.0 as u32, &bytes))
-                .count();
-            say(send_summary(sent, plan.skipped_disconnected));
+                .map(|t| t.0 as u32)
+                .filter(|t| terms.send_to(*t, &bytes))
+                .collect();
+            // The run history (#108): typed, so no exit code.
+            let now = opnterm_web_core::browser::unix_ms();
+            let typed = "Typed into the terminal";
+            for (mut e, _) in snippet_entries(ctx, terms, &sent, &name, snippet, typed) {
+                for t in &mut e.targets {
+                    t.done(now);
+                }
+                e.finish_if_over(now);
+                crate::run_book::log(ctx, e);
+            }
+            say(send_summary(sent.len(), plan.skipped_disconnected));
         };
         if needs_confirm {
             let q = Ask::new(
-                &format!("Send \u{201c}{name}\u{201d} to {count} tabs?"),
+                &question,
                 "Each tab receives the commands as if you typed them.",
                 "Send",
                 false,
@@ -368,7 +441,7 @@ pub fn SnippetsPanel() -> impl IntoView {
         let vars = placeholders(&s.body);
         if vars.is_empty() {
             if let Ok(text) = render(&s.body, &BTreeMap::new()) {
-                deliver(s.name, text, save.then_some(s.id));
+                deliver(s.name, text, s.id, save);
             }
             return;
         }
@@ -443,7 +516,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                     .map(|(s, vars, save)| {
                         let name = s.name.clone();
                         let body = s.body.clone();
-                        let save = save.then_some(s.id);
+                        let id = s.id;
                         view! {
                             <form
                                 class="vars"
@@ -451,7 +524,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                                     ev.prevent_default();
                                     if let Ok(text) = render(&body, &values.get_untracked()) {
                                         asking.set(None);
-                                        deliver(name.clone(), text, save);
+                                        deliver(name.clone(), text, id, save);
                                     }
                                 }
                             >
@@ -724,4 +797,48 @@ fn save_summary(b: &Batch) -> String {
         note.push_str(&format!(" Could not save: {}.", b.failed.join("; ")));
     }
     note.trim().to_string()
+}
+
+/// Tab `id`'s part of a saved snippet run ended (#108): with its output
+/// and whether it may be cut short, or (`None`) not started. The entry is
+/// kept once every tab is over.
+fn tab_done(
+    ctx: Ctx,
+    runs: &std::rc::Rc<std::cell::RefCell<Vec<SnippetRun>>>,
+    id: u32,
+    output: Option<(&str, bool)>,
+) {
+    let now = opnterm_web_core::browser::unix_ms();
+    let mut finished = None;
+    {
+        let mut runs = runs.borrow_mut();
+        for (e, places) in runs.iter_mut() {
+            let Some((_, i)) = places.iter().find(|(t, _)| *t == id) else {
+                continue;
+            };
+            let t = &mut e.targets[*i];
+            match output {
+                Some((text, cut)) => {
+                    t.append(text);
+                    if cut {
+                        t.error = Some(
+                            "The prompt did not come back: the output may be cut short.".into(),
+                        );
+                    }
+                    t.done(now);
+                }
+                None => t.fail(
+                    "It is still saving the last output, or has disconnected.",
+                    now,
+                ),
+            }
+            e.finish_if_over(now);
+            if e.ended_ms.is_some() {
+                finished = Some(e.clone());
+            }
+        }
+    }
+    if let Some(e) = finished {
+        crate::run_book::log(ctx, e);
+    }
 }

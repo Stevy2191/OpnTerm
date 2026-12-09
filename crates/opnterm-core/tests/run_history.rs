@@ -135,3 +135,50 @@ fn durations_read_well() {
     assert_eq!(duration_text(245_000), "4 min 5 s");
     assert_eq!(duration_text(3_720_000), "1 h 2 min");
 }
+
+#[test]
+fn one_host_actions_and_what_they_keep_for_run_again() {
+    use opnterm_core::docker::ContainerAction;
+    use opnterm_core::ids::{HostId, WorkspaceId};
+    use opnterm_core::run_history::Again;
+    let again = Again::Container {
+        name: "shop-db-1".into(),
+        action: ContainerAction::Stop,
+    };
+    let mut e = RunEntry::action(
+        RunKind::Docker,
+        "Stop shop-db-1",
+        WorkspaceId::new(),
+        HostId::new(),
+        "web-1",
+        "Laptop",
+        Some(again.clone()),
+        1000,
+    );
+    assert_eq!(e.targets[0].state, TargetState::Running);
+    e.action_result(&Ok(("Stopped\n".into(), Some(0))), 1500);
+    assert_eq!(e.outcome(), Outcome::Done);
+    assert_eq!(e.targets[0].log, "Stopped\n");
+    assert_eq!(e.ended_ms, Some(1500));
+
+    let mut f = e.clone();
+    f.targets[0] = RunTarget::new(None, "web-1");
+    f.targets[0].start(0);
+    f.ended_ms = None;
+    f.action_result(&Err("Could not connect".into()), 10);
+    assert_eq!(f.outcome(), Outcome::Failed);
+    assert_eq!(f.targets[0].error.as_deref(), Some("Could not connect"));
+
+    // Round trip, and an action a newer app wrote reads as Other.
+    let back: RunEntry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+    assert_eq!(back.again, Some(again));
+    let mut v = serde_json::to_value(&e).unwrap();
+    v["again"] = serde_json::json!({"do": "teleport", "where": "moon"});
+    let newer: RunEntry = serde_json::from_value(v).unwrap();
+    assert_eq!(newer.again, Some(Again::Other));
+    // Entries from before #108 have none.
+    let mut v = serde_json::to_value(&e).unwrap();
+    v.as_object_mut().unwrap().remove("again");
+    let old: RunEntry = serde_json::from_value(v).unwrap();
+    assert_eq!(old.again, None);
+}

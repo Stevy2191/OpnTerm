@@ -18,6 +18,7 @@ mod keys;
 mod look;
 mod networks;
 mod quick;
+mod run_book;
 mod runs;
 mod screen;
 mod scripts;

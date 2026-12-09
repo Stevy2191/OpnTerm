@@ -466,6 +466,8 @@ struct CaptureJob {
     vars: opnterm_core::output_name::NameVars,
     /// A backup destination (#21) instead of the folder.
     destination: Option<opnterm_core::destinations::Destination>,
+    /// The run history entry (#108) and this tab's host in it.
+    run: Option<(uuid::Uuid, usize)>,
 }
 
 /// One "Send and save output": what is left and what came of it.
@@ -537,6 +539,20 @@ struct ForwardRun {
     statuses: Vec<ForwardStatus>,
     /// Follows the forwards; ends when they stop.
     _watch: Task<()>,
+    /// Its run history entry (#108), until it stops.
+    entry: Option<opnterm_core::run_history::RunEntry>,
+}
+
+/// Why a tab's forwards count as failed when they stop: every one failed.
+fn forwards_failed(statuses: &[ForwardStatus]) -> Option<String> {
+    let mut why = None;
+    for s in statuses {
+        match &s.state {
+            opnterm_core::forward::ForwardState::Failed(w) => why = why.or(Some(w.clone())),
+            _ => return None,
+        }
+    }
+    why
 }
 
 /// How often the gauge and heartbeat status bars redraw.
@@ -555,6 +571,8 @@ struct Shell {
     capture_jobs: HashMap<u64, CaptureJob>,
     capture_batches: HashMap<u64, CaptureBatch>,
     next_capture: u64,
+    /// Snippet runs waiting for their tabs' output (#108).
+    snippet_runs: HashMap<uuid::Uuid, opnterm_core::run_history::RunEntry>,
     /// Hosts opened with quick connect (not saved), by id: their tabs plan
     /// their connections from here.
     quick_hosts: HashMap<HostId, opnterm_core::model::Host>,
@@ -796,6 +814,8 @@ impl Shell {
                 cx.background_executor().timer(SYNC_TICK).await;
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
                     opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
+                    // Run history of server accounts (#108).
+                    opnterm_ui::run_books::tick(&shell.data.clone(), cx);
                     // Dashboard checks: start what is due, follow (un)locks.
                     opnterm_ui::collector_runner::collector_tick(&shell.data.clone(), cx);
                     shell.refresh_networks_line(cx);
@@ -835,6 +855,7 @@ impl Shell {
             capture_jobs: HashMap::new(),
             capture_batches: HashMap::new(),
             next_capture: 0,
+            snippet_runs: HashMap::new(),
             quick_hosts: HashMap::new(),
             files_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
@@ -1268,6 +1289,7 @@ impl Shell {
                             text,
                             target: SendTarget::ThisTab,
                             save: None,
+                            snippet: Some(sn.id),
                         },
                         cx,
                     ),
@@ -1301,7 +1323,9 @@ impl Shell {
             text,
             target,
             save,
+            snippet,
         } = ev;
+        let snippet = *snippet;
         let plan = {
             let terminals = &self.content.terminals;
             plan_send(self.workbench.read(cx), *target, &|t| {
@@ -1325,15 +1349,19 @@ impl Shell {
         if plan.needs_confirm {
             let this = cx.weak_entity();
             let n = plan.send_to.len();
+            let title = format!("Send \u{201c}{name}\u{201d} to {n} tabs?");
+            let name = name.clone();
             let view = cx.new(|cx| {
                 ConfirmDialog::new(
-                    format!("Send \u{201c}{name}\u{201d} to {n} tabs?"),
+                    title,
                     "Each tab receives the commands as if you typed them.",
                     "Send",
                     move |cx| {
-                        let (bytes, plan) = (bytes.clone(), plan.clone());
-                        this.update(cx, |shell, cx| shell.send_to_tabs(&plan, bytes, cx))
-                            .map_err(|_| "The window is gone.".to_string())
+                        let (bytes, plan, name) = (bytes.clone(), plan.clone(), name.clone());
+                        this.update(cx, |shell, cx| {
+                            shell.send_to_tabs(&plan, bytes, (&name, snippet), cx)
+                        })
+                        .map_err(|_| "The window is gone.".to_string())
                     },
                     cx,
                 )
@@ -1341,29 +1369,79 @@ impl Shell {
             });
             self.modals.update(cx, |m, cx| m.show(view, cx));
         } else {
-            self.send_to_tabs(&plan, bytes, cx);
+            self.send_to_tabs(&plan, bytes, (name, snippet), cx);
         }
     }
 
+    /// Types a snippet into the plan's tabs, and keeps that in the run
+    /// history (#108): typed, so no exit code.
     fn send_to_tabs(
         &mut self,
         plan: &opnterm_state::SendPlan,
         bytes: Vec<u8>,
+        (name, snippet): (&str, Option<opnterm_core::ids::SnippetId>),
         cx: &mut Context<Self>,
     ) {
-        let mut sent = 0;
+        let mut sent = Vec::new();
         let mut skipped = plan.skipped_disconnected;
         for tab in &plan.send_to {
             match self.content.terminals.get(tab) {
                 Some(v) if !v.read(cx).is_closed() => {
                     v.read(cx).send_text(bytes.clone());
-                    sent += 1;
+                    sent.push(*tab);
                 }
                 _ => skipped += 1,
             }
         }
-        let note = send_summary(sent, skipped);
+        let now = opnterm_state::now_ms();
+        for (mut e, _) in self.snippet_entries(&sent, name, snippet, cx) {
+            for t in &mut e.targets {
+                t.done(now);
+            }
+            e.finish_if_over(now);
+            opnterm_ui::run_books::log(e, cx);
+        }
+        let note = send_summary(sent.len(), skipped);
         self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
+    }
+
+    /// The run history entries (#108) of a snippet sent to `tabs`: one per
+    /// workspace, so a Local workspace's hosts never go to a server; each
+    /// tab's host is running in its entry, at the index given with it.
+    fn snippet_entries(
+        &self,
+        tabs: &[TabId],
+        name: &str,
+        snippet: Option<opnterm_core::ids::SnippetId>,
+        cx: &App,
+    ) -> Vec<(opnterm_core::run_history::RunEntry, Vec<(TabId, usize)>)> {
+        use opnterm_core::run_history::{Again, RunEntry, RunKind, RunTarget};
+        let now = opnterm_state::now_ms();
+        // Each workspace's entry, with each tab's host index in it.
+        type PerWorkspace = (Option<WorkspaceId>, RunEntry, Vec<(TabId, usize)>);
+        let mut out: Vec<PerWorkspace> = Vec::new();
+        for tab in tabs {
+            let ht = self.host_tabs.get(tab);
+            let ws = ht.map(|h| h.workspace);
+            let i = match out.iter().position(|(w, ..)| *w == ws) {
+                Some(i) => i,
+                None => {
+                    let mut e = RunEntry::new(RunKind::Snippet, name, Vec::new(), now);
+                    e.workspace = ws;
+                    e.device = opnterm_ui::run_books::device_name();
+                    e.detail = "Typed into the terminal".into();
+                    e.again = snippet.map(|snippet| Again::Snippet { snippet });
+                    out.push((ws, e, Vec::new()));
+                    out.len() - 1
+                }
+            };
+            let mut t = RunTarget::new(ht.map(|h| h.host), &self.name_vars(*tab, cx).host);
+            t.start(now);
+            let (_, e, places) = &mut out[i];
+            e.targets.push(t);
+            places.push((*tab, e.targets.len() - 1));
+        }
+        out.into_iter().map(|(_, e, p)| (e, p)).collect()
     }
 
     /// What `{host}` and `{folder}` are for a tab (#17): its host's name
@@ -1457,7 +1535,7 @@ impl Shell {
                     let (plan, text) = (plan.clone(), text.clone());
                     let job = job.clone();
                     let _ = this.update(cx, |shell, cx| {
-                        shell.start_save_output(&plan, &text, &job, place, cx)
+                        shell.start_save_output(&plan, &text, (&job, snippet), place, cx)
                     });
                 },
                 cx,
@@ -1470,7 +1548,7 @@ impl Shell {
         &mut self,
         plan: &opnterm_state::SendPlan,
         text: &str,
-        job: &str,
+        (job, snippet): (&str, opnterm_core::ids::SnippetId),
         place: opnterm_state::output_save::SavePlace,
         cx: &mut Context<Self>,
     ) {
@@ -1503,6 +1581,7 @@ impl Shell {
         let batch = self.next_capture;
         let mut started = 0;
         let mut busy = 0;
+        let mut tags: Vec<(TabId, u64)> = Vec::new();
         for tab in &plan.send_to {
             let Some(view) = self.content.terminals.get(tab).cloned() else {
                 continue;
@@ -1521,8 +1600,10 @@ impl Shell {
                         pattern: place.pattern.clone(),
                         vars,
                         destination: destination.clone(),
+                        run: None,
                     },
                 );
+                tags.push((*tab, tag));
                 started += 1;
             } else {
                 busy += 1;
@@ -1537,6 +1618,19 @@ impl Shell {
             self.snippets
                 .update(cx, |p, cx| p.show_toast(note.into(), cx));
             return;
+        }
+        // Each tab's host in the run history (#108), done when its output is.
+        let tabs: Vec<TabId> = tags.iter().map(|(t, _)| *t).collect();
+        for (mut e, places) in self.snippet_entries(&tabs, job, Some(snippet), cx) {
+            e.detail = "Typed into the terminal, output saved".into();
+            for (tab, i) in places {
+                if let Some((_, tag)) = tags.iter().find(|(t, _)| *t == tab)
+                    && let Some(j) = self.capture_jobs.get_mut(tag)
+                {
+                    j.run = Some((e.id, i));
+                }
+            }
+            self.snippet_runs.insert(e.id, e);
         }
         self.capture_batches.insert(
             batch,
@@ -1570,6 +1664,9 @@ impl Shell {
             return;
         };
         let cut_short = outcome.ending != Ending::Prompt;
+        if let Some((id, i)) = job.run {
+            self.snippet_output(id, i, &outcome.text, cut_short, cx);
+        }
         if let Some(d) = job.destination.clone() {
             // To a backup destination (#21), off the main thread.
             let access = opnterm_ui::destinations::access(self.data.read(cx), &d);
@@ -1608,6 +1705,35 @@ impl Shell {
             })
             .map_err(|e| e.to_string());
         self.capture_saved(job.batch, &job.vars.host, written, cut_short, cx);
+    }
+
+    /// A tab's output for its host in a snippet's run history entry
+    /// (#108); the entry is kept once every host is over.
+    fn snippet_output(
+        &mut self,
+        id: uuid::Uuid,
+        index: usize,
+        text: &str,
+        cut_short: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now = opnterm_state::now_ms();
+        let Some(e) = self.snippet_runs.get_mut(&id) else {
+            return;
+        };
+        if let Some(t) = e.targets.get_mut(index) {
+            t.append(text);
+            if cut_short {
+                t.error = Some("The prompt did not come back: the output may be cut short.".into());
+            }
+            t.done(now);
+        }
+        e.finish_if_over(now);
+        if e.ended_ms.is_some()
+            && let Some(e) = self.snippet_runs.remove(&id)
+        {
+            opnterm_ui::run_books::log(e, cx);
+        }
     }
 
     /// One file of a "Send and save output" is saved (or not): reports
@@ -2044,15 +2170,38 @@ impl Shell {
                 }
             }
         });
+        let entry = self.host_tabs.get(&tab).map(|ht| ht.workspace).map(|ws| {
+            let forwards: Vec<_> = statuses.iter().map(|s| s.forward.clone()).collect();
+            opnterm_ui::run_books::tunnel_started(
+                &self.data.clone(),
+                ws,
+                host,
+                "Port forwards",
+                &forwards,
+                cx,
+            )
+        });
+        if let Some(old) = self.forward_runs.remove(&tab) {
+            self.forwards_over(old, cx);
+        }
         self.forward_runs.insert(
             tab,
             ForwardRun {
                 host,
                 statuses: statuses.clone(),
                 _watch: task,
+                entry,
             },
         );
         self.forwards_changed(tab, Some(statuses), cx);
+    }
+
+    /// A tab's forwards stopped: their run history entry ends (#108).
+    fn forwards_over(&mut self, mut run: ForwardRun, cx: &mut Context<Self>) {
+        if let Some(e) = run.entry.take() {
+            let failed = forwards_failed(&run.statuses);
+            opnterm_ui::run_books::tunnel_stopped(e, failed.as_deref(), cx);
+        }
     }
 
     /// New forward states for `tab`; `None` once they have stopped.
@@ -2071,7 +2220,9 @@ impl Shell {
             }
             None => {
                 // The task ends by itself; dropping it here is fine.
-                self.forward_runs.remove(&tab);
+                if let Some(run) = self.forward_runs.remove(&tab) {
+                    self.forwards_over(run, cx);
+                }
                 self.forwards_elsewhere.retain(|_, owner| *owner != tab);
                 Vec::new()
             }
@@ -2315,7 +2466,17 @@ impl Shell {
         }
         // A closed tab's session ends, which stops its forwards; stop
         // following them now.
-        self.forward_runs.retain(|t, _| open.contains(t));
+        let gone: Vec<TabId> = self
+            .forward_runs
+            .keys()
+            .filter(|t| !open.contains(t))
+            .copied()
+            .collect();
+        for t in gone {
+            if let Some(run) = self.forward_runs.remove(&t) {
+                self.forwards_over(run, cx);
+            }
+        }
         self.forwards_elsewhere
             .retain(|t, owner| open.contains(t) && open.contains(owner));
         self.tunnels.deferring_tabs.retain(|t| open.contains(t));

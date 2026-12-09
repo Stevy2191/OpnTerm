@@ -74,6 +74,8 @@ thread_local! {
     static LIVE: RefCell<HashMap<Uuid, Rc<Live>>> = RefCell::new(HashMap::new());
     /// Device scripts' files, by run and host (this page only).
     static FILES: RefCell<HashMap<(Uuid, usize), Vec<DeviceFile>>> = RefCell::new(HashMap::new());
+    /// Runs kept before the history had loaded (#108), put in once it has.
+    static PENDING: RefCell<Vec<RunEntry>> = const { RefCell::new(Vec::new()) };
     /// The script "Run on…" picked in the Scripts page.
     static PICKED: ArcRwSignal<Option<ScriptId>> = ArcRwSignal::new(None);
 }
@@ -95,7 +97,7 @@ pub(crate) fn open(ctx: Ctx, script: Option<ScriptId>) {
 }
 
 /// Loads the account's history once (after the vault is open).
-fn load(ctx: Ctx) {
+pub(crate) fn load(ctx: Ctx) {
     let Some(user) = ctx
         .account
         .with_value(|a| a.as_ref().filter(|a| !a.is_locked()).map(|a| a.user().id))
@@ -125,7 +127,30 @@ fn load(ctx: Ctx) {
                 }
             });
         }
+        let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        if !pending.is_empty() {
+            history().update(|h| pending.into_iter().for_each(|r| h.put(r)));
+            save(ctx);
+        }
+        // This browser's runs from before #108 go to the account (once).
+        history().with_untracked(|h| crate::run_book::backfill(ctx, user, h));
     });
+}
+
+/// Keeps a finished run of another kind (Docker, Services, a snippet,
+/// tunnels on the server) in this browser's history.
+pub(crate) fn remember(ctx: Ctx, entry: RunEntry) {
+    let user = ctx
+        .account
+        .with_value(|a| a.as_ref().filter(|a| !a.is_locked()).map(|a| a.user().id));
+    if user.is_some() && LOADED.with(|l| *l.borrow() == user) {
+        history().update(|h| h.put(entry));
+        save(ctx);
+    } else {
+        // Saved once the history has loaded, so it is not overwritten.
+        PENDING.with(|p| p.borrow_mut().push(entry));
+        load(ctx);
+    }
 }
 
 /// Saves the history, sealed (best effort).
@@ -153,7 +178,9 @@ pub(crate) async fn forget(user: Uuid) {
         LOADED.with(|l| *l.borrow_mut() = None);
         history().set(LocalHistory::default());
         FILES.with(|f| f.borrow_mut().clear());
+        PENDING.with(|p| p.borrow_mut().clear());
     }
+    crate::run_book::forget();
 }
 
 /// Whether a script of this kind runs on `host`.
@@ -203,11 +230,12 @@ fn start(ctx: Ctx, live: Live) -> Uuid {
     entry.detail = detail.join(", ");
     entry.workspace = Some(live.workspace);
     entry.script = Some(live.script.id);
-    entry.device = "Web".into();
+    entry.device = crate::run_book::DEVICE.into();
     let id = entry.id;
     history().update(|h| h.put(entry));
     LIVE.with(|l| l.borrow_mut().insert(id, Rc::new(live)));
     save(ctx);
+    publish(ctx, id);
     schedule(ctx, id);
     id
 }
@@ -242,6 +270,14 @@ fn finish_if_over(ctx: Ctx, id: Uuid) {
     if over {
         LIVE.with(|l| l.borrow_mut().remove(&id));
         save(ctx);
+        publish(ctx, id);
+    }
+}
+
+/// Passes run `id` as it is now to the account's run history (#108).
+fn publish(ctx: Ctx, id: Uuid) {
+    if let Some(e) = history().with_untracked(|h| h.get(id).cloned()) {
+        crate::run_book::record(ctx, e);
     }
 }
 
@@ -492,6 +528,7 @@ fn host_done(ctx: Ctx, id: Uuid, index: usize, end: ScriptEnd) {
         FILES.with(|f| f.borrow_mut().insert((id, index), files));
     }
     save(ctx);
+    publish(ctx, id);
     schedule(ctx, id);
 }
 

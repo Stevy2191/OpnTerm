@@ -11,7 +11,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ids::{HostId, ScriptId, WorkspaceId};
+use crate::docker::{ContainerAction, ProjectAction, ResourceKind};
+use crate::ids::{HostId, ScriptId, SnippetId, WorkspaceId};
+use crate::services::ServiceAction;
 
 /// Runs kept on the device.
 pub const MAX_RUNS: usize = 100;
@@ -299,8 +301,45 @@ pub struct RunEntry {
     /// Stop starting hosts: Cancel was pressed.
     #[serde(default)]
     pub cancelled: bool,
+    /// What Run again does (scripts use `script` and the targets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
 }
 
+/// What a run did, enough to do it again (#108). Never holds a secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Again {
+    /// A snippet typed into the hosts' terminals.
+    Snippet {
+        snippet: SnippetId,
+    },
+    Container {
+        name: String,
+        action: ContainerAction,
+    },
+    Project {
+        name: String,
+        action: ProjectAction,
+    },
+    Prune {
+        kind: ResourceKind,
+    },
+    Service {
+        unit: String,
+        action: ServiceAction,
+    },
+    /// The host's port forwards, running without a tab.
+    Tunnel,
+    /// The host's tunnels on the server, set to these forwards
+    /// ("host:port" each; none removes them).
+    ServerTunnels {
+        forwards: Vec<String>,
+    },
+    /// One a newer app wrote.
+    #[serde(other)]
+    Other,
+}
 impl RunEntry {
     pub fn new(kind: RunKind, title: &str, targets: Vec<RunTarget>, now_ms: i64) -> RunEntry {
         RunEntry {
@@ -315,7 +354,61 @@ impl RunEntry {
             ended_ms: None,
             targets,
             cancelled: false,
+            again: None,
         }
+    }
+
+    /// An action on one host (Docker, Services, a tunnel), running from
+    /// `now_ms`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn action(
+        kind: RunKind,
+        title: &str,
+        workspace: WorkspaceId,
+        host: HostId,
+        host_name: &str,
+        device: &str,
+        again: Option<Again>,
+        now_ms: i64,
+    ) -> RunEntry {
+        let mut t = RunTarget::new(Some(host), host_name);
+        t.start(now_ms);
+        let mut e = RunEntry::new(kind, title, vec![t], now_ms);
+        e.workspace = Some(workspace);
+        e.device = device.to_string();
+        e.again = again;
+        e
+    }
+
+    /// Ends a one-host action with how its command went: its output and
+    /// exit status (none: it did not say, taken as done), or why it did not
+    /// run.
+    pub fn action_result(&mut self, result: &Result<(String, Option<u32>), String>, now_ms: i64) {
+        if let Some(t) = self.targets.first_mut() {
+            match result {
+                Ok((out, status)) => {
+                    t.append(out);
+                    match status {
+                        Some(code) => t.exited(Some(i64::from(*code)), now_ms),
+                        None => t.done(now_ms),
+                    }
+                }
+                Err(why) => t.fail(why, now_ms),
+            }
+        }
+        self.finish_if_over(now_ms);
+    }
+
+    /// Ends a one-host action that has no command (a tunnel stopping):
+    /// done, or failed with why.
+    pub fn action_ended(&mut self, failed: Option<&str>, now_ms: i64) {
+        for t in &mut self.targets {
+            match failed {
+                Some(why) => t.fail(why, now_ms),
+                None => t.done(now_ms),
+            }
+        }
+        self.finish_if_over(now_ms);
     }
 
     pub fn outcome(&self) -> Outcome {

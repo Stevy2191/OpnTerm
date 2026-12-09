@@ -249,7 +249,8 @@ pub fn toggle_pin(list: &[String], unit: &str) -> Vec<String> {
 // ----- actions -----
 
 /// What can be done to a service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ServiceAction {
     Start,
     Stop,

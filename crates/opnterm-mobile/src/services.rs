@@ -15,6 +15,9 @@ use opnterm_core::services::{
     parse_logs, parse_services, search_logs, shown_services, toggle_pin, unit_file_command,
 };
 
+use opnterm_core::run_history::{Again, RunKind};
+use opnterm_state::now_ms;
+
 use crate::core::{Core, parse_id};
 use crate::error::MobileError;
 use crate::session::Session;
@@ -283,7 +286,25 @@ impl Core {
         let password = self.host_about(&host_id)?.sudo_password;
         let cmd = action_command(action, &service.unit, password.as_ref().map(|p| p.expose()))
             .ok_or_else(|| bad_unit(&service.unit))?;
-        match session.exec(&cmd)? {
+        let entry = self.run_action(
+            RunKind::Service,
+            &format!("{} {}", action.label(), Service::from(&service).name()),
+            &host_id,
+            Some(Again::Service {
+                unit: service.unit.clone(),
+                action,
+            }),
+        );
+        let r = session.exec(&cmd);
+        if let Some(mut e) = entry {
+            let kept = match &r {
+                Ok(ran) => Ok(ran.clone()),
+                Err(err) => Err(err.to_string()),
+            };
+            e.action_result(&kept, now_ms());
+            self.log_run(e);
+        }
+        match r? {
             (_, Some(0) | None) => Ok(action.done_text(&Service::from(&service))),
             (text, status) => Err(MobileError::Invalid(action_error(&text, status))),
         }

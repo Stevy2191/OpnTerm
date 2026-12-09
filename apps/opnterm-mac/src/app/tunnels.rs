@@ -37,6 +37,8 @@ struct TunnelRun {
     prompter: Arc<GpuiPrompter>,
     /// Follows the tunnel's reports.
     _watch: Task<()>,
+    /// Its run history entry (#108), until it stops.
+    entry: Option<opnterm_core::run_history::RunEntry>,
 }
 
 /// A tunnel about to reconnect asks for its host's current target.
@@ -251,6 +253,17 @@ impl Shell {
                 }
             }
         });
+        let entry = opnterm_ui::run_books::tunnel_started(
+            &self.data.clone(),
+            workspace,
+            host,
+            "Tunnel",
+            &plan.host.settings.forwards,
+            cx,
+        );
+        if let Some(old) = self.tunnels.runs.remove(&host) {
+            tunnel_over(old, None, cx);
+        }
         self.tunnels.runs.insert(
             host,
             TunnelRun {
@@ -260,6 +273,7 @@ impl Shell {
                 report,
                 prompter,
                 _watch: follow,
+                entry: Some(entry),
             },
         );
         self.tunnels_changed(cx);
@@ -268,7 +282,8 @@ impl Shell {
     /// Stops the host's tunnel (or takes a stopped one off the list).
     pub(super) fn stop_tunnel(&mut self, host: HostId, cx: &mut Context<Self>) {
         // Dropping the handle stops it: listeners, connections, SSH.
-        if self.tunnels.runs.remove(&host).is_some() {
+        if let Some(run) = self.tunnels.runs.remove(&host) {
+            tunnel_over(run, None, cx);
             self.tunnels_changed(cx);
         }
     }
@@ -285,7 +300,9 @@ impl Shell {
                     run.handle.nudge();
                 } else {
                     let ws = run.workspace;
-                    self.tunnels.runs.remove(&host);
+                    if let Some(run) = self.tunnels.runs.remove(&host) {
+                        tunnel_over(run, None, cx);
+                    }
                     self.start_tunnel(ws, host, cx);
                 }
             }
@@ -311,6 +328,13 @@ impl Shell {
         let keys = run.prompter.take_trusted_keys();
         if !keys.is_empty() {
             save_trusted_key(&data, run.workspace, keys, cx);
+        }
+        // Stopped for good: its run history entry ends (#108).
+        if let TunnelPhase::Stopped { reason } = &run.report.phase
+            && let Some(e) = run.entry.take()
+        {
+            let reason = reason.clone();
+            opnterm_ui::run_books::tunnel_stopped(e, reason.as_deref(), cx);
         }
         // Stopped by the user: nothing more to show.
         if run.report.phase == (TunnelPhase::Stopped { reason: None }) {
@@ -497,5 +521,13 @@ impl Shell {
             )
         });
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+}
+
+/// A tunnel taken off the list: its run history entry ends, unless it
+/// had already (#108).
+fn tunnel_over(mut run: TunnelRun, failed: Option<&str>, cx: &mut gpui::App) {
+    if let Some(e) = run.entry.take() {
+        opnterm_ui::run_books::tunnel_stopped(e, failed, cx);
     }
 }

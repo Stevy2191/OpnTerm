@@ -855,15 +855,25 @@ class AppState(app: Application) : AndroidViewModel(app) {
      * error message (a missing value), or null when it was sent.
      */
     fun sendSnippet(snippet: SnippetInfo, values: Map<String, String>, targets: List<io.github.stevy2191.opnterm.session.OpenSession>): String? {
+        val sent = mutableListOf<String>()
+        var problem: String? = null
         for (t in targets) {
             val s = t.session ?: continue
             try {
                 s.sendSnippet(snippet.body, values)
+                sent.add(t.host.id)
             } catch (e: Exception) {
-                return e.message ?: e.toString()
+                problem = e.message ?: e.toString()
+                break
             }
         }
-        return null
+        // Kept in the run history (#108).
+        if (sent.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { core.snippetSent(snippet.id, sent) }
+            }
+        }
+        return problem
     }
 
     /** Opens a terminal; with "Start in tmux" on, the running sessions first. */

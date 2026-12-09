@@ -138,6 +138,8 @@ pub struct Core {
     pub(crate) quick_hosts: Mutex<HashMap<String, Host>>,
     /// Scripts run on hosts (#19), kept in the files folder.
     runs: Mutex<crate::runs::Runs>,
+    /// Server accounts' run history (#108).
+    pub(crate) books: Mutex<crate::run_book::Books>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -330,6 +332,7 @@ impl Core {
             direct_once: Mutex::default(),
             quick_hosts: Mutex::default(),
             runs: Mutex::new(crate::runs::Runs::new(dir)),
+            books: Mutex::default(),
         }))
     }
 

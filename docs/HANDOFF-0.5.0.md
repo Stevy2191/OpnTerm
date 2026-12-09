@@ -28,7 +28,7 @@ desktop app and the web page to offer the same features.
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
-| #108 run history | **In progress.** Phase 1 (server and proto) and phase 2 (client core: sealing, the device's copy, sending) done; next: recording snippets, Docker, Services and tunnels in each app and sending them, then the three screens. Decisions below. |
+| #108 run history | **In progress.** Phase 1 (server and proto), phase 2 (client core: sealing, the device's copy, sending) and phase 3 (each app records scripts, snippets, Docker, Services and tunnels and sends them) done; next (phase 4): the three run history screens, Run again, the admin `history_days` setting, docs/FEATURES.md and a browser test. Decisions below. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -124,6 +124,9 @@ desktop app and the web page to offer the same features.
     9. `history_days` in the admin settings, 1 to 365, default 90; lowering it drops
        older entries at once, the rest go in an hourly sweep.
     10. Delete one entry, and "Clear run history" (asks first) on every client.
+  - Which account a run goes to (2026-12-09): the account of the workspace its host
+    is in. Runs on hosts in a Local workspace stay on that device only (Local
+    workspaces never leave the computer).
 
 ### #108: where the code is
 
@@ -148,6 +151,28 @@ desktop app and the web page to offer the same features.
     `history_entries_have_their_own_key`, and `opnterm-server/tests/history_client.rs`
     (two devices of one account against the real server, nothing in clear on the wire
     or in the database).
+- Recording and sending (phase 3):
+  - `opnterm-core` `run_history.rs`: `Again` (what Run again needs, kept in the
+    entry), `RunEntry::action` (one host, running from now), `action_result`,
+    `action_ended`.
+  - `opnterm-sync` `history.rs`: `round` (send what is queued, read the newest page)
+    and `load_older`; neither holds the book's lock across a request.
+  - Desktop: `opnterm-ui` `run_books.rs` (a book per account, saved as
+    `run-history-<account>.json`, rounds from the sync timer: when something is queued,
+    every minute, 30 s after a failure). Hooks: `runs.rs` (scripts), `docker_view.rs`,
+    `services_view.rs`, `level2_dialogs.rs` (server tunnels), and in `opnterm-mac`
+    snippets (typed, or with Save output), tab port forwards and host tunnels (one
+    Running entry until they stop).
+  - Web: `apps/opnterm-web/src/run_book.rs` (the book lives in the page only; sent
+    after each record and every minute; the runs from before #108 go once, marked
+    `runs-sent:<user>` in IndexedDB). Hooks: `runs.rs`, `docker.rs`, `services.rs`,
+    `snippets.rs`, `kept.rs`. `WebAccount::vault_handle` gives the round the key.
+  - Phone: `opnterm-mobile` `run_book.rs` (books saved like the desktop's; a round
+    after each account's sync round). Hooks: `runs.rs`, `docker.rs`, `services.rs`,
+    `server_page.rs` `set_kept_tunnels`, and the new export `snippet_sent`, which
+    Kotlin `AppState.sendSnippet` calls after typing a snippet.
+  - A server that answers 404 (older than 0.5.0) is not asked again until the app or
+    page restarts; its runs stay on the device.
 
 ## Release 0.5.0 (only when every issue is closed)
 

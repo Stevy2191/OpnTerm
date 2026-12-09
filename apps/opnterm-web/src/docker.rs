@@ -26,6 +26,7 @@ use opnterm_web_core::core::docker::{
     prune_done, resources_command, shell_command, shown_logs, stats_command,
 };
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
+use opnterm_web_core::core::run_history::{Again, RunKind};
 use opnterm_web_core::session::{self, CommandConn, Net};
 
 use crate::app::Ctx;
@@ -429,18 +430,30 @@ impl Dk {
     }
 
     /// Runs a command that changes something, says how it went, lists again.
+    /// `title` and `again` are what the run history keeps (#108).
     fn change(
         self,
         make: impl Fn(&Access) -> Option<String> + 'static,
         working: String,
         done: impl FnOnce(&str) -> String + 'static,
+        (title, again): (String, Again),
     ) {
         self.busy.set(true);
         self.note.set(Some((working, false)));
+        let mut entry = crate::run_book::action(
+            self.ctx,
+            RunKind::Docker,
+            &title,
+            self.workspace,
+            self.host,
+            Some(again),
+        );
         leptos::task::spawn_local(async move {
             let Some(r) = self.run(make).await else {
                 return;
             };
+            entry.action_result(&r, opnterm_web_core::browser::unix_ms());
+            crate::run_book::log(self.ctx, entry);
             self.note.set(Some(match r {
                 Ok((out, Some(0) | None)) => (done(&out), false),
                 Ok((out, status)) => (error_text(&out, status), true),
@@ -468,10 +481,18 @@ impl Dk {
         };
         self.asked(action.confirm(&c), action.label(), move || {
             let id = c.id.clone();
+            let kept = (
+                format!("{} {}", action.label(), c.name),
+                Again::Container {
+                    name: c.name.clone(),
+                    action,
+                },
+            );
             self.change(
                 move |a| action_command(action, &id, a),
                 format!("{}\u{2026}", action.label()),
                 move |_| action.done_text(&c),
+                kept,
             );
         });
     }
@@ -479,10 +500,18 @@ impl Dk {
     fn project_action(self, action: ProjectAction, p: Project) {
         self.asked(action.confirm(&p), action.label(), move || {
             let p1 = p.clone();
+            let kept = (
+                format!("{} {}", action.label(), p.name),
+                Again::Project {
+                    name: p.name.clone(),
+                    action,
+                },
+            );
             self.change(
                 move |a| project_command(action, &p1, a),
                 format!("{} {}\u{2026}", action.label(), p.name),
                 move |_| action.done_text(&p),
+                kept,
             );
         });
     }
@@ -493,6 +522,10 @@ impl Dk {
                 move |a| Some(prune_command(kind, a)),
                 "Removing\u{2026}".into(),
                 move |out| prune_done(kind, out),
+                (
+                    format!("Remove unused {}", kind.label().to_lowercase()),
+                    Again::Prune { kind },
+                ),
             );
         });
     }

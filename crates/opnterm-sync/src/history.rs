@@ -226,3 +226,43 @@ pub fn scheduled_entry(run: &ScheduledRun, host_name: Option<&str>) -> RunEntry 
     e.ended_ms = Some(end);
     e
 }
+
+/// Entries read in a [`round`]'s refresh.
+pub const ROUND_PAGE: u32 = 100;
+
+/// One round for an account: sends what `book` has queued, then reads the
+/// newest page into it. The lock is never held across a request, so the
+/// app can record runs meanwhile. Returns how many entries did not open.
+pub async fn round<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    vault: &UnlockedVault,
+    book: &std::sync::Mutex<opnterm_core::run_book::AccountHistory>,
+) -> Result<usize, SyncError> {
+    let lock = || book.lock().unwrap_or_else(|p| p.into_inner());
+    let out = lock().outgoing();
+    if !out.is_empty() {
+        let (sent, err) = send(client, shared, vault, &out).await;
+        lock().sent(&sent);
+        if let Some(e) = err {
+            return Err(e);
+        }
+    }
+    let page = read(client, shared, vault, None, ROUND_PAGE).await?;
+    lock().merge_newest(page.runs, page.more);
+    Ok(page.unreadable)
+}
+
+/// "Load more": the page older than what `book` holds.
+pub async fn load_older<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    vault: &UnlockedVault,
+    book: &std::sync::Mutex<opnterm_core::run_book::AccountHistory>,
+) -> Result<usize, SyncError> {
+    let lock = || book.lock().unwrap_or_else(|p| p.into_inner());
+    let cursor = lock().cursor();
+    let page = read(client, shared, vault, cursor, ROUND_PAGE).await?;
+    lock().merge_older(page.runs, page.more);
+    Ok(page.unreadable)
+}

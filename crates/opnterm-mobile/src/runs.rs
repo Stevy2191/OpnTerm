@@ -89,6 +89,18 @@ impl Runs {
         })
     }
 
+    /// A copy of the phone's history (run history's first send, #108).
+    pub(crate) fn local_copy(&mut self) -> LocalHistory {
+        self.history().clone()
+    }
+
+    /// Keeps a finished action (Docker, Services, a snippet, tunnels on the
+    /// server) in the phone's history.
+    pub(crate) fn remember(&mut self, entry: RunEntry) {
+        self.history().put(entry);
+        self.save();
+    }
+
     fn save(&mut self) {
         let json = self.history().to_json();
         let _ = std::fs::write(self.dir.join(HISTORY_FILE), json);
@@ -354,7 +366,7 @@ impl Core {
         entry.detail = detail.join(", ");
         entry.workspace = Some(ws);
         entry.script = Some(script.id);
-        entry.device = "Phone".into();
+        entry.device = crate::run_book::DEVICE.into();
         let id = entry.id;
         let (stop, _) = watch::channel(false);
         let live = Live {
@@ -400,6 +412,8 @@ impl Core {
             }
         }
         Self::finish_if_over(&mut r, id);
+        drop(r);
+        self.publish_run(id);
     }
 
     /// Deletes a finished run and its files.
@@ -458,8 +472,17 @@ impl Core {
             }
             Self::finish_if_over(&mut r, id);
         }
+        self.publish_run(id);
         for (i, live) in start {
             self.clone().start_host(id, i, live);
+        }
+    }
+
+    /// Passes run `id` as it is now to its account's run history (#108).
+    fn publish_run(&self, id: Uuid) {
+        let entry = self.runs_state().entry(id).cloned();
+        if let Some(e) = entry {
+            self.record_run(e);
         }
     }
 

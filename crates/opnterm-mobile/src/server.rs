@@ -456,7 +456,7 @@ impl Core {
 
     /// After a call with the account's session: stores a rotated refresh
     /// token, or signs the account out here when the server ended it.
-    fn settle(&self, a: AccountId, shared: &SharedSession) {
+    pub(crate) fn settle(&self, a: AccountId, shared: &SharedSession) {
         if shared.is_signed_out() {
             self.signed_out_here(a);
             return;
@@ -469,6 +469,14 @@ impl Core {
                 let _ = data.save_account_session(a, &rec);
             }
         }
+    }
+
+    /// Account `a`'s live session, for calls made alongside its sync.
+    pub(crate) fn live_session(&self, a: AccountId) -> Option<(Arc<Client>, SharedSession)> {
+        self.servers()
+            .live
+            .get(&a)
+            .map(|l| (l.client.clone(), l.shared.clone()))
     }
 
     fn signed_out_here(&self, a: AccountId) {
@@ -844,6 +852,8 @@ impl Core {
         for a in ready {
             match self.round(a) {
                 Ok(report) => {
+                    // Run history (#108) goes with each round.
+                    self.history_round(a);
                     changed |= !report.changed.is_empty() || report.pulled > 0;
                     let mut s = self.servers();
                     let last = s.last.entry(a).or_default();
