@@ -19,6 +19,7 @@ pub mod engine;
 pub mod envelope;
 mod error;
 mod flows;
+pub mod history;
 pub mod level2;
 pub mod merge;
 pub mod passkey;

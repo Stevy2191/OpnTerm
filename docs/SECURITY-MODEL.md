@@ -78,6 +78,13 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   can: see below). It keeps your email, that hash and your
   encrypted vault header (so another computer can sign in and unlock). The header is
   useless without your master password or recovery key.
+- **Run history (from 0.5.0).** What you ran (scripts, snippets, Docker and Services
+  actions, tunnels), with its output, is sealed on your device with a key derived
+  from the account key (HKDF-SHA256, its own key, so an entry can never pass for a
+  vault item) and bound to the entry's id. The server keeps only the id, when the run
+  started, the size and the ciphertext, drops entries after the admin's limit (90
+  days by default), and gives each account only its own. Sudo passwords and other
+  secrets are never put in an entry.
 - **OpnTerm refuses weak settings.** If a server asks for weaker password hashing
   than OpnTerm's default, the app stops before sending anything.
 - **Forgot master password (from 0.4.0).** A server account's recovery key sets a new

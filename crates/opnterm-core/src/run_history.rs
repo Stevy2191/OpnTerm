@@ -225,7 +225,7 @@ pub fn duration_text(ms: i64) -> String {
 
 /// Drops the start of `log` so it is at most `max` bytes (plus the
 /// [`CUT_MARK`]), cutting at a line start where one is near.
-fn trim_log(log: &mut String, max: usize) {
+pub(crate) fn trim_log(log: &mut String, max: usize) {
     if log.len() <= max {
         return;
     }
@@ -397,7 +397,7 @@ impl RunEntry {
             .join(", ")
     }
 
-    fn log_bytes(&self) -> usize {
+    pub(crate) fn log_bytes(&self) -> usize {
         self.targets.iter().map(|t| t.log.len()).sum()
     }
 }

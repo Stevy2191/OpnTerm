@@ -105,6 +105,21 @@ fn item_encrypt_decrypt() {
 }
 
 #[test]
+fn history_entries_have_their_own_key() {
+    let (v, _h, _r) = create_vault("pw", KDF).unwrap();
+    let (other, _h, _r) = create_vault("pw", KDF).unwrap();
+    let id = Uuid::new_v4();
+    let s = v.encrypt_history(id, b"run");
+    assert_eq!(v.decrypt_history(id, &s).unwrap(), b"run");
+    // Not for another entry, another account, or as a synced item.
+    assert!(v.decrypt_history(Uuid::new_v4(), &s).is_err());
+    assert!(other.decrypt_history(id, &s).is_err());
+    assert!(v.decrypt_item(id, 0, &s).is_err());
+    let item = v.encrypt_item(id, 0, b"run");
+    assert!(v.decrypt_history(id, &item).is_err());
+}
+
+#[test]
 fn autolock_after_timeout() {
     let t0 = Instant::now();
     let mut a = AutoLock::new(Duration::from_secs(15 * 60));

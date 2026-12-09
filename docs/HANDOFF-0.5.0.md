@@ -28,7 +28,7 @@ desktop app and the web page to offer the same features.
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
-| #108 run history | **In progress.** Phase 1 (server and proto) done; next: the client sync core, then recording snippets, Docker, Services and tunnels, then the three screens. Decisions below. |
+| #108 run history | **In progress.** Phase 1 (server and proto) and phase 2 (client core: sealing, the device's copy, sending) done; next: recording snippets, Docker, Services and tunnels in each app and sending them, then the three screens. Decisions below. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -135,6 +135,19 @@ desktop app and the web page to offer the same features.
   (`run_history` table), `sessions/schedules.rs` `all_runs`. Tests:
   `tests/history.rs`; the docker test
   `a_scheduled_snippet_runs_and_keeps_its_output_sealed` also checks the run list.
+- Client core (phase 2):
+  - `opnterm-vault` `UnlockedVault::encrypt_history`/`decrypt_history`: an HKDF
+    subkey of the account key ("opnterm run history"), AAD bound to the entry id.
+  - `opnterm-core` `run_book.rs`: `AccountHistory` (the device's copy, newest first;
+    outbox, deletes, clear, `backfill` from `LocalHistory` once, `from_json`/`to_json`
+    with the 500 entry / 20 MiB cache caps and this device's unfinished runs read as
+    cancelled), `fit` (cuts logs to fit 256 KiB), `RunFilter`, `choices`, `merged`.
+  - `opnterm-sync` `history.rs`: `seal`/`open`, `put`/`delete`/`clear`/`page`/`read`,
+    `send` (an `Outgoing` in, a `Sent` out), `scheduled_runs` and `scheduled_entry`.
+  - Tests: `opnterm-core/tests/run_book.rs`, vault `lifecycle.rs`
+    `history_entries_have_their_own_key`, and `opnterm-server/tests/history_client.rs`
+    (two devices of one account against the real server, nothing in clear on the wire
+    or in the database).
 
 ## Release 0.5.0 (only when every issue is closed)
 

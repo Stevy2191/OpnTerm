@@ -161,6 +161,33 @@ impl UnlockedVault {
     ) -> Result<Vec<u8>, VaultError> {
         open(&self.account_key, &item_aad(id, version), sealed)
     }
+
+    /// Seals a run history entry (#108) with a key of its own, derived
+    /// from the account key, bound to the entry's id: an entry can't pass
+    /// for a synced item, or for another entry.
+    pub fn encrypt_history(&self, id: Uuid, plaintext: &[u8]) -> Vec<u8> {
+        seal(&self.history_key(), &history_aad(id), plaintext)
+    }
+
+    pub fn decrypt_history(&self, id: Uuid, sealed: &[u8]) -> Result<Vec<u8>, VaultError> {
+        open(&self.history_key(), &history_aad(id), sealed)
+    }
+
+    fn history_key(&self) -> Key32 {
+        let mut out = Zeroizing::new([0u8; 32]);
+        hkdf::Hkdf::<sha2::Sha256>::new(None, self.account_key.as_bytes())
+            .expand(HISTORY_INFO, out.as_mut())
+            .expect("32 bytes is a valid HKDF-SHA256 output length");
+        Key32::from_bytes(*out)
+    }
+}
+
+const HISTORY_INFO: &[u8] = b"opnterm run history";
+
+fn history_aad(id: Uuid) -> Vec<u8> {
+    let mut aad = b"opnterm run history v1".to_vec();
+    aad.extend_from_slice(id.as_bytes());
+    aad
 }
 
 /// Source of unlock credentials (password now; biometrics later).
