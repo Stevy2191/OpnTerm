@@ -228,6 +228,9 @@ pub struct Settings {
     pub unlock_animation: UnlockAnimation,
     /// Where each snippet's saved output goes (#17), this computer only.
     pub snippet_output: crate::output_save::OutputPrefs,
+    /// Folder backup destinations (#21): a path means nothing on another
+    /// device, so they are kept here, not in the vault.
+    pub folder_destinations: Vec<opnterm_core::destinations::Destination>,
 }
 
 impl Default for Settings {
@@ -270,6 +273,7 @@ impl Default for Settings {
             dashboard: DashboardPrefs::default(),
             discovery: DiscoveryPrefs::default(),
             snippet_output: Default::default(),
+            folder_destinations: Vec::new(),
             unlock_animation: UnlockAnimation::MatchSkin,
         }
     }
@@ -385,6 +389,7 @@ const KNOWN: &[&str] = &[
     "discovery",
     "unlock_animation",
     "snippet_output",
+    "folder_destinations",
 ];
 
 /// A light or dark theme for "Match system": never "Match system" itself.
@@ -496,6 +501,7 @@ impl SettingsFile {
                 .and_then(Value::as_str)
                 .map_or(d.unlock_animation, UnlockAnimation::from_key),
             snippet_output: crate::output_save::OutputPrefs::from_json(get("snippet_output")),
+            folder_destinations: folder_destinations(get("folder_destinations")),
         };
         let version = get("version")
             .and_then(Value::as_u64)
@@ -564,6 +570,7 @@ impl SettingsFile {
             "discovery": s.discovery.to_json(),
             "unlock_animation": s.unlock_animation.key(),
             "snippet_output": s.snippet_output.to_json(),
+            "folder_destinations": s.folder_destinations,
         });
         if let Value::Object(k) = known {
             obj.extend(k);
@@ -614,4 +621,19 @@ impl Settings {
         self.sidebar_width
             .map_or(SIDEBAR_DEFAULT_WIDTH, clamp_sidebar_width)
     }
+}
+
+/// The most folder destinations kept.
+const MAX_FOLDER_DESTINATIONS: usize = 100;
+
+/// The folder destinations in the file: valid folder ones only.
+fn folder_destinations(v: Option<&Value>) -> Vec<opnterm_core::destinations::Destination> {
+    use opnterm_core::destinations::{Destination, Place, check};
+    v.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| serde_json::from_value::<Destination>(e.clone()).ok())
+        .filter(|d| matches!(d.place, Place::Folder { .. }) && check(d).is_ok())
+        .take(MAX_FOLDER_DESTINATIONS)
+        .collect()
 }

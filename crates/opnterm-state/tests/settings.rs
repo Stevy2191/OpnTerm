@@ -446,3 +446,49 @@ fn the_look_goes_to_and_from_the_account() {
     assert_eq!(other.skin, SkinChoice::Unknown("aurora".into()));
     assert_eq!(other.look().theme, "aurora", "an unknown theme is kept");
 }
+
+/// Folder backup destinations (#21) are kept in the settings file; others
+/// (and broken ones) are not.
+#[test]
+fn folder_destinations_round_trip() {
+    use opnterm_core::destinations::{Keep, Place, new_destination};
+    use opnterm_core::ids::WorkspaceId;
+    let mut f = SettingsFile::parse("{}");
+    let mut d = new_destination(
+        WorkspaceId::new(),
+        "Mounted NAS",
+        Place::Folder {
+            path: "/Volumes/backups".into(),
+        },
+    );
+    d.keep = Keep::Days(90);
+    f.settings.folder_destinations = vec![d.clone()];
+    let back = SettingsFile::parse(&f.to_json());
+    assert_eq!(back.settings.folder_destinations, [d.clone()]);
+
+    let smb = new_destination(
+        WorkspaceId::new(),
+        "SMB",
+        Place::Smb {
+            server: "nas".into(),
+            share: "b".into(),
+            path: String::new(),
+            credential: None,
+        },
+    );
+    let mut relative = d.clone();
+    relative.place = Place::Folder {
+        path: "relative".into(),
+    };
+    let text = serde_json::json!({
+        "folder_destinations": [smb, relative, d, 7]
+    })
+    .to_string();
+    assert_eq!(
+        SettingsFile::parse(&text)
+            .settings
+            .folder_destinations
+            .len(),
+        1
+    );
+}

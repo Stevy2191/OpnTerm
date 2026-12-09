@@ -49,13 +49,22 @@ pub struct RunRequest {
     pub parallel: usize,
     /// Where a device script's files go (a folder per run is made in it).
     pub folder: PathBuf,
+    /// A backup destination (#21) instead: a device script's files, or a
+    /// host script's output when it exits 0, are saved there.
+    pub destination: Option<opnterm_core::destinations::Destination>,
 }
+
+/// The most of a host script's output kept for a destination.
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 
 struct Live {
     request: Arc<RunRequest>,
     stop: watch::Sender<bool>,
     /// The folder this run's files go in, once made.
     out_dir: Option<PathBuf>,
+    /// Each host script's whole output, by host, when it goes to a
+    /// destination (the log keeps only the last 64 KiB).
+    outputs: HashMap<usize, String>,
 }
 
 /// The runs of this computer.
@@ -185,6 +194,7 @@ pub fn start(data: &Entity<AppData>, req: RunRequest, cx: &mut App) -> Uuid {
             request: Arc::new(req),
             stop,
             out_dir: None,
+            outputs: HashMap::new(),
         },
     );
     r.save();
@@ -405,7 +415,17 @@ fn start_host(data: &Entity<AppData>, id: Uuid, index: usize, cx: &mut App) {
                 text.push_str(&more);
             }
             cx.update(|cx| {
-                if let Some(e) = runs(cx).entry_mut(id) {
+                let r = runs(cx);
+                if let Some(l) = r.live.get_mut(&id)
+                    && l.request.destination.is_some()
+                    && l.request.script.kind.on_host()
+                {
+                    let out = l.outputs.entry(index).or_default();
+                    if out.len() < MAX_OUTPUT {
+                        out.push_str(&text);
+                    }
+                }
+                if let Some(e) = r.entry_mut(id) {
                     e.targets[index].append(&text);
                 }
                 cx.refresh_windows();
@@ -424,10 +444,16 @@ fn start_host(data: &Entity<AppData>, id: Uuid, index: usize, cx: &mut App) {
             while let Ok(more) = rx.try_recv() {
                 rest.push_str(&more);
             }
-            if !rest.is_empty()
-                && let Some(e) = runs(cx).entry_mut(id)
-            {
-                e.targets[index].append(&rest);
+            if !rest.is_empty() {
+                let r = runs(cx);
+                if let Some(l) = r.live.get_mut(&id)
+                    && l.request.destination.is_some()
+                {
+                    l.outputs.entry(index).or_default().push_str(&rest);
+                }
+                if let Some(e) = r.entry_mut(id) {
+                    e.targets[index].append(&rest);
+                }
             }
             host_done(&data, id, index, end, cx);
         });
@@ -437,6 +463,141 @@ fn start_host(data: &Entity<AppData>, id: Uuid, index: usize, cx: &mut App) {
 
 /// Host `index` of run `id` ended: record it, save its files, start the next.
 fn host_done(data: &Entity<AppData>, id: Uuid, index: usize, end: ScriptEnd, cx: &mut App) {
+    let (dest, output) = match runs(cx).live.get_mut(&id) {
+        Some(l) => (l.request.destination.clone(), l.outputs.remove(&index)),
+        None => (None, None),
+    };
+    if let Some(d) = dest {
+        let files: Vec<(String, Vec<u8>)> = match &end {
+            ScriptEnd::Wrote(f) => f
+                .iter()
+                .map(|f| (f.name.clone(), f.text.clone().into_bytes()))
+                .collect(),
+            ScriptEnd::Exited(Some(0)) => {
+                vec![(
+                    OUTPUT_FILE.to_string(),
+                    output.unwrap_or_default().into_bytes(),
+                )]
+            }
+            _ => Vec::new(),
+        };
+        if !files.is_empty() {
+            return save_to_destination(data, id, index, end, d, files, cx);
+        }
+    }
+    record(data, id, index, end, cx);
+}
+
+/// `{file}` for a host script's output.
+const OUTPUT_FILE: &str = "output.txt";
+
+/// Saves host `index`'s files to `dest` (the host stays Running until
+/// then), then records how it ended: a failed save fails the host.
+fn save_to_destination(
+    data: &Entity<AppData>,
+    id: Uuid,
+    index: usize,
+    end: ScriptEnd,
+    dest: opnterm_core::destinations::Destination,
+    files: Vec<(String, Vec<u8>)>,
+    cx: &mut App,
+) {
+    let vars = name_vars(data, id, index, cx);
+    let files: Vec<(opnterm_core::output_name::NameVars, Vec<u8>)> = files
+        .into_iter()
+        .map(|(name, bytes)| {
+            let mut v = vars.clone();
+            v.file = name;
+            (v, bytes)
+        })
+        .collect();
+    let name = dest.name.clone();
+    let rx = match crate::destinations::access(data.read(cx), &dest) {
+        Ok(a) => crate::destinations::save_all(cx, dest, a, files),
+        Err(e) => {
+            let (tx, rx) = async_channel::bounded(1);
+            let _ = tx.try_send(Err(e));
+            rx
+        }
+    };
+    let data = data.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let saved = rx
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err("The save stopped.".into()));
+        cx.update(|cx| {
+            let mut failed = None;
+            if let Some(e) = runs(cx).entry_mut(id) {
+                let t = &mut e.targets[index];
+                match saved {
+                    Ok(results) => {
+                        for r in results {
+                            match r {
+                                Ok(s) => t.append(&format!("{name}: {}\n", s.describe())),
+                                Err(err) => {
+                                    t.append(&format!("{name}: {err}\n"));
+                                    failed.get_or_insert(err);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        t.append(&format!("{name}: {err}\n"));
+                        failed = Some(err);
+                    }
+                }
+            }
+            let end = match (failed, end) {
+                (Some(why), _) => ScriptEnd::Failed(why),
+                // Saved there, not on this computer.
+                (None, ScriptEnd::Wrote(_)) => ScriptEnd::Exited(Some(0)),
+                (None, end) => end,
+            };
+            record(&data, id, index, end, cx);
+        });
+    })
+    .detach();
+}
+
+/// What a destination's pattern gets for host `index`: its name and
+/// folders, the script, and now.
+fn name_vars(
+    data: &Entity<AppData>,
+    id: Uuid,
+    index: usize,
+    cx: &App,
+) -> opnterm_core::output_name::NameVars {
+    let now = chrono::Local::now();
+    let mut v = opnterm_core::output_name::NameVars {
+        date: now.format("%Y-%m-%d").to_string(),
+        time: now.format("%H-%M-%S").to_string(),
+        ..Default::default()
+    };
+    let Some(l) = cx.try_global::<ScriptRuns>().and_then(|r| r.live.get(&id)) else {
+        return v;
+    };
+    v.job = l.request.script.name.clone();
+    let Some(host) = l.request.hosts.get(index) else {
+        return v;
+    };
+    if let Some(snap) = data.read(cx).snapshot(l.request.workspace)
+        && let Some(h) = snap.hosts.iter().find(|h| h.id == *host)
+    {
+        v.host = h.name.clone();
+        let mut folders: Vec<String> = opnterm_core::inherit::folder_chain(&snap.folders, h.folder)
+            .into_iter()
+            .map(|f| f.name.clone())
+            .collect();
+        folders.reverse();
+        v.folder = folders;
+    }
+    v
+}
+
+/// Records how host `index` ended, saves a device script's files in the
+/// run's folder, and starts the next host.
+fn record(data: &Entity<AppData>, id: Uuid, index: usize, end: ScriptEnd, cx: &mut App) {
     let now = now_ms();
     let mut files = Vec::new();
     {

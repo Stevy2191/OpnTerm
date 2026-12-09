@@ -456,19 +456,27 @@ impl ToolView {
 }
 
 /// One tab's part of "Send and save output" (#17).
+/// `{file}` for saved command output (#21).
+const OUTPUT_FILE: &str = "output.txt";
+
 struct CaptureJob {
     batch: u64,
     folder: std::path::PathBuf,
     pattern: String,
     vars: opnterm_core::output_name::NameVars,
+    /// A backup destination (#21) instead of the folder.
+    destination: Option<opnterm_core::destinations::Destination>,
 }
 
 /// One "Send and save output": what is left and what came of it.
 #[derive(Default)]
 struct CaptureBatch {
     left: usize,
-    folder: std::path::PathBuf,
-    saved: Vec<std::path::PathBuf>,
+    /// The folder, or the destination's name.
+    place: String,
+    saved: Vec<String>,
+    /// Not saved again: the same as the newest copy (#21).
+    unchanged: usize,
     /// Ended without the prompt coming back (saved anyway).
     no_prompt: usize,
     failed: Vec<String>,
@@ -478,9 +486,14 @@ struct CaptureBatch {
 fn save_output_summary(b: &CaptureBatch) -> String {
     let mut note = match b.saved.as_slice() {
         [] => String::new(),
-        [one] => format!("Saved {}.", one.display()),
-        many => format!("Saved {} files in {}.", many.len(), b.folder.display()),
+        [one] => format!("Saved {one}."),
+        many => format!("Saved {} files in {}.", many.len(), b.place),
     };
+    match b.unchanged {
+        0 => {}
+        1 => note.push_str(" 1 unchanged, not saved again."),
+        n => note.push_str(&format!(" {n} unchanged, not saved again.")),
+    }
     if b.no_prompt > 0 {
         note.push_str(&format!(
             " {} did not show the prompt again, so may be cut short.",
@@ -1420,7 +1433,14 @@ impl Shell {
             ));
         }
         let place = AppSettings::get(cx).snippet_output.place(snippet);
-        let sample = self.name_vars(first, cx);
+        let mut sample = self.name_vars(first, cx);
+        sample.job = name.to_string();
+        sample.file = OUTPUT_FILE.into();
+        let destinations = match self.host_tabs.get(&first) {
+            Some(ht) => opnterm_ui::destinations::listed(self.data.read(cx), ht.workspace, cx),
+            None => AppSettings::get(cx).folder_destinations,
+        };
+        let job = name.to_string();
         let this = cx.weak_entity();
         let text = text.to_string();
         let view = cx.new(|cx| {
@@ -1429,13 +1449,15 @@ impl Shell {
                 targets,
                 place,
                 sample,
+                destinations,
                 move |place, cx| {
                     AppSettings::update_quietly(cx, |s| {
                         s.snippet_output.remember(snippet, place.clone())
                     });
                     let (plan, text) = (plan.clone(), text.clone());
+                    let job = job.clone();
                     let _ = this.update(cx, |shell, cx| {
-                        shell.start_save_output(&plan, &text, place, cx)
+                        shell.start_save_output(&plan, &text, &job, place, cx)
                     });
                 },
                 cx,
@@ -1448,9 +1470,35 @@ impl Shell {
         &mut self,
         plan: &opnterm_state::SendPlan,
         text: &str,
+        job: &str,
         place: opnterm_state::output_save::SavePlace,
         cx: &mut Context<Self>,
     ) {
+        let destination = match place.destination {
+            None => None,
+            Some(id) => {
+                let ws = plan
+                    .send_to
+                    .iter()
+                    .find_map(|t| self.host_tabs.get(t).map(|h| h.workspace));
+                let found = match ws {
+                    Some(ws) => opnterm_ui::destinations::find(self.data.read(cx), ws, id, cx),
+                    None => AppSettings::get(cx)
+                        .folder_destinations
+                        .into_iter()
+                        .find(|d| d.id == id),
+                };
+                match found {
+                    Some(d) => Some(d),
+                    None => {
+                        self.snippets.update(cx, |p, cx| {
+                            p.show_toast("That destination was deleted.".into(), cx)
+                        });
+                        return;
+                    }
+                }
+            }
+        };
         self.next_capture += 1;
         let batch = self.next_capture;
         let mut started = 0;
@@ -1461,7 +1509,9 @@ impl Shell {
             };
             self.next_capture += 1;
             let tag = self.next_capture;
-            let vars = self.name_vars(*tab, cx);
+            let mut vars = self.name_vars(*tab, cx);
+            vars.job = job.to_string();
+            vars.file = OUTPUT_FILE.into();
             if view.update(cx, |v, cx| v.start_capture(tag, text, cx)) {
                 self.capture_jobs.insert(
                     tag,
@@ -1470,6 +1520,7 @@ impl Shell {
                         folder: place.folder.clone().into(),
                         pattern: place.pattern.clone(),
                         vars,
+                        destination: destination.clone(),
                     },
                 );
                 started += 1;
@@ -1491,7 +1542,10 @@ impl Shell {
             batch,
             CaptureBatch {
                 left: started,
-                folder: place.folder.clone().into(),
+                place: match &destination {
+                    Some(d) => d.name.clone(),
+                    None => place.folder.clone(),
+                },
                 ..Default::default()
             },
         );
@@ -1515,28 +1569,76 @@ impl Shell {
         let Some(job) = self.capture_jobs.remove(&tag) else {
             return;
         };
+        let cut_short = outcome.ending != Ending::Prompt;
+        if let Some(d) = job.destination.clone() {
+            // To a backup destination (#21), off the main thread.
+            let access = opnterm_ui::destinations::access(self.data.read(cx), &d);
+            let access = match access {
+                Ok(a) => a,
+                Err(e) => return self.capture_saved(job.batch, &job.vars.host, Err(e), false, cx),
+            };
+            let rx = opnterm_ui::destinations::save_all(
+                cx,
+                d,
+                access,
+                vec![(job.vars.clone(), outcome.text.clone().into_bytes())],
+            );
+            let host = job.vars.host.clone();
+            cx.spawn(async move |this, cx| {
+                let r = match rx.recv().await {
+                    Ok(Ok(mut v)) => v.pop().unwrap_or_else(|| Err("Nothing was saved.".into())),
+                    Ok(Err(e)) => Err(e),
+                    Err(_) => Err("The save stopped.".into()),
+                };
+                let _ = this.update(cx, |shell, cx| {
+                    shell.capture_saved(job.batch, &host, r, cut_short, cx)
+                });
+            })
+            .detach();
+            return;
+        }
         let written = opnterm_core::output_name::expand(&job.pattern, &job.vars)
             .map_err(std::io::Error::other)
             .and_then(|parts| {
                 opnterm_state::output_save::write_output(&job.folder, &parts, &outcome.text)
-            });
-        let Some(b) = self.capture_batches.get_mut(&job.batch) else {
+            })
+            .map(|p| opnterm_core::destinations::Saved::Written {
+                path: p.display().to_string(),
+                removed: Vec::new(),
+            })
+            .map_err(|e| e.to_string());
+        self.capture_saved(job.batch, &job.vars.host, written, cut_short, cx);
+    }
+
+    /// One file of a "Send and save output" is saved (or not): reports
+    /// when the whole batch is done.
+    fn capture_saved(
+        &mut self,
+        batch: u64,
+        host: &str,
+        saved: Result<opnterm_core::destinations::Saved, String>,
+        cut_short: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use opnterm_core::destinations::Saved;
+        let Some(b) = self.capture_batches.get_mut(&batch) else {
             return;
         };
         b.left = b.left.saturating_sub(1);
-        match written {
-            Ok(path) => {
+        match saved {
+            Ok(Saved::Written { path, .. }) => {
                 b.saved.push(path);
-                if outcome.ending != Ending::Prompt {
+                if cut_short {
                     b.no_prompt += 1;
                 }
             }
-            Err(e) => b.failed.push(format!("{}: {e}", job.vars.host)),
+            Ok(Saved::Unchanged { .. }) => b.unchanged += 1,
+            Err(e) => b.failed.push(format!("{host}: {e}")),
         }
         if b.left > 0 {
             return;
         }
-        let Some(b) = self.capture_batches.remove(&job.batch) else {
+        let Some(b) = self.capture_batches.remove(&batch) else {
             return;
         };
         let note = save_output_summary(&b);

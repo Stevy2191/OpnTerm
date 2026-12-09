@@ -51,6 +51,9 @@ pub struct RunDialog {
     sudo_password: Entity<TextField>,
     parallel: usize,
     folder: PathBuf,
+    /// A backup destination (#21) for the files or the output.
+    destination: Option<opnterm_core::ids::DestinationId>,
+    destination_open: bool,
     error: Option<String>,
     focus: FocusHandle,
 }
@@ -103,6 +106,8 @@ impl RunDialog {
             sudo_password,
             parallel: DEFAULT_PARALLEL,
             folder: default_folder(),
+            destination: None,
+            destination_open: false,
             error: None,
             focus: cx.focus_handle(),
         };
@@ -257,6 +262,17 @@ impl RunDialog {
             self.error = Some("Type the sudo password: some of the hosts have none saved.".into());
             return cx.notify();
         }
+        let destination = match self.destination {
+            None => None,
+            Some(id) => match crate::destinations::find(self.data.read(cx), self.workspace, id, cx)
+            {
+                Some(d) => Some(d),
+                None => {
+                    self.error = Some("That destination was deleted.".into());
+                    return cx.notify();
+                }
+            },
+        };
         let req = RunRequest {
             workspace: self.workspace,
             script,
@@ -266,6 +282,7 @@ impl RunDialog {
             sudo_password: (sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
             parallel: self.parallel,
             folder: self.folder.clone(),
+            destination,
         };
         self.sudo_password.update(cx, |f, cx| f.set_text("", cx));
         start(&self.data, req, cx);
@@ -473,7 +490,87 @@ impl Render for RunDialog {
             );
         }
         body = body.child(field("Hosts at once", at_once, &theme));
-        if !script.kind.on_host() {
+        let dests = crate::destinations::listed(self.data.read(cx), self.workspace, cx);
+        let none_label = if script.kind.on_host() {
+            "Nowhere (the output stays in the run's log)"
+        } else {
+            "A folder on this computer"
+        };
+        if !dests.is_empty() {
+            let mut items = vec![DropdownItem::new(
+                none_label.to_string(),
+                self.destination.is_none(),
+                cx.listener(|this, _, _, cx| {
+                    this.destination = None;
+                    this.destination_open = false;
+                    cx.notify();
+                }),
+            )];
+            for d in &dests {
+                let id = d.id;
+                items.push(DropdownItem::new(
+                    format!("{} \u{b7} {}", d.name, d.place.kind_label()),
+                    self.destination == Some(id),
+                    cx.listener(move |this, _, _, cx| {
+                        this.destination = Some(id);
+                        this.destination_open = false;
+                        cx.notify();
+                    }),
+                ));
+            }
+            let chosen = self
+                .destination
+                .and_then(|id| dests.iter().find(|d| d.id == id));
+            let label = chosen.map_or(none_label.to_string(), |d| {
+                format!("{} \u{b7} {}", d.name, d.place.kind_label())
+            });
+            let weak = cx.weak_entity();
+            body = body.child(field(
+                if script.kind.on_host() {
+                    "Save each host's output to"
+                } else {
+                    "Save files to"
+                },
+                dropdown(
+                    "run-destination",
+                    label,
+                    self.destination_open,
+                    true,
+                    items,
+                    cx.listener(|this, _, _, cx| {
+                        this.destination_open = !this.destination_open;
+                        cx.notify();
+                    }),
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.destination_open = false;
+                            cx.notify();
+                        });
+                    },
+                    &theme,
+                ),
+                &theme,
+            ));
+            if let Some(d) = chosen {
+                body = body.child(caption(
+                    if script.kind.on_host() {
+                        format!(
+                            "When the script exits 0, its output is saved as {{file}} = \
+                             output.txt, named by the destination: {}.",
+                            d.pattern
+                        )
+                    } else {
+                        format!(
+                            "Each file the script writes is {{file}}, named by the \
+                             destination: {}.",
+                            d.pattern
+                        )
+                    },
+                    &theme,
+                ));
+            }
+        }
+        if !script.kind.on_host() && self.destination.is_none() {
             body = body.child(field(
                 "Save files in",
                 div()

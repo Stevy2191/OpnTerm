@@ -18,7 +18,8 @@ use crate::dialogs::Dismissed;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
-    ButtonKind, backdrop, button, caption, checkbox, error_text, field, modal_footer, modal_panel,
+    ButtonKind, DropdownItem, backdrop, button, caption, checkbox, dropdown, error_text, field,
+    modal_footer, modal_panel,
 };
 
 /// New or edit snippet.
@@ -493,6 +494,11 @@ pub struct SaveOutputDialog {
     pattern: Entity<TextField>,
     /// The first target's host, for the preview.
     sample: opnterm_core::output_name::NameVars,
+    /// Backup destinations (#21) to save to instead of a folder.
+    destinations: Vec<opnterm_core::destinations::Destination>,
+    /// The one chosen; `None`: the folder below.
+    destination: Option<opnterm_core::ids::DestinationId>,
+    destination_open: bool,
     error: Option<String>,
     on_save: OnPlace,
     _subs: Vec<Subscription>,
@@ -512,9 +518,13 @@ impl SaveOutputDialog {
         targets: String,
         place: opnterm_state::output_save::SavePlace,
         sample: opnterm_core::output_name::NameVars,
+        destinations: Vec<opnterm_core::destinations::Destination>,
         on_save: impl Fn(opnterm_state::output_save::SavePlace, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let destination = place
+            .destination
+            .filter(|id| destinations.iter().any(|d| d.id == *id));
         let folder = cx.new(|cx| {
             TextField::new(&place.folder, cx)
                 .mono()
@@ -540,6 +550,9 @@ impl SaveOutputDialog {
             folder,
             pattern,
             sample,
+            destinations,
+            destination,
+            destination_open: false,
             error: None,
             on_save: Box::new(on_save),
             _subs: subs,
@@ -568,12 +581,31 @@ impl SaveOutputDialog {
         .detach();
     }
 
+    fn chosen(&self) -> Option<&opnterm_core::destinations::Destination> {
+        let id = self.destination?;
+        self.destinations.iter().find(|d| d.id == id)
+    }
+
     fn preview(&self, cx: &App) -> Result<String, String> {
-        let parts = opnterm_core::output_name::expand(self.pattern.read(cx).text(), &self.sample)?;
+        let pattern = match self.chosen() {
+            Some(d) => d.pattern.clone(),
+            None => self.pattern.read(cx).text().to_string(),
+        };
+        let parts = opnterm_core::output_name::expand(&pattern, &self.sample)?;
         Ok(parts.join("/"))
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = self.chosen() {
+            let place = opnterm_state::output_save::SavePlace {
+                folder: self.folder.read(cx).text().trim().to_string(),
+                pattern: self.pattern.read(cx).text().trim().to_string(),
+                destination: Some(d.id),
+            };
+            cx.emit(Dismissed);
+            (self.on_save)(place, cx);
+            return;
+        }
         let folder = self.folder.read(cx).text().trim().to_string();
         if folder.is_empty() {
             self.error = Some("Choose the folder to save in.".into());
@@ -593,6 +625,7 @@ impl SaveOutputDialog {
         let place = opnterm_state::output_save::SavePlace {
             folder,
             pattern: self.pattern.read(cx).text().trim().to_string(),
+            destination: None,
         };
         cx.emit(Dismissed);
         (self.on_save)(place, cx);
@@ -618,8 +651,72 @@ impl Render for SaveOutputDialog {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             )
-            .child(caption(self.targets.to_string(), &theme))
-            .child(field(
+            .child(caption(self.targets.to_string(), &theme));
+        let body = if self.destinations.is_empty() {
+            body
+        } else {
+            let mut items = vec![DropdownItem::new(
+                "A folder on this computer".to_string(),
+                self.destination.is_none(),
+                cx.listener(|this, _, _, cx| {
+                    this.destination = None;
+                    this.destination_open = false;
+                    cx.notify();
+                }),
+            )];
+            for d in &self.destinations {
+                let id = d.id;
+                items.push(DropdownItem::new(
+                    format!("{} \u{b7} {}", d.name, d.place.kind_label()),
+                    self.destination == Some(id),
+                    cx.listener(move |this, _, _, cx| {
+                        this.destination = Some(id);
+                        this.destination_open = false;
+                        this.error = None;
+                        cx.notify();
+                    }),
+                ));
+            }
+            let label = self
+                .chosen()
+                .map_or("A folder on this computer".to_string(), |d| {
+                    format!("{} \u{b7} {}", d.name, d.place.kind_label())
+                });
+            let weak = cx.weak_entity();
+            body.child(field(
+                "Save to",
+                dropdown(
+                    "save-to",
+                    label,
+                    self.destination_open,
+                    true,
+                    items,
+                    cx.listener(|this, _, _, cx| {
+                        this.destination_open = !this.destination_open;
+                        cx.notify();
+                    }),
+                    move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.destination_open = false;
+                            cx.notify();
+                        });
+                    },
+                    &theme,
+                ),
+                &theme,
+            ))
+        };
+        let body = if let Some(d) = self.chosen() {
+            body.child(caption(
+                format!(
+                    "Named by the destination: {}. Its retention and \u{201c}only when \
+                     changed\u{201d} apply.",
+                    d.pattern
+                ),
+                &theme,
+            ))
+        } else {
+            body.child(field(
                 "Folder",
                 div()
                     .flex()
@@ -644,6 +741,8 @@ impl Render for SaveOutputDialog {
                     .to_string(),
                 &theme,
             ))
+        };
+        let body = body
             .child(caption(preview, &theme))
             .children(self.error.clone().map(|e| error_text(e, &theme)));
         backdrop().child(

@@ -19,6 +19,8 @@ pub const MAX_TEXT: usize = 4096;
 pub struct SavePlace {
     pub folder: String,
     pub pattern: String,
+    /// A backup destination (#21) instead of the folder and pattern.
+    pub destination: Option<opnterm_core::ids::DestinationId>,
 }
 
 impl Default for SavePlace {
@@ -26,6 +28,7 @@ impl Default for SavePlace {
         SavePlace {
             folder: String::new(),
             pattern: DEFAULT_PATTERN.to_string(),
+            destination: None,
         }
     }
 }
@@ -84,6 +87,9 @@ impl OutputPrefs {
                 pattern: text("pattern")
                     .filter(|p| !p.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_PATTERN.to_string()),
+                destination: text("destination")
+                    .and_then(|d| uuid::Uuid::parse_str(&d).ok())
+                    .map(opnterm_core::ids::DestinationId),
             };
             out.places.insert(id, (out.next, place));
         }
@@ -96,9 +102,14 @@ impl OutputPrefs {
         v.sort_by_key(|(_, (n, _))| *n);
         Value::Array(
             v.into_iter()
-                .map(
-                    |(id, (_, p))| json!({"snippet": id, "folder": p.folder, "pattern": p.pattern}),
-                )
+                .map(|(id, (_, p))| {
+                    json!({
+                        "snippet": id,
+                        "folder": p.folder,
+                        "pattern": p.pattern,
+                        "destination": p.destination.map(|d| d.0.to_string()),
+                    })
+                })
                 .collect(),
         )
     }
@@ -161,12 +172,21 @@ mod tests {
             SavePlace {
                 folder: "/Users/me/Backups".into(),
                 pattern: "{folder}/{host}/{date}.cfg".into(),
+                destination: None,
             },
         );
-        p.remember(b, SavePlace::default());
+        let nas = opnterm_core::ids::DestinationId(Uuid::from_u128(9));
+        p.remember(
+            b,
+            SavePlace {
+                destination: Some(nas),
+                ..SavePlace::default()
+            },
+        );
         let back = OutputPrefs::from_json(Some(&p.to_json()));
         assert_eq!(back.place(a), p.place(a));
         assert_eq!(back.place(a).folder, "/Users/me/Backups");
+        assert_eq!(back.place(b).destination, Some(nas));
         // Bad entries are skipped.
         let wild =
             json!([{"snippet": "not a uuid"}, {"snippet": a.0.to_string(), "pattern": " "}, 7]);
@@ -195,6 +215,7 @@ mod tests {
                 SavePlace {
                     folder: format!("/f{i}"),
                     pattern: "x".into(),
+                    destination: None,
                 },
             );
         }

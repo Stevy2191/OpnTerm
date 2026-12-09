@@ -1013,7 +1013,10 @@ async fn destinations_reach_a_second_device() {
     let r = a.round(&server).await.unwrap();
     assert_eq!((r.pushed, r.rejected.len()), (2, 0));
     b.round(&server).await.unwrap();
-    assert_eq!(b.repo(ws).destinations().unwrap(), [sftp.clone(), smb.clone()]);
+    assert_eq!(
+        b.repo(ws).destinations().unwrap(),
+        [sftp.clone(), smb.clone()]
+    );
 
     let mut edited = smb.clone();
     edited.keep = Keep::Last(30);

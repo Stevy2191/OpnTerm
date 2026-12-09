@@ -314,18 +314,20 @@ enum Section {
     Terminal,
     Dashboard,
     Networks,
+    Destinations,
     Security,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::General,
         Section::Workspaces,
         Section::Appearance,
         Section::Terminal,
         Section::Dashboard,
         Section::Networks,
+        Section::Destinations,
         Section::Security,
         Section::About,
     ];
@@ -338,6 +340,7 @@ impl Section {
             Section::Terminal => "Terminal",
             Section::Dashboard => "Dashboard",
             Section::Networks => "Networks",
+            Section::Destinations => "Backup destinations",
             Section::Security => "Security",
             Section::About => "About",
         }
@@ -500,6 +503,7 @@ pub struct SettingsView {
     highlight: Entity<HighlightEditor>,
     workspaces: Entity<crate::workspace_settings::WorkspacesPane>,
     networks: Entity<crate::networks::NetworksPane>,
+    destinations: Entity<crate::destinations::DestinationsPane>,
     /// The last skin import/export/delete result.
     skin_note: Option<String>,
     /// Settings > Appearance > Accent colour's hex field (#112).
@@ -522,6 +526,8 @@ impl SettingsView {
         let workspaces = cx.new(|cx| crate::workspace_settings::WorkspacesPane::new(d, m, cx));
         let (d, m) = (data.clone(), modals.clone());
         let networks = cx.new(|cx| crate::networks::NetworksPane::new(d, m, cx));
+        let (d, m) = (data.clone(), modals.clone());
+        let destinations = cx.new(|cx| crate::destinations::DestinationsPane::new(d, m, cx));
         let accent = AppSettings::get(cx).accent.unwrap_or_default();
         let accent_field = cx.new(|cx| TextField::new(&accent, cx).mono().placeholder("#3d7fe0"));
         // A typed colour applies as soon as it is one.
@@ -545,6 +551,7 @@ impl SettingsView {
             highlight: cx.new(HighlightEditor::new),
             workspaces,
             networks,
+            destinations,
             skin_note: None,
             accent_field,
             _accent,
@@ -1691,6 +1698,7 @@ impl Render for SettingsView {
             Section::Terminal => self.terminal(&s, cx, &theme),
             Section::Dashboard => self.dashboard(&s, cx, &theme),
             Section::Networks => div().child(self.networks.clone()),
+            Section::Destinations => div().child(self.destinations.clone()),
             Section::Security => self.security(&s, cx, &theme),
             Section::About => Self::about(&theme),
         };
