@@ -257,9 +257,18 @@ pub fn cancel_command(file: &str, group: Option<u32>, sudo: bool) -> String {
     }
 }
 
+/// The most output kept back while waiting for the process id line.
+const HEAD_LIMIT: usize = 64 * 1024;
+
 /// Reads a host script's output as it comes: takes the process id line
-/// off the start, and turns the bytes into text (a character cut between
-/// two reads waits for the rest).
+/// off, and turns the bytes into text (a character cut between two reads
+/// waits for the rest).
+///
+/// On a POSIX host the script prints that line before it starts, so what
+/// comes before it is sudo's own (the lecture on a first sudo, which goes
+/// to the same stream) and is dropped. Output without the line (sudo
+/// refused the password) comes out at [`HostOutput::finish`]. A Windows
+/// host prints no such line: everything is output as it comes.
 #[derive(Default)]
 pub struct HostOutput {
     head: Vec<u8>,
@@ -272,6 +281,14 @@ pub struct HostOutput {
 }
 
 impl HostOutput {
+    /// For a script run on a host with `os`.
+    pub fn new(os: HostOs) -> HostOutput {
+        HostOutput {
+            past_head: os == HostOs::Windows,
+            ..HostOutput::default()
+        }
+    }
+
     /// The text of `bytes` for the log.
     pub fn feed(&mut self, bytes: &[u8]) -> String {
         if self.past_head {
@@ -279,18 +296,24 @@ impl HostOutput {
         }
         self.head.extend_from_slice(bytes);
         let mark = PID_MARK.as_bytes();
-        let n = self.head.len().min(mark.len());
-        let nl = self.head.iter().position(|b| *b == b'\n');
-        if self.head[..n] != mark[..n] || (nl.is_none() && self.head.len() > 64) {
-            // No marker (a Windows host): everything is output.
-            self.past_head = true;
-            let head = std::mem::take(&mut self.head);
-            return self.text(&head);
-        }
-        let Some(nl) = nl else {
+        let found = self
+            .head
+            .windows(mark.len())
+            .position(|w| w == mark)
+            .and_then(|at| {
+                let nl = self.head[at..].iter().position(|b| *b == b'\n')?;
+                Some((at, at + nl))
+            });
+        let Some((at, nl)) = found else {
+            if self.head.len() > HEAD_LIMIT {
+                // Something else entirely: show it.
+                self.past_head = true;
+                let head = std::mem::take(&mut self.head);
+                return self.text(&head);
+            }
             return String::new();
         };
-        let line = String::from_utf8_lossy(&self.head[..nl]).into_owned();
+        let line = String::from_utf8_lossy(&self.head[at..nl]).into_owned();
         let mut ids = line
             .strip_prefix(PID_MARK)
             .unwrap_or_default()

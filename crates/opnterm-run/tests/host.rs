@@ -165,9 +165,23 @@ fn the_pid_line_is_taken_off_the_output() {
     assert_eq!(o.finish(), "");
 
     // Windows: no marker, all output.
-    let mut o = HostOutput::default();
+    let mut o = HostOutput::new(HostOs::Windows);
     assert_eq!(o.feed(b"@@x"), "@@x");
     assert_eq!(o.pid, None);
+
+    // sudo's lecture on a first sudo comes before the line: dropped.
+    let mut o = HostOutput::new(HostOs::Posix);
+    assert_eq!(
+        o.feed(b"We trust you have received the usual lecture\n\n"),
+        ""
+    );
+    assert_eq!(o.feed(b"@@opnterm-pid 7 6\n0\n"), "0\n");
+    assert_eq!(o.group, Some(6));
+
+    // No line at all (sudo refused the password): all of it at the end.
+    let mut o = HostOutput::new(HostOs::Posix);
+    assert_eq!(o.feed(b"Sorry, try again.\n"), "");
+    assert_eq!(o.finish(), "Sorry, try again.\n");
 }
 
 #[test]

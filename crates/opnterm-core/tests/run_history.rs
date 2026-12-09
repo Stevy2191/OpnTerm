@@ -17,8 +17,8 @@ fn run(n: usize, at: i64) -> RunEntry {
 fn at_most_n_hosts_run_at_once_and_one_failure_stops_nothing() {
     let mut r = run(6, 0);
     assert_eq!(r.startable(4), vec![0, 1, 2, 3]);
-    for i in 0..4 {
-        r.targets[i].start(0);
+    for t in &mut r.targets[..4] {
+        t.start(0);
     }
     assert!(r.startable(4).is_empty());
     r.targets[1].exited(Some(2), 500);

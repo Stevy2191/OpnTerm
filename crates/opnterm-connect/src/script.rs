@@ -108,7 +108,7 @@ async fn run_with_sftp(
     if let Err(e) = remote.put(&p.file, &p.bytes).await {
         return ScriptEnd::Failed(e.to_string());
     }
-    let mut out = HostOutput::default();
+    let mut out = HostOutput::new(os);
     let mut seen = String::new();
     let stdin = p.stdin.as_ref().map_or(&b""[..], |s| s.as_bytes());
     let ran = client
@@ -129,6 +129,7 @@ async fn run_with_sftp(
         .await;
     let rest = out.finish();
     if !rest.is_empty() {
+        seen.push_str(&rest);
         log(rest);
     }
     let end = match ran {
