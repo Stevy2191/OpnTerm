@@ -26,44 +26,28 @@ desktop app and the web page to offer the same features.
 | #30, #17, #100, #96, #119, #95, #13, #14 | Done and closed (outside the #101 to #117 range, but on main). |
 | #54 | Mostly done (`1cbff05`). Left: MAC from mDNS `_device-info`/HomeKit `id=`, and UPnP `<serialNumber>`. |
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
-| #19, #21 (automation tier 4, #24) | Next, in that order, then #108. Open questions for the owner (below). |
-| #108 run history | **Not started.** Blocked on two decisions from the owner (below). Must also record Docker, Services, tunnels, snippet runs and script runs. |
+| #19, #21 (automation tier 4, #24) | Next, in that order, then #108. Decided (below). |
+| #108 run history | **Not started.** Decided (below). |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
 
-### #19 and #21: open questions (ask the owner)
+### #19, #21 and #108: the owner's decisions (2026-12-09)
 
-- #19 Run a script: add the Rhai engine now (design doc section 6.11 puts it in phase 7)?
-  How does #19's device-local history of the last 100 runs relate to #108's
-  cross-device history? Which clients first: desktop, web, phone?
-- #21 Backup destinations: how should SMB be done (which crate, or mounted shares only)?
-
-### #108: open decisions (ask the owner)
-
-The server already keeps **scheduled-snippet runs**, encrypted at rest with its own
-sessions key (`apps/opnterm-server/src/sessions/schedules.rs`). That is server-readable
-and needs server sessions turned on. Normal sync data is end-to-end encrypted per
-account, and the server can't read it.
-
-1. **Storage.**
-   - Option A, proposed: a new end-to-end log. Devices encrypt each entry with the
-     account's key, and the server stores opaque blobs with a timestamp, dropping them
-     after N days (a server setting, 90 by default). Scheduled runs are merged in from
-     the server's run list.
-   - Option B: the server reads the entries and encrypts them at rest with the sessions
-     key, as it does for scheduled runs.
-2. **Who sees what.**
-   - Proposed: each account sees only its own runs, from any of its devices. This fits
-     option A.
-   - Alternative: everyone on the server sees everyone's runs (or admins see all), which
-     needs option B.
-
-When asked, the owner answered "Read last comment", but #108 had no comments on
-2026-12-08. Check the issue for a newer comment before starting.
-
-Not open: Docker and Services actions (#106, #107) exist now, so #108 should add their
-run-history entries along with tunnels and snippet runs.
+- #19 Run a script:
+  - Add the Rhai engine now, so device scripts run.
+  - The run history uses #108's entry format, kept on the device until #108 syncs it.
+  - Desktop, web and phone together.
+- #21 Backup destinations: SMB through a pure-Rust SMB client in the app, so it works
+  without mounting a share and from the phone.
+- #108 Run history:
+  - Storage, option A: a new end-to-end log. Devices encrypt each entry with the
+    account's key, and the server stores opaque blobs with a timestamp, dropping them
+    after N days (a server setting, 90 by default). Scheduled-snippet runs (kept by the
+    server in `apps/opnterm-server/src/sessions/schedules.rs`) are merged in from the
+    server's run list.
+  - Each account sees only its own runs, from any of its devices.
+  - Record Docker and Services actions, tunnels, snippet runs and script runs.
 
 ## Release 0.5.0 (only when every issue is closed)
 
