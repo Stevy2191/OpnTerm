@@ -85,6 +85,16 @@ impl Remote {
         Remote { session }
     }
 
+    /// SFTP on a new channel of `client`, which stays the caller's.
+    #[cfg(feature = "client")]
+    pub async fn on(client: &SshClient) -> Result<Remote, SftpError> {
+        client
+            .open_sftp()
+            .await
+            .map(Remote::from_session)
+            .map_err(|e| SftpError(e.to_string()))
+    }
+
     /// The folder SFTP starts in (normally the user's home folder).
     pub async fn home(&self) -> Result<String, SftpError> {
         self.canonicalize(".").await
@@ -323,6 +333,17 @@ impl Remote {
             paths.push(path);
         }
         Ok(paths)
+    }
+
+    /// Writes `bytes` to the file `path` (created or emptied).
+    pub async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), SftpError> {
+        let mut f = self.open_write(path).await?;
+        f.write_all(bytes)
+            .await
+            .map_err(|e| err("Could not write", path, e))?;
+        f.shutdown()
+            .await
+            .map_err(|e| err("Could not write", path, e))
     }
 
     /// Removes a partly written file after a failed or cancelled upload.

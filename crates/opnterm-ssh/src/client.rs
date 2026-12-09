@@ -60,6 +60,15 @@ pub struct ExecOutput {
     pub status: Option<u32>,
 }
 
+/// How a streamed command ended ([`SshClient::exec_streamed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// It finished, with this exit status (`None`: the server did not say).
+    Exited(Option<u32>),
+    /// The caller stopped it.
+    Stopped,
+}
+
 /// How long a local close waits for the server to confirm the channel close.
 const CLOSE_GRACE: Duration = Duration::from_secs(5);
 /// How long `open_shell` waits for the server to answer the shell request.
@@ -497,6 +506,62 @@ impl SshClient {
         // Finished (the server closed it, or sent everything): no close needed.
         guard.0 = None;
         Ok(out)
+    }
+
+    /// Runs `command` on a new channel (no PTY), sends `stdin` and closes
+    /// it, and hands what it prints (stdout and stderr, as they come) to
+    /// `output`, until it ends or `stop` completes. No time limit: for
+    /// scripts (#19). When stopped, the command is sent TERM and the
+    /// channel closed; the caller stops what it started on the host
+    /// (OpenSSH may not pass the signal on).
+    pub async fn exec_streamed<F, S>(
+        &self,
+        command: &str,
+        stdin: &[u8],
+        mut output: F,
+        stop: S,
+    ) -> Result<StreamEnd, SshError>
+    where
+        F: FnMut(&[u8]) + Send,
+        S: std::future::Future<Output = ()> + Send,
+    {
+        let channel = self.handle.channel_open_session().await?;
+        let (mut read, write) = channel.split();
+        let mut guard = CloseOnDrop(Some(write));
+        if let Some(w) = &guard.0 {
+            w.exec(true, command.as_bytes()).await?;
+            if !stdin.is_empty() {
+                w.data_bytes(Bytes::copy_from_slice(stdin)).await?;
+            }
+            w.eof().await?;
+        }
+        let run = async {
+            let mut status = None;
+            while let Some(msg) = read.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => output(&data),
+                    ChannelMsg::ExtendedData { data, .. } => output(&data),
+                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    ChannelMsg::Failure => {
+                        return Err(SshError::Io("the server refused to run the command".into()));
+                    }
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            Ok(status)
+        };
+        tokio::pin!(run);
+        tokio::pin!(stop);
+        tokio::select! {
+            r = &mut run => {
+                let status = r?;
+                guard.0 = None;
+                Ok(StreamEnd::Exited(status))
+            }
+            // The guard stops the command as it drops.
+            () = &mut stop => Ok(StreamEnd::Stopped),
+        }
     }
 
     /// Opens a `direct-tcpip` channel: the server connects to `host:port`

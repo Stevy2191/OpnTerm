@@ -22,7 +22,7 @@ use opnterm_ssh::agent::detect_agent_sockets;
 use opnterm_ssh::client::{
     ChannelStream, KeyCheck, Prompter, SshAuth, SshClient, SshConnectOptions, SshError,
 };
-pub use opnterm_ssh::client::{ExecOutput, SshClient as Client};
+pub use opnterm_ssh::client::{ExecOutput, SshClient as Client, StreamEnd};
 use opnterm_ssh::forward::{ForwardStream, Forwards};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
@@ -31,6 +31,7 @@ mod away;
 pub mod network;
 pub mod never_prompt;
 pub mod proxy;
+pub mod script;
 pub mod tunnel;
 pub use away::{HEAD_START, Way, last_route, network_changed};
 pub use network::{

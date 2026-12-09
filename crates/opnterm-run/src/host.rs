@@ -21,6 +21,9 @@ use opnterm_core::snippets::render;
 use opnterm_core::tmux::shell_quote;
 use zeroize::Zeroizing;
 
+/// The first line a host script prints: its process id and group.
+pub const PID_MARK: &str = "@@opnterm-pid ";
+
 /// The start of the temporary file's name.
 pub const FILE_PREFIX: &str = ".opnterm-run-";
 
@@ -200,13 +203,21 @@ pub fn plan(
                     }
                 }
             }
+            // The process group first, for Cancel ([`cancel_command`]): of
+            // the shell that becomes the script (under sudo, the one sudo
+            // starts), from `ps`, or `/proc` where `ps` is BusyBox's.
+            let inner = format!(
+                "g=$(ps -o pgid= -p $$ 2>/dev/null || sed 's/.*) //' /proc/$$/stat | cut -d' ' -f3); \
+                 echo \"{PID_MARK}$$ $g\"; exec {run} </dev/null"
+            );
             let body = match sudo {
                 // As root already: no sudo, and nothing reads the password.
                 Some(_) => format!(
-                    "if [ \"$(id -u)\" = 0 ]; then exec {run} </dev/null; \
-                     else exec sudo -S -p '' {run}; fi"
+                    "if [ \"$(id -u)\" = 0 ]; then {inner}; \
+                     else exec sudo -S -p '' sh -c {}; fi",
+                    shell_quote(&inner)
                 ),
-                None => format!("exec {run} </dev/null"),
+                None => inner,
             };
             format!("sh -c {}", shell_quote(&body))
         }
@@ -218,6 +229,118 @@ pub fn plan(
         command,
         stdin,
     })
+}
+
+/// Stops a run that was cancelled and removes its file (POSIX hosts): the
+/// script's process group is sent TERM (OpenSSH does not always pass a
+/// signal on, and what the script started in the background would stay).
+/// `group`: [`HostOutput::group`]. Without it, whatever runs the file is
+/// stopped. With sudo when the run used it: give the password on stdin
+/// again.
+pub fn cancel_command(file: &str, group: Option<u32>, sudo: bool) -> String {
+    let path = shell_quote(&format!("./{file}"));
+    let kill = match group.filter(|g| *g > 1) {
+        Some(g) => format!("kill -TERM -- -{g}"),
+        None => format!("pkill -TERM -f {}", shell_quote(file)),
+    };
+    let body = format!("{kill} 2>/dev/null; rm -f {path}");
+    if sudo {
+        format!(
+            "sh -c {}",
+            shell_quote(&format!(
+                "if [ \"$(id -u)\" = 0 ]; then {body}; else sudo -S -p '' sh -c {}; fi",
+                shell_quote(&body)
+            ))
+        )
+    } else {
+        format!("sh -c {}", shell_quote(&body))
+    }
+}
+
+/// Reads a host script's output as it comes: takes the process id line
+/// off the start, and turns the bytes into text (a character cut between
+/// two reads waits for the rest).
+#[derive(Default)]
+pub struct HostOutput {
+    head: Vec<u8>,
+    past_head: bool,
+    partial: Vec<u8>,
+    /// The script's process id, once read.
+    pub pid: Option<u32>,
+    /// Its process group, once read.
+    pub group: Option<u32>,
+}
+
+impl HostOutput {
+    /// The text of `bytes` for the log.
+    pub fn feed(&mut self, bytes: &[u8]) -> String {
+        if self.past_head {
+            return self.text(bytes);
+        }
+        self.head.extend_from_slice(bytes);
+        let mark = PID_MARK.as_bytes();
+        let n = self.head.len().min(mark.len());
+        let nl = self.head.iter().position(|b| *b == b'\n');
+        if self.head[..n] != mark[..n] || (nl.is_none() && self.head.len() > 64) {
+            // No marker (a Windows host): everything is output.
+            self.past_head = true;
+            let head = std::mem::take(&mut self.head);
+            return self.text(&head);
+        }
+        let Some(nl) = nl else {
+            return String::new();
+        };
+        let line = String::from_utf8_lossy(&self.head[..nl]).into_owned();
+        let mut ids = line
+            .strip_prefix(PID_MARK)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|w| w.parse::<u32>().ok());
+        self.pid = ids.next().flatten();
+        self.group = ids.next().flatten();
+        let rest = self.head.split_off(nl + 1);
+        self.head.clear();
+        self.past_head = true;
+        self.text(&rest)
+    }
+
+    fn text(&mut self, bytes: &[u8]) -> String {
+        self.partial.extend_from_slice(bytes);
+        let buf = std::mem::take(&mut self.partial);
+        let mut out = String::new();
+        let mut rest: &[u8] = &buf;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    break;
+                }
+                Err(e) => {
+                    let (ok, bad) = rest.split_at(e.valid_up_to());
+                    out.push_str(std::str::from_utf8(ok).unwrap_or_default());
+                    match e.error_len() {
+                        Some(n) => {
+                            out.push('\u{fffd}');
+                            rest = &bad[n..];
+                        }
+                        None => {
+                            self.partial = bad.to_vec();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// What is left at the end.
+    pub fn finish(&mut self) -> String {
+        let mut rest = std::mem::take(&mut self.head);
+        rest.append(&mut self.partial);
+        self.past_head = true;
+        String::from_utf8_lossy(&rest).into_owned()
+    }
 }
 
 /// Whether a failed host script's output says sudo wanted a password it

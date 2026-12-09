@@ -48,9 +48,17 @@ fn a_bash_script_with_a_placeholder_and_a_param() {
         String::from_utf8(p.bytes).unwrap(),
         "#!/bin/bash\n# @param image The image\ndocker pull nginx:1\n"
     );
-    assert_eq!(
-        p.command,
-        "sh -c 'exec env '\\''image=nginx:1'\\'' bash ./.opnterm-run-ab12cd34.sh </dev/null'"
+    assert!(
+        p.command.starts_with("sh -c 'g=$(ps -o pgid= -p $$"),
+        "{}",
+        p.command
+    );
+    assert!(
+        p.command.ends_with(
+            "; exec env '\\''image=nginx:1'\\'' bash ./.opnterm-run-ab12cd34.sh </dev/null'"
+        ),
+        "{}",
+        p.command
     );
     assert!(p.stdin.is_none());
 }
@@ -143,4 +151,49 @@ fn sudo_refusals_are_recognised() {
     ));
     assert!(sudo_refused("steve is not in the sudoers file."));
     assert!(!sudo_refused("Pulling nginx"));
+}
+
+#[test]
+fn the_pid_line_is_taken_off_the_output() {
+    use opnterm_run::host::HostOutput;
+    let mut o = HostOutput::default();
+    assert_eq!(o.feed(b"@@opnterm-"), "");
+    assert_eq!(o.feed(b"pid 4242 4240\nhello \xc3"), "hello ");
+    assert_eq!(o.pid, Some(4242));
+    assert_eq!(o.group, Some(4240));
+    assert_eq!(o.feed(b"\xa9\n"), "\u{e9}\n");
+    assert_eq!(o.finish(), "");
+
+    // Windows: no marker, all output.
+    let mut o = HostOutput::default();
+    assert_eq!(o.feed(b"@@x"), "@@x");
+    assert_eq!(o.pid, None);
+}
+
+#[test]
+fn cancel_kills_the_process_group_and_removes_the_file() {
+    use opnterm_run::host::cancel_command;
+    let c = cancel_command(".opnterm-run-1.sh", Some(77), false);
+    assert!(c.contains("kill -TERM -- -77 "), "{c}");
+    assert!(c.contains("rm -f"), "{c}");
+    assert!(!c.contains("sudo"));
+    let c = cancel_command(".opnterm-run-1.sh", None, true);
+    assert!(c.contains("pkill -TERM -f"), "{c}");
+    assert!(c.contains("sudo -S -p"), "{c}");
+}
+
+#[test]
+fn the_command_prints_its_pid_first() {
+    let s = script(ScriptKind::Shell, "true\n");
+    let p = plan(&s, &BTreeMap::new(), HostOs::Posix, None, "1").unwrap();
+    assert!(
+        p.command.contains("echo \"@@opnterm-pid $$ $g\"; exec sh"),
+        "{}",
+        p.command
+    );
+    // Under sudo, the pid comes from the shell sudo starts.
+    let pw = Zeroizing::new("x".to_string());
+    let p = plan(&s, &BTreeMap::new(), HostOs::Posix, Some(&pw), "1").unwrap();
+    assert!(p.command.contains("then g="), "{}", p.command);
+    assert!(p.command.contains("sh -c '\\''g="), "{}", p.command);
 }

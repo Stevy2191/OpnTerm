@@ -5316,7 +5316,9 @@ dependencies = [
  "futures",
  "if-addrs",
  "opnterm-core",
+ "opnterm-highlight",
  "opnterm-metrics",
+ "opnterm-run",
  "opnterm-ssh",
  "opnterm-state",
  "opnterm-telnet",
@@ -5324,6 +5326,7 @@ dependencies = [
  "opnterm-wg",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
