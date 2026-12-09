@@ -245,6 +245,7 @@ async fn two_factor_on_then_off_with(s: &Server) {
         &shared,
         &AdminSettings {
             account_unlock: None,
+            history_days: None,
             registration_open: false,
             require_2fa: true,
             web_client: None,
@@ -293,6 +294,7 @@ async fn admin_with(s: &Server) {
     for (reg, tfa) in [(true, false), (false, true), (false, false)] {
         let want = AdminSettings {
             account_unlock: None,
+            history_days: None,
             registration_open: reg,
             require_2fa: tfa,
             web_client: None,
@@ -330,6 +332,8 @@ async fn admin_with(s: &Server) {
                 account_unlock: Some(false),
                 // And the session limits in force (the defaults, #116).
                 session_limits: Some(DEFAULT_LIMITS),
+                // And how long run history is kept (#108).
+                history_days: Some(opnterm_proto::history::DAYS_DEFAULT),
                 ..want
             }
         );

@@ -150,6 +150,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     sessions::tunnels::start_all(&state).await;
     sessions::monitor::spawn(state.clone());
     sessions::schedules::spawn(state.clone());
+    api::history::spawn(state.clone());
     discovery::spawn(state.clone());
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());

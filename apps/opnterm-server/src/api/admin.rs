@@ -72,6 +72,7 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
         account_unlock: Some(super::passkey::account_unlock_on(c)?),
         // Filled in from the limits in force.
         session_limits: None,
+        history_days: Some(super::history::days(c)?),
     })
 }
 
@@ -118,6 +119,13 @@ pub async fn put_settings(
     }
     if let Some(l) = &req.session_limits {
         l.check().map_err(AppError::bad_request)?;
+    }
+    if req.history_days.is_some_and(|d| {
+        !(opnterm_proto::history::DAYS_MIN..=opnterm_proto::history::DAYS_MAX).contains(&d)
+    }) {
+        return Err(AppError::bad_request(
+            "run history is kept for 1 to 365 days",
+        ));
     }
     if req.account_unlock == Some(true) && state.sessions_key.is_none() {
         return Err(AppError::bad_request(
@@ -186,6 +194,11 @@ pub async fn put_settings(
             if let Some(d) = &req.discovery {
                 crate::discovery::save_settings(&tx, d)?;
             }
+            if let Some(d) = req.history_days {
+                put(super::history::DAYS_SETTING, &d.to_string())?;
+                // A shorter time drops what is now past it at once.
+                super::history::sweep_now(&tx)?;
+            }
             let s = read_settings(&tx, web)?;
             tx.commit()?;
             Ok(s)
@@ -223,7 +236,8 @@ pub async fn put_settings(
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
          server_sessions={}/{} new_accounts={} signin_animation={} update_check={} \
-         remember_days={} monitoring={} device_unlock={} account_unlock={}",
+         remember_days={} monitoring={} device_unlock={} account_unlock={} \
+         history_days={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
@@ -235,7 +249,8 @@ pub async fn put_settings(
         s.remember_days.unwrap_or(0),
         s.monitoring.unwrap_or(true),
         s.device_unlock.unwrap_or(true),
-        s.account_unlock.unwrap_or(false)
+        s.account_unlock.unwrap_or(false),
+        s.history_days.unwrap_or(0)
     );
     if let Some(l) = req_limits {
         tracing::info!(

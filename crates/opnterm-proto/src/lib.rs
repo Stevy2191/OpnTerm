@@ -11,6 +11,7 @@ pub const API_VERSION: u32 = 1;
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 
 pub mod discovery;
+pub mod history;
 pub mod level2;
 pub mod server_sessions;
 
@@ -154,6 +155,12 @@ pub mod paths {
     pub const SERVER_SESSIONS_TUNNELS: &str = "/v1/server-sessions/tunnels";
     /// `GET` the account's scheduled snippets; `POST` a new one.
     pub const SERVER_SESSIONS_SCHEDULES: &str = "/v1/server-sessions/schedules";
+    /// `GET`: the runs of every one of the account's scheduled snippets,
+    /// newest first, without output ([`super::level2::ScheduledRunList`]).
+    pub const SERVER_SESSIONS_RUNS: &str = "/v1/server-sessions/runs";
+    /// `GET` a page of the account's run history ([`super::history::Page`]);
+    /// `DELETE` all of it. `PUT`/`DELETE` one entry at `/v1/history/{id}`.
+    pub const HISTORY: &str = "/v1/history";
     /// `GET`: every account's tunnels (admins).
     pub const ADMIN_TUNNELS: &str = "/v1/admin/tunnels";
     /// `GET`: the latest status and metrics the server collected, with
@@ -406,6 +413,11 @@ pub struct InfoResponse {
     /// key). `None` from a server that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_unlock: Option<bool>,
+    /// Days the server keeps run history (#108; the admin's
+    /// [`AdminSettings::history_days`]). `None` from a server that
+    /// predates run history: apps then keep it on the device only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1019,6 +1031,12 @@ pub struct AdminSettings {
     /// Session limits and idle times (#116). `None` as for the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_limits: Option<server_sessions::Limits>,
+    /// Days run history is kept (#108), [`history::DAYS_MIN`] to
+    /// [`history::DAYS_MAX`]; [`history::DAYS_DEFAULT`] until an admin
+    /// saves one. Lowering it drops older entries at once. `None` as for
+    /// the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_days: Option<u32>,
 }
 
 /// "Remember me" on a server where no admin set its period.

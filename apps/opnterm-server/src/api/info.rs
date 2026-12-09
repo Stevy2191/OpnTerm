@@ -45,6 +45,7 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
         monitoring,
         device_unlock,
         account_unlock,
+        history_days,
     ) = state
         .db
         .call(|c| {
@@ -57,6 +58,7 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
                 crate::sessions::monitoring_on(c)?,
                 super::passkey::device_unlock_on(c)?,
                 super::passkey::account_unlock_on(c)?,
+                super::history::days(c)?,
             ))
         })
         .await?;
@@ -72,5 +74,6 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
         monitoring: Some(monitoring),
         device_unlock: Some(device_unlock),
         account_unlock: Some(account_unlock && state.sessions_key.is_some()),
+        history_days: Some(history_days),
     }))
 }

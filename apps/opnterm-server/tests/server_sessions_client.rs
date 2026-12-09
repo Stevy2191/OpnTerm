@@ -176,6 +176,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
             &shared,
             &AdminSettings {
                 account_unlock: None,
+                history_days: None,
                 session_limits: None,
                 registration_open: false,
                 require_2fa: false,
@@ -315,6 +316,7 @@ async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, store
         shared,
         &AdminSettings {
             account_unlock: None,
+            history_days: None,
             session_limits: None,
             registration_open: false,
             require_2fa: false,

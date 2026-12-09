@@ -372,6 +372,25 @@ pub struct RunList {
     pub runs: Vec<Run>,
 }
 
+/// One run of a scheduled snippet, in the list across schedules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledRun {
+    pub schedule: Uuid,
+    /// The schedule's name (the snippet's).
+    pub name: String,
+    /// The host it ran on.
+    pub host: Uuid,
+    #[serde(flatten)]
+    pub summary: RunSummary,
+}
+
+/// `GET /v1/server-sessions/runs`: newest first, without output (the
+/// schedule's own runs list has it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledRunList {
+    pub runs: Vec<ScheduledRun>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

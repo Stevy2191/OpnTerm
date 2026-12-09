@@ -693,7 +693,8 @@ fn admin_endpoints_require_admin() {
                     "remember_days": 30, "monitoring": true, "device_unlock": true,
                     "account_unlock": false,
                     "session_limits": {"max_per_user": 20, "max_total": 200,
-                                       "idle_hours": 8, "idle_tmux_hours": 24}})
+                                       "idle_hours": 8, "idle_tmux_hours": 24},
+                    "history_days": 90})
         )
     );
     let (st, v) = s.put_auth("/v1/admin/settings", &a, &settings);
@@ -710,6 +711,7 @@ fn admin_endpoints_require_admin() {
     want["account_unlock"] = json!(false);
     want["session_limits"] =
         json!({"max_per_user": 20, "max_total": 200, "idle_hours": 8, "idle_tmux_hours": 24});
+    want["history_days"] = json!(90);
     assert_eq!((st, &v), (200, &want));
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["registration_open"], true);

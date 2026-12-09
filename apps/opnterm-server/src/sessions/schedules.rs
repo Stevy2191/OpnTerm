@@ -17,6 +17,7 @@ use axum::extract::{Path, State as S};
 use opnterm_proto::level2::{
     MAX_RUN_OUTPUT, MAX_SCHEDULES, MAX_SNIPPET_BODY, MAX_SNIPPET_NAME, RUN_TIMEOUT_SECS, RUNS_KEPT,
     RUNS_KEPT_SECS, Run, RunList, RunSummary, Schedule, ScheduleList, ScheduleRequest, Scheduled,
+    ScheduledRun, ScheduledRunList,
 };
 use opnterm_proto::server_sessions::Level;
 use opnterm_proto::{Empty, ErrorCode};
@@ -486,6 +487,62 @@ pub async fn runs(
         })
         .collect();
     Ok(Json(RunList { runs }))
+}
+
+/// `GET /v1/server-sessions/runs`: the runs of all of the account's
+/// schedules, newest first, without output. Like the schedules list, an
+/// empty list when the server has no sessions key.
+pub async fn all_runs(
+    S(state): S<State>,
+    user: AuthUser,
+) -> Result<Json<ScheduledRunList>, AppError> {
+    if the_key(&state).is_err() {
+        return Ok(Json(ScheduledRunList { runs: Vec::new() }));
+    }
+    let uid = user.uid.clone();
+    let rows = state
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT r.id, r.at, r.duration_ms, r.exit, r.error, s.id, s.name, s.host
+                 FROM snippet_runs r JOIN scheduled_snippets s ON s.id = r.schedule_id
+                 WHERE s.user_id = ?1 ORDER BY r.at DESC, r.id DESC",
+            )?;
+            let rows = st
+                .query_map([uid], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, Option<u32>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await?;
+    let runs = rows
+        .into_iter()
+        .filter_map(|(rid, at, ms, exit, error, sid, name, host)| {
+            Some(ScheduledRun {
+                schedule: Uuid::parse_str(&sid).ok()?,
+                name,
+                host: Uuid::parse_str(&host).ok()?,
+                summary: RunSummary {
+                    id: Uuid::parse_str(&rid).ok()?,
+                    at,
+                    duration_ms: ms.max(0) as u64,
+                    exit,
+                    error,
+                },
+            })
+        })
+        .collect();
+    Ok(Json(ScheduledRunList { runs }))
 }
 
 /// Marks schedule `id` running; `false` when it already is.

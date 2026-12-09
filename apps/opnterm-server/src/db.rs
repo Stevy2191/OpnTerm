@@ -423,6 +423,22 @@ CREATE TABLE sign_in_failures (
 );
 CREATE INDEX sign_in_failures_at ON sign_in_failures(at);
 ",
+    // Run history (#108): entries each account's devices sealed with the
+    // account key. `at` is when the run started (Unix ms), `stored` when
+    // the server last took it (Unix s).
+    "
+CREATE TABLE run_history (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    ciphertext BLOB NOT NULL,
+    stored INTEGER NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX run_history_user_at ON run_history(user_id, at, id);
+CREATE INDEX run_history_at ON run_history(at);
+",
 ];
 
 /// The newest schema version this server knows.

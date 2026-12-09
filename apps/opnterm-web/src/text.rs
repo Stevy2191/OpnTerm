@@ -390,6 +390,7 @@ mod tests {
         );
         let info = InfoResponse {
             account_unlock: None,
+            history_days: None,
             server_version: "0.3.0".into(),
             api_version: 1,
             registration_open: false,
@@ -413,6 +414,7 @@ mod tests {
         let info = |t| {
             ServerState::Ready(InfoResponse {
                 account_unlock: None,
+                history_days: None,
                 server_version: "0.3.0".into(),
                 api_version: 1,
                 registration_open: false,

@@ -442,6 +442,23 @@ if you don't want to wait.
   server could hold some back, or give a newly signed-in computer an older (genuine)
   version of an item.
 
+## Run history
+
+What an account ran (scripts, snippets, Docker and Services actions, tunnels) is kept
+by the server so the phone, the desktop app and the web page show the same list.
+
+- **End-to-end encrypted:** each device encrypts an entry with the account key before
+  sending it. The server stores the entry's id, when the run started, its size and the
+  ciphertext; it can't see hosts, commands or output. Each account sees only its own
+  runs.
+- **How long:** 90 days unless changed in the admin's settings (1 to 365 days).
+  Lowering it drops older entries at once; the rest go in an hourly sweep.
+- **Limits:** one entry is at most 256 KB. An account keeps at most 50 MB and 20 000
+  entries; past either, the oldest go first.
+- **Scheduled snippets** keep their own runs on the server (above, the last 20 per
+  schedule for 7 days) and show in the run history from there.
+- **Without a server,** each computer and phone keeps the history of what it ran.
+
 ## Web client
 
 People can use OpnTerm in a browser at `https://<your server>/app/`. Connecting to

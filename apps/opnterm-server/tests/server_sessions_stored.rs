@@ -590,6 +590,15 @@ fn a_scheduled_snippet_runs_and_keeps_its_output_sealed() {
         "{out:?}"
     );
     assert!(files_contain(dir.path(), b"snippet-42").is_empty());
+    // The list across schedules has it too, without output (#108).
+    let (st, all) = s.get_auth("/v1/server-sessions/runs", &a);
+    assert_eq!(st, 200, "{all}");
+    let one = &all["runs"][0];
+    assert_eq!(one["schedule"], json!(id), "{all}");
+    assert_eq!(one["host"], json!(host.to_string()));
+    assert_eq!(one["id"], run["id"]);
+    assert_eq!(one["exit"], 0);
+    assert!(one.get("output").is_none(), "{one}");
 }
 
 #[test]

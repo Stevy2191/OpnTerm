@@ -132,6 +132,7 @@ fn roundtrip_every_type() {
     rt(kdf());
     rt(InfoResponse {
         account_unlock: None,
+        history_days: None,
         server_version: "0.1".into(),
         api_version: API_VERSION,
         registration_open: true,
@@ -261,6 +262,7 @@ fn roundtrip_every_type() {
     });
     rt(AdminSettings {
         account_unlock: None,
+        history_days: None,
         registration_open: false,
         require_2fa: true,
         web_client: None,
@@ -276,6 +278,7 @@ fn roundtrip_every_type() {
     });
     rt(AdminSettings {
         account_unlock: None,
+        history_days: None,
         registration_open: true,
         require_2fa: false,
         web_client: Some(true),

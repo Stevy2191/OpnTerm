@@ -28,7 +28,7 @@ desktop app and the web page to offer the same features.
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
-| #108 run history | **Not started.** Decided (below). #19 already writes its entries (`opnterm_core::run_history`) and keeps them on the device. |
+| #108 run history | **In progress.** Phase 1 (server and proto) done; next: the client sync core, then recording snippets, Docker, Services and tunnels, then the three screens. Decisions below. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -93,6 +93,48 @@ desktop app and the web page to offer the same features.
     server's run list.
   - Each account sees only its own runs, from any of its devices.
   - Record Docker and Services actions, tunnels, snippet runs and script runs.
+  - Answers to the follow-up questions (2026-12-09, the owner took every
+    recommendation):
+    1. API: a new log, not sync items. `PUT /v1/history/{id}` (store or replace;
+       `at` = start in Unix ms), `GET /v1/history?before=&before_id=&limit=`
+       (newest first), `DELETE /v1/history/{id}`, `DELETE /v1/history` (clear).
+       The server sees only id, `at`, size and the account.
+    2. Filters and search run on the device over what it has downloaded and
+       decrypted; "Load more" pages older entries in, and the screen says how many
+       runs it is searching.
+    3. One entry at most 256 KiB of ciphertext (logs cut from the start per host to
+       fit). Per account at most 50 MB and 20 000 entries on the server, oldest
+       dropped first (fixed, not a setting). Device cache: the last 500 entries or
+       20 MB on the desktop and phone; the web page keeps only what it loaded.
+    4. No person filter (an account sees only its own runs). Filters: host, device,
+       kind, failed only, and search.
+    5. Sent when a run starts (Running) and again when it ends; queued while
+       offline. Runs still going when the app quits are stored as cancelled. On the
+       first sign-in after the update a device uploads its local history once.
+       Without a server nothing changes.
+    6. Scheduled runs are shown live from the server (its 7-day / 20-per-schedule
+       rules) through `GET /v1/server-sessions/runs`; they are not copied into the
+       log.
+    7. Tunnels recorded: SSH port forwards opened from a host tab and server
+       tunnels, not WireGuard. One entry per tunnel, Running until it stops.
+    8. Run again: scripts and snippets open the Run dialog filled in (secrets are
+       never kept in an entry); Docker and Services actions run again after a
+       confirm; tunnels start the same forwards; scheduled runs use Run now;
+       greyed out with why when the snippet, script or host is gone.
+    9. `history_days` in the admin settings, 1 to 365, default 90; lowering it drops
+       older entries at once, the rest go in an hourly sweep.
+    10. Delete one entry, and "Clear run history" (asks first) on every client.
+
+### #108: where the code is
+
+- Proto: `opnterm-proto` `history.rs` (limits, `PutEntry`, `Entry`, `Page`,
+  `PageQuery`), `level2.rs` `ScheduledRun(List)`, `AdminSettings::history_days` and
+  `InfoResponse::history_days` (`None` from an older server: keep history on the
+  device only).
+- Server: `api/history.rs` (handlers, caps, hourly sweep), migration 19
+  (`run_history` table), `sessions/schedules.rs` `all_runs`. Tests:
+  `tests/history.rs`; the docker test
+  `a_scheduled_snippet_runs_and_keeps_its_output_sealed` also checks the run list.
 
 ## Release 0.5.0 (only when every issue is closed)
 

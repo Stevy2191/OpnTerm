@@ -367,6 +367,7 @@ async fn admin_calls() {
         s,
         AdminSettings {
             account_unlock: None,
+            history_days: None,
             registration_open: false,
             require_2fa: false,
             web_client: None,
@@ -386,6 +387,7 @@ async fn admin_calls() {
         &shared,
         &AdminSettings {
             account_unlock: None,
+            history_days: None,
             registration_open: false,
             require_2fa: true,
             web_client: None,

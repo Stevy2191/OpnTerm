@@ -110,6 +110,7 @@ async fn main() {
         &shared,
         &AdminSettings {
             account_unlock: None,
+            history_days: None,
             session_limits: None,
             registration_open: false,
             require_2fa: false,
@@ -134,6 +135,7 @@ async fn main() {
             &shared,
             &AdminSettings {
                 account_unlock: None,
+                history_days: None,
                 session_limits: None,
                 registration_open: false,
                 require_2fa: false,

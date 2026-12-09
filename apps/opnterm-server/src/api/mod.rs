@@ -6,6 +6,7 @@ pub(crate) mod admin;
 mod admin_recovery;
 mod auth;
 mod backup;
+pub(crate) mod history;
 mod info;
 pub(crate) mod passkey;
 mod recovery;
@@ -181,6 +182,10 @@ pub fn router(state: State) -> Router {
             get(sessions::schedules::list).post(sessions::schedules::create),
         )
         .route(
+            paths::SERVER_SESSIONS_RUNS,
+            get(sessions::schedules::all_runs),
+        )
+        .route(
             "/v1/server-sessions/schedules/{id}",
             axum::routing::put(sessions::schedules::update).delete(sessions::schedules::delete),
         )
@@ -257,6 +262,15 @@ pub fn router(state: State) -> Router {
             get(sync::pull)
                 .post(sync::push)
                 .layer(DefaultBodyLimit::max(sync_limits::PUSH_BODY_LIMIT)),
+        )
+        .route(paths::HISTORY, get(history::list).delete(history::clear))
+        .route(
+            "/v1/history/{id}",
+            put(history::put)
+                .delete(history::delete)
+                .layer(DefaultBodyLimit::max(
+                    opnterm_proto::history::PUT_BODY_LIMIT,
+                )),
         )
         .route(paths::HEALTHZ, get(|| async { "ok" }))
         .route(

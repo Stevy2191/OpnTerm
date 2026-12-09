@@ -1720,6 +1720,7 @@ impl WorkspacesPane {
                                 ws,
                                 AdminSettings {
                                     account_unlock: None,
+                                    history_days: None,
                                     session_limits: None,
                                     registration_open: !reg,
                                     require_2fa: tfa,
@@ -1752,6 +1753,7 @@ impl WorkspacesPane {
                                 ws,
                                 AdminSettings {
                                     account_unlock: None,
+                                    history_days: None,
                                     session_limits: None,
                                     registration_open: reg,
                                     require_2fa: !tfa,
@@ -1789,6 +1791,7 @@ impl WorkspacesPane {
                                 ws,
                                 AdminSettings {
                                     account_unlock: None,
+                                    history_days: None,
                                     session_limits: None,
                                     registration_open: reg,
                                     require_2fa: tfa,
@@ -1813,6 +1816,7 @@ impl WorkspacesPane {
             if let Some(p) = s.server_sessions {
                 let set = move |policy: opnterm_proto::server_sessions::Policy| AdminSettings {
                     account_unlock: None,
+                    history_days: None,
                     session_limits: None,
                     registration_open: reg,
                     require_2fa: tfa,
