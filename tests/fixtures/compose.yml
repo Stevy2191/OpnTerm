@@ -102,6 +102,19 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+  # SMB backup destinations (#21): the share `backups`, and `full`, a disk
+  # that fills up.
+  samba:
+    container_name: opnterm-samba
+    build: { context: ., dockerfile: samba/Dockerfile }
+    ports: ["4445:445"]
+    tmpfs:
+      - /srv/full:size=262144,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 445"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
   telnetd:
     container_name: opnterm-telnetd
     build: { context: ., dockerfile: telnetd/Dockerfile }

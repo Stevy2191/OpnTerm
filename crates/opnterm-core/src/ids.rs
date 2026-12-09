@@ -28,7 +28,8 @@ id_type!(
     CredentialId,
     SnippetId,
     NetworkId,
-    ScriptId
+    ScriptId,
+    DestinationId
 );
 
 /// A server account on this device (= the server's user id).

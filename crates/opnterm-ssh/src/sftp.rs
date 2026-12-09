@@ -544,6 +544,138 @@ pub fn file_name(path: &str) -> String {
         .to_string()
 }
 
+/// A backup destination's folder on a host (#21), for
+/// [`opnterm_core::destinations::save`].
+pub struct SftpDest<'a> {
+    remote: &'a Remote,
+    /// The folder's parts.
+    base: Vec<String>,
+    /// From `/`; else inside the home folder (where SFTP starts).
+    absolute: bool,
+}
+
+impl<'a> SftpDest<'a> {
+    /// `path`: absolute (`/srv/backups`), or inside the home folder
+    /// (`backups`, `~/backups`; blank is the home folder itself).
+    pub fn new(remote: &'a Remote, path: &str) -> SftpDest<'a> {
+        let p = path.trim();
+        let absolute = p.starts_with('/');
+        let rel = p
+            .strip_prefix("~/")
+            .unwrap_or(if p == "~" { "" } else { p });
+        SftpDest {
+            remote,
+            base: opnterm_core::destinations::path_parts(rel),
+            absolute,
+        }
+    }
+
+    fn path(&self, parts: &[String]) -> String {
+        let all: Vec<&str> = self.base.iter().chain(parts).map(String::as_str).collect();
+        match (self.absolute, all.is_empty()) {
+            (true, _) => format!("/{}", all.join("/")),
+            (false, true) => ".".into(),
+            (false, false) => all.join("/"),
+        }
+    }
+}
+
+impl opnterm_core::destinations::DestFs for SftpDest<'_> {
+    async fn list(
+        &mut self,
+        dir: &[String],
+    ) -> Result<Vec<opnterm_core::destinations::Listed>, String> {
+        let path = self.path(dir);
+        match self.remote.list_raw(&path).await {
+            Ok(v) => Ok(v
+                .into_iter()
+                .map(|e| opnterm_core::destinations::Listed {
+                    folder: e.kind == FileKind::Folder,
+                    modified: e.modified.unwrap_or(0),
+                    name: e.name,
+                })
+                .collect()),
+            Err(e) if e.0.contains("does not exist") => Ok(Vec::new()),
+            Err(e) => Err(e.0),
+        }
+    }
+
+    async fn make_dirs(&mut self, dir: &[String]) -> Result<(), String> {
+        let all: Vec<String> = self.base.iter().chain(dir).cloned().collect();
+        if all.is_empty() {
+            return Ok(());
+        }
+        // Most saves go to a folder that is already there.
+        let deepest = self.path(dir);
+        if let Ok(e) = self.remote.stat(&deepest).await {
+            return if e.kind == FileKind::Folder {
+                Ok(())
+            } else {
+                Err(format!("{deepest} is a file, not a folder."))
+            };
+        }
+        for n in 1..=all.len() {
+            let p = if self.absolute {
+                format!("/{}", all[..n].join("/"))
+            } else {
+                all[..n].join("/")
+            };
+            match self.remote.stat(&p).await {
+                Ok(e) if e.kind == FileKind::Folder => {}
+                Ok(_) => return Err(format!("{p} is a file, not a folder.")),
+                Err(_) => self.remote.mkdir(&p).await.map_err(|e| e.0)?,
+            }
+        }
+        Ok(())
+    }
+
+    async fn read(&mut self, path: &[String]) -> Result<Vec<u8>, String> {
+        use tokio::io::AsyncReadExt;
+        let p = self.path(path);
+        let mut f = self.remote.open_read(&p).await.map_err(|e| e.0)?;
+        let mut out = Vec::new();
+        f.read_to_end(&mut out)
+            .await
+            .map_err(|e| err("Could not read", &p, e).0)?;
+        Ok(out)
+    }
+
+    async fn write(&mut self, path: &[String], bytes: &[u8]) -> Result<(), String> {
+        let p = self.path(path);
+        let mut f = self.remote.open_write(&p).await.map_err(|e| e.0)?;
+        f.write_all(bytes)
+            .await
+            .map_err(|e| err("Could not write", &p, e).0)?;
+        f.shutdown()
+            .await
+            .map_err(|e| err("Could not write", &p, e).0)
+    }
+
+    async fn replace(&mut self, from: &[String], to: &[String]) -> Result<(), String> {
+        let (from, to) = (self.path(from), self.path(to));
+        // SFTP's rename refuses a name that exists (OpenSSH): the old file
+        // is moved aside first and removed once the new one is in place,
+        // so the file is never half-written.
+        if self.remote.stat(&to).await.is_err() {
+            return self.remote.rename(&from, &to).await.map_err(|e| e.0);
+        }
+        let aside = format!("{to}.opnterm-old");
+        let _ = self.remote.remove(&aside, false).await;
+        self.remote.rename(&to, &aside).await.map_err(|e| e.0)?;
+        if let Err(e) = self.remote.rename(&from, &to).await {
+            let _ = self.remote.rename(&aside, &to).await;
+            return Err(e.0);
+        }
+        let _ = self.remote.remove(&aside, false).await;
+        Ok(())
+    }
+
+    async fn remove(&mut self, path: &[String]) -> Result<(), String> {
+        let p = self.path(path);
+        self.remote.remove(&p, false).await.map_err(|e| e.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

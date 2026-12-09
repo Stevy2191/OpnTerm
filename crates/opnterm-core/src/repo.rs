@@ -58,6 +58,9 @@ pub struct WorkspaceSnapshot {
     pub networks: Vec<crate::network::Network>,
     /// The script library (#18).
     pub scripts: Vec<crate::scripts::Script>,
+    /// Backup destinations (#21): SFTP and SMB (folders are kept on the
+    /// device).
+    pub destinations: Vec<crate::destinations::Destination>,
 }
 
 /// The key for a new folder (`folder`) or host placed after the last one of
@@ -255,6 +258,16 @@ impl WorkspaceRepo<'_> {
         self.check_ws(s.workspace)?;
         self.save(RecordKind::Script, s.id.0, s)
     }
+    pub fn save_destination(&self, d: &crate::destinations::Destination) -> Result<(), StoreError> {
+        self.check_ws(d.workspace)?;
+        self.save(RecordKind::Destination, d.id.0, d)
+    }
+    /// The backup destinations, by name.
+    pub fn destinations(&self) -> Result<Vec<crate::destinations::Destination>, StoreError> {
+        let mut v: Vec<crate::destinations::Destination> = self.load(RecordKind::Destination)?;
+        v.sort_by(|a, b| crate::order::natural_cmp(&a.name, &b.name));
+        Ok(v)
+    }
     /// The script library, by name.
     pub fn scripts(&self) -> Result<Vec<crate::scripts::Script>, StoreError> {
         let mut v: Vec<crate::scripts::Script> = self.load(RecordKind::Script)?;
@@ -369,6 +382,7 @@ impl WorkspaceRepo<'_> {
             known_hosts: self.known_hosts()?,
             snippets: self.snippets()?,
             scripts: self.scripts()?,
+            destinations: self.destinations()?,
             networks: self.networks()?,
         })
     }

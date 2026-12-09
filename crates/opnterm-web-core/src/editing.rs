@@ -420,6 +420,7 @@ mod tests {
         lab.defaults.font_size = Inheritable::Value(15.0);
         WorkspaceView {
             scripts: Vec::new(),
+            destinations: Vec::new(),
             networks: Vec::new(),
             workspace: Some(Workspace {
                 id,

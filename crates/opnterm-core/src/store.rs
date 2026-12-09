@@ -199,6 +199,8 @@ pub enum RecordKind {
     Skin,
     /// A script in the library (`crate::scripts::Script`, #18).
     Script,
+    /// A backup destination (`crate::destinations::Destination`, #21).
+    Destination,
 }
 
 impl RecordKind {
@@ -218,11 +220,12 @@ impl RecordKind {
             Self::Look => "look",
             Self::Skin => "skin",
             Self::Script => "script",
+            Self::Destination => "destination",
         }
     }
 
     /// Every kind, so tests can check each one is classified on purpose.
-    pub const ALL: [RecordKind; 14] = [
+    pub const ALL: [RecordKind; 15] = [
         Self::Folder,
         Self::Host,
         Self::Credential,
@@ -237,6 +240,7 @@ impl RecordKind {
         Self::Look,
         Self::Skin,
         Self::Script,
+        Self::Destination,
     ];
 
     pub fn parse(s: &str) -> Option<RecordKind> {
@@ -256,7 +260,8 @@ impl RecordKind {
             | Self::Network
             | Self::Look
             | Self::Skin
-            | Self::Script => true,
+            | Self::Script
+            | Self::Destination => true,
             Self::ServerSession | Self::SyncConflict | Self::NetworkKey => false,
         }
     }

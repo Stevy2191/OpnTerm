@@ -1362,6 +1362,7 @@ impl Shell {
             folder: Vec::new(),
             date: now.format("%Y-%m-%d").to_string(),
             time: now.format("%H-%M-%S").to_string(),
+            ..Default::default()
         };
         let found = self.host_tabs.get(&tab).and_then(|ht| {
             let snap = self.data.read(cx).snapshot(ht.workspace)?;

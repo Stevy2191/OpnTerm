@@ -70,6 +70,7 @@ fn sample(ws: WorkspaceId, secret: &str) -> WorkspaceSnapshot {
         networks: Vec::new(),
         snippets: Vec::new(),
         scripts: Vec::new(),
+        destinations: Vec::new(),
         folders: vec![folder(ws, 1, None, "F1"), folder(ws, 2, Some(1), "F2")],
         hosts: vec![h10, host(ws, 11, Some(1), "mid", "10.0.0.11"), h12],
         credentials: vec![cred(ws, 20, secret)],

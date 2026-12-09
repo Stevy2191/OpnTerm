@@ -26,8 +26,8 @@ desktop app and the web page to offer the same features.
 | #30, #17, #100, #96, #119, #95, #13, #14 | Done and closed (outside the #101 to #117 range, but on main). |
 | #54 | Mostly done (`1cbff05`). Left: MAC from mDNS `_device-info`/HomeKit `id=`, and UPnP `<serialNumber>`. |
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
-| #19 | Done: desktop, web and phone (Runs). Close once CI is green. |
-| #21 (automation tier 4, #24) | Next, then #108. Decided (below). |
+| #19 | Done and closed: desktop, web and phone (Runs). |
+| #21 (automation tier 4, #24) | In progress. Done: the destination model, saving (folder, SFTP, SMB) and its docker tests. Left: the desktop, web and phone screens, and Save output and Runs picking a destination. Decided (below). |
 | #108 run history | **Not started.** Decided (below). #19 already writes its entries (`opnterm_core::run_history`) and keeps them on the device. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
@@ -48,14 +48,34 @@ desktop app and the web page to offer the same features.
 - Tests: `opnterm-connect/tests/script.rs` and the phone's `session.rs` (docker),
   browser `tests/web/w31_runs.py`.
 
+### #21: where the code is
+
+- `crates/opnterm-core/src/destinations.rs`: the destination (Folder, SFTP, SMB), its
+  checks, retention and "only when changed", and `save`, written once over the
+  `DestFs` trait. `output_name` has `{job}` and `{file}` for it.
+- `opnterm-ssh` `sftp.rs` `SftpDest`: SFTP (apps and web). `opnterm-connect` `dest.rs`:
+  `open` and `DestConn::save` for the apps (folder, SFTP, SMB with the `smb2` crate).
+- Tests: `opnterm-connect/tests/dest.rs` against the `samba` fixture (port 4445; the
+  share `full` is a 256 KiB disk) and sshd 2222.
+- Local docker builds here need `--network host`, the proxy and its CA (see
+  `/root/.ccr/README.md`); CI builds the fixtures as they are.
+- SMB connects straight over TCP (a NAS on the LAN or the OS's VPN); not yet through
+  OpnTerm's WireGuard networks or jump hosts (`smb2` takes a custom transport).
+
 ### #19, #21 and #108: the owner's decisions (2026-12-09)
 
 - #19 Run a script:
   - Add the Rhai engine now, so device scripts run.
   - The run history uses #108's entry format, kept on the device until #108 syncs it.
   - Desktop, web and phone together.
-- #21 Backup destinations: SMB through a pure-Rust SMB client in the app, so it works
-  without mounting a share and from the phone.
+- #21 Backup destinations:
+  - SMB through a pure-Rust SMB client (`smb2`) in the app, so it works without mounting
+    a share and from the phone.
+  - The web lists and edits every destination and saves to SFTP ones; Folder and SMB are
+    for the desktop and the phone.
+  - An SFTP destination is a saved host plus a path.
+  - Folder destinations are kept on the device; SFTP and SMB ones in the vault (synced).
+  - Save output (#17) and a run's files (#19) can go to a destination; jobs (#20) later.
 - #108 Run history:
   - Storage, option A: a new end-to-end log. Devices encrypt each entry with the
     account's key, and the server stores opaque blobs with a timestamp, dropping them

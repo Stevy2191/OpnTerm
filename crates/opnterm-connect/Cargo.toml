@@ -16,6 +16,10 @@ opnterm-telnet = { path = "../opnterm-telnet" }
 opnterm-wg = { path = "../opnterm-wg" }
 opnterm-run = { path = "../opnterm-run" }
 opnterm-highlight = { path = "../opnterm-highlight" }
+# SMB backup destinations (#21): a pure-Rust SMB 2/3 client (NTLM, signing,
+# encryption), so a share is reached without mounting it, phone included.
+smb2 = "0.43"
+zeroize.workspace = true
 # The computer's interface addresses, to notice when its network changes
 # (already used by opnterm-scan).
 if-addrs = "0.15"

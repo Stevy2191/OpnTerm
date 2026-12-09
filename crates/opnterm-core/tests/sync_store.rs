@@ -267,7 +267,8 @@ fn is_synced_allowlist_exact() {
             "network",
             "look",
             "skin",
-            "script"
+            "script",
+            "destination"
         ]
     );
     for k in RecordKind::ALL {

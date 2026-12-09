@@ -6,6 +6,9 @@
 //! - `{host}` is the host's name, `{folder}` the folders it is in within
 //!   OpnTerm (`Switches/Core`, nothing for a host at the top), `{date}`
 //!   `2026-12-08` and `{time}` `10-40-38` (no colons, which Windows refuses).
+//! - `{job}` is what saved it (the snippet's or the script's name) and
+//!   `{file}` the file's own name (what a device script called it;
+//!   `output.txt` for a command's output), for backup destinations (#21).
 //! - `/` (or `\`) in the pattern makes folders. Each part is cleaned of
 //!   characters file systems refuse, and `.` and `..` are dropped, so the
 //!   result never leaves the chosen folder.
@@ -27,7 +30,17 @@ pub struct NameVars {
     pub date: String,
     /// `10-40-38`.
     pub time: String,
+    /// What saved it: the snippet's or the script's name.
+    pub job: String,
+    /// The file's own name.
+    pub file: String,
 }
+
+/// Stands for `{date}` in [`expand`]'s result when [`NameVars::date`] is
+/// this: to find a file's older copies (see `destinations`).
+pub const DATE_MARK: &str = "\u{e000}";
+/// The same for `{time}`.
+pub const TIME_MARK: &str = "\u{e001}";
 
 /// The relative path `pattern` gives for `vars`, as its parts (folders,
 /// then the file name). The error is in plain words.
@@ -51,9 +64,12 @@ pub fn expand(pattern: &str, vars: &NameVars) -> Result<Vec<String>, String> {
                 .join("/"),
             "date" => vars.date.clone(),
             "time" => vars.time.clone(),
+            "job" => one(&vars.job),
+            "file" => one(&vars.file),
             other => {
                 return Err(format!(
-                    "{{{other}}} is not known: use {{host}}, {{folder}}, {{date}} or {{time}}."
+                    "{{{other}}} is not known: use {{host}}, {{folder}}, {{job}}, {{file}}, \
+                     {{date}} or {{time}}."
                 ));
             }
         };
@@ -125,6 +141,8 @@ mod tests {
             folder: vec!["Switches".into(), "Building A".into()],
             date: "2026-12-08".into(),
             time: "10-40-38".into(),
+            job: "backup: running".into(),
+            file: "show run.txt".into(),
         }
     }
 
@@ -144,6 +162,14 @@ mod tests {
             ..vars()
         };
         assert_eq!(expand("{folder}/{host}.cfg", &top).unwrap(), ["core-1.cfg"]);
+        assert_eq!(
+            expand("{job}/{host}/{date}_{time}-{file}", &vars()).unwrap(),
+            [
+                "backup- running",
+                "core-1",
+                "2026-12-08_10-40-38-show run.txt"
+            ]
+        );
     }
 
     #[test]

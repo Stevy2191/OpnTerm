@@ -28,6 +28,7 @@ use opnterm_ssh::known_hosts::HostKeyStatus;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
 
 mod away;
+pub mod dest;
 pub mod network;
 pub mod never_prompt;
 pub mod proxy;

@@ -7,6 +7,7 @@ pub mod algorithms;
 pub mod backup;
 pub mod backup_flow;
 pub mod credentials;
+pub mod destinations;
 #[cfg(feature = "sqlite")]
 pub mod discovery_store;
 pub mod discovery_types;

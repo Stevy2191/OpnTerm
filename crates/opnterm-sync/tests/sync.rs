@@ -983,3 +983,44 @@ async fn scripts_reach_a_second_device() {
     a.round(&server).await.unwrap();
     assert_eq!(a.repo(ws).scripts().unwrap(), [edited]);
 }
+
+/// Backup destinations (#21) reach a second device; an edit and a delete
+/// follow.
+#[tokio::test]
+async fn destinations_reach_a_second_device() {
+    use opnterm_core::destinations::{Keep, Place, new_destination};
+    let (server, a, b, ws, _) = setup();
+    let smb = new_destination(
+        ws,
+        "NAS",
+        Place::Smb {
+            server: "nas.local".into(),
+            share: "backups".into(),
+            path: "switches".into(),
+            credential: None,
+        },
+    );
+    let sftp = new_destination(
+        ws,
+        "Backup host",
+        Place::Sftp {
+            host: opnterm_core::ids::HostId::new(),
+            path: "/srv/backups".into(),
+        },
+    );
+    a.repo(ws).save_destination(&smb).unwrap();
+    a.repo(ws).save_destination(&sftp).unwrap();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!((r.pushed, r.rejected.len()), (2, 0));
+    b.round(&server).await.unwrap();
+    assert_eq!(b.repo(ws).destinations().unwrap(), [sftp.clone(), smb.clone()]);
+
+    let mut edited = smb.clone();
+    edited.keep = Keep::Last(30);
+    edited.only_changed = true;
+    b.repo(ws).save_destination(&edited).unwrap();
+    b.repo(ws).delete(sftp.id.0).unwrap();
+    b.round(&server).await.unwrap();
+    a.round(&server).await.unwrap();
+    assert_eq!(a.repo(ws).destinations().unwrap(), [edited]);
+}

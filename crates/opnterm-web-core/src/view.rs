@@ -37,6 +37,8 @@ pub struct WorkspaceView {
     pub networks: Vec<Network>,
     /// The script library (#18), by name.
     pub scripts: Vec<opnterm_core::scripts::Script>,
+    /// Backup destinations (#21), by name.
+    pub destinations: Vec<opnterm_core::destinations::Destination>,
 }
 
 impl WorkspaceView {
@@ -77,6 +79,7 @@ impl WorkspaceView {
             snippets: self.snippets.clone(),
             networks: self.networks.clone(),
             scripts: self.scripts.clone(),
+            destinations: self.destinations.clone(),
         }
     }
 }
@@ -142,6 +145,7 @@ struct Parts {
     snippets: Vec<Snippet>,
     networks: Vec<Network>,
     scripts: Vec<opnterm_core::scripts::Script>,
+    destinations: Vec<opnterm_core::destinations::Destination>,
     live: usize,
 }
 
@@ -198,6 +202,7 @@ impl VaultView {
                 RecordKind::KnownHost => p.known_hosts.extend(parse(payload, u)),
                 RecordKind::Snippet => p.snippets.extend(parse(payload, u)),
                 RecordKind::Script => p.scripts.extend(parse(payload, u)),
+                RecordKind::Destination => p.destinations.extend(parse(payload, u)),
                 RecordKind::Network => p.networks.extend(parse(payload, u)),
                 // The account's look and skins (#112): not a workspace.
                 RecordKind::Look => {
@@ -237,6 +242,7 @@ impl VaultView {
                 snippets: p.snippets,
                 networks: p.networks,
                 scripts: p.scripts,
+                destinations: p.destinations,
             };
             v.folders.retain(|f| f.workspace == ws);
             v.hosts.retain(|h| h.workspace == ws);
@@ -244,6 +250,9 @@ impl VaultView {
             v.snippets.retain(|c| c.workspace == ws);
             v.scripts.retain(|c| c.workspace == ws);
             v.scripts
+                .sort_by(|a, b| opnterm_core::order::natural_cmp(&a.name, &b.name));
+            v.destinations.retain(|d| d.workspace == ws);
+            v.destinations
                 .sort_by(|a, b| opnterm_core::order::natural_cmp(&a.name, &b.name));
             v.networks.retain(|n| n.workspace == ws);
             v.networks

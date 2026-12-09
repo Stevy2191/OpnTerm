@@ -1398,6 +1398,35 @@ impl AppData {
         self.write(ws, |r| r.delete(id.0))
     }
 
+    /// Saves a backup destination (#21) after checking it. Folder
+    /// destinations are kept on the device, not here.
+    pub fn save_destination(
+        &mut self,
+        d: &opnterm_core::destinations::Destination,
+    ) -> Result<(), DataError> {
+        if matches!(d.place, opnterm_core::destinations::Place::Folder { .. }) {
+            return Err(DataError::Invalid(
+                "A folder destination is kept on this device.".into(),
+            ));
+        }
+        opnterm_core::destinations::check(d).map_err(DataError::Invalid)?;
+        self.write(d.workspace, |r| r.save_destination(d))
+    }
+
+    pub fn delete_destination(
+        &mut self,
+        ws: WorkspaceId,
+        id: opnterm_core::ids::DestinationId,
+    ) -> Result<(), DataError> {
+        self.write(ws, |r| r.delete(id.0))
+    }
+
+    /// The workspace's SFTP and SMB destinations, by name (empty while
+    /// locked).
+    pub fn destinations(&self, ws: WorkspaceId) -> &[opnterm_core::destinations::Destination] {
+        self.snapshot(ws).map_or(&[], |s| s.destinations.as_slice())
+    }
+
     /// The workspace's scripts, by name (empty while locked).
     pub fn scripts(&self, ws: WorkspaceId) -> &[opnterm_core::scripts::Script] {
         self.snapshot(ws).map_or(&[], |s| s.scripts.as_slice())

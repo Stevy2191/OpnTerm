@@ -318,6 +318,7 @@ fn host_rows_show_user_at_address() {
     p22.port = Some(22);
     let snap = WorkspaceSnapshot {
         scripts: Vec::new(),
+        destinations: Vec::new(),
         folders: vec![net],
         hosts: vec![sw, lab, v6, p22],
         credentials: vec![cred],

@@ -204,6 +204,8 @@ pub enum Change {
     Snippet(Box<Snippet>),
     /// A script in the library (#18).
     Script(Box<opnterm_core::scripts::Script>),
+    /// A backup destination (#21; never a folder, which is per device).
+    Destination(Box<opnterm_core::destinations::Destination>),
     /// A WireGuard network from an imported file (never a device's key).
     Network(Box<Network>),
     KnownHost(WorkspaceId, KnownHostEntry),
@@ -312,6 +314,20 @@ pub fn apply(
             check_ws(view, s.workspace, s.workspace)?;
             opnterm_core::scripts::check(&s).map_err(|e| e.to_string())?;
             put(cache, s.workspace, RecordKind::Script, s.id.0, json(&*s)?)
+        }
+        Change::Destination(d) => {
+            check_ws(view, d.workspace, d.workspace)?;
+            if matches!(d.place, opnterm_core::destinations::Place::Folder { .. }) {
+                return Err("A folder destination is kept on a device.".into());
+            }
+            opnterm_core::destinations::check(&d)?;
+            put(
+                cache,
+                d.workspace,
+                RecordKind::Destination,
+                d.id.0,
+                json(&*d)?,
+            )
         }
         Change::Network(n) => {
             check_ws(view, n.workspace, n.workspace)?;

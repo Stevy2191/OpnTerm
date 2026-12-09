@@ -79,6 +79,7 @@ fn name_vars(ctx: Ctx, terms: Terms, id: u32) -> NameVars {
         folder: Vec::new(),
         date,
         time,
+        ..Default::default()
     };
     if let Some((ws, host, title)) = tab {
         vars.host = title;
