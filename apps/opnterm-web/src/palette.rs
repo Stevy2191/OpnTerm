@@ -120,6 +120,12 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         "Run a script on hosts; the runs and their output",
         Target::Pane(Pane::Runs),
     ));
+    v.push(page(
+        Kind::Page,
+        "Notifications",
+        "Host alerts, failed scheduled snippets and sign-ins",
+        Target::Pane(Pane::Notices),
+    ));
     for (title, sec) in [
         ("General", Section::General),
         ("Appearance", Section::Appearance),

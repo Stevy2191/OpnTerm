@@ -131,8 +131,9 @@ pub struct Notice {
     pub link: Option<String>,
 }
 
-/// `GET /v1/notices?after=<ms>`: newest first, those after `after` (all
-/// kept ones without it), at most [`PAGE_MAX`].
+/// `GET /v1/notices?after=<ms>`: newest first, those at or after `after`
+/// (all kept ones without it), at most [`PAGE_MAX`]. The apps skip ids
+/// they already have.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]

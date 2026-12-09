@@ -176,6 +176,8 @@ pub struct Settings {
     pub auto_lock_minutes: u32,
     /// Lock the vault when the computer sleeps or its screen locks.
     pub lock_on_sleep: bool,
+    /// Show the notices of server accounts (#111) as system notifications.
+    pub server_notices: bool,
     pub option_as_meta: bool,
     /// Selecting text in a terminal copies it (PuTTY style).
     pub copy_on_select: bool,
@@ -250,6 +252,7 @@ impl Default for Settings {
             raise_browser: false,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             lock_on_sleep: true,
+            server_notices: true,
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
             copy_on_select: false,
             right_click_paste: false,
@@ -365,6 +368,7 @@ const KNOWN: &[&str] = &[
     "raise_browser",
     "auto_lock_minutes",
     "lock_on_sleep",
+    "server_notices",
     "option_as_meta",
     "copy_on_select",
     "right_click_paste",
@@ -458,6 +462,7 @@ impl SettingsFile {
                 .filter(|m| *m == AUTO_LOCK_NEVER || AUTO_LOCK_MINUTES.contains(m))
                 .unwrap_or(d.auto_lock_minutes),
             lock_on_sleep: flag("lock_on_sleep", d.lock_on_sleep),
+            server_notices: flag("server_notices", d.server_notices),
             option_as_meta: flag("option_as_meta", d.option_as_meta),
             copy_on_select: flag("copy_on_select", d.copy_on_select),
             right_click_paste: flag("right_click_paste", d.right_click_paste),
@@ -546,6 +551,7 @@ impl SettingsFile {
             "raise_browser": s.raise_browser,
             "auto_lock_minutes": s.auto_lock_minutes,
             "lock_on_sleep": s.lock_on_sleep,
+            "server_notices": s.server_notices,
             "option_as_meta": s.option_as_meta,
             "copy_on_select": s.copy_on_select,
             "right_click_paste": s.right_click_paste,

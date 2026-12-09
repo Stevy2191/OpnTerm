@@ -356,6 +356,7 @@ enum Strip {
     Server,
     Scripts,
     Runs,
+    Notices,
     Session(u32),
 }
 
@@ -386,6 +387,9 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     if ctx.pane.get_untracked() == Pane::Runs {
         strip.push(Strip::Runs);
     }
+    if ctx.pane.get_untracked() == Pane::Notices {
+        strip.push(Strip::Notices);
+    }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
         (Some(id), _) => Strip::Session(id),
@@ -394,6 +398,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         (None, Pane::Server) => Strip::Server,
         (None, Pane::Scripts) => Strip::Scripts,
         (None, Pane::Runs) => Strip::Runs,
+        (None, Pane::Notices) => Strip::Notices,
         (None, _) => Strip::Dashboard,
     };
     let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
@@ -411,6 +416,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         Strip::Server => crate::server_page::open(ctx),
         Strip::Scripts => crate::scripts::open(ctx),
         Strip::Runs => crate::runs::open(ctx, None),
+        Strip::Notices => show_page(ctx, Pane::Notices),
         Strip::Session(id) => terms.show(Some(id)),
     }
 }
@@ -894,6 +900,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 <span class="brand">"OpnTerm"</span>
                 <crate::admin::VersionBadge />
                 <span class="spacer"></span>
+                <crate::notices::Bell />
                 <button
                     type="button"
                     class="icon-btn"
@@ -1442,6 +1449,7 @@ fn page_title(ctx: Ctx) -> String {
         Pane::Server => "Server".into(),
         Pane::Scripts => "Scripts".into(),
         Pane::Runs => "Runs".into(),
+        Pane::Notices => "Notifications".into(),
         Pane::Metrics(h) => ctx
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
@@ -1950,6 +1958,7 @@ pub(crate) fn Page() -> impl IntoView {
         Pane::Server => view! { <crate::server_page::ServerPage /> }.into_any(),
         Pane::Scripts => view! { <crate::scripts::ScriptsPage /> }.into_any(),
         Pane::Runs => view! { <crate::runs::RunsPage /> }.into_any(),
+        Pane::Notices => view! { <crate::notices::NoticesPage /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
                 <section class="card details metrics-page">

@@ -820,6 +820,12 @@ impl Shell {
                     opnterm_ui::sync_runner::sync_tick(&shell.data.clone(), cx);
                     // Run history of server accounts (#108).
                     opnterm_ui::run_books::tick(&shell.data.clone(), cx);
+                    // Server notices as system notifications (#111).
+                    opnterm_ui::server_notices::tick(&shell.data.clone(), cx);
+                    let fresh = opnterm_ui::server_notices::take_fresh(cx);
+                    if AppSettings::get(cx).server_notices {
+                        crate::notifications::show_texts(fresh);
+                    }
                     // Dashboard checks: start what is due, follow (un)locks.
                     opnterm_ui::collector_runner::collector_tick(&shell.data.clone(), cx);
                     shell.refresh_networks_line(cx);

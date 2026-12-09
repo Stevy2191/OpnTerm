@@ -150,8 +150,8 @@ with Browser(1400, 900) as b:
     assert rect(b, ".modal.settings")[0] == 980, rect(b, ".modal.settings")
     nav = b.js("[...document.querySelectorAll('.settings-nav > *')].map(x => x.textContent.trim())")
     assert nav == ["General", "Appearance", "Account and security", "Workspace",
-                   "Backup destinations", "Server", "For everyone on this server", "Users and invites", "Sign-in and security", "Features",
-                   "Activity", "Server backups", "Recovery", "Server and updates",
+                   "Backup destinations", "Notifications", "Server", "For everyone on this server", "Users and invites", "Sign-in and security", "Features",
+                   "Activity", "Server backups", "Recovery", "Push notifications", "Server and updates",
                    "Your admin account has no two-factor sign-in.Set up two-factor"], nav
     labels = b.js("[...document.querySelectorAll('.setting-label')].map(x => x.innerText)")
     assert labels == ["Lock after inactivity", "Sync", "Back up and restore", "About", "Colour themes"], labels

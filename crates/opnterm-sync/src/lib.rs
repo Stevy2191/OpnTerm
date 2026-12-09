@@ -22,6 +22,7 @@ mod flows;
 pub mod history;
 pub mod level2;
 pub mod merge;
+pub mod notify;
 pub mod passkey;
 pub mod pin;
 mod recover;

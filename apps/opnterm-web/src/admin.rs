@@ -35,16 +35,18 @@ pub(crate) enum Server {
     Activity,
     Backups,
     Recovery,
+    Push,
     Info,
 }
 
-pub(crate) const SERVER: [(Server, &str); 7] = [
+pub(crate) const SERVER: [(Server, &str); 8] = [
     (Server::Users, "Users and invites"),
     (Server::SignIn, "Sign-in and security"),
     (Server::Features, "Features"),
     (Server::Activity, "Activity"),
     (Server::Backups, "Server backups"),
     (Server::Recovery, "Recovery"),
+    (Server::Push, "Push notifications"),
     (Server::Info, "Server and updates"),
 ];
 
@@ -217,6 +219,7 @@ pub(crate) fn ServerSection(which: Server) -> impl IntoView {
                 .into_any(),
                 Server::Backups => view! { <Backups /> }.into_any(),
                 Server::Recovery => view! { <Recovery /> }.into_any(),
+                Server::Push => view! { <Push /> }.into_any(),
                 Server::Info => view! { <ServerInfo /> }.into_any(),
             }}
         </div>
@@ -266,6 +269,189 @@ fn switch(
             />
         },
     )
+}
+
+// ----- Push notifications (#111) -----
+
+#[component]
+fn Push() -> impl IntoView {
+    use opnterm_web_core::proto::notify::{DEFAULT_URL, NtfyAuth, PushSettings};
+    let ad = expect_context::<Admin>();
+    let saved: RwSignal<Option<PushSettings>> = RwSignal::new(None);
+    let on = RwSignal::new(false);
+    let url = RwSignal::new(DEFAULT_URL.to_string());
+    // "none", "token" or "password".
+    let how = RwSignal::new("none".to_string());
+    let user = RwSignal::new(String::new());
+    let secret = RwSignal::new(String::new());
+    let tested: RwSignal<Option<(bool, String)>> = RwSignal::new(None);
+    let show = move |p: PushSettings| {
+        on.set(p.on);
+        url.set(p.url.clone());
+        match &p.auth {
+            NtfyAuth::None => how.set("none".into()),
+            NtfyAuth::Token => how.set("token".into()),
+            NtfyAuth::Password { user: u } => {
+                how.set("password".into());
+                user.set(u.clone());
+            }
+        }
+        secret.set(String::new());
+        saved.set(Some(p));
+    };
+    ad.act(
+        |sh| async move { sync::notify::push_settings(&client(), &sh).await },
+        show,
+    );
+    let save = move |_| {
+        let auth = match how.get_untracked().as_str() {
+            "token" => NtfyAuth::Token,
+            "password" => NtfyAuth::Password {
+                user: user.get_untracked().trim().to_string(),
+            },
+            _ => NtfyAuth::None,
+        };
+        let typed = secret.get_untracked();
+        let p = PushSettings {
+            on: on.get_untracked(),
+            url: url.get_untracked().trim().to_string(),
+            auth,
+            has_secret: false,
+            secret: (!typed.is_empty()).then_some(typed),
+        };
+        ad.act(
+            move |sh| async move { sync::notify::save_push_settings(&client(), &sh, &p).await },
+            move |p| {
+                show(p);
+                ad.note.set(Some("Saved.".into()));
+            },
+        );
+    };
+    let test = move |_| {
+        tested.set(None);
+        ad.act(
+            |sh| async move { sync::notify::test(&client(), &sh).await },
+            move |t| {
+                tested.set(Some(if t.pushed {
+                    (
+                        true,
+                        "Sent to your own topic (Settings > Notifications).".into(),
+                    )
+                } else {
+                    (false, t.error.unwrap_or_else(|| "It was not sent.".into()))
+                }))
+            },
+        );
+    };
+    let loaded = move || saved.with(Option::is_some) && !ad.working.get();
+    let has_secret = move || saved.with(|s| s.as_ref().is_some_and(|s| s.has_secret));
+    view! {
+        <div class="admin-part push-admin">
+            <p class="caption">
+                "Sends each person\u{2019}s notifications (host alerts, failed scheduled snippets, \
+                 sign-ins) to their phone through ntfy, without Google or Apple. The server sends \
+                 only a short title and the host, never output or passwords. Topics are open to \
+                 anyone who knows them: each person gets a long random one, or use an ntfy server \
+                 that needs a sign-in."
+            </p>
+            {crate::settings::row(
+                "Push with ntfy",
+                None,
+                view! {
+                    <input
+                        type="checkbox"
+                        role="switch"
+                        class="switch"
+                        id="push-on"
+                        aria-label="Push with ntfy"
+                        prop:checked=move || on.get()
+                        disabled=move || !loaded()
+                        on:change=move |ev| on.set(event_target_checked(&ev))
+                    />
+                },
+            )}
+            {crate::settings::row(
+                "ntfy server",
+                Some("https://ntfy.sh, or your own.".into()),
+                view! {
+                    <input
+                        type="url"
+                        id="push-url"
+                        aria-label="ntfy server"
+                        prop:value=move || url.get()
+                        disabled=move || !loaded()
+                        on:input=move |ev| url.set(event_target_value(&ev))
+                    />
+                },
+            )}
+            {crate::settings::row(
+                "Sign-in to the ntfy server",
+                None,
+                view! {
+                    <select
+                        id="push-auth"
+                        aria-label="Sign-in to the ntfy server"
+                        disabled=move || !loaded()
+                        on:change=move |ev| how.set(event_target_value(&ev))
+                    >
+                        <option value="none" selected=move || how.get() == "none">"None"</option>
+                        <option value="token" selected=move || how.get() == "token">"Access token"</option>
+                        <option value="password" selected=move || how.get() == "password">"User and password"</option>
+                    </select>
+                },
+            )}
+            <Show when=move || how.get() == "password">
+                {crate::settings::row(
+                    "User",
+                    None,
+                    view! {
+                        <input
+                            type="text"
+                            id="push-user"
+                            aria-label="ntfy user"
+                            autocomplete="off"
+                            prop:value=move || user.get()
+                            on:input=move |ev| user.set(event_target_value(&ev))
+                        />
+                    },
+                )}
+            </Show>
+            <Show when=move || how.get() != "none">
+                {crate::settings::row(
+                    "Token or password",
+                    Some("Kept encrypted on the server. Leave it empty to keep the saved one.".into()),
+                    view! {
+                        <input
+                            type="password"
+                            id="push-secret"
+                            aria-label="Token or password"
+                            autocomplete="new-password"
+                            placeholder=move || if has_secret() { "saved" } else { "" }
+                            prop:value=move || secret.get()
+                            on:input=move |ev| secret.set(event_target_value(&ev))
+                        />
+                    },
+                )}
+            </Show>
+            <div class="row-actions">
+                <button type="button" class="primary" id="push-save" disabled=move || !loaded() on:click=save>
+                    "Save"
+                </button>
+                <button type="button" id="push-test" disabled=move || !loaded() on:click=test>
+                    "Send test"
+                </button>
+                {move || {
+                    tested.get().map(|(ok, t)| {
+                        view! {
+                            <span class=if ok { "ok" } else { "error" } id="push-test-result" role="status">
+                                {t}
+                            </span>
+                        }
+                    })
+                }}
+            </div>
+        </div>
+    }
 }
 
 // ----- Users -----

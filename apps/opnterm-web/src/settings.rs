@@ -21,15 +21,17 @@ pub(crate) enum Section {
     Account,
     Workspace,
     Destinations,
+    Notifications,
     Server(Server),
 }
 
-const MINE: [(Section, &str); 5] = [
+const MINE: [(Section, &str); 6] = [
     (Section::General, "General"),
     (Section::Appearance, "Appearance"),
     (Section::Account, "Account and security"),
     (Section::Workspace, "Workspace"),
     (Section::Destinations, "Backup destinations"),
+    (Section::Notifications, "Notifications"),
 ];
 
 /// Changes a section of Settings has not saved yet (the workspace's
@@ -217,6 +219,7 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
                             Section::Account => view! { <crate::welcome::AccountSection /> }.into_any(),
                             Section::Workspace => view! { <crate::editors::WorkspaceSection /> }.into_any(),
                             Section::Destinations => view! { <crate::destinations::DestinationsSection /> }.into_any(),
+                            Section::Notifications => view! { <crate::notices::NotificationsSection /> }.into_any(),
                             Section::Server(w) => view! { <crate::admin::ServerSection which=w /> }.into_any(),
                         }}
                     </div>

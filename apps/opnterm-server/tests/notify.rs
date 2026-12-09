@@ -247,7 +247,10 @@ fn a_sign_in_is_pushed_to_the_topic_and_kept_in_the_log() {
     let log = notices(&s, &a);
     assert_eq!(log[0]["kind"], "sign_in", "{log:?}");
     let at = log[0]["at"].as_i64().unwrap();
+    // From `at` on: the same one again (the apps skip ids they have).
     let (_, v) = s.get_auth(&format!("/v1/notices?after={at}"), &a);
+    assert_eq!(v["notices"], json!([log[0]]));
+    let (_, v) = s.get_auth(&format!("/v1/notices?after={}", at + 1), &a);
     assert_eq!(v["notices"], json!([]));
 
     // Privacy mode: only the bare sentence goes out.

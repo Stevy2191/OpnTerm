@@ -83,6 +83,14 @@ impl About {
     }
 }
 
+/// Now in Unix milliseconds.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
 /// Puts a notice in `uid`'s log, to be pushed; call [`wake`] after the
 /// transaction commits (or use [`event`]).
 pub(crate) fn add(
@@ -94,7 +102,7 @@ pub(crate) fn add(
 ) -> Result<Notice, AppError> {
     let n = Notice {
         id: Uuid::new_v4(),
-        at: now() * 1000,
+        at: now_ms(),
         kind,
         title: clean(title),
         host: about.host.as_deref().map(clean),
@@ -477,7 +485,9 @@ pub async fn put_settings(
     Ok(Json(s))
 }
 
-/// `GET /v1/notices?after=<ms>`: newest first.
+/// `GET /v1/notices?after=<ms>`: newest first, from `after` on (those at
+/// `after` too: the apps skip ids they have, and none made in the same
+/// millisecond is missed).
 pub async fn list(
     S(state): S<State>,
     user: AuthUser,
@@ -489,7 +499,7 @@ pub async fn list(
         .call(move |c| {
             let mut st = c.prepare(
                 "SELECT id, at, kind, title, host, host_id, link FROM notices
-                 WHERE user_id = ?1 AND at > ?2 ORDER BY at DESC, rowid DESC LIMIT ?3",
+                 WHERE user_id = ?1 AND at >= ?2 ORDER BY at DESC, rowid DESC LIMIT ?3",
             )?;
             let rows = st.query_map(
                 params![uid, q.after.unwrap_or(i64::MIN), PAGE_MAX as i64],

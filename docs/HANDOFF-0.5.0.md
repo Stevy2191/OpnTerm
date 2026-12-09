@@ -29,7 +29,7 @@ desktop app and the web page to offer the same features.
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
-| #111 ntfy push | **In progress.** Phase 1 (server and proto: the notice log, each user's settings, the admin's ntfy settings, the pusher and the event hooks) done; next: phase 2 web page and desktop, phase 3 phone (with UnifiedPush), phase 4 docs. Decisions below. |
+| #111 ntfy push | **In progress.** Phase 1 (server and proto: the notice log, each user's settings, the admin's ntfy settings, the pusher and the event hooks) and phase 2 (web page and desktop) done; next: phase 3 phone (with UnifiedPush), phase 4 docs. Decisions below. |
 | #113, #110 (needs #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -230,7 +230,23 @@ desktop app and the web page to offer the same features.
     (`sessions/schedules.rs`), sign-ins (password, two-factor, passkey), two-factor on,
     off and admin reset, passkeys and vault unlocks added or removed, master password
     changed. A device unlock removed at sign-out is not a notice.
-- Tests: `tests/notify.rs` (a pretend ntfy server) and the unit tests in `notify.rs`.
+- Times are Unix milliseconds, and `GET /v1/notices?after=` includes notices at
+  `after` (the apps skip ids they have), so none made in the same millisecond is missed.
+- Tests: `tests/notify.rs` (a pretend ntfy server), `tests/notify_client.rs` (the
+  apps' calls, two devices) and the unit tests in `notify.rs`.
+- Apps (phase 2):
+  - `opnterm-sync` `notify.rs`: the calls, `Inbox` (a device's copy: the first fill
+    shows nothing, later ones show each new notice once; unread count) and `title`
+    (the app's own host name in place of the address).
+  - Web: `notices.rs` (the bell with the unread count, the Notifications page, Settings
+    > Notifications), `admin.rs` "Push notifications" (on, server, token or user and
+    password, Send test). Test `tests/web/w34_notifications.py` with a pretend ntfy
+    server. Bundle budget raised to 3008 KiB.
+  - Desktop: `opnterm-ui` `server_notices.rs` (reads each account's log about every
+    minute, shows new notices as system notifications, Settings > General "Show
+    notifications from the server", on by default; `notices-<account>.json`) and
+    `workspace_settings/push.rs` (the user's topic, kinds, privacy and Send test). No
+    list of notices on the desktop; admin push settings are on the web page.
 
 ## Release 0.5.0 (only when every issue is closed)
 

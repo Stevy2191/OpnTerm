@@ -121,6 +121,8 @@ pub(crate) enum Pane {
     Scripts,
     /// Scripts run on hosts from this browser, and new runs (#19).
     Runs,
+    /// The account's notifications from the server (#111).
+    Notices,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +493,7 @@ impl Ctx {
         // This browser's runs, sent once to the account's history (#108).
         crate::runs::load(self);
         crate::run_book::kick(self);
+        crate::notices::kick(self);
     }
 
     pub(crate) async fn sync(self) {
@@ -507,6 +510,7 @@ impl Ctx {
                 self.error
                     .set((!codes.is_empty()).then(|| rejected_text(&codes)));
                 self.put_back(a);
+                crate::notices::kick(self);
             }
             Err(e) if a.is_signed_out() || e.is_signed_out() => {
                 self.forget(a).await;
@@ -701,6 +705,7 @@ impl Ctx {
         self.terms.close_all(crate::server_page::net(self).as_ref());
         browser::remove(&cache_key(a.user().id)).await;
         crate::runs::forget(a.user().id).await;
+        crate::notices::forget();
         drop(a);
         self.clear_clipboard_now();
         self.reset_view();
@@ -815,6 +820,8 @@ fn watch_activity(ctx: Ctx) {
     set_interval(check, Duration::from_secs(15));
     // Run history (#108): sent and read every minute while unlocked.
     crate::run_book::start(ctx);
+    // Notifications (#111): read every minute while unlocked.
+    crate::notices::start(ctx);
     // Changes from other devices, as the apps pick them up (every minute
     // while unlocked).
     set_interval(

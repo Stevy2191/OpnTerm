@@ -6,6 +6,7 @@
 //! tokio runtime; errors are shown with `SyncError::user_message`.
 
 mod level2;
+mod push;
 mod server_page;
 
 use std::collections::HashMap;
@@ -106,6 +107,8 @@ pub struct WorkspacesPane {
     error: Option<String>,
     /// The Server tab's Kept hosts filter (#117).
     kept_filter: Option<Entity<crate::text_field::TextField>>,
+    /// The account's push choices (#111), per server workspace.
+    push: HashMap<WorkspaceId, push::PushView>,
     _subs: Vec<Subscription>,
 }
 
@@ -182,6 +185,7 @@ impl WorkspacesPane {
             admin_tunnels: HashMap::new(),
             page: false,
             kept_filter: None,
+            push: HashMap::new(),
             busy: None,
             note: None,
             error: None,
@@ -1181,6 +1185,9 @@ impl WorkspacesPane {
             }
         }
         out = out.child(self.sync_group(ws, signed_in, cx, theme));
+        if signed_in && let Some(g) = self.push_group(ws, cx, theme) {
+            out = out.child(g);
+        }
         let need = |b: gpui::Stateful<gpui::Div>| if signed_in && !busy { b } else { disabled(b) };
         let totp_on = user.as_ref().is_some_and(|u| u.totp_enabled);
         let totp_button = if totp_on {
@@ -1641,8 +1648,8 @@ impl WorkspacesPane {
             &format!("{host} server settings"),
             Some(format!(
                 "You\u{2019}re an admin on {host}. Users, invites, sign-in rules, server \
-                 features, how long run history is kept, backups and tunnels are managed on \
-                 the server\u{2019}s web page."
+                 features, how long run history is kept, push with ntfy, backups and tunnels \
+                 are managed on the server\u{2019}s web page."
             )),
             small(
                 "adm-manage",

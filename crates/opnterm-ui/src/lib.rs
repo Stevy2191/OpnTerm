@@ -43,6 +43,7 @@ pub mod scan;
 pub mod scripts_view;
 pub mod server_close;
 pub mod server_dialogs;
+pub mod server_notices;
 pub mod server_sessions;
 pub mod services_view;
 pub mod settings;

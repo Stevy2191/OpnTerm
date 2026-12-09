@@ -910,6 +910,17 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row(
+                "Show notifications from the server",
+                Some(
+                    "Sign-ins, host alerts and other notices of your server accounts, shown by \
+                     the system while OpnTerm runs. Choose what your phone gets in Workspaces.",
+                ),
+                switch("server-notices", s.server_notices, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.server_notices = !s.server_notices),
+                )),
+                theme,
+            ))
+            .child(Self::row(
                 "Check for updates at launch",
                 Some("Asks GitHub for the latest release, at most once a day."),
                 switch("update-check", s.update_check, true, theme).on_click(
