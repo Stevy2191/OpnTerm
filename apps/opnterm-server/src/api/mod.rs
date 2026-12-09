@@ -263,6 +263,16 @@ pub fn router(state: State) -> Router {
                 .post(sync::push)
                 .layer(DefaultBodyLimit::max(sync_limits::PUSH_BODY_LIMIT)),
         )
+        .route(paths::NOTICES, get(crate::notify::list))
+        .route(
+            paths::NOTIFY_SETTINGS,
+            get(crate::notify::get_settings).put(crate::notify::put_settings),
+        )
+        .route(paths::NOTIFY_TEST, post(crate::notify::test))
+        .route(
+            paths::ADMIN_PUSH,
+            get(crate::notify::get_push).put(crate::notify::put_push),
+        )
         .route(paths::HISTORY, get(history::list).delete(history::clear))
         .route(
             "/v1/history/{id}",

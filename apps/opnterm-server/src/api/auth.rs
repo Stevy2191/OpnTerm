@@ -692,6 +692,7 @@ pub async fn login(
             } else {
                 limit::clear_account(&tx, &user.info.email)?;
                 let (sid, refresh) = start_session(&tx, &uid, &device, now)?;
+                crate::notify::signed_in(&tx, &uid, &device)?;
                 LoginOutcome::Session(user.info, sid, refresh)
             };
             tx.commit()?;
@@ -699,6 +700,7 @@ pub async fn login(
         })
         .await;
     let outcome = settle(&state, &held, outcome).await?;
+    crate::notify::wake(&state);
     Ok(Json(match outcome {
         LoginOutcome::Session(user, sid, refresh) => {
             LoginResponse::Ok(tokens(&state, user, sid, refresh))

@@ -439,6 +439,32 @@ CREATE TABLE run_history (
 CREATE INDEX run_history_user_at ON run_history(user_id, at, id);
 CREATE INDEX run_history_at ON run_history(at);
 ",
+    // Notifications (#111): each user's log of notices (30 days, 200 at
+    // most), `pushed` once the pusher dealt with it, and their own push
+    // choices. The admin's ntfy settings are in `settings` (the secret
+    // sealed with the server's key).
+    "
+CREATE TABLE notices (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    host TEXT,
+    host_id TEXT,
+    link TEXT,
+    pushed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX notices_user_at ON notices(user_id, at);
+CREATE INDEX notices_unpushed ON notices(pushed) WHERE pushed = 0;
+CREATE TABLE notify_settings (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    topic TEXT NOT NULL,
+    kinds TEXT NOT NULL,
+    private INTEGER NOT NULL DEFAULT 0,
+    unified_push TEXT
+);
+",
 ];
 
 /// The newest schema version this server knows.

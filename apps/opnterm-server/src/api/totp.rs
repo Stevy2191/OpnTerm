@@ -184,11 +184,13 @@ pub async fn login_totp(
             limit::release(&tx, &reserved)?;
             limit::clear_account(&tx, &email)?;
             let r = start_session(&tx, &ch.uid, &ch.device_name, now)?;
+            crate::notify::signed_in(&tx, &ch.uid, &ch.device_name)?;
             tx.commit()?;
             Ok(r)
         })
         .await;
     let (sid, refresh) = settle(&state, &held, session).await?;
+    crate::notify::wake(&state);
     Ok(Json(LoginResponse::Ok(tokens(
         &state, user.info, sid, refresh,
     ))))
@@ -383,6 +385,7 @@ pub async fn confirm(
                 Some(ch) => {
                     consume_challenge(&tx, &ch.hash)?;
                     limit::clear_account(&tx, &email)?;
+                    crate::notify::signed_in(&tx, &uid, &ch.device_name)?;
                     Some(start_session(&tx, &uid, &ch.device_name, now)?)
                 }
                 None => None,
@@ -392,6 +395,14 @@ pub async fn confirm(
         })
         .await?;
     tracing::info!("two-factor enabled");
+    crate::notify::event(
+        &state,
+        &user.id.to_string(),
+        opnterm_proto::notify::Kind::TwoFactor,
+        "Two-factor was turned on for your OpnTerm account".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     user.totp_enabled = true;
     let tokens = session.map(|(sid, refresh)| tokens(&state, user, sid, refresh));
     Ok(Json(TotpConfirmResponse {
@@ -410,6 +421,7 @@ pub async fn disable(
 ) -> Result<Json<Empty>, AppError> {
     let key = auth_key(&req.current_auth_key)?;
     let code = Zeroizing::new(req.code);
+    let who = user.uid.clone();
     let uid = user.uid.clone();
     let keys = [Key::Ip(ip), Key::Account(user.email.clone())];
     let (auth_hash, ts, reserved) = state
@@ -465,5 +477,13 @@ pub async fn disable(
         .await;
     settle(&state, &held, done).await?;
     tracing::info!("two-factor disabled");
+    crate::notify::event(
+        &state,
+        &who,
+        opnterm_proto::notify::Kind::TwoFactor,
+        "Two-factor was turned off for your OpnTerm account".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(Empty {}))
 }

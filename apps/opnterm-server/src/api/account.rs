@@ -89,6 +89,7 @@ pub async fn change_password(
     let current = auth_key(&req.current_auth_key)?;
     let new_key = auth_key(&req.new_auth_key)?;
     validate_vault_fields(&req.new_salt, &req.new_kdf, &req.new_vault_header)?;
+    let who = user.uid.clone();
     let uid = user.uid.clone();
     let keys = [Key::Ip(ip), Key::Account(user.email.clone())];
     let (old_hash, reserved) = state
@@ -148,6 +149,14 @@ pub async fn change_password(
         .await;
     settle(&state, &held, done).await?;
     tracing::info!("password changed; other sessions revoked");
+    crate::notify::event(
+        &state,
+        &who,
+        opnterm_proto::notify::Kind::Password,
+        "The master password of your OpnTerm account was changed".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(Empty {}))
 }
 

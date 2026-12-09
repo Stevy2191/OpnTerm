@@ -13,6 +13,7 @@ pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 pub mod discovery;
 pub mod history;
 pub mod level2;
+pub mod notify;
 pub mod server_sessions;
 
 pub mod paths {
@@ -161,6 +162,14 @@ pub mod paths {
     /// `GET` a page of the account's run history ([`super::history::Page`]);
     /// `DELETE` all of it. `PUT`/`DELETE` one entry at `/v1/history/{id}`.
     pub const HISTORY: &str = "/v1/history";
+    /// A user's notices (#111).
+    pub const NOTICES: &str = "/v1/notices";
+    /// A user's own push choices (#111).
+    pub const NOTIFY_SETTINGS: &str = "/v1/notify/settings";
+    /// Sends a test notification to the caller (#111).
+    pub const NOTIFY_TEST: &str = "/v1/notify/test";
+    /// The admin's ntfy settings (#111).
+    pub const ADMIN_PUSH: &str = "/v1/admin/push";
     /// `GET`: every account's tunnels (admins).
     pub const ADMIN_TUNNELS: &str = "/v1/admin/tunnels";
     /// `GET`: the latest status and metrics the server collected, with

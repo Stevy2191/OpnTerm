@@ -275,11 +275,13 @@ pub async fn login(
             };
             let account = release_account(&tx, &st, &stored.uid, now)?;
             let (sid, refresh) = start_session(&tx, &stored.uid, &device, now)?;
+            crate::notify::signed_in(&tx, &stored.uid, &device)?;
             tx.commit()?;
             Ok((user.info, sid, refresh, secret, account))
         })
         .await;
     let (user, sid, refresh, secret, account) = settle(&state, &held, outcome).await?;
+    crate::notify::wake(&state);
     tracing::info!(
         "signed in with a passkey{}{}",
         if secret.is_some() {
@@ -479,6 +481,14 @@ pub async fn unlock_enroll(
         })
         .await?;
     tracing::info!("passkey unlock set up on a device");
+    crate::notify::event(
+        &state,
+        &user.uid,
+        opnterm_proto::notify::Kind::Device,
+        "A device can now unlock your vault with a passkey".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(DeviceUnlockSecret {
         id,
         secret: B64(secret),
@@ -608,6 +618,14 @@ pub async fn account_unlock_enroll(
         })
         .await?;
     tracing::info!("unlock with the account turned on");
+    crate::notify::event(
+        &state,
+        &user.uid,
+        opnterm_proto::notify::Kind::Device,
+        "Signing in with a passkey now unlocks your vault".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(AccountUnlockStatus {
         on: true,
         since: Some(now),
@@ -653,6 +671,14 @@ pub async fn account_unlock_remove(
         .db
         .call(move |c| Ok(c.execute("DELETE FROM account_unlocks WHERE id = ?1", [&uid])?))
         .await?;
+    crate::notify::event(
+        &state,
+        &user.uid,
+        opnterm_proto::notify::Kind::Device,
+        "Signing in with a passkey no longer unlocks your vault".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(Empty {}))
 }
 
@@ -832,6 +858,14 @@ pub async fn add(
         })
         .await?;
     tracing::info!("a sign-in passkey was added");
+    crate::notify::event(
+        &state,
+        &user.uid,
+        opnterm_proto::notify::Kind::Device,
+        "A sign-in passkey was added to your OpnTerm account".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(PasskeysResponse { passkeys }))
 }
 
@@ -841,6 +875,7 @@ pub async fn remove(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<PasskeysResponse>, AppError> {
+    let who = user.uid.clone();
     let passkeys = state
         .db
         .call(move |c| {
@@ -854,6 +889,14 @@ pub async fn remove(
             list(c, &user.uid)
         })
         .await?;
+    crate::notify::event(
+        &state,
+        &who,
+        opnterm_proto::notify::Kind::Device,
+        "A sign-in passkey was removed from your OpnTerm account".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(PasskeysResponse { passkeys }))
 }
 

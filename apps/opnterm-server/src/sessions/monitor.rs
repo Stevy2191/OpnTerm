@@ -301,7 +301,18 @@ async fn save(state: &State, k: &Kept, s: &HostSample) -> Result<(), AppError> {
             recent(c, &u, &h, at - ATTENTION_WINDOW_MS, at)
         })
         .await?;
-    let needs = !attention(s, &history, s.at_ms).is_empty();
+    let reasons = attention(s, &history, s.at_ms);
+    let needs = !reasons.is_empty();
+    // A push and a notice when it starts and when it ends (#111).
+    let why = reasons.first().map(reason);
+    let (u, host) = (k.user.clone(), k.host);
+    let changed = state
+        .db
+        .call(move |c| crate::notify::host_state(c, &u, host, why.as_deref()))
+        .await?;
+    if changed {
+        crate::notify::wake(state);
+    }
     if let Some(hs) = lock(&state.monitor.hosts).get_mut(&(k.user.clone(), k.host)) {
         hs.alert_since = match (needs, hs.alert_since) {
             (true, None) => Some(s.at_ms),
@@ -310,6 +321,20 @@ async fn save(state: &State, k: &Kept, s: &HostSample) -> Result<(), AppError> {
         };
     }
     Ok(())
+}
+
+/// A short reason, for a notice ("disk / is 96% full").
+fn reason(a: &opnterm_metrics::Attention) -> String {
+    use opnterm_metrics::Attention as A;
+    match a {
+        A::Down => "it is down".into(),
+        A::CpuHigh => "CPU is high".into(),
+        A::MemHigh => "memory is high".into(),
+        A::DiskHigh { mount, percent, .. } => format!("disk {mount} is {percent}% full"),
+        A::Container { name, .. } => format!("container {name} is not healthy"),
+        A::NeedsSignIn => "it needs a sign-in".into(),
+        A::HostKeyChanged => "its host key changed".into(),
+    }
 }
 
 /// Samples in `[from, before)`, oldest first.

@@ -29,7 +29,8 @@ desktop app and the web page to offer the same features.
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
-| #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
+| #111 ntfy push | **In progress.** Phase 1 (server and proto: the notice log, each user's settings, the admin's ntfy settings, the pusher and the event hooks) done; next: phase 2 web page and desktop, phase 3 phone (with UnifiedPush), phase 4 docs. Decisions below. |
+| #113, #110 (needs #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
 
@@ -202,6 +203,34 @@ desktop app and the web page to offer the same features.
     `tests/web/w33_history.py`. The desktop screens were not looked at, Run again of
     Docker, Services, snippets, server tunnels and scheduled runs has no automated
     test, and the Kotlin builds only in CI.
+
+### #111: decisions and where the code is
+
+- Decisions (2026-12-09): the ntfy token or password is sealed with the server's own
+  key (`ServerKeys::push_seal`, from `OPNTERM_SECRET_KEY`), so push works on every
+  server; Android UnifiedPush is in the first version; the desktop and the web page
+  read a notice log kept on the server (30 days, 200 per user) with sync; host alerts
+  only for hosts the server monitors itself (level 2); scheduled snippet failures are
+  included. Approval kinds exist; their hooks come with #110.
+- Proto: `opnterm-proto` `notify.rs` (kinds, `Notice` with `host_id` so the apps show
+  their own host name, `UserSettings`, `PushSettings`, limits, deep links).
+- Server: `src/notify.rs` (log, settings, ntfy client, pusher, sweep), migration 20
+  (`notices`, `notify_settings`), routes `GET /v1/notices`, `GET/PUT
+  /v1/notify/settings`, `POST /v1/notify/test`, `GET/PUT /v1/admin/push`.
+  - Events only write a row; the pusher sends unsent rows (woken at once, else every
+    15 s), each at most once, never retried. A user is pushed to only after their
+    settings exist (the apps create them by reading them).
+  - Pushes: header `Title: OpnTerm`, the title as the body, priority 4 for host alerts
+    and approval requests, tags, `Click` deep link. Privacy mode sends only "Something
+    needs your attention in OpnTerm". The server knows hosts only by address, so pushes
+    name the address.
+  - A UnifiedPush endpoint must be on the admin's ntfy server (no posting elsewhere).
+  - Hooks: monitoring (`sessions/monitor.rs`: alert starts and ends, once each, going by
+    the last notice, so a restart does not repeat it), scheduled runs
+    (`sessions/schedules.rs`), sign-ins (password, two-factor, passkey), two-factor on,
+    off and admin reset, passkeys and vault unlocks added or removed, master password
+    changed. A device unlock removed at sign-out is not a notice.
+- Tests: `tests/notify.rs` (a pretend ntfy server) and the unit tests in `notify.rs`.
 
 ## Release 0.5.0 (only when every issue is closed)
 

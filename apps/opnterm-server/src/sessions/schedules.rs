@@ -625,6 +625,9 @@ async fn run(state: State, uid: String, id: Uuid, host: Uuid) {
         Err(e) => (None, Some(e), Vec::new()),
     };
     let _ = record(&state, id, at, duration_ms, exit, error.clone(), &output).await;
+    if error.is_some() || exit.is_some_and(|e| e != 0) {
+        failed_notice(&state, &uid, id, host).await;
+    }
     let detail = match (&error, exit) {
         (Some(e), _) => format!("failed: {e}"),
         (None, Some(n)) => format!("exit status {n}"),
@@ -695,6 +698,52 @@ async fn run_once(
         Ok(Err(e)) => Err(format!("{e}")),
         Err(_) => Err("stopped after 5 minutes".into()),
     }
+}
+
+/// A notice (and push) that schedule `id`'s run on `host` failed (#111):
+/// the snippet's name and the host's address, nothing of its output.
+async fn failed_notice(state: &State, uid: &str, id: Uuid, host: Uuid) {
+    use crate::notify::About;
+    let (u, sid) = (uid.to_string(), id.to_string());
+    let found = state
+        .db
+        .call(move |c| {
+            let name: Option<String> = c
+                .query_row(
+                    "SELECT name FROM scheduled_snippets WHERE id = ?1",
+                    [&sid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let address: Option<String> = c
+                .query_row(
+                    "SELECT address FROM stored_credentials WHERE user_id = ?1 AND host = ?2",
+                    params![u, host.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok((name, address))
+        })
+        .await;
+    let Ok((name, address)) = found else { return };
+    let title = format!(
+        "Scheduled snippet \u{201c}{}\u{201d} failed on {}",
+        name.as_deref().unwrap_or("snippet"),
+        address.as_deref().unwrap_or("a host")
+    );
+    let about = About {
+        host: address,
+        host_id: Some(host),
+        link: Some(opnterm_proto::notify::link::RUNS.into()),
+    };
+    crate::notify::event(
+        state,
+        uid,
+        opnterm_proto::notify::Kind::ScheduleFailed,
+        title,
+        about,
+    )
+    .await;
 }
 
 /// Stores a run (output sealed) and drops runs past the limits.

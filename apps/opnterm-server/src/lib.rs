@@ -12,6 +12,7 @@ mod db;
 mod discovery;
 mod error;
 mod limit;
+mod notify;
 mod pages;
 mod relay;
 mod sessions;
@@ -61,6 +62,8 @@ pub(crate) struct AppState {
     pub updates: api::update::Updates,
     /// Network discovery: scans, and the passive listeners' state.
     pub discovery: discovery::Discovery,
+    /// Wakes the notification pusher (#111).
+    pub pusher: tokio::sync::Notify,
 }
 
 pub(crate) fn now() -> i64 {
@@ -129,6 +132,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         runs: sessions::schedules::Runs::default(),
         updates: api::update::Updates::new(config.test_releases_url.clone(), &config.data_dir),
         discovery: discovery::Discovery::new(config.discovery.clone()),
+        pusher: tokio::sync::Notify::new(),
     });
     // Session limits an admin saved win over the environment's (#116).
     match state.db.call(|c| api::admin::saved_limits(c)).await {
@@ -151,6 +155,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     sessions::monitor::spawn(state.clone());
     sessions::schedules::spawn(state.clone());
     api::history::spawn(state.clone());
+    notify::spawn(state.clone());
     discovery::spawn(state.clone());
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());

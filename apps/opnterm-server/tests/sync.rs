@@ -512,11 +512,13 @@ fn migration_3_from_a_3_1_database() {
     assert_eq!(st, 200);
     assert_eq!(s.stop().code(), Some(0));
     // Turn it back into exactly the 3.1 (schema 2) database (dropping what
-    // migrations 3 to 19 added).
+    // migrations 3 to 20 added).
     {
         let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
         c.execute_batch(
-            "DROP TABLE run_history;
+            "DROP TABLE notify_settings;
+             DROP TABLE notices;
+             DROP TABLE run_history;
              DROP TABLE sign_in_failures;
              DROP TABLE account_unlocks;
              DROP TABLE device_unlocks;
@@ -571,7 +573,7 @@ fn migration_3_from_a_3_1_database() {
     let ver: u32 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 19);
+    assert_eq!(ver, 20);
 }
 
 #[test]

@@ -409,6 +409,7 @@ pub async fn reset_two_factor(
             "turn your own two-factor off in your account settings",
         ));
     }
+    let who = id.clone();
     state
         .db
         .call(move |c| {
@@ -430,6 +431,14 @@ pub async fn reset_two_factor(
         })
         .await?;
     tracing::info!("two-factor reset by an admin; the account was signed out everywhere");
+    crate::notify::event(
+        &state,
+        &who,
+        opnterm_proto::notify::Kind::TwoFactor,
+        "An admin turned off two-factor on your OpnTerm account".into(),
+        crate::notify::About::link(opnterm_proto::notify::link::ACCOUNT),
+    )
+    .await;
     Ok(Json(Empty {}))
 }
 
