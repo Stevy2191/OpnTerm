@@ -301,6 +301,18 @@ impl ScriptsView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    /// "Run on…" (#19): the run dialog with this script picked.
+    fn run_on(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.draft.as_ref() else { return };
+        let Some(saved) = d.saved.as_ref() else {
+            return;
+        };
+        let (ws, id, data) = (saved.workspace, saved.id, self.data.clone());
+        let view =
+            cx.new(|cx| crate::run_dialog::RunDialog::new(data, ws, Some(id), Vec::new(), cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     fn export(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.edited(cx) else { return };
         let bytes = encode(&s);
@@ -536,6 +548,7 @@ impl ScriptsView {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let run = button("script-run", "Run on\u{2026}", ButtonKind::Primary, theme).h(px(28.0));
         let save = button("script-save", "Save", ButtonKind::Primary, theme).h(px(28.0));
         let revert = button("script-revert", "Revert", ButtonKind::Secondary, theme).h(px(28.0));
         let saved = d.saved.is_some();
@@ -579,6 +592,11 @@ impl ScriptsView {
                                 if dirty { " \u{2022}" } else { "" }
                             ))),
                     )
+                    .child(if saved && !dirty {
+                        run.on_click(cx.listener(|this, _, _, cx| this.run_on(cx)))
+                    } else {
+                        disabled(run)
+                    })
                     .child(if dirty {
                         save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
                     } else {

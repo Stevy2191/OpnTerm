@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use opnterm_core::scripts::Script;
 use opnterm_core::session::{SessionEvent, SessionInput, TermSize};
-use opnterm_run::device::{DeviceFile, DeviceHost, DeviceRun, DeviceStep};
+use opnterm_run::device::{DeviceHost, DeviceRun, DeviceStep};
 use opnterm_run::host::{HostOs, HostOutput, SudoPassword, cancel_command, plan, sudo_refused};
 use opnterm_ssh::client::{SshClient, StreamEnd};
 use opnterm_ssh::sftp::Remote;
@@ -23,18 +23,7 @@ use tokio::sync::watch;
 
 use crate::{CredentialPrompter, Target, open, open_client};
 
-/// How a host's part of a run ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScriptEnd {
-    /// A host script finished with this exit status.
-    Exited(Option<u32>),
-    /// A device script finished; save these files.
-    Wrote(Vec<DeviceFile>),
-    /// Cancel was pressed.
-    Cancelled,
-    /// It could not run, or failed, for this reason.
-    Failed(String),
-}
+pub use opnterm_run::ScriptEnd;
 
 /// How long stopping a cancelled script on the host may take.
 const CANCEL_LIMIT: Duration = Duration::from_secs(20);

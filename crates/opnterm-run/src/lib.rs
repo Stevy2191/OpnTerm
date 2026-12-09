@@ -10,3 +10,17 @@ pub mod device;
 pub mod host;
 
 pub use opnterm_core::run_history;
+
+/// How one host's part of a run ended (the desktop, the web page and the
+/// phone run it each with their own I/O).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptEnd {
+    /// A host script finished with this exit status.
+    Exited(Option<u32>),
+    /// A device script finished; save these files.
+    Wrote(Vec<device::DeviceFile>),
+    /// Cancel was pressed.
+    Cancelled,
+    /// It could not run, or failed, for this reason.
+    Failed(String),
+}

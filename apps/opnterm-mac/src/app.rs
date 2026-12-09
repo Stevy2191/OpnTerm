@@ -205,6 +205,8 @@ pub fn run() {
         cx.set_global(opnterm_ui::AsyncRuntime(runtime.async_spawner()));
         cx.set_global(runtime);
         smoke_test_runtime(cx);
+        // The scripts run from this computer (#19).
+        opnterm_ui::runs::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {
@@ -1204,6 +1206,11 @@ impl Shell {
             "Your script library: import, edit, export",
             T::Scripts,
         ));
+        v.push(page(
+            "Runs",
+            "Scripts run on hosts and their output",
+            T::Runs,
+        ));
         v.push(page("Settings", "Settings", T::Settings));
         let action =
             |title: &str, detail: &str, target| entry(Kind::Action, title, detail.into(), target);
@@ -1260,6 +1267,7 @@ impl Shell {
             T::Server => self.open_server(cx),
             T::Discovery => self.open_discovery(None, cx),
             T::Scripts => self.open_scripts(cx),
+            T::Runs => self.open_runs(cx),
             T::Settings => {
                 self.open_settings(cx);
             }
@@ -1853,13 +1861,16 @@ impl Shell {
         let kind = self.workbench.read(cx).tab(tab).map(|t| t.kind);
         let server = kind == Some(TabKind::Server);
         let scripts = kind == Some(TabKind::Scripts);
-        if dashboard || discovery || server || scripts {
+        let runs = kind == Some(TabKind::Runs);
+        if dashboard || discovery || server || scripts || runs {
             line.connection = if dashboard {
                 "Dashboard"
             } else if discovery {
                 "Discovery"
             } else if scripts {
                 "Scripts"
+            } else if runs {
+                "Runs"
             } else {
                 "Server"
             }
@@ -2123,6 +2134,7 @@ impl Shell {
             || self.content.discovery.keys().any(|t| !open.contains(t))
             || self.content.server.keys().any(|t| !open.contains(t))
             || self.content.scripts.keys().any(|t| !open.contains(t))
+            || self.content.runs.keys().any(|t| !open.contains(t))
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
@@ -2139,6 +2151,7 @@ impl Shell {
             // A closed Server tab stops asking the servers.
             content.server.retain(|t, _| open.contains(t));
             content.scripts.retain(|t, _| open.contains(t));
+            content.runs.retain(|t, _| open.contains(t));
         }
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
@@ -2459,6 +2472,20 @@ impl Shell {
             let view =
                 cx.new(|cx| opnterm_ui::scripts_view::ScriptsView::new(data, modals, ws, cx));
             Rc::make_mut(&mut self.content).scripts.insert(tab, view);
+        }
+        cx.notify();
+    }
+
+    /// Shows the Runs tab (one per window, #19): the scripts run from
+    /// this computer and their output.
+    fn open_runs(&mut self, cx: &mut Context<Self>) {
+        let mut opened = None;
+        self.update(cx, |w| opened = Some(w.open_runs()));
+        let Some((tab, _)) = opened else { return };
+        if !self.content.runs.contains_key(&tab) {
+            let (data, modals) = (self.data.clone(), self.modals.clone());
+            let view = cx.new(|cx| opnterm_ui::runs_view::RunsView::new(data, modals, cx));
+            Rc::make_mut(&mut self.content).runs.insert(tab, view);
         }
         cx.notify();
     }
@@ -3726,7 +3753,8 @@ impl Shell {
                 | TabKind::Dashboard
                 | TabKind::Discovery
                 | TabKind::Server
-                | TabKind::Scripts => false,
+                | TabKind::Scripts
+                | TabKind::Runs => false,
             })
             .map(|t| t.id)
             .collect();
@@ -3885,6 +3913,9 @@ impl Render for Shell {
                 }))
                 .on_action(cx.listener(|this, _: &opnterm_ui::OpenScripts, _, cx| {
                     this.open_scripts(cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::OpenRuns, _, cx| {
+                    this.open_runs(cx);
                 }))
                 .on_action(cx.listener(|this, _: &opnterm_ui::NewHostHere, _, cx| {
                     this.sidebar.update(cx, |s, cx| s.new_host_current(cx));

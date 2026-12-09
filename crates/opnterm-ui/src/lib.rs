@@ -34,6 +34,9 @@ pub mod palette;
 pub mod panes;
 pub mod profiles;
 pub mod recover_dialog;
+pub mod run_dialog;
+pub mod runs;
+pub mod runs_view;
 pub mod scan;
 pub mod scripts_view;
 pub mod server_close;
@@ -193,6 +196,9 @@ gpui::actions!(
         /// Show the Scripts tab (opens it if closed): the script library
         /// (#18).
         OpenScripts,
+        /// Show the Runs tab (opens it if closed): the scripts run from
+        /// this computer and their output (#19).
+        OpenRuns,
         /// Save the active quick-connect tab's host in its workspace.
         SaveTabAsHost,
         /// Show the Server tab (opens it if closed): sessions, kept hosts

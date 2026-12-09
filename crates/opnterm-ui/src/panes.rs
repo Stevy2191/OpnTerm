@@ -36,6 +36,8 @@ pub struct PaneContent {
     pub server: HashMap<TabId, Entity<crate::workspace_settings::WorkspacesPane>>,
     /// The Scripts tab's view (one per window), by tab (#18).
     pub scripts: HashMap<TabId, Entity<crate::scripts_view::ScriptsView>>,
+    /// The Runs tab's view (one per window), by tab (#19).
+    pub runs: HashMap<TabId, Entity<crate::runs_view::RunsView>>,
 }
 
 /// Renders a [`Workbench`] layout: splits with 1 px dividers, and panes.
@@ -188,6 +190,17 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                     .into_any_element();
             }
             if let Some(view) = active.and_then(|t| cx.content.scripts.get(&t)).cloned() {
+                return pane_div
+                    .min_w_0()
+                    .min_h_0()
+                    .items_stretch()
+                    .justify_start()
+                    .font_family(theme.ui_font.clone())
+                    .text_size(theme.ui_size)
+                    .child(view)
+                    .into_any_element();
+            }
+            if let Some(view) = active.and_then(|t| cx.content.runs.get(&t)).cloned() {
                 return pane_div
                     .min_w_0()
                     .min_h_0()

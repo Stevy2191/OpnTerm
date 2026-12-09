@@ -999,6 +999,23 @@ impl SidebarView {
             ))
     }
 
+    /// "Run script…" (#19): the run dialog with the host, or the folder's
+    /// hosts (and those of the folders in it), checked.
+    fn run_script(&mut self, w: WorkspaceId, n: NodeRef, cx: &mut Context<Self>) {
+        let hosts = match n {
+            NodeRef::Host(h) => vec![h],
+            NodeRef::Folder(f) => self
+                .data
+                .read(cx)
+                .snapshot(w)
+                .map(|s| opnterm_state::library::subtree(s, f).1)
+                .unwrap_or_default(),
+        };
+        let data = self.data.clone();
+        let view = cx.new(|cx| crate::run_dialog::RunDialog::new(data, w, None, hosts, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     fn run_menu(&mut self, item: MenuItem, target: MenuTarget, cx: &mut Context<Self>) {
         self.menu = None;
         match (item, target) {
@@ -1035,6 +1052,7 @@ impl SidebarView {
             (MenuItem::StartTunnels, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::StartTunnels(w, h))
             }
+            (MenuItem::RunScript, MenuTarget::Node(w, n)) => self.run_script(w, n, cx),
             (MenuItem::StopTunnels, MenuTarget::Node(_, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::StopTunnels(h))
             }
@@ -1955,16 +1973,18 @@ impl SidebarView {
                     MenuItem::ImportSshConfig,
                     "Import SSH config\u{2026}".into(),
                 ),
+                (MenuItem::RunScript, "Run script\u{2026}".into()),
             ],
             MenuTarget::Node(w, NodeRef::Host(h)) => {
-                let (ssh, forwards, services, docker) = self
+                let (ssh, telnet, forwards, services, docker) = self
                     .data
                     .read(cx)
                     .snapshot(w)
                     .and_then(|s| s.hosts.iter().find(|x| x.id == h))
-                    .map_or((false, false, false, false), |x| {
+                    .map_or((false, false, false, false, false), |x| {
                         (
                             x.protocol == Protocol::Ssh,
+                            x.protocol == Protocol::Telnet,
                             !x.settings.forwards.is_empty(),
                             x.settings.about.features.services == Some(true),
                             x.settings.about.features.docker == Some(true),
@@ -1989,6 +2009,9 @@ impl SidebarView {
                     items.push((MenuItem::StopTunnels, "Stop tunnels".to_string()));
                 } else if ssh && forwards {
                     items.push((MenuItem::StartTunnels, "Start tunnels".to_string()));
+                }
+                if ssh || telnet {
+                    items.push((MenuItem::RunScript, "Run script\u{2026}".to_string()));
                 }
                 items.extend(host_menu_rest(s));
                 items
@@ -2054,6 +2077,8 @@ enum MenuItem {
     OpenServices,
     OpenDocker,
     OpenMetrics,
+    /// "Run script…" (#19) on a host or a folder's hosts.
+    RunScript,
     StartTunnels,
     StopTunnels,
     Edit,

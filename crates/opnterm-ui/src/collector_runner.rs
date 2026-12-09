@@ -489,7 +489,7 @@ impl CollectorRunner {
         lock(&self.kept).retain(HashMap::new())
     }
 
-    fn prompter(&self) -> Arc<NeverPrompt> {
+    pub(crate) fn prompter(&self) -> Arc<NeverPrompt> {
         Arc::new(match &self.approvals {
             Some(a) => {
                 let a = a.clone();
