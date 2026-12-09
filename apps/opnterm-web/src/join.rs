@@ -60,7 +60,13 @@ pub(crate) async fn enter(ctx: Ctx, mut a: Account) {
     if ctx.new_account.get_value() {
         ctx.new_account.set_value(false);
         if a.view().workspaces.is_empty() {
-            let name = a.user().email;
+            // A workspace name has at most 64 characters.
+            let name: String = a
+                .user()
+                .email
+                .chars()
+                .take(opnterm_web_core::core::workspace_names::MAX_WORKSPACE_NAME)
+                .collect();
             if let Err(e) = a.change(
                 Change::NewWorkspace(WorkspaceId::new(), name),
                 browser::unix_ms(),

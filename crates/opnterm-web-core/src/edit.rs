@@ -325,16 +325,12 @@ pub fn apply(
             put(cache, ws, RecordKind::KnownHost, id, json(&k)?)
         }
         Change::NewWorkspace(ws, name) => {
-            let name = name.trim();
-            if name.is_empty() {
-                return Err("the workspace needs a name".into());
-            }
+            let name = opnterm_core::workspace_names::validate_workspace_name(&name)
+                .map_err(name_error)?;
             if view.workspace(ws).is_some() {
                 return Err("that workspace exists already".into());
             }
-            let info = opnterm_core::repo::WorkspaceInfo {
-                name: name.to_string(),
-            };
+            let info = opnterm_core::repo::WorkspaceInfo { name };
             let id = opnterm_core::repo::workspace_info_id(ws);
             put(cache, ws, RecordKind::WorkspaceInfo, id, json(&info)?)
         }
@@ -795,6 +791,16 @@ mod tests {
         );
         assert!(
             d.change(&v, Change::NewWorkspace(WS, "  ".into()), 1)
+                .is_err()
+        );
+        // The same rules as a rename: at most 64 characters, no control
+        // characters.
+        assert!(
+            d.change(&v, Change::NewWorkspace(WS, "x".repeat(65)), 1)
+                .is_err()
+        );
+        assert!(
+            d.change(&v, Change::NewWorkspace(WS, "a\tb".into()), 1)
                 .is_err()
         );
         d.change(&v, Change::NewWorkspace(WS, "me@example.net".into()), 1)
