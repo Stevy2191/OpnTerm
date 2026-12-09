@@ -54,6 +54,9 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
         Dialog::Credentials => view! { <Credentials /> }.into_any(),
         Dialog::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
         Dialog::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
+        Dialog::Destination(id) => {
+            view! { <crate::destinations::DestinationEditor id=id /> }.into_any()
+        }
         Dialog::Rename(r) => view! { <Rename what=r /> }.into_any(),
         Dialog::Duplicate(of) => view! { <HostEditor id=None folder=None copy=of /> }.into_any(),
         Dialog::SaveQuick(of) => view! { <HostEditor id=None folder=None quick=of /> }.into_any(),
@@ -73,7 +76,7 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
 }
 
 /// A dialog that only says something (the item was deleted meanwhile).
-fn notice(me: Dialog, title: &'static str, text: &'static str) -> AnyView {
+pub(crate) fn notice(me: Dialog, title: &'static str, text: &'static str) -> AnyView {
     let ctx = expect_context::<Ctx>();
     let close: Rc<dyn Fn()> = Rc::new(move || ctx.close(me));
     modal(Parts {

@@ -8,17 +8,20 @@
 //!
 //! "Send and save output" (#17) sends to each tab and hands what it
 //! printed to the browser as a download, named by a pattern remembered
-//! per snippet in this browser.
+//! per snippet in this browser, or saves it to an SFTP backup destination
+//! (#21), the destination also remembered per snippet.
 
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
+use opnterm_web_core::core::destinations::{Destination, Saved};
 use opnterm_web_core::core::ids::SnippetId;
 use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::output_name::{DEFAULT_PATTERN, NameVars, download_name, expand};
 use opnterm_web_core::core::snippets::{
     SendTarget, placeholders, plan_send, preview_lines, render, send_summary, to_wire,
 };
+use opnterm_web_core::dest::DestFile;
 
 use crate::app::Ctx;
 use crate::frame::{Menu, Target};
@@ -29,6 +32,10 @@ use crate::terminal::Terms;
 const TOAST_MS: u64 = 4000;
 /// Where a snippet's file name pattern is kept in this browser.
 const PATTERN_KEY: &str = "opnterm.snippet-output.";
+/// Where a snippet's backup destination is kept in this browser.
+const DEST_KEY: &str = "opnterm.snippet-dest.";
+/// The file name a terminal's output has in a destination's `{file}`.
+const OUTPUT_FILE: &str = "output.txt";
 
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
@@ -47,8 +54,21 @@ fn remember_pattern(id: SnippetId, pattern: &str) {
     }
 }
 
+/// The destination last picked for snippet `id` ("" for a download).
+fn saved_dest(id: SnippetId) -> String {
+    storage()
+        .and_then(|s| s.get_item(&format!("{DEST_KEY}{}", id.0)).ok().flatten())
+        .unwrap_or_default()
+}
+
+fn remember_dest(id: SnippetId, dest: &str) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(&format!("{DEST_KEY}{}", id.0), dest);
+    }
+}
+
 /// `2026-12-08` and `10-40-38`, in this computer's time.
-fn date_time() -> (String, String) {
+pub(crate) fn date_time() -> (String, String) {
     let d = js_sys::Date::new_0();
     (
         format!(
@@ -107,9 +127,39 @@ fn name_vars(ctx: Ctx, terms: Terms, id: u32) -> NameVars {
 #[derive(Default)]
 struct Batch {
     left: usize,
+    /// The destination's name; `None`: downloads.
+    place: Option<String>,
     saved: usize,
+    /// Not saved again: the same as the newest copy.
+    unchanged: usize,
     no_prompt: usize,
     failed: Vec<String>,
+}
+
+/// The output of one tab is saved (`Ok(true)`), the same as the newest
+/// copy (`Ok(false)`), or not saved; `cut`: it did not end at a prompt.
+fn tally(
+    batch: &std::cell::RefCell<Batch>,
+    host: &str,
+    r: Result<bool, String>,
+    cut: bool,
+) -> Option<String> {
+    let mut b = batch.borrow_mut();
+    b.left = b.left.saturating_sub(1);
+    match r {
+        Ok(saved) => {
+            if saved {
+                b.saved += 1;
+            } else {
+                b.unchanged += 1;
+            }
+            if cut {
+                b.no_prompt += 1;
+            }
+        }
+        Err(e) => b.failed.push(format!("{host}: {e}")),
+    }
+    (b.left == 0).then(|| save_summary(&b))
 }
 
 /// A snippet waiting for its file name before it is sent and saved.
@@ -130,6 +180,8 @@ pub fn SnippetsPanel() -> impl IntoView {
     let asking: RwSignal<Option<(Snippet, Vec<String>, bool)>> = RwSignal::new(None);
     let naming: RwSignal<Option<Naming>> = RwSignal::new(None);
     let pattern = RwSignal::new(String::new());
+    // The picked destination's id ("": a download).
+    let dest = RwSignal::new(String::new());
     let values: RwSignal<BTreeMap<String, String>> = RwSignal::new(BTreeMap::new());
     let toast: RwSignal<Option<(u32, String)>> = RwSignal::new(None);
     let toasts = StoredValue::new(0u32);
@@ -208,37 +260,52 @@ pub fn SnippetsPanel() -> impl IntoView {
             std::time::Duration::from_millis(TOAST_MS),
         );
     };
-    // Sends to each target and downloads what it printed (#17).
-    let save_from = move |n: Naming, pattern: String| {
+    // Sends to each target and downloads what it printed (#17), or saves
+    // it to `to` (#21).
+    let save_from = move |n: Naming, pattern: String, to: Option<Destination>| {
         let plan = terms.bench.with_untracked(|b| {
             plan_send(b, target.get_untracked(), &|t| {
                 terms.has_session(t.0 as u32)
             })
         });
-        let batch = std::rc::Rc::new(std::cell::RefCell::new(Batch::default()));
+        let batch = std::rc::Rc::new(std::cell::RefCell::new(Batch {
+            place: to.as_ref().map(|d| d.name.clone()),
+            ..Batch::default()
+        }));
         let mut started = 0;
         for t in &plan.send_to {
             let id = t.0 as u32;
-            let vars = name_vars(ctx, terms, id);
-            let (batch, pattern) = (batch.clone(), pattern.clone());
+            let mut vars = name_vars(ctx, terms, id);
+            vars.job = n.name.clone();
+            vars.file = OUTPUT_FILE.into();
+            let (batch, pattern, to) = (batch.clone(), pattern.clone(), to.clone());
             let done = move |o: opnterm_web_core::capture::Outcome| {
-                let file = expand(&pattern, &vars).map(|p| download_name(&p));
-                let mut b = batch.borrow_mut();
-                b.left = b.left.saturating_sub(1);
-                match file
-                    .and_then(|f| opnterm_web_core::transfer::save_bytes(&f, o.text.as_bytes()))
-                {
-                    Ok(()) => {
-                        b.saved += 1;
-                        if o.ending != opnterm_web_core::capture::Ending::Prompt {
-                            b.no_prompt += 1;
-                        }
+                let cut = o.ending != opnterm_web_core::capture::Ending::Prompt;
+                let Some(d) = to.clone() else {
+                    let r = expand(&pattern, &vars)
+                        .map(|p| download_name(&p))
+                        .and_then(|f| opnterm_web_core::transfer::save_bytes(&f, o.text.as_bytes()))
+                        .map(|()| true);
+                    if let Some(note) = tally(&batch, &vars.host, r, cut) {
+                        say(note);
                     }
-                    Err(e) => b.failed.push(format!("{}: {e}", vars.host)),
-                }
-                if b.left == 0 {
-                    say(save_summary(&b));
-                }
+                    return;
+                };
+                let (batch, vars) = (batch.clone(), vars.clone());
+                leptos::task::spawn_local(async move {
+                    let host = vars.host.clone();
+                    let file = DestFile {
+                        vars,
+                        bytes: o.text.into_bytes(),
+                    };
+                    let r = crate::destinations::save_to(ctx, &d, std::slice::from_ref(&file))
+                        .await
+                        .and_then(|mut v| v.pop().unwrap_or(Err("Nothing was saved.".into())))
+                        .map(|s| matches!(s, Saved::Written { .. }));
+                    if let Some(note) = tally(&batch, &host, r, cut) {
+                        say(note);
+                    }
+                });
             };
             if terms.start_capture(id, &n.text, done) {
                 started += 1;
@@ -258,6 +325,7 @@ pub fn SnippetsPanel() -> impl IntoView {
     let deliver = move |name: String, text: String, save: Option<SnippetId>| {
         if let Some(id) = save {
             pattern.set(saved_pattern(id));
+            dest.set(saved_dest(id));
             naming.set(Some(Naming { id, name, text }));
             return;
         }
@@ -425,12 +493,38 @@ pub fn SnippetsPanel() -> impl IntoView {
                     .get()
                     .map(|n| {
                         let title = n.name.clone();
+                        let job = n.name.clone();
+                        let picked = move || {
+                            let id = dest.get();
+                            (!id.is_empty()).then(|| crate::destinations::find(ctx, &id)).flatten()
+                        };
                         let example = move || {
                             let id = terms.active.get().unwrap_or_default();
-                            match expand(&pattern.get(), &name_vars(ctx, terms, id)) {
-                                Ok(p) => format!("For example: {}", download_name(&p)),
-                                Err(e) => e,
+                            let mut vars = name_vars(ctx, terms, id);
+                            vars.job = job.clone();
+                            vars.file = OUTPUT_FILE.into();
+                            match picked() {
+                                Some(d) => match expand(&d.pattern, &vars) {
+                                    Ok(p) => format!(
+                                        "Saved to {} as {}. {}.",
+                                        d.name,
+                                        p.join("/"),
+                                        d.keep.label()
+                                    ),
+                                    Err(e) => e,
+                                },
+                                None => match expand(&pattern.get(), &vars) {
+                                    Ok(p) => format!("For example: {}", download_name(&p)),
+                                    Err(e) => e,
+                                },
                             }
+                        };
+                        let options = move || {
+                            let ws = context().map(|c| c.0);
+                            ws.and_then(|ws| {
+                                ctx.with_workspace(ws, crate::destinations::choices)
+                            })
+                            .unwrap_or_default()
                         };
                         view! {
                             <form
@@ -438,27 +532,57 @@ pub fn SnippetsPanel() -> impl IntoView {
                                 on:submit=move |ev| {
                                     ev.prevent_default();
                                     let p = pattern.get_untracked().trim().to_string();
-                                    // The example line shows what is wrong.
-                                    if expand(&p, &name_vars(ctx, terms, 0)).is_err() {
-                                        return;
+                                    let to = dest.get_untracked();
+                                    let d = (!to.is_empty())
+                                        .then(|| crate::destinations::find(ctx, &to))
+                                        .flatten();
+                                    match &d {
+                                        // The example line shows what is wrong.
+                                        None if expand(&p, &name_vars(ctx, terms, 0)).is_err() => return,
+                                        None => remember_pattern(n.id, &p),
+                                        Some(d) if !crate::destinations::page_saves(d) => return,
+                                        Some(_) => {}
                                     }
-                                    remember_pattern(n.id, &p);
+                                    remember_dest(n.id, &to);
                                     naming.set(None);
-                                    save_from(n.clone(), p);
+                                    save_from(n.clone(), p, d);
                                 }
                             >
                                 <strong>{format!("Save the output of {title}")}</strong>
                                 <label>
-                                    "File name"
-                                    <input
-                                        id="save-output-pattern"
-                                        prop:value=move || pattern.get()
-                                        on:input=move |ev| pattern.set(event_target_value(&ev))
-                                    />
+                                    "Save to"
+                                    <select
+                                        id="save-output-dest"
+                                        prop:value=move || dest.get()
+                                        on:change=move |ev| dest.set(event_target_value(&ev))
+                                    >
+                                        <option value="" selected=move || dest.get().is_empty()>"A download"</option>
+                                        {move || {
+                                            options()
+                                                .into_iter()
+                                                .map(|(id, label, ok)| {
+                                                    let selected = id == dest.get_untracked();
+                                                    view! {
+                                                        <option value=id selected=selected disabled=!ok>{label}</option>
+                                                    }
+                                                })
+                                                .collect_view()
+                                        }}
+                                    </select>
                                 </label>
-                                <p class="caption">
-                                    "{host}, {folder}, {date} and {time}. Saved as a download."
-                                </p>
+                                <Show when=move || dest.get().is_empty()>
+                                    <label>
+                                        "File name"
+                                        <input
+                                            id="save-output-pattern"
+                                            prop:value=move || pattern.get()
+                                            on:input=move |ev| pattern.set(event_target_value(&ev))
+                                        />
+                                    </label>
+                                    <p class="caption">
+                                        "{host}, {folder}, {date} and {time}. Saved as a download."
+                                    </p>
+                                </Show>
                                 <p class="caption">{example}</p>
                                 <div class="actions">
                                     <button type="submit">"Send and save"</button>
@@ -576,11 +700,20 @@ pub fn SnippetsPanel() -> impl IntoView {
 
 /// The note when a "Send and save output" is done.
 fn save_summary(b: &Batch) -> String {
-    let mut note = match b.saved {
-        0 => String::new(),
-        1 => "Saved the output as a download.".to_string(),
-        n => format!("Saved {n} outputs as downloads."),
+    let mut note = match (b.saved, &b.place) {
+        (0, _) => String::new(),
+        (1, None) => "Saved the output as a download.".to_string(),
+        (n, None) => format!("Saved {n} outputs as downloads."),
+        (1, Some(d)) => format!("Saved the output to {d}."),
+        (n, Some(d)) => format!("Saved {n} outputs to {d}."),
     };
+    match b.unchanged {
+        0 => {}
+        1 => note.push_str(" 1 was the same as the last copy, so not saved again."),
+        n => note.push_str(&format!(
+            " {n} were the same as the last copy, so not saved again."
+        )),
+    }
     if b.no_prompt > 0 {
         note.push_str(&format!(
             " {} did not show the prompt again, so may be cut short.",

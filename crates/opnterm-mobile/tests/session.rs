@@ -928,6 +928,7 @@ fn runs_scripts_on_hosts_keeps_files_and_cancels() {
             sudo: false,
             sudo_password: None,
             parallel: 2,
+            destination_id: None,
         })
         .unwrap();
     let d = run_over(&core, &id);
@@ -957,6 +958,7 @@ fn runs_scripts_on_hosts_keeps_files_and_cancels() {
             sudo: false,
             sudo_password: None,
             parallel: 1,
+            destination_id: None,
         })
         .unwrap();
     let d = run_over(&core, &id);
@@ -982,6 +984,7 @@ fn runs_scripts_on_hosts_keeps_files_and_cancels() {
             sudo: false,
             sudo_password: None,
             parallel: 1,
+            destination_id: None,
         })
         .unwrap();
     let deadline = Instant::now() + WAIT;
@@ -1003,4 +1006,186 @@ fn runs_scripts_on_hosts_keeps_files_and_cancels() {
     let runs = again.runs();
     assert_eq!(runs.len(), 3);
     assert_eq!(runs[0].outcome, "Cancelled");
+}
+
+/// A file's text in the SSH fixture (`opnterm-sshd-modern`, port 2222).
+fn on_sshd(cmd: &str) -> String {
+    let out = std::process::Command::new("docker")
+        .args(["exec", "opnterm-sshd-modern", "sh", "-c", cmd])
+        .output()
+        .expect("docker");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn destination(kind: &str, name: &str) -> opnterm_mobile::DestinationInput {
+    opnterm_mobile::DestinationInput {
+        id: None,
+        workspace_id: None,
+        name: name.into(),
+        kind: kind.into(),
+        folder_path: String::new(),
+        host_id: None,
+        sftp_path: String::new(),
+        server: String::new(),
+        share: String::new(),
+        smb_path: String::new(),
+        credential_id: None,
+        pattern: String::new(),
+        keep: "all".into(),
+        keep_n: 0,
+        only_changed: false,
+    }
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn runs_save_to_backup_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let a = host(&core, Some("opnterm"));
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(a.clone(), 80, 24, listener).unwrap();
+    connect(&session, &events, None);
+    session.disconnect();
+
+    // An SFTP destination (in the vault) and a folder on the phone.
+    let folder = format!("mdest-{}", std::process::id());
+    let sftp = core
+        .save_destination(opnterm_mobile::DestinationInput {
+            host_id: Some(a.clone()),
+            sftp_path: folder.clone(),
+            keep: "last".into(),
+            keep_n: 1,
+            ..destination("sftp", "Lab SFTP")
+        })
+        .unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let phone = core
+        .save_destination(opnterm_mobile::DestinationInput {
+            folder_path: local.path().to_string_lossy().into_owned(),
+            only_changed: true,
+            ..destination("folder", "Phone")
+        })
+        .unwrap();
+    let list = core.destinations().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(list.iter().any(|d| d.id == sftp
+        && !d.on_phone
+        && d.summary == format!("SFTP \u{b7} test sshd:{folder}")));
+    assert!(list.iter().any(|d| d.id == phone && d.on_phone));
+    core.test_destination(core.destination(sftp.clone()).unwrap())
+        .unwrap();
+    let bad = opnterm_mobile::DestinationInput {
+        folder_path: "/no/such/folder".into(),
+        ..destination("folder", "Nowhere")
+    };
+    assert!(core.test_destination(bad).is_err());
+
+    // A host script's output to SFTP, twice: the last one is kept.
+    let hello = core
+        .import_script(
+            None,
+            "hello.sh".into(),
+            b"#!/bin/sh\necho \"hello from $(id -un)\"\n".to_vec(),
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let id = core
+            .clone()
+            .start_run(opnterm_mobile::RunInput {
+                script_id: hello.clone(),
+                host_ids: vec![a.clone()],
+                values: Default::default(),
+                sudo: false,
+                sudo_password: None,
+                parallel: 1,
+                destination_id: Some(sftp.clone()),
+            })
+            .unwrap();
+        let d = run_over(&core, &id);
+        assert_eq!(d.run.outcome, "Done", "{d:?}");
+        assert!(
+            d.hosts[0].log.contains("output.txt: saved"),
+            "{}",
+            d.hosts[0].log
+        );
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    let files = on_sshd(&format!("find /home/opnterm/{folder} -type f"));
+    assert_eq!(files.lines().count(), 1, "{files}");
+    assert!(
+        files.starts_with(&format!("/home/opnterm/{folder}/hello/test sshd/")),
+        "{files}"
+    );
+    assert!(
+        on_sshd(&format!(
+            "find /home/opnterm/{folder} -type f -exec cat {{}} +"
+        ))
+        .contains("hello from opnterm")
+    );
+    on_sshd(&format!("rm -rf /home/opnterm/{folder}"));
+
+    // A device script's file to the phone's folder, twice: unchanged.
+    let grab = core
+        .import_script(
+            None,
+            "grab.rhai".into(),
+            b"let out = send(\"echo rhai-$((40+2))\");\nwrite_file(\"out.txt\", out);\n".to_vec(),
+        )
+        .unwrap();
+    for round in 0..2 {
+        let id = core
+            .clone()
+            .start_run(opnterm_mobile::RunInput {
+                script_id: grab.clone(),
+                host_ids: vec![a.clone()],
+                values: Default::default(),
+                sudo: false,
+                sudo_password: None,
+                parallel: 1,
+                destination_id: Some(phone.clone()),
+            })
+            .unwrap();
+        let d = run_over(&core, &id);
+        assert_eq!(d.run.outcome, "Done", "{d:?}");
+        let want = if round == 0 {
+            "out.txt: saved"
+        } else {
+            "not saved again"
+        };
+        assert!(d.hosts[0].log.contains(want), "{}", d.hosts[0].log);
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    let saved: Vec<_> = walk(local.path());
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert!(
+        std::fs::read_to_string(&saved[0])
+            .unwrap()
+            .contains("rhai-42")
+    );
+
+    // A folder destination moved to SFTP leaves the phone's list.
+    let mut moved = core.destination(phone.clone()).unwrap();
+    moved.kind = "sftp".into();
+    moved.host_id = Some(a.clone());
+    core.save_destination(moved).unwrap();
+    let list = core.destinations().unwrap();
+    assert!(list.iter().all(|d| !d.on_phone), "{list:?}");
+    core.delete_destination(phone).unwrap();
+    core.delete_destination(sftp).unwrap();
+    assert!(core.destinations().unwrap().is_empty());
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
 }

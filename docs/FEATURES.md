@@ -297,7 +297,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   pattern are remembered per snippet on this computer. The output ends when the
   prompt comes back and the tab is quiet; Cisco IOS and Junos turn paging off first
   and answer `--More--`. **Save output by default** in the snippet's editor makes
-  saving its main button. The web page saves each output as a download
+  saving its main button. The web page saves each output as a download. **Save to**
+  can pick a backup destination instead (#21, below)
 
 **SSH**
 - Password, private key, keyboard-interactive, and SSH agent sign-in
@@ -499,6 +500,37 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - The last 100 runs and their output (64 KiB a host) are kept on the device that ran
   them: `run-history.json` in the data folder on the desktop and the phone, sealed
   with the account key in the browser. Syncing them to your server (#108) comes later.
+
+**Backup destinations** (#21)
+- A place that **Send and save output** and **Runs** save files to (on the phone,
+  Runs): an **SMB share**
+  (a NAS or a Windows share, signed in with a saved credential or as a guest), a
+  folder on a host over **SFTP** (one of your SSH hosts, signed in as it is), or a
+  **folder on this computer or phone**. Set them up in Settings > **Backup
+  destinations** (desktop and web page) or **Tools > Backup destinations** (phone);
+  **Test** connects without writing anything. Pasting `smb://nas/share/folder` fills
+  in the server, share and folder.
+- SMB and SFTP destinations are kept in the workspace's vault and sync to its other
+  devices; a folder destination stays on the device it was made on.
+- The file name is a pattern, `{job}/{host}/{date}_{time}-{file}` by default: `{job}`
+  is the snippet or script, `{file}` the file's name (`output.txt` for a snippet's or
+  a host script's output), and `{host}`, `{folder}`, `{date}`, `{time}` as above. A
+  `/` makes folders, which are created as needed.
+- **Keeps**: every copy, the last N (of each job and host), or N days; older copies
+  made by the destination are removed after a save. **Only save when it changed**
+  skips a copy that is the same as the newest one, so a nightly config backup only
+  grows when the config does.
+- A file is written under a temporary name and renamed when complete, so a copy that
+  is cut short never replaces a good one; a full disk, a wrong password or a missing
+  share is reported in a plain sentence.
+- In **Runs**, a device script's files, or a host script's output when it exits 0,
+  go to the destination instead of this device (**Save files to**, **Save each
+  host's output to**). A host fails if its files could not be saved.
+- The web page saves only to SFTP destinations, through your server like a terminal:
+  a browser cannot reach an SMB share or a folder. It lists and edits SMB ones, and
+  for those it offers downloads instead.
+- SMB connects straight to the server (your LAN, or the computer's own VPN), not yet
+  through OpnTerm's WireGuard networks or jump hosts.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

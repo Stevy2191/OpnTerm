@@ -11,7 +11,9 @@
 
 use crate::app::Ctx;
 use leptos::prelude::*;
-use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
+use opnterm_web_core::core::ids::{
+    CredentialId, DestinationId, FolderId, HostId, SnippetId, WorkspaceId,
+};
 use std::cell::Cell;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
@@ -37,6 +39,8 @@ pub(crate) enum Dialog {
     Credential(Option<CredentialId>),
     /// The snippet editor: a snippet, or a new one.
     Snippet(Option<SnippetId>),
+    /// The backup destination editor: a destination, or a new one (#21).
+    Destination(Option<DestinationId>),
     /// Rename… from a host's or folder's menu, Rename… in Workspace
     /// settings, and Add workspace….
     Rename(Renaming),

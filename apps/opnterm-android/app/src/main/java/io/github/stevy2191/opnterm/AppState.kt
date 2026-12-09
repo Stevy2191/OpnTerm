@@ -67,6 +67,8 @@ sealed interface Screen {
     data object Scripts : Screen
     /** Scripts run on hosts (#19); `scriptId`: start a new run of it. */
     data class Runs(val scriptId: String?) : Screen
+    /** Backup destinations (#21); Back returns to Tools. */
+    data object Destinations : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */

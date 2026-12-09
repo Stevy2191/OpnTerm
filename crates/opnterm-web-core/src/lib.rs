@@ -26,6 +26,7 @@
 //! - [`keys`]: the extra-keys row under a terminal on a phone.
 //! - `browser` (WebAssembly only): IndexedDB, the clipboard and timers.
 //! - [`connect`]: what opening a host takes (jump hosts, sign-in, keys).
+//! - `dest` (WebAssembly only): saving files to SFTP backup destinations.
 //! - [`filetree`]: the Files tab's folder tree and name checks.
 //! - `relay` and `session` (WebAssembly only): SSH and Telnet through the
 //!   server's relay, with host keys checked in the tab; SFTP for the Files
@@ -42,6 +43,8 @@ pub mod backup;
 pub mod browser;
 pub mod cache;
 pub mod connect;
+#[cfg(target_arch = "wasm32")]
+pub mod dest;
 pub mod device_unlock;
 pub mod discovery;
 pub mod edit;

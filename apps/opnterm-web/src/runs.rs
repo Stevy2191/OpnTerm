@@ -5,7 +5,8 @@
 //! folder), its parameter values, sudo (host scripts; a host's saved sudo
 //! password, else the one typed here) and how many hosts at once. Cancel
 //! stops every host. The files a device script writes are offered as
-//! downloads (kept until the page is closed).
+//! downloads (kept until the page is closed), or saved to an SFTP backup
+//! destination (#21), as each host's output is for a host script.
 //!
 //! The history (the last 100 runs, with their output) stays in this
 //! browser, sealed with the account key like the item cache.
@@ -17,9 +18,12 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::plan;
+use opnterm_web_core::core::destinations::Destination;
 use opnterm_web_core::core::ids::{FolderId, HostId, ScriptId, WorkspaceId};
 use opnterm_web_core::core::model::{Host, Protocol};
+use opnterm_web_core::core::output_name::NameVars;
 use opnterm_web_core::core::scripts::{self, HOST_SCRIPT_WARNING, Script};
+use opnterm_web_core::dest::DestFile;
 use opnterm_web_core::run::ScriptEnd;
 use opnterm_web_core::run::device::{DeviceFile, DeviceHost};
 use opnterm_web_core::run::run_history::{
@@ -53,7 +57,15 @@ struct Live {
     sudo_password: Option<Zeroizing<String>>,
     parallel: usize,
     stop: Stop,
+    /// Where each host's files (device scripts) or output (host scripts)
+    /// are saved (#21).
+    destination: Option<Destination>,
 }
+
+/// The most of a host script's output kept for a destination.
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+/// A host script's output in a destination's `{file}`.
+const OUTPUT_FILE: &str = "output.txt";
 
 thread_local! {
     static HISTORY: ArcRwSignal<LocalHistory> = ArcRwSignal::new(LocalHistory::default());
@@ -274,9 +286,15 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
     let job = ctx.with_workspace(live.workspace, |w| {
         let h = w.host(host).cloned().ok_or("The host was deleted.")?;
         let p = plan(w, host, &[]).map_err(|e| e.to_string())?;
-        Ok::<_, String>((h, p))
+        let mut folder: Vec<String> =
+            opnterm_web_core::core::inherit::folder_chain(&w.folders, h.folder)
+                .into_iter()
+                .map(|f| f.name.clone())
+                .collect();
+        folder.reverse();
+        Ok::<_, String>((h, p, folder))
     });
-    let (h, p) = match job {
+    let (h, p, folder) = match job {
         Some(Ok(j)) => j,
         Some(Err(e)) => return host_done(ctx, id, index, ScriptEnd::Failed(e)),
         None => {
@@ -332,8 +350,25 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
         address: h.address.clone(),
         user: String::new(),
     };
+    let (date, time) = crate::snippets::date_time();
+    let vars = NameVars {
+        job: live.script.name.clone(),
+        host: h.name.clone(),
+        folder,
+        date,
+        time,
+        ..Default::default()
+    };
     leptos::task::spawn_local(async move {
-        let mut log = |t: String| append(id, index, &t);
+        // A host script's output, for the destination.
+        let keep = live.destination.is_some() && live.script.kind.on_host();
+        let mut output = String::new();
+        let mut log = |t: String| {
+            if keep && output.len() + t.len() <= MAX_OUTPUT {
+                output.push_str(&t);
+            }
+            append(id, index, &t);
+        };
         let end = if live.script.kind.on_host() {
             run_host_script(
                 &net,
@@ -362,8 +397,63 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
             )
             .await
         };
+        let end = match &live.destination {
+            Some(d) => to_destination(ctx, id, index, d, vars, end, output).await,
+            None => end,
+        };
         host_done(ctx, id, index, end);
     });
+}
+
+/// Saves what host `index` made to `d`: a device script's files, or a
+/// host script's output when it exited 0. Its end, a failure when the
+/// files were not saved.
+async fn to_destination(
+    ctx: Ctx,
+    id: Uuid,
+    index: usize,
+    d: &Destination,
+    vars: NameVars,
+    end: ScriptEnd,
+    output: String,
+) -> ScriptEnd {
+    let files: Vec<DestFile> = match &end {
+        ScriptEnd::Wrote(f) if !f.is_empty() => f
+            .iter()
+            .map(|f| DestFile {
+                vars: NameVars {
+                    file: f.name.clone(),
+                    ..vars.clone()
+                },
+                bytes: f.text.clone().into_bytes(),
+            })
+            .collect(),
+        ScriptEnd::Exited(Some(0)) if !output.is_empty() => vec![DestFile {
+            vars: NameVars {
+                file: OUTPUT_FILE.into(),
+                ..vars
+            },
+            bytes: output.into_bytes(),
+        }],
+        _ => return end,
+    };
+    append(id, index, &format!("Saving to {}\u{2026}\n", d.name));
+    let results = match crate::destinations::save_to(ctx, d, &files).await {
+        Ok(r) => r,
+        Err(e) => return ScriptEnd::Failed(format!("Not saved to {}: {e}", d.name)),
+    };
+    let mut failed = Vec::new();
+    for (f, r) in files.iter().zip(results) {
+        match r {
+            Ok(s) => append(id, index, &format!("{}: {}.\n", f.vars.file, s.describe())),
+            Err(e) => failed.push(format!("{}: {e}", f.vars.file)),
+        }
+    }
+    if failed.is_empty() {
+        ScriptEnd::Exited(Some(0))
+    } else {
+        ScriptEnd::Failed(format!("Not saved to {}: {}", d.name, failed.join("; ")))
+    }
 }
 
 fn host_done(ctx: Ctx, id: Uuid, index: usize, end: ScriptEnd) {
@@ -434,6 +524,8 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
     let sudo = RwSignal::new(false);
     let sudo_password = RwSignal::new(String::new());
     let parallel = RwSignal::new(DEFAULT_PARALLEL);
+    // The destination's id ("": none).
+    let dest = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     // "Run on…" from the Scripts page.
     Effect::new(move |_| {
@@ -532,6 +624,15 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
             ));
             return;
         }
+        let to = dest.get_untracked();
+        let destination = match (!to.is_empty()).then(|| crate::destinations::find(ctx, &to)) {
+            None => None,
+            Some(Some(d)) if crate::destinations::page_saves(&d) => Some(d),
+            Some(_) => {
+                error.set(Some("The page saves only to SFTP destinations.".into()));
+                return;
+            }
+        };
         sudo_password.set(String::new());
         error.set(None);
         let id = start(
@@ -545,6 +646,7 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
                 sudo_password: (with_sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
                 parallel: parallel.get_untracked(),
                 stop: Stop::default(),
+                destination,
             },
         );
         on_started(id);
@@ -750,6 +852,40 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
                             }
                         })
                         .collect_view()}
+                </select>
+            </label>
+            <label>
+                {move || {
+                    if current().is_some_and(|s| s.kind.on_host()) {
+                        "Save each host\u{2019}s output to"
+                    } else {
+                        "Save files to"
+                    }
+                }}
+                <select
+                    id="run-dest"
+                    prop:value=move || dest.get()
+                    on:change=move |ev| dest.set(event_target_value(&ev))
+                >
+                    <option value="" selected=move || dest.get().is_empty()>
+                        {move || {
+                            if current().is_some_and(|s| s.kind.on_host()) {
+                                "Nowhere (the output stays here)"
+                            } else {
+                                "Downloads"
+                            }
+                        }}
+                    </option>
+                    {move || {
+                        ctx.with_ws_tracked(crate::destinations::choices)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(id, label, ok)| {
+                                let selected = id == dest.get_untracked();
+                                view! { <option value=id selected=selected disabled=!ok>{label}</option> }
+                            })
+                            .collect_view()
+                    }}
                 </select>
             </label>
             {move || error.get().map(|e| view! { <p class="error" role="alert">{e}</p> })}

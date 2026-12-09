@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings, as the app's: a menu on the left (General, Appearance,
-//! Account and security, Workspace, and the server's sections for an
+//! Account and security, Workspace, Backup destinations, and the server's sections for an
 //! admin), rows with the label and its explanation on the left and the
 //! control on the right, grouped under small headings, and Done in the
 //! footer. Each thing is in one place. The panel is not a form: sections
@@ -20,14 +20,16 @@ pub(crate) enum Section {
     Appearance,
     Account,
     Workspace,
+    Destinations,
     Server(Server),
 }
 
-const MINE: [(Section, &str); 4] = [
+const MINE: [(Section, &str); 5] = [
     (Section::General, "General"),
     (Section::Appearance, "Appearance"),
     (Section::Account, "Account and security"),
     (Section::Workspace, "Workspace"),
+    (Section::Destinations, "Backup destinations"),
 ];
 
 /// Changes a section of Settings has not saved yet (the workspace's
@@ -214,6 +216,7 @@ pub(crate) fn SettingsDialog() -> impl IntoView {
                             Section::Appearance => view! { <Appearance /> }.into_any(),
                             Section::Account => view! { <crate::welcome::AccountSection /> }.into_any(),
                             Section::Workspace => view! { <crate::editors::WorkspaceSection /> }.into_any(),
+                            Section::Destinations => view! { <crate::destinations::DestinationsSection /> }.into_any(),
                             Section::Server(w) => view! { <crate::admin::ServerSection which=w /> }.into_any(),
                         }}
                     </div>

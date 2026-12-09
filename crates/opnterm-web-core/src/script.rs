@@ -174,7 +174,7 @@ async fn run_on_conn(
 }
 
 /// SFTP on its own channel of `conn`.
-async fn sftp(conn: &Conn, name: &str) -> Result<Remote, String> {
+pub(crate) async fn sftp(conn: &Conn, name: &str) -> Result<Remote, String> {
     let ch = conn
         .handle
         .channel_open_session()

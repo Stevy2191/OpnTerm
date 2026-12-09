@@ -8,6 +8,7 @@
 
 mod core;
 mod credentials;
+mod destinations;
 mod docker;
 mod error;
 mod files;
@@ -29,6 +30,7 @@ mod snippets;
 mod update;
 
 pub use crate::core::{Core, DetachedSession, HostInfo, HostInput};
+pub use destinations::{DestinationInfo, DestinationInput, SmbUrl, destination_preview, smb_url};
 pub use docker::{
     ContainerInfo, DockerAction, DockerActionChoice, DockerFilter, DockerGroup, DockerInspect,
     DockerListing, DockerLogLine, DockerProject, DockerProjectAction, DockerProjectChoice,

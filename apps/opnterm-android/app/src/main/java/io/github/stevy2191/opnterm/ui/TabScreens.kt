@@ -151,6 +151,9 @@ fun ToolsScreen(state: AppState) {
             Row(Icons.Filled.PlayArrow, "Runs", "Run a script on hosts; the runs and their output") {
                 state.go(Screen.Runs(null))
             }
+            Row(Icons.Filled.Cloud, "Backup destinations", "Where Runs save files: SMB shares, SFTP folders, this phone") {
+                state.go(Screen.Destinations)
+            }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
             Row(Icons.Filled.Dns, "Services", "Start, stop and read the logs of a host's systemd services") {
                 val with = hosts.filter { it.hasServices() }

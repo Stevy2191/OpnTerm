@@ -7,6 +7,10 @@
 //! in the app's files folder until the run is deleted. Signing in asks
 //! nothing: saved credentials only, unknown host keys refused.
 //!
+//! With a backup destination (#21), each host's files (device scripts) or
+//! output (host scripts, when they exit 0) are saved there instead
+//! (`crate::destinations`).
+//!
 //! The last 100 runs, logs included, are kept on the phone
 //! (`run-history.json`, `opnterm_core::run_history`). The screen reads
 //! them with [`Core::runs`] and [`Core::run_detail`] while it is shown.
@@ -17,8 +21,10 @@ use std::sync::Arc;
 
 use opnterm_connect::NeverPrompt;
 use opnterm_connect::script::{ScriptEnd, run_device_script, run_host_script};
+use opnterm_core::destinations::Destination;
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
+use opnterm_core::output_name::NameVars;
 use opnterm_core::run_history::{
     LocalHistory, MAX_PARALLEL, RunEntry, RunKind, RunTarget, TargetState, duration_text,
 };
@@ -43,7 +49,13 @@ struct Live {
     sudo_password: Option<Zeroizing<String>>,
     parallel: usize,
     stop: watch::Sender<bool>,
+    destination: Option<Destination>,
 }
+
+/// The most of a host script's output kept for a destination.
+const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+/// A host script's output in a destination's `{file}`.
+const OUTPUT_FILE: &str = "output.txt";
 
 /// The phone's runs.
 #[derive(Default)]
@@ -60,6 +72,12 @@ impl Runs {
             dir,
             live: HashMap::new(),
         }
+    }
+
+    /// The app's folder (the history, run files, the phone's folder
+    /// destinations).
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     fn history(&mut self) -> &mut LocalHistory {
@@ -165,6 +183,8 @@ pub struct RunInput {
     pub sudo_password: Option<String>,
     /// Hosts at once.
     pub parallel: u32,
+    /// Save each host's files or output to this backup destination.
+    pub destination_id: Option<String>,
 }
 
 /// A host a script can run on, for the host picker.
@@ -307,6 +327,10 @@ impl Core {
         if names.is_empty() {
             return Err(MobileError::Invalid("Pick the hosts to run it on.".into()));
         }
+        let destination = match input.destination_id.as_deref() {
+            Some(d) if !d.is_empty() => Some(self.find_destination(d)?),
+            _ => None,
+        };
         let on_host = script.kind.on_host();
         let sudo = input.sudo && on_host;
         let mut entry = RunEntry::new(
@@ -345,6 +369,7 @@ impl Core {
                 .map(Zeroizing::new),
             parallel: (input.parallel as usize).clamp(1, MAX_PARALLEL),
             stop,
+            destination,
         };
         {
             let mut r = self.runs_state();
@@ -443,15 +468,25 @@ impl Core {
             return;
         };
         let prepared = self.prepare(&live, host);
+        let vars = self.name_vars(&live, host);
         let core = self.clone();
         let stop = live.stop.subscribe();
         let run_id = format!("{}{index}", &id.simple().to_string()[..12]);
+        let output = Arc::new(std::sync::Mutex::new(String::new()));
         self.runtime.spawn(async move {
             let end = match prepared {
                 Err(e) => ScriptEnd::Failed(e),
                 Ok((target, device, sudo)) => {
                     let c = core.clone();
+                    let keep = live.destination.is_some() && live.script.kind.on_host();
+                    let kept = output.clone();
                     let log = move |t: String| {
+                        if keep {
+                            let mut o = kept.lock().unwrap_or_else(|e| e.into_inner());
+                            if o.len() + t.len() <= MAX_OUTPUT {
+                                o.push_str(&t);
+                            }
+                        }
                         if let Some(e) = c.runs_state().entry(id) {
                             e.targets[index].append(&t);
                         }
@@ -485,8 +520,99 @@ impl Core {
                     }
                 }
             };
+            let end = match &live.destination {
+                Some(d) => {
+                    let out =
+                        std::mem::take(&mut *output.lock().unwrap_or_else(|e| e.into_inner()));
+                    core.to_destination(id, index, d, vars, end, out).await
+                }
+                None => end,
+            };
             core.host_done(id, index, end);
         });
+    }
+
+    /// `{job}`, `{host}`, `{folder}`, `{date}` and `{time}` for host `host`.
+    fn name_vars(&self, live: &Live, host: HostId) -> NameVars {
+        let now = chrono::Local::now();
+        let mut v = NameVars {
+            job: live.script.name.clone(),
+            date: now.format("%Y-%m-%d").to_string(),
+            time: now.format("%H-%M-%S").to_string(),
+            ..Default::default()
+        };
+        let data = self.data();
+        if let Some(snap) = data.snapshot(live.workspace)
+            && let Some(h) = snap.hosts.iter().find(|h| h.id == host)
+        {
+            v.host = h.name.clone();
+            let mut folders: Vec<String> =
+                opnterm_core::inherit::folder_chain(&snap.folders, h.folder)
+                    .into_iter()
+                    .map(|f| f.name.clone())
+                    .collect();
+            folders.reverse();
+            v.folder = folders;
+        }
+        v
+    }
+
+    /// Saves what host `index` made to `d`: a device script's files, or a
+    /// host script's output when it exited 0. Its end, a failure when the
+    /// files were not saved.
+    async fn to_destination(
+        &self,
+        id: Uuid,
+        index: usize,
+        d: &Destination,
+        vars: NameVars,
+        end: ScriptEnd,
+        output: String,
+    ) -> ScriptEnd {
+        let files: Vec<(NameVars, Vec<u8>)> = match &end {
+            ScriptEnd::Wrote(f) if !f.is_empty() => f
+                .iter()
+                .map(|f| {
+                    (
+                        NameVars {
+                            file: f.name.clone(),
+                            ..vars.clone()
+                        },
+                        f.text.clone().into_bytes(),
+                    )
+                })
+                .collect(),
+            ScriptEnd::Exited(Some(0)) if !output.is_empty() => vec![(
+                NameVars {
+                    file: OUTPUT_FILE.into(),
+                    ..vars
+                },
+                output.into_bytes(),
+            )],
+            _ => return end,
+        };
+        let log = |t: String| {
+            if let Some(e) = self.runs_state().entry(id) {
+                e.targets[index].append(&t);
+            }
+        };
+        log(format!("Saving to {}\u{2026}\n", d.name));
+        let results = match self.save_to_destination(d, &files).await {
+            Ok(r) => r,
+            Err(e) => return ScriptEnd::Failed(format!("Not saved to {}: {e}", d.name)),
+        };
+        let mut failed = Vec::new();
+        for ((v, _), r) in files.iter().zip(results) {
+            match r {
+                Ok(s) => log(format!("{}: {}.\n", v.file, s.describe())),
+                Err(e) => failed.push(format!("{}: {e}", v.file)),
+            }
+        }
+        if failed.is_empty() {
+            ScriptEnd::Exited(Some(0))
+        } else {
+            ScriptEnd::Failed(format!("Not saved to {}: {}", d.name, failed.join("; ")))
+        }
     }
 
     /// What host `host` of a run needs: where to connect, the device facts

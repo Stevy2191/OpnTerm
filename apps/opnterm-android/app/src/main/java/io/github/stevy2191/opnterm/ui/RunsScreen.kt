@@ -63,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.opnterm_mobile.DestinationInfo
 import uniffi.opnterm_mobile.RunDetail
 import uniffi.opnterm_mobile.RunInput
 import uniffi.opnterm_mobile.RunSummary
@@ -107,6 +108,8 @@ fun RunsScreen(state: AppState, scriptId: String?) {
     var sudo by remember { mutableStateOf(false) }
     var sudoPassword by remember { mutableStateOf("") }
     var parallel by remember { mutableStateOf(4) }
+    var destinations by remember { mutableStateOf<List<DestinationInfo>>(emptyList()) }
+    var destination by remember { mutableStateOf<String?>(null) }
 
     fun back() {
         when {
@@ -120,6 +123,7 @@ fun RunsScreen(state: AppState, scriptId: String?) {
     // While the screen is shown: the list and the open run, every second.
     LaunchedEffect(Unit) {
         scripts = withContext(Dispatchers.IO) { runCatching { state.core.scripts() }.getOrDefault(emptyList()) }
+        destinations = withContext(Dispatchers.IO) { runCatching { state.core.destinations() }.getOrDefault(emptyList()) }
         while (true) {
             val id = shown
             val (l, d) = withContext(Dispatchers.IO) {
@@ -279,6 +283,35 @@ fun RunsScreen(state: AppState, scriptId: String?) {
                                 FilterChip(selected = parallel == n, onClick = { parallel = n }, label = { Text("$n") })
                             }
                         }
+                        val ws = current.workspaceId
+                        val usable = destinations.filter { it.workspaceId == ws }
+                        if (usable.isNotEmpty()) {
+                            Text(
+                                if (onHost) "Save each host's output to" else "Save files to",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = destination == null,
+                                    onClick = { destination = null },
+                                    label = { Text(if (onHost) "Nowhere" else "This phone (Save each file)") },
+                                )
+                                for (dst in usable) {
+                                    FilterChip(
+                                        selected = destination == dst.id,
+                                        onClick = { destination = dst.id },
+                                        label = { Text(dst.name) },
+                                    )
+                                }
+                            }
+                            usable.find { it.id == destination }?.let {
+                                Text(
+                                    "${it.summary} · ${it.keep}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         Button(
                             enabled = checked.any { it.value },
                             onClick = {
@@ -293,6 +326,7 @@ fun RunsScreen(state: AppState, scriptId: String?) {
                                         onHost && sudo,
                                         sudoPassword.ifEmpty { null },
                                         parallel.toUInt(),
+                                        destination?.takeIf { d -> usable.any { it.id == d } },
                                     )
                                     sudoPassword = ""
                                     scope.launch {

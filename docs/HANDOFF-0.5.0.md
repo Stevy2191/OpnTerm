@@ -27,7 +27,7 @@ desktop app and the web page to offer the same features.
 | #54 | Mostly done (`1cbff05`). Left: MAC from mDNS `_device-info`/HomeKit `id=`, and UPnP `<serialNumber>`. |
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
 | #19 | Done and closed: desktop, web and phone (Runs). |
-| #21 (automation tier 4, #24) | In progress. Done: the destination model, saving (folder, SFTP, SMB) and its docker tests. Left: the desktop, web and phone screens, and Save output and Runs picking a destination. Decided (below). |
+| #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Not started.** Decided (below). #19 already writes its entries (`opnterm_core::run_history`) and keeps them on the device. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
@@ -55,8 +55,17 @@ desktop app and the web page to offer the same features.
   `DestFs` trait. `output_name` has `{job}` and `{file}` for it.
 - `opnterm-ssh` `sftp.rs` `SftpDest`: SFTP (apps and web). `opnterm-connect` `dest.rs`:
   `open` and `DestConn::save` for the apps (folder, SFTP, SMB with the `smb2` crate).
+- UIs: `opnterm-ui` `destinations.rs` (Settings pane and dialog; folders in
+  `Settings.folder_destinations`), Save output (`snippet_dialogs.rs`, `app.rs`
+  `capture_done`) and Runs (`runs.rs`, `run_dialog.rs`). Web: `destinations.rs`
+  (Settings section, `Dialog::Destination`), `snippets.rs`, `runs.rs`, saving through
+  `opnterm-web-core` `dest.rs`. Phone: `opnterm-mobile/src/destinations.rs` (folders in
+  `folder-destinations.json`), `runs.rs`, `DestinationsScreen.kt`, `RunsScreen.kt`.
 - Tests: `opnterm-connect/tests/dest.rs` against the `samba` fixture (port 4445; the
-  share `full` is a 256 KiB disk) and sshd 2222.
+  share `full` is a 256 KiB disk) and sshd 2222; the phone's `session.rs`
+  `runs_save_to_backup_destinations`; sync `destinations_reach_a_second_device`;
+  browser `tests/web/w32_destinations.py`.
+- The desktop's GPUI screens were not looked at here (no GPU in the cloud sandbox).
 - Local docker builds here need `--network host`, the proxy and its CA (see
   `/root/.ccr/README.md`); CI builds the fixtures as they are.
 - SMB connects straight over TCP (a NAS on the LAN or the OS's VPN); not yet through
