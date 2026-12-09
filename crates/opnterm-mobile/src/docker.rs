@@ -495,22 +495,13 @@ impl Core {
         container: ContainerInfo,
         action: DockerAction,
     ) -> Result<String, MobileError> {
-        let action: ContainerAction = action.into();
-        let c = Container::from(&container);
-        let entry = self.run_action(
-            RunKind::Docker,
-            &format!("{} {}", action.label(), c.name),
+        self.container_act(
+            &session,
             &host_id,
-            Some(Again::Container {
-                name: c.name.clone(),
-                action,
-            }),
-        );
-        let r = self.docker_run(&session, &host_id, sudo, |a| {
-            action_command(action, &c.id, a)
-        });
-        let r = self.log_docker(entry, r)?;
-        done(r, || action.done_text(&c))
+            sudo,
+            Container::from(&container),
+            action.into(),
+        )
     }
 
     /// Does `action` to Compose project `project`; returns what to say.
@@ -522,8 +513,54 @@ impl Core {
         project: DockerProject,
         action: DockerProjectAction,
     ) -> Result<String, MobileError> {
-        let action: ProjectAction = action.into();
-        let p = Project::from(&project);
+        self.project_act(
+            &session,
+            &host_id,
+            sudo,
+            Project::from(&project),
+            action.into(),
+        )
+    }
+}
+
+impl Core {
+    /// Does `action` to `c`, kept in the run history; returns what to say.
+    pub(crate) fn container_act(
+        &self,
+        session: &Session,
+        host_id: &str,
+        sudo: bool,
+        c: Container,
+        action: ContainerAction,
+    ) -> Result<String, MobileError> {
+        let host_id = host_id.to_string();
+        let entry = self.run_action(
+            RunKind::Docker,
+            &format!("{} {}", action.label(), c.name),
+            &host_id,
+            Some(Again::Container {
+                name: c.name.clone(),
+                action,
+            }),
+        );
+        let r = self.docker_run(session, &host_id, sudo, |a| {
+            action_command(action, &c.id, a)
+        });
+        let r = self.log_docker(entry, r)?;
+        done(r, || action.done_text(&c))
+    }
+
+    /// Does `action` to Compose project `p`, kept in the run history;
+    /// returns what to say.
+    pub(crate) fn project_act(
+        &self,
+        session: &Session,
+        host_id: &str,
+        sudo: bool,
+        p: Project,
+        action: ProjectAction,
+    ) -> Result<String, MobileError> {
+        let host_id = host_id.to_string();
         let entry = self.run_action(
             RunKind::Docker,
             &format!("{} {}", action.label(), p.name),
@@ -533,11 +570,50 @@ impl Core {
                 action,
             }),
         );
-        let r = self.docker_run(&session, &host_id, sudo, |a| project_command(action, &p, a));
+        let r = self.docker_run(session, &host_id, sudo, |a| project_command(action, &p, a));
         let r = self.log_docker(entry, r)?;
         done(r, || action.done_text(&p))
     }
 
+    /// Removes the unused ones of `kind`, kept in the run history; returns
+    /// what to say.
+    pub(crate) fn prune_act(
+        &self,
+        session: &Session,
+        host_id: &str,
+        sudo: bool,
+        kind: ResourceKind,
+    ) -> Result<String, MobileError> {
+        let entry = self.run_action(
+            RunKind::Docker,
+            &format!("Remove unused {}", kind.label().to_lowercase()),
+            host_id,
+            Some(Again::Prune { kind }),
+        );
+        let r = self.docker_run(session, host_id, sudo, |a| Some(prune_command(kind, a)));
+        let r = self.log_docker(entry, r)?;
+        let out = r.0.clone();
+        done(r, || prune_done(kind, &out))
+    }
+
+    /// The containers of `session`'s host, for Run again (#108): sudo when
+    /// the user may not use Docker and a password is saved.
+    pub(crate) fn containers_now(
+        &self,
+        session: &Session,
+        host_id: &str,
+    ) -> Result<(Vec<Container>, bool), MobileError> {
+        let (out, status, sudo) =
+            self.docker_run(session, host_id, false, |a| Some(list_command(a)))?;
+        if status == Some(NO_DOCKER_STATUS) {
+            return Err(MobileError::Invalid("Docker is not on this host.".into()));
+        }
+        Ok((parse_containers(&out), sudo))
+    }
+}
+
+#[uniffi::export]
+impl Core {
     /// `container`'s log: the last `lines`, or those since `since` (a
     /// line's time, when following).
     pub fn docker_logs(
@@ -627,17 +703,7 @@ impl Core {
         sudo: bool,
         kind: DockerResourceKind,
     ) -> Result<String, MobileError> {
-        let kind: ResourceKind = kind.into();
-        let entry = self.run_action(
-            RunKind::Docker,
-            &format!("Remove unused {}", kind.label().to_lowercase()),
-            &host_id,
-            Some(Again::Prune { kind }),
-        );
-        let r = self.docker_run(&session, &host_id, sudo, |a| Some(prune_command(kind, a)));
-        let r = self.log_docker(entry, r)?;
-        let out = r.0.clone();
-        done(r, || prune_done(kind, &out))
+        self.prune_act(&session, &host_id, sudo, kind.into())
     }
 
     /// A terminal on `host_id` running a shell in `container` (`sudo`:

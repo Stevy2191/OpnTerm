@@ -51,6 +51,11 @@ pub struct RunBooks {
     data: Option<Entity<AppData>>,
     /// Runs recorded before the first tick (no data yet).
     waiting: Vec<RunEntry>,
+    /// Goes up whenever a book changes, so the Runs tab knows to read
+    /// them again.
+    rev: u64,
+    /// "Load more" is reading older pages.
+    loading: bool,
 }
 
 impl Global for RunBooks {}
@@ -120,6 +125,7 @@ fn route(data: &Entity<AppData>, entry: RunEntry, cx: &mut App) {
     let b = book_mut(a, cx);
     lock(&b.history).record(entry);
     b.dirty = true;
+    books(cx).rev += 1;
 }
 
 /// A finished action (Docker, Services, a tunnel): kept on this computer
@@ -206,6 +212,7 @@ fn round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
         let r = rx.recv().await;
         cx.update(|cx| {
             let now = now_ms();
+            books(cx).rev += 1;
             let b = book_mut(a, cx);
             b.busy = false;
             b.last_round = now;
@@ -215,6 +222,126 @@ fn round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
                 Ok(Err(e)) if e.code() == Some(ErrorCode::NotFound) => b.unsupported = true,
                 _ => b.failed_at = Some(now),
             }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// Changes each time a book changes.
+pub fn rev(cx: &App) -> u64 {
+    cx.try_global::<RunBooks>().map_or(0, |b| b.rev)
+}
+
+/// Every account's book (loaded from its file when not yet).
+fn every_account(data: &Entity<AppData>, cx: &mut App) -> Vec<AccountId> {
+    let ids: Vec<AccountId> = data.read(cx).accounts().iter().map(|r| r.id).collect();
+    for a in &ids {
+        book_mut(*a, cx);
+    }
+    ids
+}
+
+/// The runs in every account's book, newest first per book.
+pub fn all_runs(data: &Entity<AppData>, cx: &mut App) -> Vec<RunEntry> {
+    let mut out = Vec::new();
+    for a in every_account(data, cx) {
+        out.extend(lock(&book_mut(a, cx).history).runs.iter().cloned());
+    }
+    out
+}
+
+/// How many runs the books hold, and whether a server has older ones
+/// ("Load more"; only for servers that keep run history).
+pub fn loaded(data: &Entity<AppData>, cx: &mut App) -> (usize, bool) {
+    let (mut n, mut more) = (0, false);
+    for a in every_account(data, cx) {
+        let b = book_mut(a, cx);
+        let h = lock(&b.history);
+        n += h.runs.len();
+        more |= h.more_on_server && !b.unsupported;
+    }
+    (n, more)
+}
+
+/// "Load more" is reading.
+pub fn loading_more(cx: &App) -> bool {
+    cx.try_global::<RunBooks>().is_some_and(|b| b.loading)
+}
+
+/// Deletes run `id` from the book that has it (and, next, its server).
+pub fn delete(id: uuid::Uuid, cx: &mut App) {
+    let mut changed = false;
+    for b in books(cx).books.values_mut() {
+        let mut h = lock(&b.history);
+        if h.get(id).is_some() {
+            h.delete(id);
+            drop(h);
+            b.dirty = true;
+            changed = true;
+        }
+    }
+    if changed {
+        books(cx).rev += 1;
+        save_dirty(cx);
+    }
+}
+
+/// "Clear run history" for every account (sent at the next tick).
+pub fn clear_all(data: &Entity<AppData>, cx: &mut App) {
+    for a in every_account(data, cx) {
+        let b = book_mut(a, cx);
+        lock(&b.history).clear_all();
+        b.dirty = true;
+    }
+    books(cx).rev += 1;
+    save_dirty(cx);
+}
+
+/// "Load more": the next older page of each signed-in account whose
+/// server has more.
+pub fn load_more(data: &Entity<AppData>, cx: &mut App) {
+    if loading_more(cx) {
+        return;
+    }
+    let mut pending = Vec::new();
+    for a in every_account(data, cx) {
+        let b = book_mut(a, cx);
+        if b.unsupported || !lock(&b.history).more_on_server {
+            continue;
+        }
+        let Some(vault) = data.read(cx).account_vault(a).map(|v| v.duplicate()) else {
+            continue;
+        };
+        let history = book(a, cx);
+        let rx = account_call(data, a, cx, move |client, shared| async move {
+            opnterm_sync::history::load_older(&client, &shared, &vault, &history).await
+        });
+        if let Some(rx) = rx {
+            pending.push((a, rx));
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    books(cx).loading = true;
+    cx.refresh_windows();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        for (a, rx) in pending {
+            let r = rx.recv().await;
+            cx.update(|cx| {
+                if let Ok(Err(e)) = &r
+                    && e.code() == Some(ErrorCode::NotFound)
+                {
+                    book_mut(a, cx).unsupported = true;
+                }
+                book_mut(a, cx).dirty = true;
+                books(cx).rev += 1;
+            });
+        }
+        cx.update(|cx| {
+            books(cx).loading = false;
+            save_dirty(cx);
             cx.refresh_windows();
         });
     })

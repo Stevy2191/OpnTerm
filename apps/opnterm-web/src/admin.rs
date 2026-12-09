@@ -15,6 +15,7 @@ use crate::modal::{Ask, ask_then};
 use leptos::prelude::*;
 use opnterm_web_core::anim::{self, ANIMATIONS, OFF};
 use opnterm_web_core::browser;
+use opnterm_web_core::proto::history::{DAYS_DEFAULT, DAYS_MAX, DAYS_MIN};
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
 use opnterm_web_core::proto::server_sessions::{Level, Limits, LogEntry, Policy};
 use opnterm_web_core::proto::{
@@ -658,6 +659,44 @@ fn SignInRules() -> impl IntoView {
                     />
                 },
             )}
+            // None: a server that predates run history (#108).
+            <Show when=move || ad.settings.get().is_some_and(|s| s.history_days.is_some())>
+                {crate::settings::row(
+                    "Keep run history for",
+                    Some(format!(
+                        "Days. How long this server keeps everyone\u{2019}s run history (end-to-end \
+                         encrypted), {DAYS_MIN} to {DAYS_MAX}. Lowering it deletes older runs at \
+                         once."
+                    )),
+                    view! {
+                        <input
+                            type="text"
+                            inputmode="numeric"
+                            id="history-days"
+                            class="days"
+                            aria-label="Keep run history for (days)"
+                            disabled=move || !loaded()
+                            prop:value=move || {
+                                ad.settings
+                                    .get()
+                                    .and_then(|s| s.history_days)
+                                    .unwrap_or(DAYS_DEFAULT)
+                                    .to_string()
+                            }
+                            on:change=move |ev| {
+                                match event_target_value(&ev).trim().parse::<u32>() {
+                                    Ok(d) => {
+                                        let d = d.clamp(DAYS_MIN, DAYS_MAX);
+                                        ad.save(move |s| s.history_days = Some(d));
+                                    }
+                                    // Show the saved value again.
+                                    Err(_) => ad.settings.update(|_| {}),
+                                }
+                            }
+                        />
+                    },
+                )}
+            </Show>
             {crate::settings::row(
                 "Default sign-in animation",
                 Some(

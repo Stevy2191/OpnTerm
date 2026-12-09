@@ -161,51 +161,85 @@ impl ServerTunnelsDialog {
         if self.saving {
             return;
         }
-        let req = TunnelRequest {
-            forwards: self.forwards.clone(),
-        };
-        let host = self.host;
-        let Some(rx) = session_call(&self.data, self.ws, cx, move |client, shared| async move {
-            opnterm_sync::level2::set_tunnels(&client, &shared, host, &req).await
-        }) else {
+        let this = cx.weak_entity();
+        let started = set_server_tunnels(
+            &self.data,
+            self.ws,
+            self.host,
+            &self.name,
+            self.forwards.clone(),
+            cx,
+            move |r, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    match r {
+                        Ok(()) => {
+                            (this.on_saved)(cx);
+                            cx.emit(Dismissed);
+                        }
+                        Err(e) => {
+                            this.error = Some(e);
+                            cx.notify();
+                        }
+                    }
+                });
+            },
+        );
+        if started {
+            self.saving = true;
+        } else {
             self.error = Some(not_signed_in());
-            cx.notify();
-            return;
-        };
-        self.saving = true;
+        }
         cx.notify();
-        let entry = server_tunnels_entry(self);
-        cx.spawn(async move |this, cx| {
-            let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
-            let _ = this.update(cx, |this, cx| {
-                this.saving = false;
-                let mut entry = entry;
-                entry.action_ended(
-                    r.as_ref().err().map(|e| e.user_message()).as_deref(),
-                    opnterm_state::now_ms(),
-                );
-                crate::run_books::log(entry, cx);
-                match r {
-                    Ok(_) => {
-                        (this.on_saved)(cx);
-                        cx.emit(Dismissed);
-                    }
-                    Err(e) => {
-                        this.error = Some(e.user_message());
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
     }
+}
+
+/// Sets host `host`'s tunnels on the server to `forwards` (none removes
+/// them) and keeps that in the run history (#108); `done` gets how it went.
+/// False when the workspace's account is not signed in (nothing sent).
+pub fn set_server_tunnels(
+    data: &Entity<AppData>,
+    ws: WorkspaceId,
+    host: Uuid,
+    name: &str,
+    forwards: Vec<TunnelForward>,
+    cx: &mut App,
+    done: impl FnOnce(Result<(), String>, &mut App) + 'static,
+) -> bool {
+    let entry = server_tunnels_entry(ws, host, name, &forwards);
+    let req = TunnelRequest { forwards };
+    let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
+        opnterm_sync::level2::set_tunnels(&client, &shared, host, &req).await
+    }) else {
+        return false;
+    };
+    cx.spawn(async move |cx| {
+        let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
+        cx.update(|cx| {
+            let mut entry = entry;
+            let r = r.map(|_| ()).map_err(|e| e.user_message());
+            entry.action_ended(
+                r.as_ref().err().map(String::as_str),
+                opnterm_state::now_ms(),
+            );
+            crate::run_books::log(entry, cx);
+            done(r, cx);
+        });
+    })
+    .detach();
+    true
 }
 
 /// The run history entry (#108) of setting a host's tunnels on the
 /// server (they run there, so the entry is the change, not the tunnel).
-fn server_tunnels_entry(d: &ServerTunnelsDialog) -> opnterm_core::run_history::RunEntry {
+fn server_tunnels_entry(
+    ws: WorkspaceId,
+    host: Uuid,
+    name: &str,
+    forwards: &[TunnelForward],
+) -> opnterm_core::run_history::RunEntry {
     use opnterm_core::run_history::{Again, RunEntry, RunKind};
-    let forwards: Vec<String> = d.forwards.iter().map(|f| f.text()).collect();
+    let forwards: Vec<String> = forwards.iter().map(|f| f.text()).collect();
     let title = if forwards.is_empty() {
         "Stop tunnels on the server"
     } else {
@@ -214,9 +248,9 @@ fn server_tunnels_entry(d: &ServerTunnelsDialog) -> opnterm_core::run_history::R
     let mut e = RunEntry::action(
         RunKind::Tunnel,
         title,
-        d.ws,
-        opnterm_core::ids::HostId(d.host),
-        &d.name,
+        ws,
+        opnterm_core::ids::HostId(host),
+        name,
         &crate::run_books::device_name(),
         Some(Again::ServerTunnels {
             forwards: forwards.clone(),

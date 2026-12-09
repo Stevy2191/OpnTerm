@@ -159,6 +159,7 @@ pub(crate) fn backfill(ctx: Ctx, user: Uuid, local: &LocalHistory) {
 pub(crate) fn forget() {
     *lock(&book()) = AccountHistory::default();
     STATE.with(|s| *s.borrow_mut() = State::default());
+    scheduled().set(Vec::new());
     bump();
 }
 
@@ -241,4 +242,99 @@ pub(crate) async fn set_server_tunnels(
         log(ctx, e);
     }
     r
+}
+
+thread_local! {
+    /// The account's scheduled runs, as the server last listed them.
+    static SCHEDULED: ArcRwSignal<Vec<RunEntry>> = ArcRwSignal::new(Vec::new());
+    /// "Load more" is reading an older page.
+    static LOADING: ArcRwSignal<bool> = ArcRwSignal::new(false);
+}
+
+/// The account's runs this page has loaded, newest first.
+pub(crate) fn runs() -> Vec<RunEntry> {
+    lock(&book()).runs.clone()
+}
+
+/// The server has older runs than those loaded.
+pub(crate) fn more() -> bool {
+    lock(&book()).more_on_server && !STATE.with(|s| s.borrow().unsupported)
+}
+
+/// The scheduled runs (follows the last listing).
+pub(crate) fn scheduled() -> ArcRwSignal<Vec<RunEntry>> {
+    SCHEDULED.with(Clone::clone)
+}
+
+pub(crate) fn loading() -> ArcRwSignal<bool> {
+    LOADING.with(Clone::clone)
+}
+
+/// Lists the account's scheduled runs again; none when the server can't
+/// (an older server, or server sessions off).
+pub(crate) fn fetch_scheduled(ctx: Ctx) {
+    let Some(shared) = ctx
+        .account
+        .with_value(|a| a.as_ref().filter(|a| !a.is_locked()).map(|a| a.shared()))
+    else {
+        return;
+    };
+    leptos::task::spawn_local(async move {
+        let r = history::scheduled_runs(&crate::app::client(), &shared).await;
+        let list = r.map(|l| l.runs).unwrap_or_default();
+        let v = ctx.current_view();
+        let entries = list
+            .iter()
+            .map(|run| {
+                let host = opnterm_web_core::core::ids::HostId(run.host);
+                let name = v.as_ref().and_then(|v| {
+                    v.workspaces
+                        .iter()
+                        .find_map(|w| w.host(host).map(|h| h.name.clone()))
+                });
+                history::scheduled_entry(run, name.as_deref())
+            })
+            .collect();
+        scheduled().set(entries);
+    });
+}
+
+/// "Load more": the next older page of the account's runs.
+pub(crate) fn load_more(ctx: Ctx) {
+    if loading().get_untracked() || current(ctx).is_none() {
+        return;
+    }
+    let Some((shared, vault)) = ctx.account.with_value(|a| {
+        a.as_ref()
+            .and_then(|a| a.vault_handle().map(|v| (a.shared(), v)))
+    }) else {
+        return;
+    };
+    loading().set(true);
+    leptos::task::spawn_local(async move {
+        let book = book();
+        let _ = history::load_older(&crate::app::client(), &shared, &vault, &book).await;
+        loading().set(false);
+        bump();
+    });
+}
+
+/// Deletes one of the account's runs, here and on the server.
+pub(crate) fn delete(ctx: Ctx, id: Uuid) {
+    if lock(&book()).get(id).is_none() {
+        return;
+    }
+    lock(&book()).delete(id);
+    bump();
+    kick(ctx);
+}
+
+/// "Clear run history": every run of the account, here and on the server.
+pub(crate) fn clear(ctx: Ctx) {
+    if current(ctx).is_none() {
+        return;
+    }
+    lock(&book()).clear_all();
+    bump();
+    kick(ctx);
 }

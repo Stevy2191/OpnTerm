@@ -876,6 +876,44 @@ class AppState(app: Application) : AndroidViewModel(app) {
         return problem
     }
 
+    /**
+     * Run again on a snippet (#108): types `snippet` into a terminal of each
+     * of `hostIds`, a connected one when open, else a new one once it
+     * connects (the first new one is shown, for its questions). Kept in the
+     * run history like any sent snippet.
+     */
+    fun sendSnippetAgain(snippet: SnippetInfo, values: Map<String, String>, hostIds: List<String>) {
+        val opened = mutableListOf<OpenSession>()
+        val ready = mutableListOf<OpenSession>()
+        for (id in hostIds) {
+            val host = hosts.value.find { it.id == id } ?: continue
+            val open = sessions.sessions.value.firstOrNull {
+                it.host.id == id && it.status.value == io.github.stevy2191.opnterm.session.SessionStatus.Connected
+            }
+            if (open != null) {
+                ready.add(open)
+                continue
+            }
+            try {
+                opened.add(sessions.open(host))
+                noteConnected(host.id)
+            } catch (e: Exception) {
+                _error.value = e.message ?: e.toString()
+            }
+        }
+        opened.firstOrNull()?.let { go(Screen.Terminal(it.id)) }
+        viewModelScope.launch {
+            for (s in opened) {
+                val st = kotlinx.coroutines.withTimeoutOrNull(120_000) {
+                    s.status.first { it !is io.github.stevy2191.opnterm.session.SessionStatus.Connecting }
+                }
+                if (st == io.github.stevy2191.opnterm.session.SessionStatus.Connected) ready.add(s)
+            }
+            if (ready.isEmpty()) return@launch
+            sendSnippet(snippet, values, ready)?.let { _error.value = it }
+        }
+    }
+
     /** Opens a terminal; with "Start in tmux" on, the running sessions first. */
     fun connect(host: HostInfo) {
         if (host.tmux) {

@@ -499,7 +499,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   (connect once to trust it); the web page asks as for a terminal.
 - The last 100 runs and their output (64 KiB a host) are kept on the device that ran
   them: `run-history.json` in the data folder on the desktop and the phone, sealed
-  with the account key in the browser. Syncing them to your server (#108) comes later.
+  with the account key in the browser. Runs on hosts of a server workspace also go to
+  the account's run history (#108, below).
 
 **Backup destinations** (#21)
 - A place that **Send and save output** and **Runs** save files to (on the phone,
@@ -531,6 +532,39 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   for those it offers downloads instead.
 - SMB connects straight to the server (your LAN, or the computer's own VPN), not yet
   through OpnTerm's WireGuard networks or jump hosts.
+
+**Run history** (#108)
+- **Run history** (where **Runs** was) lists what was done on your hosts, newest
+  first: scripts, snippets (typed into terminals, or sent with **Send and save
+  output**), Docker and Services actions, port forwards and host tunnels (one entry,
+  Running until they stop) and the server's tunnels for a host. Each entry has its
+  hosts, how each ended, how long it took, its output and the device it ran on.
+- Runs on hosts of a server workspace go to that account's history, so every device
+  signed in to the account sees them. Each entry is encrypted on the device with the
+  account's key before it is sent: the server stores sealed entries with only a start
+  time and a size, and can't tell what ran, where, or on which device. Runs on hosts of
+  a Local workspace stay on the device.
+- Scheduled snippets (server sessions) show among them, as the server keeps them
+  (7 days, 20 runs a schedule); their output is in the schedule's run list.
+- Filter by host, device and kind, show **Failed only**, and search titles, hosts,
+  errors and output. Filters and search run on the device over the runs it has
+  loaded (the screen says how many); **Load more** reads older ones from the server.
+- **Run again**: a script opens the Run form with the same script and hosts; a
+  snippet is sent to its hosts again (its values asked first); a Docker or Services
+  action, a tunnel or a server tunnel change asks first, then does the same again; a
+  scheduled run runs its schedule now. Port forwards started on a computer run again
+  only from a computer, and the web page can't start port forwards. It is greyed out, with the reason, when the
+  script, snippet or hosts no longer exist. Passwords are never kept in an entry.
+- **Delete** removes one entry, **Clear run history** (it asks first) all of them,
+  here and on the server, so the account's other devices drop them too.
+- The server keeps an account's runs for 90 days, which an admin can change from 1
+  to 365 (the server's web page, Admin; **Manage server…** opens it from the desktop);
+  lowering it deletes older runs at once. An account keeps at most 50 MB and 20 000
+  runs on the server, the oldest going first, and an entry at most 256 KiB (long
+  output is cut from the start). The desktop and the phone keep the last 500 runs (20 MB) for offline use;
+  the web page keeps what it loaded while it is open. Runs made while offline are
+  sent when the server is back; a server older than 0.5.0 keeps none, and the runs
+  stay on the device.
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it

@@ -224,6 +224,9 @@ pub fn scheduled_entry(run: &ScheduledRun, host_name: Option<&str>) -> RunEntry 
     e.detail = "Scheduled snippet".into();
     e.device = SCHEDULE_DEVICE.into();
     e.ended_ms = Some(end);
+    e.again = Some(opnterm_core::run_history::Again::Schedule {
+        schedule: run.schedule,
+    });
     e
 }
 

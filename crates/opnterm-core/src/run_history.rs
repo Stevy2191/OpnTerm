@@ -336,6 +336,11 @@ pub enum Again {
     ServerTunnels {
         forwards: Vec<String>,
     },
+    /// A scheduled snippet's run on the server: Run now on that schedule.
+    /// Only in the entries made from the server's run list, never sent.
+    Schedule {
+        schedule: Uuid,
+    },
     /// One a newer app wrote.
     #[serde(other)]
     Other,

@@ -169,6 +169,38 @@ fn snippet_entries(
     out
 }
 
+/// Run again (#108): types snippet `snippet` (`bytes`) into terminal tabs
+/// `ids`, recorded as when it was sent from the panel; `wanted` hosts were
+/// asked for (those without a connected terminal are counted as skipped).
+pub(crate) fn typed_again(
+    ctx: Ctx,
+    ids: &[u32],
+    name: &str,
+    snippet: SnippetId,
+    bytes: &[u8],
+    wanted: usize,
+) {
+    let terms = ctx.terms;
+    let sent: Vec<u32> = ids
+        .iter()
+        .copied()
+        .filter(|t| terms.send_to(*t, bytes))
+        .collect();
+    let now = opnterm_web_core::browser::unix_ms();
+    let typed = "Typed into the terminal";
+    for (mut e, _) in snippet_entries(ctx, terms, &sent, name, snippet, typed) {
+        for t in &mut e.targets {
+            t.done(now);
+        }
+        e.finish_if_over(now);
+        crate::run_book::log(ctx, e);
+    }
+    ctx.note.set(Some(send_summary(
+        sent.len(),
+        wanted.saturating_sub(sent.len()),
+    )));
+}
+
 /// One "Send and save output": what is left and what came of it.
 #[derive(Default)]
 struct Batch {

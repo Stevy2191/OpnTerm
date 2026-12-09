@@ -282,16 +282,29 @@ impl Core {
         service: ServiceInfo,
         action: ServiceActionKind,
     ) -> Result<String, MobileError> {
-        let action: ServiceAction = action.into();
-        let password = self.host_about(&host_id)?.sudo_password;
-        let cmd = action_command(action, &service.unit, password.as_ref().map(|p| p.expose()))
-            .ok_or_else(|| bad_unit(&service.unit))?;
+        self.service_act(&session, &host_id, &Service::from(&service), action.into())
+    }
+}
+
+impl Core {
+    /// Does `action` to service `s` on `session`'s host, kept in the run
+    /// history; returns what to say.
+    pub(crate) fn service_act(
+        &self,
+        session: &Session,
+        host_id: &str,
+        s: &Service,
+        action: ServiceAction,
+    ) -> Result<String, MobileError> {
+        let password = self.host_about(host_id)?.sudo_password;
+        let cmd = action_command(action, &s.unit, password.as_ref().map(|p| p.expose()))
+            .ok_or_else(|| bad_unit(&s.unit))?;
         let entry = self.run_action(
             RunKind::Service,
-            &format!("{} {}", action.label(), Service::from(&service).name()),
-            &host_id,
+            &format!("{} {}", action.label(), s.name()),
+            host_id,
             Some(Again::Service {
-                unit: service.unit.clone(),
+                unit: s.unit.clone(),
                 action,
             }),
         );
@@ -305,11 +318,14 @@ impl Core {
             self.log_run(e);
         }
         match r? {
-            (_, Some(0) | None) => Ok(action.done_text(&Service::from(&service))),
+            (_, Some(0) | None) => Ok(action.done_text(s)),
             (text, status) => Err(MobileError::Invalid(action_error(&text, status))),
         }
     }
+}
 
+#[uniffi::export]
+impl Core {
     /// `unit`'s journal on `session`'s host: the last `lines` (or those
     /// after `after`, when following), between `since` and `until` (blank:
     /// any); `as_root`: through the host's sudo password.

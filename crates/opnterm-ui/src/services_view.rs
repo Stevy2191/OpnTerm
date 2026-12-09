@@ -88,6 +88,8 @@ pub struct ServicesView {
     note: Option<(String, bool)>,
     listing: bool,
     acting: bool,
+    /// Run again (#108): the unit and action, done once listed.
+    pending: Option<(String, ServiceAction)>,
     _poll: Task<()>,
     _follow: Task<()>,
     _subs: Vec<gpui::Subscription>,
@@ -176,6 +178,7 @@ impl ServicesView {
             note: None,
             listing: false,
             acting: false,
+            pending: None,
             _poll: poll,
             _follow: follow,
             _subs: subs,
@@ -262,6 +265,9 @@ impl ServicesView {
                             v.select(u, cx);
                         }
                     }
+                    if let Some((unit, action)) = v.pending.take() {
+                        v.do_again(unit, action, cx);
+                    }
                 }
                 Err(e) => {
                     v.remote = None;
@@ -270,6 +276,27 @@ impl ServicesView {
             }
             cx.notify();
         });
+    }
+
+    /// Run again from the run history (#108), already confirmed: done as
+    /// soon as the services are listed (now, if they are).
+    pub fn queue_again(&mut self, unit: String, action: ServiceAction, cx: &mut Context<Self>) {
+        let ready = matches!(self.state, State::Ready) && !self.listing && self.remote.is_some();
+        if ready {
+            self.do_again(unit, action, cx);
+        } else {
+            self.pending = Some((unit, action));
+        }
+        cx.notify();
+    }
+
+    fn do_again(&mut self, unit: String, action: ServiceAction, cx: &mut Context<Self>) {
+        if !self.services.iter().any(|s| s.unit == unit) {
+            self.note = Some((format!("No service {unit} on this host."), true));
+            return;
+        }
+        self.select(unit, cx);
+        self.act(action, cx);
     }
 
     fn selected_service(&self) -> Option<&Service> {

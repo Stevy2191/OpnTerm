@@ -2,8 +2,13 @@
 //! An account's run history on a device (#108): what is sent, what pages
 //! from the server do to it, the saved copy, filters.
 
-use opnterm_core::run_book::{AccountHistory, CACHE_RUNS, RunFilter, Sent, choices, fit, merged};
-use opnterm_core::run_history::{CUT_MARK, LocalHistory, RunEntry, RunKind, RunTarget};
+use opnterm_core::docker::ContainerAction;
+use opnterm_core::ids::{HostId, ScriptId, SnippetId, WorkspaceId};
+use opnterm_core::run_book::{
+    AccountHistory, AgainLookup, AgainPlan, CACHE_RUNS, RunFilter, Sent, again_plan, choices,
+    deletable, fit, merged, searching_text,
+};
+use opnterm_core::run_history::{Again, CUT_MARK, LocalHistory, RunEntry, RunKind, RunTarget};
 use uuid::Uuid;
 
 fn run(at: i64, host: &str) -> RunEntry {
@@ -259,4 +264,149 @@ fn merged_lists_are_newest_first_and_each_run_once() {
     let two = [c.clone(), a.clone()];
     let m: Vec<Uuid> = merged(&[&one, &two]).iter().map(|r| r.id).collect();
     assert_eq!(m, vec![b.id, c.id, a.id]);
+}
+
+struct Known {
+    hosts: Vec<HostId>,
+    scripts: Vec<ScriptId>,
+    snippets: Vec<SnippetId>,
+}
+
+impl AgainLookup for Known {
+    fn has_host(&self, _: WorkspaceId, host: HostId) -> bool {
+        self.hosts.contains(&host)
+    }
+    fn has_script(&self, _: WorkspaceId, script: ScriptId) -> bool {
+        self.scripts.contains(&script)
+    }
+    fn has_snippet(&self, _: WorkspaceId, snippet: SnippetId) -> bool {
+        self.snippets.contains(&snippet)
+    }
+}
+
+#[test]
+fn run_again_needs_what_the_run_used() {
+    let ws = WorkspaceId::new();
+    let (web1, web2) = (HostId::new(), HostId::new());
+    let script = ScriptId::new();
+    let snippet = SnippetId::new();
+    let mut known = Known {
+        hosts: vec![web1],
+        scripts: vec![script],
+        snippets: vec![snippet],
+    };
+
+    // A script: the hosts that still exist.
+    let mut s = RunEntry::new(
+        RunKind::Script,
+        "update.sh",
+        vec![
+            RunTarget::new(Some(web1), "web-1"),
+            RunTarget::new(Some(web2), "web-2"),
+        ],
+        1,
+    );
+    s.workspace = Some(ws);
+    s.script = Some(script);
+    assert_eq!(
+        again_plan(&s, &known),
+        Some(Ok(AgainPlan::Script {
+            workspace: ws,
+            script,
+            hosts: vec![web1],
+        }))
+    );
+
+    // A Docker action asks first, naming the host.
+    let d = RunEntry::action(
+        RunKind::Docker,
+        "Restart nginx",
+        ws,
+        web1,
+        "web-1",
+        "Laptop",
+        Some(Again::Container {
+            name: "nginx".into(),
+            action: ContainerAction::Restart,
+        }),
+        1,
+    );
+    match again_plan(&d, &known) {
+        Some(Ok(AgainPlan::Confirm { question, host, .. })) => {
+            assert_eq!(question, "Restart nginx on web-1 again?");
+            assert_eq!(host, web1);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // A snippet.
+    let mut sn = RunEntry::action(
+        RunKind::Snippet,
+        "Disk",
+        ws,
+        web1,
+        "web-1",
+        "Laptop",
+        Some(Again::Snippet { snippet }),
+        1,
+    );
+    assert!(matches!(
+        again_plan(&sn, &known),
+        Some(Ok(AgainPlan::Snippet { .. }))
+    ));
+
+    // Greyed with why once things are gone.
+    known.hosts.clear();
+    assert_eq!(
+        again_plan(&d, &known),
+        Some(Err("web-1 no longer exists.".into()))
+    );
+    assert_eq!(
+        again_plan(&s, &known),
+        Some(Err("None of its hosts exist any more.".into()))
+    );
+    known.scripts.clear();
+    known.snippets.clear();
+    assert_eq!(
+        again_plan(&s, &known),
+        Some(Err("The script no longer exists.".into()))
+    );
+    assert_eq!(
+        again_plan(&sn, &known),
+        Some(Err("The snippet no longer exists.".into()))
+    );
+
+    // Nothing to do again: an entry from before #108, or a newer kind.
+    sn.again = None;
+    assert_eq!(again_plan(&sn, &known), None);
+    sn.again = Some(Again::Other);
+    assert_eq!(again_plan(&sn, &known), None);
+
+    // A scheduled run: Run now, whatever the hosts.
+    let mut sc = run(5, "web-1");
+    sc.kind = RunKind::Scheduled;
+    let schedule = Uuid::new_v4();
+    sc.again = Some(Again::Schedule { schedule });
+    assert_eq!(
+        again_plan(&sc, &known),
+        Some(Ok(AgainPlan::Schedule { schedule }))
+    );
+    assert!(!deletable(&sc));
+    assert!(!deletable(&run(5, "web-1")), "still running");
+    assert!(deletable(&ended(run(5, "web-1"), 0)));
+}
+
+#[test]
+fn search_says_what_it_covers() {
+    let none = RunFilter::default();
+    assert_eq!(searching_text(&none, 120, true), "");
+    let f = RunFilter {
+        search: "disk".into(),
+        ..RunFilter::default()
+    };
+    assert_eq!(
+        searching_text(&f, 120, true),
+        "Searching the last 120 runs. Load more to search older ones."
+    );
+    assert_eq!(searching_text(&f, 1, false), "Searching all 1 run.");
 }

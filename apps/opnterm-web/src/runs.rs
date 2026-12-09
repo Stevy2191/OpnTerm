@@ -35,7 +35,12 @@ use opnterm_web_core::transfer::save_bytes;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use opnterm_web_core::core::run_book::{
+    AgainPlan, RunFilter, choices, deletable, merged, searching_text,
+};
+
 use crate::app::{Ctx, Pane};
+use crate::modal::{Ask, ask_then};
 use crate::terminal::page_ask;
 
 /// The "at once" choices.
@@ -78,6 +83,8 @@ thread_local! {
     static PENDING: RefCell<Vec<RunEntry>> = const { RefCell::new(Vec::new()) };
     /// The script "Run on…" picked in the Scripts page.
     static PICKED: ArcRwSignal<Option<ScriptId>> = ArcRwSignal::new(None);
+    /// The hosts Run again checks in the new run form (#108).
+    static PICKED_HOSTS: ArcRwSignal<Option<Vec<HostId>>> = ArcRwSignal::new(None);
 }
 
 fn history() -> ArcRwSignal<LocalHistory> {
@@ -541,6 +548,13 @@ fn delete(ctx: Ctx, id: Uuid) {
     save(ctx);
 }
 
+/// Deletes every finished run kept in this browser.
+fn clear_local(ctx: Ctx) {
+    history().update(|h| h.runs.retain(|r| is_live(r.id)));
+    FILES.with(|f| f.borrow_mut().retain(|k, _| is_live(k.0)));
+    save(ctx);
+}
+
 fn tone_class(t: &str) -> &'static str {
     match t {
         "ok" => "tone-ok",
@@ -568,6 +582,14 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
     Effect::new(move |_| {
         if let Some(s) = picked.get() {
             script_id.set(Some(s));
+        }
+    });
+    // Run again (#108): its hosts checked.
+    let picked_hosts = PICKED_HOSTS.with(Clone::clone);
+    Effect::new(move |_| {
+        if let Some(h) = picked_hosts.get() {
+            checked.set(h.into_iter().collect());
+            picked_hosts.set(None);
         }
     });
     let all = move || {
@@ -949,32 +971,58 @@ fn when(ms: i64) -> String {
 pub(crate) fn RunsPage() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     load(ctx);
+    crate::run_book::kick(ctx);
+    crate::run_book::fetch_scheduled(ctx);
     let hist = history();
+    let book_rev = crate::run_book::rev();
+    let sched = crate::run_book::scheduled();
     let picked = RwSignal::new(None::<Uuid>);
     let shown_host = RwSignal::new(0usize);
     let new_run = RwSignal::new(
         hist.with_untracked(|h| h.runs.is_empty()) || PICKED.with(|p| p.get_untracked().is_some()),
     );
-    let h2 = hist.clone();
-    let runs = move || h2.get().runs;
-    let current = {
-        let hist = hist.clone();
+    let filter = RwSignal::new(RunFilter::default());
+    // This browser's runs, the account's (#108) and the scheduled ones.
+    let all = Memo::new(move |_| {
+        book_rev.track();
+        let local = hist.get().runs;
+        let book = crate::run_book::runs();
+        let sc = sched.get();
+        merged(&[&local, &book, &sc])
+            .into_iter()
+            .cloned()
+            .collect::<Vec<RunEntry>>()
+    });
+    let more = {
+        let rev = crate::run_book::rev();
         move || {
-            let all = hist.get();
-            let id = picked.get().or_else(|| all.runs.first().map(|r| r.id))?;
-            all.get(id).cloned()
+            rev.track();
+            crate::run_book::more()
         }
     };
+    let visible =
+        move || filter.with(|f| all.with(|a| f.apply(a).into_iter().cloned().collect::<Vec<_>>()));
+    let current = move || {
+        let list = visible();
+        let id = picked.get().or_else(|| list.first().map(|r| r.id))?;
+        all.with(|a| a.iter().find(|r| r.id == id).cloned())
+    };
     let rows = move || {
-        let all = runs();
-        if all.is_empty() {
-            return view! { <p class="caption">"No runs yet."</p> }.into_any();
+        let list = visible();
+        if list.is_empty() {
+            let text = if filter.with(RunFilter::is_empty) {
+                "No runs yet."
+            } else {
+                "No runs match."
+            };
+            return view! { <p class="caption">{text}</p> }.into_any();
         }
-        let cur = picked.get().or_else(|| all.first().map(|r| r.id));
-        all.into_iter()
+        let cur = picked.get().or_else(|| list.first().map(|r| r.id));
+        list.into_iter()
             .map(|r| {
                 let id = r.id;
                 let o = r.outcome();
+                let device = device_label(&r.device);
                 view! {
                     <li>
                         <button
@@ -995,7 +1043,13 @@ pub(crate) fn RunsPage() -> impl IntoView {
                                 </span>
                             </span>
                             <span class="caption">
-                                {format!("{} \u{b7} {}", when(r.started_ms), r.counts_text())}
+                                {format!(
+                                    "{} \u{b7} {} \u{b7} {} \u{b7} {}",
+                                    when(r.started_ms),
+                                    r.kind.label(),
+                                    device,
+                                    r.counts_text(),
+                                )}
                             </span>
                         </button>
                     </li>
@@ -1003,6 +1057,110 @@ pub(crate) fn RunsPage() -> impl IntoView {
             })
             .collect_view()
             .into_any()
+    };
+    let filters = move || {
+        let (hosts, devices, kinds) = all.with(|a| choices(a));
+        let f = filter.get();
+        let opts = |list: Vec<(String, String)>, cur: Option<String>, any: &'static str| {
+            let mut v = vec![(String::new(), any.to_string(), cur.is_none())];
+            for (value, label) in list {
+                let sel = cur.as_deref() == Some(value.as_str());
+                v.push((value, label, sel));
+            }
+            v.into_iter()
+                .map(|(value, label, sel)| {
+                    view! { <option value=value selected=sel>{label}</option> }
+                })
+                .collect_view()
+        };
+        let host_opts = opts(
+            hosts.into_iter().map(|h| (h.clone(), h)).collect(),
+            f.host.clone(),
+            "Any host",
+        );
+        let device_opts = opts(
+            devices
+                .into_iter()
+                .map(|d| (d.clone(), device_label(&d)))
+                .collect(),
+            f.device.clone(),
+            "Any device",
+        );
+        let kind_opts = opts(
+            kinds
+                .iter()
+                .map(|k| (k.label().to_string(), k.label().to_string()))
+                .collect(),
+            f.kind.map(|k| k.label().to_string()),
+            "Any kind",
+        );
+        let kinds2 = kinds.clone();
+        view! {
+            <div class="run-filters" id="run-filters">
+                <select
+                    id="run-filter-host"
+                    aria-label="Host"
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        filter.update(|f| f.host = (!v.is_empty()).then_some(v));
+                    }
+                >
+                    {host_opts}
+                </select>
+                <select
+                    id="run-filter-device"
+                    aria-label="Device"
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        filter.update(|f| f.device = (!v.is_empty()).then_some(v));
+                    }
+                >
+                    {device_opts}
+                </select>
+                <select
+                    id="run-filter-kind"
+                    aria-label="Kind"
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        let k = kinds2.iter().copied().find(|k| k.label() == v);
+                        filter.update(|f| f.kind = k);
+                    }
+                >
+                    {kind_opts}
+                </select>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        id="run-filter-failed"
+                        prop:checked=f.failed_only
+                        on:change=move |_| filter.update(|f| f.failed_only = !f.failed_only)
+                    />
+                    "Failed only"
+                </label>
+            </div>
+        }
+    };
+    let searching = {
+        let more = more.clone();
+        move || {
+            let n = all.with(Vec::len);
+            let m = more();
+            filter.with(|f| searching_text(f, n, m))
+        }
+    };
+    let clear_all = move |_| {
+        let q = Ask::new(
+            "Clear run history?",
+            "Deletes the runs kept in this browser and the account\u{2019}s run history on the \
+             server, for every device of the account. Scheduled runs stay.",
+            "Clear",
+            true,
+        );
+        ask_then(q, move || {
+            clear_local(ctx);
+            crate::run_book::clear(ctx);
+            picked.set(None);
+        });
     };
     let detail = move || {
         let Some(run) = current() else {
@@ -1017,14 +1175,60 @@ pub(crate) fn RunsPage() -> impl IntoView {
             .ended_ms
             .map(|e| format!(" \u{b7} {}", duration_text(e - run.started_ms)))
             .unwrap_or_default();
+        let detail_text = if run.detail.is_empty() {
+            run.kind.label().to_string()
+        } else {
+            run.detail.clone()
+        };
         let facts = format!(
-            "{} \u{b7} {}{} \u{b7} {}",
+            "{} \u{b7} {} \u{b7} {}{} \u{b7} {}",
             when(run.started_ms),
-            run.detail,
+            device_label(&run.device),
+            detail_text,
             took,
             run.counts_text()
         );
-        let again = run.script;
+        let scheduled = run.kind == RunKind::Scheduled;
+        let again = crate::again::plan_for(ctx, &run);
+        let again_why = again.as_ref().and_then(|a| a.as_ref().err().cloned());
+        let title = run.title.clone();
+        let again_button = again.map(|a| {
+            let ok = a.is_ok();
+            let label = if scheduled { "Run now" } else { "Run again\u{2026}" };
+            let a = StoredValue::new(a.ok());
+            let title = title.clone();
+            view! {
+                <button
+                    type="button"
+                    class="secondary"
+                    id="run-again"
+                    prop:disabled=!ok
+                    on:click=move |_| {
+                        let Some(p) = a.get_value() else { return };
+                        match p {
+                            AgainPlan::Script { workspace, script, hosts } => {
+                                ctx.workspace.set(Some(workspace));
+                                PICKED.with(|p| p.set(Some(script)));
+                                PICKED_HOSTS.with(|p| p.set(Some(hosts)));
+                                new_run.set(true);
+                            }
+                            AgainPlan::Snippet { workspace, snippet, hosts } => {
+                                crate::again::snippet(ctx, workspace, snippet, hosts);
+                            }
+                            AgainPlan::Confirm { question, workspace, host, again } => {
+                                crate::again::confirm(ctx, question, title.clone(), workspace, host, again);
+                            }
+                            AgainPlan::Schedule { schedule } => {
+                                crate::again::run_schedule(ctx, schedule);
+                            }
+                        }
+                    }
+                >
+                    {label}
+                </button>
+            }
+        });
+        let can_delete = !live && deletable(&run);
         let now = browser::unix_ms();
         let hosts = run
             .targets
@@ -1073,6 +1277,8 @@ pub(crate) fn RunsPage() -> impl IntoView {
             .map(|t| {
                 if !t.log.is_empty() {
                     t.log.clone()
+                } else if scheduled {
+                    "Its output is in the schedule\u{2019}s run list (Server page).".into()
                 } else if t.state.over() {
                     "No output.".into()
                 } else {
@@ -1094,23 +1300,8 @@ pub(crate) fn RunsPage() -> impl IntoView {
                             </button>
                         }
                     })}
-                {again
-                    .map(|s| {
-                        view! {
-                            <button
-                                type="button"
-                                class="secondary"
-                                id="run-again"
-                                on:click=move |_| {
-                                    PICKED.with(|p| p.set(Some(s)));
-                                    new_run.set(true);
-                                }
-                            >
-                                "Run again\u{2026}"
-                            </button>
-                        }
-                    })}
-                {(!live)
+                {again_button}
+                {can_delete
                     .then(|| {
                         view! {
                             <button
@@ -1119,6 +1310,7 @@ pub(crate) fn RunsPage() -> impl IntoView {
                                 id="run-delete"
                                 on:click=move |_| {
                                     delete(ctx, id);
+                                    crate::run_book::delete(ctx, id);
                                     picked.set(None);
                                 }
                             >
@@ -1127,6 +1319,7 @@ pub(crate) fn RunsPage() -> impl IntoView {
                         }
                     })}
             </div>
+            {again_why.map(|w| view! { <p class="caption" id="run-again-why">{w}</p> })}
             <p class="caption" id="run-facts">{facts}</p>
             <ul class="run-targets" id="run-targets">{hosts}</ul>
             <pre class="run-log mono" id="run-log">{log}</pre>
@@ -1136,13 +1329,40 @@ pub(crate) fn RunsPage() -> impl IntoView {
     view! {
         <div class="page-body scripts-page runs-page">
             <aside class="scripts-side">
-                <h1>"Runs"</h1>
+                <h1>"Run history"</h1>
                 <div class="actions">
                     <button type="button" id="run-new-button" on:click=move |_| new_run.set(true)>
                         "New run"
                     </button>
+                    <button type="button" class="secondary" id="runs-clear" on:click=clear_all>
+                        "Clear"
+                    </button>
                 </div>
+                <input
+                    type="search"
+                    id="run-search"
+                    placeholder="Search runs"
+                    aria-label="Search runs"
+                    prop:value=move || filter.with(|f| f.search.clone())
+                    on:input=move |ev| {
+                        let v = event_target_value(&ev);
+                        filter.update(|f| f.search = v);
+                    }
+                />
+                {filters}
+                <p class="caption" id="run-searching">{searching}</p>
                 <ul class="script-list" id="run-list">{rows}</ul>
+                <Show when=more.clone()>
+                    <button
+                        type="button"
+                        class="secondary"
+                        id="runs-more"
+                        prop:disabled=move || crate::run_book::loading().get()
+                        on:click=move |_| crate::run_book::load_more(ctx)
+                    >
+                        "Load more"
+                    </button>
+                </Show>
             </aside>
             <section class="scripts-main">
                 <Show when=move || new_run.get() fallback=detail>
@@ -1155,5 +1375,16 @@ pub(crate) fn RunsPage() -> impl IntoView {
                 </Show>
             </section>
         </div>
+    }
+}
+
+/// A run's device as the list says it: this browser's runs say so.
+fn device_label(device: &str) -> String {
+    if device == crate::run_book::DEVICE {
+        format!("{device} (this browser)")
+    } else if device.is_empty() {
+        "Unknown device".into()
+    } else {
+        device.to_string()
     }
 }

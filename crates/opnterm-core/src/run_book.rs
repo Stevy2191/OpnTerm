@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::run_history::{CUT_MARK, LocalHistory, Outcome, RunEntry, RunKind, trim_log};
+use crate::ids::{HostId, ScriptId, SnippetId, WorkspaceId};
+use crate::run_history::{Again, CUT_MARK, LocalHistory, Outcome, RunEntry, RunKind, trim_log};
 
 /// Entries kept on the device between runs of the app.
 pub const CACHE_RUNS: usize = 500;
@@ -443,4 +444,140 @@ pub fn merged<'a>(lists: &[&'a [RunEntry]]) -> Vec<&'a RunEntry> {
     }
     out.sort_by_key(|r| std::cmp::Reverse(key(r)));
     out
+}
+
+/// What the screen says about the search: how many runs it covers, and
+/// that older ones can be loaded ("Searching the last 120 runs. Load more
+/// to search older ones."). Empty without a search or filter.
+pub fn searching_text(filter: &RunFilter, loaded: usize, more: bool) -> String {
+    if filter.is_empty() {
+        return String::new();
+    }
+    let runs = if loaded == 1 { "run" } else { "runs" };
+    match more {
+        true => format!("Searching the last {loaded} {runs}. Load more to search older ones."),
+        false => format!("Searching all {loaded} {runs}."),
+    }
+}
+
+/// What the app knows about the things a run used, for Run again.
+pub trait AgainLookup {
+    /// The host still exists in its workspace.
+    fn has_host(&self, workspace: WorkspaceId, host: HostId) -> bool;
+    fn has_script(&self, workspace: WorkspaceId, script: ScriptId) -> bool;
+    fn has_snippet(&self, workspace: WorkspaceId, snippet: SnippetId) -> bool;
+}
+
+/// What Run again does with a run (#108, Q8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgainPlan {
+    /// The Run dialog, filled in with the script and the hosts that still
+    /// exist, to check before running.
+    Script {
+        workspace: WorkspaceId,
+        script: ScriptId,
+        hosts: Vec<HostId>,
+    },
+    /// The snippet, sent again to the hosts that still exist (the app asks
+    /// for its values, or asks first, before typing it).
+    Snippet {
+        workspace: WorkspaceId,
+        snippet: SnippetId,
+        hosts: Vec<HostId>,
+    },
+    /// A Docker or Services action, a tunnel or the server's tunnels on one
+    /// host, done again after `question` is answered.
+    Confirm {
+        question: String,
+        workspace: WorkspaceId,
+        host: HostId,
+        again: Again,
+    },
+    /// Run now on a scheduled snippet.
+    Schedule { schedule: Uuid },
+}
+
+/// What Run again would do with `run`, or why it can't (shown greyed out
+/// with that reason). `None`: the run has no Run again at all (an older
+/// entry, or a kind this app does not know).
+pub fn again_plan(run: &RunEntry, lookup: &dyn AgainLookup) -> Option<Result<AgainPlan, String>> {
+    if let Some(Again::Schedule { schedule }) = &run.again {
+        return Some(Ok(AgainPlan::Schedule {
+            schedule: *schedule,
+        }));
+    }
+    let gone_hosts = || {
+        if run.targets.len() == 1 {
+            format!("{} no longer exists.", run.targets[0].name)
+        } else {
+            "None of its hosts exist any more.".to_string()
+        }
+    };
+    let ws = run.workspace?;
+    let hosts: Vec<HostId> = run
+        .targets
+        .iter()
+        .filter_map(|t| t.host)
+        .filter(|h| lookup.has_host(ws, *h))
+        .collect();
+    if run.kind == RunKind::Script {
+        let script = run.script?;
+        if !lookup.has_script(ws, script) {
+            return Some(Err("The script no longer exists.".into()));
+        }
+        if hosts.is_empty() {
+            return Some(Err(gone_hosts()));
+        }
+        return Some(Ok(AgainPlan::Script {
+            workspace: ws,
+            script,
+            hosts,
+        }));
+    }
+    let again = run.again.clone()?;
+    if let Again::Snippet { snippet } = again {
+        if !lookup.has_snippet(ws, snippet) {
+            return Some(Err("The snippet no longer exists.".into()));
+        }
+        if hosts.is_empty() {
+            return Some(Err(gone_hosts()));
+        }
+        return Some(Ok(AgainPlan::Snippet {
+            workspace: ws,
+            snippet,
+            hosts,
+        }));
+    }
+    if matches!(again, Again::Other | Again::Schedule { .. }) {
+        return None;
+    }
+    let target = run.targets.first()?;
+    let host = target.host?;
+    if !lookup.has_host(ws, host) {
+        return Some(Err(gone_hosts()));
+    }
+    let question = match &again {
+        Again::Tunnel => format!("Start the port forwards of {} again?", target.name),
+        Again::ServerTunnels { forwards } if forwards.is_empty() => {
+            format!("Stop {}\u{2019}s tunnels on the server again?", target.name)
+        }
+        Again::ServerTunnels { forwards } => format!(
+            "Set {}\u{2019}s tunnels on the server to {} again?",
+            target.name,
+            forwards.join(", ")
+        ),
+        _ => format!("{} on {} again?", run.title, target.name),
+    };
+    Some(Ok(AgainPlan::Confirm {
+        question,
+        workspace: ws,
+        host,
+        again,
+    }))
+}
+
+/// Runs a screen can delete: not scheduled ones (the server keeps those
+/// by its own rules) and not ones still running.
+pub fn deletable(run: &RunEntry) -> bool {
+    run.kind != RunKind::Scheduled && run.outcome() != Outcome::Running
 }

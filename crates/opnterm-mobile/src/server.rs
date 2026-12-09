@@ -246,7 +246,7 @@ impl Core {
     /// Serializes work that uses a refresh token (resume, rounds, sign
     /// out): a token is single-use, and two calls with the same one would
     /// make the server end the session.
-    fn server_work(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn server_work(&self) -> MutexGuard<'_, ()> {
         self.server_work.lock().unwrap_or_else(|e| e.into_inner())
     }
 

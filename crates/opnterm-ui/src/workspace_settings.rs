@@ -1641,7 +1641,8 @@ impl WorkspacesPane {
             &format!("{host} server settings"),
             Some(format!(
                 "You\u{2019}re an admin on {host}. Users, invites, sign-in rules, server \
-                 features, backups and tunnels are managed on the server\u{2019}s web page."
+                 features, how long run history is kept, backups and tunnels are managed on \
+                 the server\u{2019}s web page."
             )),
             small(
                 "adm-manage",

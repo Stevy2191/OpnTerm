@@ -28,7 +28,7 @@ desktop app and the web page to offer the same features.
 | #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
-| #108 run history | **In progress.** Phase 1 (server and proto), phase 2 (client core: sealing, the device's copy, sending) and phase 3 (each app records scripts, snippets, Docker, Services and tunnels and sends them) done; next (phase 4): the three run history screens, Run again, the admin `history_days` setting, docs/FEATURES.md and a browser test. Decisions below. |
+| #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
 | #113, #111, #110 (needs #108 and #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -173,6 +173,35 @@ desktop app and the web page to offer the same features.
     Kotlin `AppState.sendSnippet` calls after typing a snippet.
   - A server that answers 404 (older than 0.5.0) is not asked again until the app or
     page restarts; its runs stay on the device.
+- Screens and Run again (phase 4):
+  - `opnterm-core` `run_book.rs`: `again_plan` (what Run again does, or why it is
+    greyed out) over an `AgainLookup` the app gives, `deletable`, `searching_text`.
+    `Again::Schedule` is set only on entries made from the server's scheduled runs
+    (`opnterm-sync` `scheduled_entry`), never sent.
+  - Desktop: `opnterm-ui` `runs_view.rs` (one list: this computer's runs, every
+    account's book, scheduled runs read on open and Refresh), `run_books.rs`
+    (`all_runs`, `load_more`, `delete`, `clear_all`), `opnterm-mac`
+    `app/run_again.rs`. Docker and Services Run again open the host's tab and do the
+    action there once it has listed. Server tunnels go through the shared
+    `level2_dialogs::set_server_tunnels`.
+  - Web: `runs.rs` (the page), `again.rs` (Run again), `snippets.rs` `typed_again`;
+    `admin.rs` "Keep run history for" (`#history-days`). The desktop has no control
+    for it: newer servers' settings are managed on their web page (Manage server…).
+  - Phone: `opnterm-mobile` `runs.rs`/`run_book.rs` exports `run_history`,
+    `refresh_run_history`, `load_more_runs`, `clear_run_history`, `run_again`,
+    `run_again_on_host`, `run_again_on_server`; Docker and Services actions shared
+    with their screens. `RunsScreen.kt` (CI-only).
+  - Snippets: values asked first (or a confirm), then typed into a connected
+    terminal on each host, opening one where none is (the phone waits up to 2
+    minutes, the web page 60 s). On the web a snippet with values only opens the
+    terminals; it is then sent from the snippets panel.
+  - Port forwards (`Again::Tunnel`) run again only on a computer; the web page and
+    the phone grey it out. A Docker project's Run again on the web has no Compose
+    files (not kept in the entry): Down, Stop and Restart work, Up may fail.
+  - Tests: core `tests/run_book.rs` `run_again_needs_what_the_run_used`, browser
+    `tests/web/w33_history.py`. The desktop screens were not looked at, Run again of
+    Docker, Services, snippets, server tunnels and scheduled runs has no automated
+    test, and the Kotlin builds only in CI.
 
 ## Release 0.5.0 (only when every issue is closed)
 

@@ -55,6 +55,7 @@ use crate::connect::{
 use crate::install;
 use crate::menus;
 
+mod run_again;
 mod server_tabs;
 mod tunnels;
 use crate::prompter::GpuiPrompter;
@@ -646,6 +647,9 @@ struct Shell {
     /// Host and Files tabs that are connected (closing one logs
     /// "disconnected" for the Dashboard).
     connected_tabs: HashSet<TabId>,
+    /// Snippets to type into terminal tabs once they connect (Run again,
+    /// #108).
+    type_later: HashMap<TabId, run_again::TypeLater>,
     /// The unlock animation while it plays (above everything).
     unlock_overlay: Option<Entity<opnterm_ui::UnlockOverlay>>,
     /// A short note at the bottom of the window ("… keeps running on the
@@ -902,6 +906,7 @@ impl Shell {
             tunnels,
             networks_line: None,
             connected_tabs: HashSet::new(),
+            type_later: HashMap::new(),
             unlock_overlay: None,
             toast: {
                 let t = cx.new(|_| opnterm_ui::server_close::Toast::default());
@@ -2461,6 +2466,7 @@ impl Shell {
             .map(|(t, h)| (*t, h.clone()))
             .collect();
         self.host_tabs.retain(|t, _| open.contains(t));
+        self.type_later.retain(|t, _| open.contains(t));
         if !closed_hosts.is_empty() {
             self.server_tabs_closed(closed_hosts, cx);
         }
@@ -2749,6 +2755,13 @@ impl Shell {
         if !self.content.runs.contains_key(&tab) {
             let (data, modals) = (self.data.clone(), self.modals.clone());
             let view = cx.new(|cx| opnterm_ui::runs_view::RunsView::new(data, modals, cx));
+            let sub = cx.subscribe(
+                &view,
+                |this: &mut Shell, _, ev: &opnterm_ui::runs_view::RunsEvent, cx| {
+                    this.runs_event(ev, cx)
+                },
+            );
+            self.subscriptions.insert(tab, sub);
             Rc::make_mut(&mut self.content).runs.insert(tab, view);
         }
         cx.notify();
@@ -3938,6 +3951,7 @@ impl Shell {
             });
         if status == TabStatus::Connected && target.is_some() {
             self.connected_tabs.insert(tab);
+            self.type_waiting(tab, cx);
         } else {
             self.connected_tabs.remove(&tab);
         }

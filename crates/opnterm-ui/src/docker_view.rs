@@ -105,6 +105,8 @@ pub struct DockerView {
     listing: bool,
     busy: bool,
     live_busy: bool,
+    /// Run again (#108): done once the containers are listed.
+    pending: Option<Again>,
     _poll: Task<()>,
     _live: Task<()>,
     _subs: Vec<gpui::Subscription>,
@@ -176,6 +178,7 @@ impl DockerView {
             listing: false,
             busy: false,
             live_busy: false,
+            pending: None,
             _poll: poll,
             _live: live,
             _subs: subs,
@@ -289,6 +292,9 @@ impl DockerView {
                         if let Section::Resources(_) = v.section {
                             v.load_resources(cx);
                         }
+                        if let Some(again) = v.pending.take() {
+                            v.do_again(again, cx);
+                        }
                     }
                     Err(e) => {
                         v.remote = None;
@@ -298,6 +304,78 @@ impl DockerView {
                 cx.notify();
             },
         );
+    }
+
+    /// Run again from the run history (#108), already confirmed: done as
+    /// soon as the containers are listed (now, if they are).
+    pub fn queue_again(&mut self, again: Again, cx: &mut Context<Self>) {
+        let ready = matches!(self.state, State::Ready) && !self.listing && self.remote.is_some();
+        if ready {
+            self.do_again(again, cx);
+        } else {
+            self.pending = Some(again);
+        }
+        cx.notify();
+    }
+
+    fn do_again(&mut self, again: Again, cx: &mut Context<Self>) {
+        match again {
+            Again::Container { name, action } => {
+                let Some(c) = self.containers.iter().find(|c| c.name == name).cloned() else {
+                    self.note = Some((format!("No container named {name} on this host."), true));
+                    return;
+                };
+                self.section = Section::Containers;
+                self.select(c.name.clone(), cx);
+                let (id, c2) = (c.id.clone(), c.clone());
+                self.change(
+                    move |a| action_command(action, &id, a),
+                    format!("{}\u{2026}", action.label()),
+                    move |_| action.done_text(&c2),
+                    (
+                        format!("{} {}", action.label(), c.name),
+                        Again::Container { name, action },
+                    ),
+                    cx,
+                );
+            }
+            Again::Project { name, action } => {
+                let p = self
+                    .containers
+                    .iter()
+                    .filter_map(|c| c.project.clone())
+                    .find(|p| p.name == name)
+                    .unwrap_or(Project {
+                        name: name.clone(),
+                        dir: None,
+                        files: Vec::new(),
+                    });
+                let (p1, p2) = (p.clone(), p.clone());
+                self.change(
+                    move |a| project_command(action, &p1, a),
+                    format!("{} {}\u{2026}", action.label(), p.name),
+                    move |_| action.done_text(&p2),
+                    (
+                        format!("{} {}", action.label(), p.name),
+                        Again::Project { name, action },
+                    ),
+                    cx,
+                );
+            }
+            Again::Prune { kind } => {
+                self.change(
+                    move |a| Some(prune_command(kind, a)),
+                    "Removing\u{2026}".into(),
+                    move |out| prune_done(kind, out),
+                    (
+                        format!("Remove unused {}", kind.label().to_lowercase()),
+                        Again::Prune { kind },
+                    ),
+                    cx,
+                );
+            }
+            _ => {}
+        }
     }
 
     fn selected(&self) -> Option<&Container> {

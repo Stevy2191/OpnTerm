@@ -1739,6 +1739,10 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .tone-busy { color: var(--accent); }
 .tone-muted { color: var(--muted); }
 .run-outcome { font-size: calc(12px * var(--z)); }
+.run-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.run-filters select { max-width: 100%; }
+#run-search { width: 100%; }
+#runs-more { align-self: flex-start; }
 .run-targets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; }
 .run-targets li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .run-target {

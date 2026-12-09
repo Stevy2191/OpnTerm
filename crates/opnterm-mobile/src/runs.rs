@@ -94,6 +94,20 @@ impl Runs {
         self.history().clone()
     }
 
+    /// The phone's runs and the ids of those running now.
+    pub(crate) fn local_and_live(&mut self) -> (Vec<RunEntry>, Vec<Uuid>) {
+        let live = self.live.keys().copied().collect();
+        (self.history().runs.clone(), live)
+    }
+
+    /// Drops every run but those running now (Clear run history).
+    pub(crate) fn clear_finished(&mut self) {
+        let live: Vec<Uuid> = self.live.keys().copied().collect();
+        self.history().runs.retain(|r| live.contains(&r.id));
+        self.prune_files();
+        self.save();
+    }
+
     /// Keeps a finished action (Docker, Services, a snippet, tunnels on the
     /// server) in the phone's history.
     pub(crate) fn remember(&mut self, entry: RunEntry) {
@@ -160,6 +174,14 @@ pub struct RunSummary {
     /// Still running (Cancel stops it).
     pub live: bool,
     pub script_id: Option<String>,
+    /// "Script", "Docker", "Scheduled"... (#108).
+    pub kind: String,
+    /// The device it ran from ("Phone", a computer's name, "Server").
+    pub device: String,
+    /// Its hosts' names, "web-1, web-2".
+    pub hosts: String,
+    /// Delete is offered (not running, not a scheduled run).
+    pub deletable: bool,
 }
 
 /// One host of a run.
@@ -211,7 +233,7 @@ pub struct RunTargetChoice {
     pub has_sudo_password: bool,
 }
 
-fn summary(e: &RunEntry, live: bool) -> RunSummary {
+pub(crate) fn summary(e: &RunEntry, live: bool) -> RunSummary {
     let o = e.outcome();
     RunSummary {
         id: e.id.to_string(),
@@ -224,6 +246,15 @@ fn summary(e: &RunEntry, live: bool) -> RunSummary {
         took: e.ended_ms.map(|end| duration_text(end - e.started_ms)),
         live,
         script_id: e.script.map(|s| s.0.to_string()),
+        kind: e.kind.label().to_string(),
+        device: e.device.clone(),
+        hosts: e
+            .targets
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        deletable: !live && opnterm_core::run_book::deletable(e),
     }
 }
 
@@ -252,10 +283,9 @@ impl Core {
     /// A run with its hosts and their output.
     pub fn run_detail(&self, id: String) -> Option<RunDetail> {
         let id = Uuid::parse_str(&id).ok()?;
-        let mut r = self.runs_state();
-        let live = r.live.contains_key(&id);
+        let found = self.find_run(id)?;
+        let (e, live) = (found.entry, found.live);
         let now = now_ms();
-        let e = r.history().get(id)?.clone();
         Some(RunDetail {
             run: summary(&e, live),
             hosts: e
@@ -416,16 +446,21 @@ impl Core {
         self.publish_run(id);
     }
 
-    /// Deletes a finished run and its files.
+    /// Deletes a finished run and its files, here and from its account's
+    /// run history (on the server and its other devices, at the next
+    /// round). Scheduled runs stay: the server keeps them.
     pub fn delete_run(&self, id: String) {
         let Ok(id) = Uuid::parse_str(&id) else { return };
-        let mut r = self.runs_state();
-        if r.live.contains_key(&id) {
-            return;
+        {
+            let mut r = self.runs_state();
+            if r.live.contains_key(&id) {
+                return;
+            }
+            r.history().remove(id);
+            r.prune_files();
+            r.save();
         }
-        r.history().remove(id);
-        r.prune_files();
-        r.save();
+        self.delete_from_books(id);
     }
 
     /// A file a device script wrote: host `index` of run `id`.
