@@ -499,6 +499,11 @@ pub fn profile_choices() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The built-in profiles (for device scripts, #19).
+pub fn profiles() -> Vec<Profile> {
+    builtin_profiles().to_vec()
+}
+
 /// A built-in profile by id or name (paging for saved output, #17).
 pub fn profile(id: &str) -> Option<&'static Profile> {
     resolve_profile(id)

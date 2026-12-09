@@ -119,6 +119,8 @@ pub(crate) enum Pane {
     Server,
     /// The shown workspace's script library (#18).
     Scripts,
+    /// Scripts run on hosts from this browser, and new runs (#19).
+    Runs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -695,6 +697,7 @@ impl Ctx {
         self.shown.set_value(None);
         self.terms.close_all(crate::server_page::net(self).as_ref());
         browser::remove(&cache_key(a.user().id)).await;
+        crate::runs::forget(a.user().id).await;
         drop(a);
         self.clear_clipboard_now();
         self.reset_view();

@@ -355,6 +355,7 @@ enum Strip {
     Discovery,
     Server,
     Scripts,
+    Runs,
     Session(u32),
 }
 
@@ -382,6 +383,9 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     if ctx.pane.get_untracked() == Pane::Scripts {
         strip.push(Strip::Scripts);
     }
+    if ctx.pane.get_untracked() == Pane::Runs {
+        strip.push(Strip::Runs);
+    }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
         (Some(id), _) => Strip::Session(id),
@@ -389,6 +393,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         (None, Pane::Discovery) => Strip::Discovery,
         (None, Pane::Server) => Strip::Server,
         (None, Pane::Scripts) => Strip::Scripts,
+        (None, Pane::Runs) => Strip::Runs,
         (None, _) => Strip::Dashboard,
     };
     let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
@@ -405,6 +410,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         }
         Strip::Server => crate::server_page::open(ctx),
         Strip::Scripts => crate::scripts::open(ctx),
+        Strip::Runs => crate::runs::open(ctx, None),
         Strip::Session(id) => terms.show(Some(id)),
     }
 }
@@ -1435,6 +1441,7 @@ fn page_title(ctx: Ctx) -> String {
         Pane::Discovery => "Discovery".into(),
         Pane::Server => "Server".into(),
         Pane::Scripts => "Scripts".into(),
+        Pane::Runs => "Runs".into(),
         Pane::Metrics(h) => ctx
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
@@ -1942,6 +1949,7 @@ pub(crate) fn Page() -> impl IntoView {
         Pane::Discovery => view! { <crate::discovery::DiscoveryPage /> }.into_any(),
         Pane::Server => view! { <crate::server_page::ServerPage /> }.into_any(),
         Pane::Scripts => view! { <crate::scripts::ScriptsPage /> }.into_any(),
+        Pane::Runs => view! { <crate::runs::RunsPage /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
                 <section class="card details metrics-page">

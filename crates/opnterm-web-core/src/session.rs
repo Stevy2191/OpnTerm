@@ -345,7 +345,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-struct Handler {
+pub(crate) struct Handler {
     host: String,
     port: u16,
     known_hosts: Vec<KnownHostEntry>,
@@ -434,14 +434,14 @@ impl client::Handler for Handler {
 }
 
 /// A signed-in SSH connection, holding the jump hosts it runs through.
-struct Conn {
-    handle: client::Handle<Handler>,
+pub(crate) struct Conn {
+    pub(crate) handle: client::Handle<Handler>,
     shared: Arc<Shared>,
     _via: Vec<Rc<Conn>>,
 }
 
 impl Conn {
-    async fn close(&self) {
+    pub(crate) async fn close(&self) {
         let _ = self
             .handle
             .disconnect(Disconnect::ByApplication, "", "en")
@@ -703,15 +703,25 @@ pub async fn open_commands(
             plan.target.name
         ));
     }
+    Ok(CommandConn {
+        conn: connect_ssh(net, plan, ask).await?,
+        name: plan.target.name.clone(),
+    })
+}
+
+/// Signs in to the target of `plan` (SSH) on a connection of its own,
+/// with keepalives.
+pub(crate) async fn connect_ssh(
+    net: &Net,
+    plan: &ConnectPlan,
+    ask: Rc<dyn Ask>,
+) -> Result<Rc<Conn>, String> {
     let (qtx, qrx) = mpsc::unbounded();
     answer_questions(ask.clone(), qrx);
     let (stream, hops, _note) = reach(net, plan, &ask, &qtx).await?;
     let conn = Rc::new(sign_in(stream, &plan.target, &plan.known_hosts, &ask, &qtx, hops).await?);
     keepalive(&conn, plan.target.keepalive_secs);
-    Ok(CommandConn {
-        conn,
-        name: plan.target.name.clone(),
-    })
+    Ok(conn)
 }
 
 /// An SSH connection that runs one command at a time (no terminal).

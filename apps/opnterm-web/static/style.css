@@ -1723,6 +1723,34 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .tok-variable, .tok-number { color: var(--warn); }
 .tok-param { color: var(--err); font-weight: 600; }
 .snippets .open-scripts { align-self: flex-start; }
+/* Runs (#19). */
+.run-new { display: flex; flex-direction: column; gap: 10px; max-width: 640px; }
+.run-new h2 { margin: 0; }
+.run-hosts { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; max-height: 280px; overflow: auto; }
+.run-group { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.run-group-name { font-weight: 600; }
+.run-host { padding-left: 22px; }
+.run-host .caption { margin-left: 4px; }
+.tone-ok { color: var(--ok); }
+.tone-bad { color: var(--err); }
+.tone-busy { color: var(--accent); }
+.tone-muted { color: var(--muted); }
+.run-outcome { font-size: calc(12px * var(--z)); }
+.run-targets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; }
+.run-targets li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.run-target {
+  flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; text-align: left;
+  background: transparent; border-color: transparent; color: var(--text); padding: 4px 8px;
+}
+.run-target:hover { background: var(--hover); }
+.run-target.current { background: var(--selected); }
+.run-target-name { width: 200px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-dot { width: 8px; height: 8px; border-radius: 4px; flex-shrink: 0; background: currentColor; }
+.run-log {
+  flex: 1; min-height: 160px; margin: 0; padding: 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--input); overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font-size: calc(12px * var(--z));
+}
 @media (max-width: 760px) {
   .page-body.scripts-page { flex-direction: column; overflow: auto; }
   .scripts-side { width: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 16px; }

@@ -1,0 +1,986 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Runs page (#19): run a library script on hosts of the shown
+//! workspace, and the runs made in this browser with each host's state and
+//! output. A run is made here as in the apps: the script, the hosts (by
+//! folder), its parameter values, sudo (host scripts; a host's saved sudo
+//! password, else the one typed here) and how many hosts at once. Cancel
+//! stops every host. The files a device script writes are offered as
+//! downloads (kept until the page is closed).
+//!
+//! The history (the last 100 runs, with their output) stays in this
+//! browser, sealed with the account key like the item cache.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+use leptos::prelude::*;
+use opnterm_web_core::browser;
+use opnterm_web_core::connect::plan;
+use opnterm_web_core::core::ids::{FolderId, HostId, ScriptId, WorkspaceId};
+use opnterm_web_core::core::model::{Host, Protocol};
+use opnterm_web_core::core::scripts::{self, HOST_SCRIPT_WARNING, Script};
+use opnterm_web_core::run::ScriptEnd;
+use opnterm_web_core::run::device::{DeviceFile, DeviceHost};
+use opnterm_web_core::run::run_history::{
+    DEFAULT_PARALLEL, LocalHistory, RunEntry, RunKind, RunTarget, TargetState, duration_text,
+};
+use opnterm_web_core::script::{Stop, run_device_script, run_host_script};
+use opnterm_web_core::session::Net;
+use opnterm_web_core::transfer::save_bytes;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::app::{Ctx, Pane};
+use crate::terminal::page_ask;
+
+/// The "at once" choices.
+const PARALLEL: [usize; 6] = [1, 2, 4, 8, 16, 32];
+/// The id the history is sealed under.
+const HISTORY_ID: Uuid = Uuid::from_u128(0x6f70_6e74_6572_6d2d_7275_6e73_0000_0001);
+
+fn history_key(user: Uuid) -> String {
+    format!("runs:{user}")
+}
+
+/// What a run needs while it runs.
+struct Live {
+    workspace: WorkspaceId,
+    script: Script,
+    hosts: Vec<HostId>,
+    values: BTreeMap<String, String>,
+    sudo: bool,
+    sudo_password: Option<Zeroizing<String>>,
+    parallel: usize,
+    stop: Stop,
+}
+
+thread_local! {
+    static HISTORY: ArcRwSignal<LocalHistory> = ArcRwSignal::new(LocalHistory::default());
+    /// The account whose history is loaded.
+    static LOADED: RefCell<Option<Uuid>> = const { RefCell::new(None) };
+    static LIVE: RefCell<HashMap<Uuid, Rc<Live>>> = RefCell::new(HashMap::new());
+    /// Device scripts' files, by run and host (this page only).
+    static FILES: RefCell<HashMap<(Uuid, usize), Vec<DeviceFile>>> = RefCell::new(HashMap::new());
+    /// The script "Run on…" picked in the Scripts page.
+    static PICKED: ArcRwSignal<Option<ScriptId>> = ArcRwSignal::new(None);
+}
+
+fn history() -> ArcRwSignal<LocalHistory> {
+    HISTORY.with(Clone::clone)
+}
+
+fn is_live(id: Uuid) -> bool {
+    LIVE.with(|l| l.borrow().contains_key(&id))
+}
+
+/// Shows the Runs page, with `script` picked for a new run.
+pub(crate) fn open(ctx: Ctx, script: Option<ScriptId>) {
+    if script.is_some() {
+        PICKED.with(|p| p.set(script));
+    }
+    crate::frame::show_page(ctx, Pane::Runs);
+}
+
+/// Loads the account's history once (after the vault is open).
+fn load(ctx: Ctx) {
+    let Some(user) = ctx
+        .account
+        .with_value(|a| a.as_ref().filter(|a| !a.is_locked()).map(|a| a.user().id))
+    else {
+        return;
+    };
+    if LOADED.with(|l| *l.borrow() == Some(user)) {
+        return;
+    }
+    LOADED.with(|l| *l.borrow_mut() = Some(user));
+    history().set(LocalHistory::default());
+    leptos::task::spawn_local(async move {
+        let Some(text) = browser::load(&history_key(user)).await else {
+            return;
+        };
+        let opened = ctx
+            .account
+            .with_value(|a| a.as_ref().and_then(|a| a.open_local(HISTORY_ID, &text)));
+        if let Some(json) = opened {
+            let loaded = LocalHistory::from_json(&json);
+            // Runs started while it loaded stay first.
+            history().update(|h| {
+                let mine = std::mem::take(&mut h.runs);
+                h.runs = loaded.runs;
+                for r in mine.into_iter().rev() {
+                    h.put(r);
+                }
+            });
+        }
+    });
+}
+
+/// Saves the history, sealed (best effort).
+fn save(ctx: Ctx) {
+    let Some(user) = LOADED.with(|l| *l.borrow()) else {
+        return;
+    };
+    let json = history().with_untracked(|h| h.to_json());
+    let sealed = ctx.account.with_value(|a| {
+        a.as_ref()
+            .filter(|a| a.user().id == user)
+            .and_then(|a| a.seal_local(HISTORY_ID, &json))
+    });
+    if let Some(text) = sealed {
+        leptos::task::spawn_local(async move {
+            browser::save(&history_key(user), &text).await;
+        });
+    }
+}
+
+/// Forgets this browser's history of `user` (signing out on this device).
+pub(crate) async fn forget(user: Uuid) {
+    browser::remove(&history_key(user)).await;
+    if LOADED.with(|l| *l.borrow() == Some(user)) {
+        LOADED.with(|l| *l.borrow_mut() = None);
+        history().set(LocalHistory::default());
+        FILES.with(|f| f.borrow_mut().clear());
+    }
+}
+
+/// Whether a script of this kind runs on `host`.
+fn runs_on(on_host: bool, host: &Host) -> bool {
+    match host.protocol {
+        Protocol::Ssh => true,
+        Protocol::Telnet => !on_host,
+        _ => false,
+    }
+}
+
+/// Starts a run; its id.
+fn start(ctx: Ctx, live: Live) -> Uuid {
+    let names: Vec<(HostId, String)> = live
+        .hosts
+        .iter()
+        .map(|id| {
+            let name = ctx
+                .with_workspace(live.workspace, |w| w.host(*id).map(|h| h.name.clone()))
+                .flatten()
+                .unwrap_or_else(|| "Deleted host".into());
+            (*id, name)
+        })
+        .collect();
+    let targets = names
+        .iter()
+        .map(|(id, n)| RunTarget::new(Some(*id), n))
+        .collect();
+    let mut entry = RunEntry::new(
+        RunKind::Script,
+        &live.script.name,
+        targets,
+        browser::unix_ms(),
+    );
+    let mut detail = vec![live.script.kind.label().to_string()];
+    if live.sudo {
+        detail.push("with sudo".into());
+    }
+    if !live.values.is_empty() {
+        let v: Vec<String> = live
+            .values
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        detail.push(v.join(" "));
+    }
+    entry.detail = detail.join(", ");
+    entry.workspace = Some(live.workspace);
+    entry.script = Some(live.script.id);
+    entry.device = "Web".into();
+    let id = entry.id;
+    history().update(|h| h.put(entry));
+    LIVE.with(|l| l.borrow_mut().insert(id, Rc::new(live)));
+    save(ctx);
+    schedule(ctx, id);
+    id
+}
+
+fn cancel(ctx: Ctx, id: Uuid) {
+    let Some(live) = LIVE.with(|l| l.borrow().get(&id).cloned()) else {
+        return;
+    };
+    live.stop.stop();
+    let now = browser::unix_ms();
+    history().update(|h| {
+        if let Some(e) = h.runs.iter_mut().find(|r| r.id == id) {
+            e.cancelled = true;
+            for t in &mut e.targets {
+                if t.state == TargetState::Queued {
+                    t.cancel(now);
+                }
+            }
+        }
+    });
+    finish_if_over(ctx, id);
+}
+
+fn finish_if_over(ctx: Ctx, id: Uuid) {
+    let mut over = false;
+    history().update(|h| {
+        if let Some(e) = h.runs.iter_mut().find(|r| r.id == id) {
+            e.finish_if_over(browser::unix_ms());
+            over = e.ended_ms.is_some();
+        }
+    });
+    if over {
+        LIVE.with(|l| l.borrow_mut().remove(&id));
+        save(ctx);
+    }
+}
+
+/// Starts the hosts that may start now.
+fn schedule(ctx: Ctx, id: Uuid) {
+    let Some(live) = LIVE.with(|l| l.borrow().get(&id).cloned()) else {
+        return;
+    };
+    let now = browser::unix_ms();
+    let mut next = Vec::new();
+    history().update(|h| {
+        if let Some(e) = h.runs.iter_mut().find(|r| r.id == id) {
+            next = e.startable(live.parallel);
+            for i in &next {
+                e.targets[*i].start(now);
+            }
+        }
+    });
+    for i in next {
+        start_host(ctx, id, i, live.clone());
+    }
+    finish_if_over(ctx, id);
+}
+
+fn append(id: Uuid, index: usize, text: &str) {
+    history().update(|h| {
+        if let Some(t) = h
+            .runs
+            .iter_mut()
+            .find(|r| r.id == id)
+            .and_then(|e| e.targets.get_mut(index))
+        {
+            t.append(text);
+        }
+    });
+}
+
+fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
+    let Some(host) = live.hosts.get(index).copied() else {
+        return;
+    };
+    let job = ctx.with_workspace(live.workspace, |w| {
+        let h = w.host(host).cloned().ok_or("The host was deleted.")?;
+        let p = plan(w, host, &[]).map_err(|e| e.to_string())?;
+        Ok::<_, String>((h, p))
+    });
+    let (h, p) = match job {
+        Some(Ok(j)) => j,
+        Some(Err(e)) => return host_done(ctx, id, index, ScriptEnd::Failed(e)),
+        None => {
+            return host_done(
+                ctx,
+                id,
+                index,
+                ScriptEnd::Failed("The vault is locked.".into()),
+            );
+        }
+    };
+    if !runs_on(live.script.kind.on_host(), &h) {
+        let why = if live.script.kind.on_host() {
+            "Host scripts run on SSH hosts."
+        } else {
+            "Device scripts run on SSH and Telnet hosts."
+        };
+        return host_done(ctx, id, index, ScriptEnd::Failed(why.into()));
+    }
+    let sudo = if live.sudo {
+        match h
+            .settings
+            .about
+            .sudo_password
+            .as_ref()
+            .map(|p| Zeroizing::new(p.expose().to_string()))
+            .or_else(|| live.sudo_password.clone())
+        {
+            Some(p) => Some(p),
+            None => {
+                return host_done(
+                    ctx,
+                    id,
+                    index,
+                    ScriptEnd::Failed("Run with sudo needs a sudo password for this host.".into()),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) else {
+        return host_done(ctx, id, index, ScriptEnd::Failed("Signed out.".into()));
+    };
+    let net = Net {
+        client: Rc::new(crate::app::client()),
+        shared,
+    };
+    let ask = page_ask(ctx, ctx.terms, live.workspace, 0);
+    let run_id = format!("{}{index}", &id.simple().to_string()[..12]);
+    let device = DeviceHost {
+        name: h.name.clone(),
+        address: h.address.clone(),
+        user: String::new(),
+    };
+    leptos::task::spawn_local(async move {
+        let mut log = |t: String| append(id, index, &t);
+        let end = if live.script.kind.on_host() {
+            run_host_script(
+                &net,
+                &p,
+                ask,
+                &live.script,
+                &live.values,
+                sudo.as_ref(),
+                &run_id,
+                &mut log,
+                &live.stop,
+            )
+            .await
+        } else {
+            let profiles = opnterm_web_core::look::profiles();
+            run_device_script(
+                &net,
+                &p,
+                ask,
+                &live.script,
+                &live.values,
+                &device,
+                profiles,
+                &mut log,
+                &live.stop,
+            )
+            .await
+        };
+        host_done(ctx, id, index, end);
+    });
+}
+
+fn host_done(ctx: Ctx, id: Uuid, index: usize, end: ScriptEnd) {
+    let now = browser::unix_ms();
+    let mut files = Vec::new();
+    history().update(|h| {
+        let Some(t) = h
+            .runs
+            .iter_mut()
+            .find(|r| r.id == id)
+            .and_then(|e| e.targets.get_mut(index))
+        else {
+            return;
+        };
+        match end {
+            ScriptEnd::Exited(code) => t.exited(code.map(i64::from), now),
+            ScriptEnd::Wrote(f) => {
+                t.files = f.iter().map(|f| f.name.clone()).collect();
+                if !f.is_empty() {
+                    t.append(&format!(
+                        "Wrote {}. Download them below while this page is open.\n",
+                        t.files.join(", ")
+                    ));
+                }
+                files = f;
+                t.done(now);
+            }
+            ScriptEnd::Cancelled => t.cancel(now),
+            ScriptEnd::Failed(why) => {
+                t.append(&format!("{why}\n"));
+                t.fail(&why, now);
+            }
+        }
+    });
+    if !files.is_empty() {
+        FILES.with(|f| f.borrow_mut().insert((id, index), files));
+    }
+    save(ctx);
+    schedule(ctx, id);
+}
+
+fn delete(ctx: Ctx, id: Uuid) {
+    if is_live(id) {
+        return;
+    }
+    history().update(|h| h.remove(id));
+    FILES.with(|f| f.borrow_mut().retain(|k, _| k.0 != id));
+    save(ctx);
+}
+
+fn tone_class(t: &str) -> &'static str {
+    match t {
+        "ok" => "tone-ok",
+        "bad" => "tone-bad",
+        "busy" => "tone-busy",
+        _ => "tone-muted",
+    }
+}
+
+/// The form for a new run.
+#[component]
+fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let picked = PICKED.with(Clone::clone);
+    let script_id = RwSignal::new(picked.get_untracked());
+    let checked = RwSignal::new(HashSet::<HostId>::new());
+    let values = RwSignal::new(BTreeMap::<String, String>::new());
+    let sudo = RwSignal::new(false);
+    let sudo_password = RwSignal::new(String::new());
+    let parallel = RwSignal::new(DEFAULT_PARALLEL);
+    let error = RwSignal::new(None::<String>);
+    // "Run on…" from the Scripts page.
+    Effect::new(move |_| {
+        if let Some(s) = picked.get() {
+            script_id.set(Some(s));
+        }
+    });
+    let all = move || {
+        let mut v = ctx
+            .with_ws_tracked(|w| w.scripts.clone())
+            .unwrap_or_default();
+        v.sort_by_key(|s| s.name.to_lowercase());
+        v
+    };
+    let current = move || {
+        let id = script_id.get()?;
+        all().into_iter().find(|s| s.id == id)
+    };
+    let groups = move || -> Vec<(String, Vec<Host>)> {
+        let Some(s) = current() else {
+            return Vec::new();
+        };
+        let on_host = s.kind.on_host();
+        ctx.with_ws_tracked(|w| {
+            let mut hosts: Vec<Host> = w
+                .hosts
+                .iter()
+                .filter(|h| runs_on(on_host, h))
+                .cloned()
+                .collect();
+            hosts.sort_by_key(|h| h.name.to_lowercase());
+            let mut folders: Vec<(Option<FolderId>, String)> = vec![(None, "No folder".into())];
+            let mut fs: Vec<_> = w.folders.iter().collect();
+            fs.sort_by_key(|f| f.name.to_lowercase());
+            folders.extend(fs.into_iter().map(|f| (Some(f.id), f.name.clone())));
+            folders
+                .into_iter()
+                .map(|(id, name)| {
+                    let inside: Vec<Host> =
+                        hosts.iter().filter(|h| h.folder == id).cloned().collect();
+                    (name, inside)
+                })
+                .filter(|(_, h)| !h.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let params = move || {
+        current()
+            .map(|s| scripts::parameters(&s))
+            .unwrap_or_default()
+    };
+    let need_password = move || {
+        let c = checked.get();
+        ctx.with_ws_tracked(|w| {
+            w.hosts
+                .iter()
+                .filter(|h| c.contains(&h.id) && h.settings.about.sudo_password.is_none())
+                .count()
+        })
+        .unwrap_or(0)
+    };
+    let run = move |_| {
+        if !ctx.server.get_untracked().browser_terminals() {
+            error.set(Some(crate::text::TERMINALS_OFF.into()));
+            return;
+        }
+        let Some(script) = current() else {
+            error.set(Some("Pick a script.".into()));
+            return;
+        };
+        let Some(ws) = ctx.workspace_id() else { return };
+        let c = checked.get_untracked();
+        let hosts: Vec<HostId> = groups()
+            .into_iter()
+            .flat_map(|(_, h)| h)
+            .map(|h| h.id)
+            .filter(|h| c.contains(h))
+            .collect();
+        if hosts.is_empty() {
+            error.set(Some("Check the hosts to run it on.".into()));
+            return;
+        }
+        let vals: BTreeMap<String, String> = params()
+            .into_iter()
+            .map(|p| {
+                let v = values.with_untracked(|v| v.get(&p.name).cloned().unwrap_or_default());
+                (p.name, v)
+            })
+            .collect();
+        let with_sudo = sudo.get_untracked() && script.kind.on_host();
+        let typed = sudo_password.get_untracked();
+        if with_sudo && typed.is_empty() && untrack(need_password) > 0 {
+            error.set(Some(
+                "Type the sudo password: some of the hosts have none saved.".into(),
+            ));
+            return;
+        }
+        sudo_password.set(String::new());
+        error.set(None);
+        let id = start(
+            ctx,
+            Live {
+                workspace: ws,
+                script,
+                hosts,
+                values: vals,
+                sudo: with_sudo,
+                sudo_password: (with_sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
+                parallel: parallel.get_untracked(),
+                stop: Stop::default(),
+            },
+        );
+        on_started(id);
+    };
+    view! {
+        <section class="run-new" id="run-new">
+            <h2>"New run"</h2>
+            <label>
+                "Script"
+                <select
+                    id="run-script"
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        let id = all().into_iter().find(|s| s.id.0.to_string() == v).map(|s| s.id);
+                        script_id.set(id);
+                        values.set(BTreeMap::new());
+                    }
+                >
+                    <option value="" selected=move || script_id.get().is_none()>
+                        "Pick a script"
+                    </option>
+                    {move || {
+                        let cur = script_id.get();
+                        all()
+                            .into_iter()
+                            .map(|s| {
+                                let sel = cur == Some(s.id);
+                                view! {
+                                    <option value=s.id.0.to_string() selected=sel>
+                                        {format!("{} \u{b7} {}", s.name, s.kind.label())}
+                                    </option>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </select>
+            </label>
+            {move || {
+                current()
+                    .map(|s| {
+                        let text = if s.kind.on_host() {
+                            HOST_SCRIPT_WARNING.to_string()
+                        } else {
+                            "A device script types its commands into a terminal session on each \
+                             host; the files it writes are offered as downloads."
+                                .to_string()
+                        };
+                        view! { <p class="caption">{text}</p> }
+                    })
+            }}
+            <fieldset class="run-hosts" id="run-hosts">
+                <legend>{move || format!("Hosts ({} checked)", checked.with(HashSet::len))}</legend>
+                {move || {
+                    let gs = groups();
+                    if gs.is_empty() {
+                        return view! {
+                            <p class="caption">
+                                {if current().is_some() {
+                                    "No host in this workspace can run it."
+                                } else {
+                                    "Pick a script first."
+                                }}
+                            </p>
+                        }
+                        .into_any();
+                    }
+                    gs.into_iter()
+                        .map(|(name, hosts)| {
+                            let ids: Vec<HostId> = hosts.iter().map(|h| h.id).collect();
+                            let ids2 = ids.clone();
+                            let all_on = move || {
+                                checked.with(|c| ids2.iter().all(|h| c.contains(h)))
+                            };
+                            view! {
+                                <div class="run-group">
+                                    <label class="check run-group-name">
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=all_on
+                                            on:change=move |_| {
+                                                let ids = ids.clone();
+                                                checked.update(|c| {
+                                                    if ids.iter().all(|h| c.contains(h)) {
+                                                        for h in &ids {
+                                                            c.remove(h);
+                                                        }
+                                                    } else {
+                                                        c.extend(ids);
+                                                    }
+                                                });
+                                            }
+                                        />
+                                        {name}
+                                    </label>
+                                    {hosts
+                                        .into_iter()
+                                        .map(|h| {
+                                            let id = h.id;
+                                            view! {
+                                                <label class="check run-host">
+                                                    <input
+                                                        type="checkbox"
+                                                        data-host=h.name.clone()
+                                                        prop:checked=move || checked.with(|c| c.contains(&id))
+                                                        on:change=move |_| {
+                                                            checked.update(|c| {
+                                                                if !c.remove(&id) {
+                                                                    c.insert(id);
+                                                                }
+                                                            });
+                                                        }
+                                                    />
+                                                    {h.name.clone()}
+                                                    <span class="caption">{h.address.clone()}</span>
+                                                </label>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                            }
+                        })
+                        .collect_view()
+                        .into_any()
+                }}
+            </fieldset>
+            {move || {
+                params()
+                    .into_iter()
+                    .map(|p| {
+                        let label = if p.description.is_empty() {
+                            p.name.clone()
+                        } else {
+                            format!("{} ({})", p.name, p.description)
+                        };
+                        let (n1, n2) = (p.name.clone(), p.name.clone());
+                        view! {
+                            <label>
+                                {label}
+                                <input
+                                    type="text"
+                                    autocomplete="off"
+                                    data-param=p.name.clone()
+                                    prop:value=move || {
+                                        values.with(|v| v.get(&n1).cloned().unwrap_or_default())
+                                    }
+                                    on:input=move |ev| {
+                                        let t = event_target_value(&ev);
+                                        values.update(|v| {
+                                            v.insert(n2.clone(), t);
+                                        });
+                                    }
+                                />
+                            </label>
+                        }
+                    })
+                    .collect_view()
+            }}
+            <Show when=move || current().is_some_and(|s| s.kind.on_host())>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        id="run-sudo"
+                        prop:checked=move || sudo.get()
+                        on:change=move |_| sudo.update(|s| *s = !*s)
+                    />
+                    "Run with sudo (as root)"
+                </label>
+                <Show when=move || { sudo.get() && need_password() > 0 }>
+                    <label>
+                        {move || {
+                            match need_password() {
+                                1 => "Sudo password (1 host without a saved one)".to_string(),
+                                n => format!("Sudo password ({n} hosts without a saved one)"),
+                            }
+                        }}
+                        <input
+                            type="password"
+                            id="run-sudo-password"
+                            autocomplete="off"
+                            prop:value=move || sudo_password.get()
+                            on:input=move |ev| sudo_password.set(event_target_value(&ev))
+                        />
+                    </label>
+                </Show>
+            </Show>
+            <label>
+                "Hosts at once"
+                <select
+                    id="run-parallel"
+                    on:change=move |ev| {
+                        if let Ok(n) = event_target_value(&ev).parse() {
+                            parallel.set(n);
+                        }
+                    }
+                >
+                    {PARALLEL
+                        .into_iter()
+                        .map(|n| {
+                            view! {
+                                <option value=n.to_string() selected=move || parallel.get() == n>
+                                    {n.to_string()}
+                                </option>
+                            }
+                        })
+                        .collect_view()}
+                </select>
+            </label>
+            {move || error.get().map(|e| view! { <p class="error" role="alert">{e}</p> })}
+            <div class="actions">
+                <button
+                    type="button"
+                    id="run-start"
+                    prop:disabled=move || checked.with(HashSet::is_empty) || current().is_none()
+                    on:click=run
+                >
+                    "Run"
+                </button>
+            </div>
+        </section>
+    }
+}
+
+/// "14:05" today, else the date too.
+fn when(ms: i64) -> String {
+    browser::local_time(ms)
+}
+
+#[component]
+pub(crate) fn RunsPage() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    load(ctx);
+    let hist = history();
+    let picked = RwSignal::new(None::<Uuid>);
+    let shown_host = RwSignal::new(0usize);
+    let new_run = RwSignal::new(
+        hist.with_untracked(|h| h.runs.is_empty()) || PICKED.with(|p| p.get_untracked().is_some()),
+    );
+    let h2 = hist.clone();
+    let runs = move || h2.get().runs;
+    let current = {
+        let hist = hist.clone();
+        move || {
+            let all = hist.get();
+            let id = picked.get().or_else(|| all.runs.first().map(|r| r.id))?;
+            all.get(id).cloned()
+        }
+    };
+    let rows = move || {
+        let all = runs();
+        if all.is_empty() {
+            return view! { <p class="caption">"No runs yet."</p> }.into_any();
+        }
+        let cur = picked.get().or_else(|| all.first().map(|r| r.id));
+        all.into_iter()
+            .map(|r| {
+                let id = r.id;
+                let o = r.outcome();
+                view! {
+                    <li>
+                        <button
+                            type="button"
+                            class="script-row run-row"
+                            class:current=cur == Some(id) && !new_run.get()
+                            on:click=move |_| {
+                                picked.set(Some(id));
+                                shown_host.set(0);
+                                new_run.set(false);
+                            }
+                        >
+                            <span class="script-name">
+                                {r.title.clone()}
+                                " "
+                                <span class=format!("run-outcome {}", tone_class(o.tone()))>
+                                    {o.label()}
+                                </span>
+                            </span>
+                            <span class="caption">
+                                {format!("{} \u{b7} {}", when(r.started_ms), r.counts_text())}
+                            </span>
+                        </button>
+                    </li>
+                }
+            })
+            .collect_view()
+            .into_any()
+    };
+    let detail = move || {
+        let Some(run) = current() else {
+            return view! { <p class="muted">"Each run's hosts and their output show here."</p> }
+                .into_any();
+        };
+        let id = run.id;
+        let live = is_live(id);
+        let shown = shown_host.get().min(run.targets.len().saturating_sub(1));
+        let o = run.outcome();
+        let took = run
+            .ended_ms
+            .map(|e| format!(" \u{b7} {}", duration_text(e - run.started_ms)))
+            .unwrap_or_default();
+        let facts = format!(
+            "{} \u{b7} {}{} \u{b7} {}",
+            when(run.started_ms),
+            run.detail,
+            took,
+            run.counts_text()
+        );
+        let again = run.script;
+        let now = browser::unix_ms();
+        let hosts = run
+            .targets
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let files = FILES.with(|f| f.borrow().get(&(id, i)).cloned());
+                view! {
+                    <li>
+                        <button
+                            type="button"
+                            class="run-target"
+                            class:current=i == shown
+                            on:click=move |_| shown_host.set(i)
+                        >
+                            <span class=format!("run-dot {}", tone_class(t.state.tone()))></span>
+                            <span class="run-target-name">{t.name.clone()}</span>
+                            <span class="caption">{t.summary(now)}</span>
+                        </button>
+                        {files
+                            .map(|fs| {
+                                fs.into_iter()
+                                    .map(|f| {
+                                        let name = f.name.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="secondary small run-file"
+                                                on:click=move |_| {
+                                                    let _ = save_bytes(&f.name, f.text.as_bytes());
+                                                }
+                                            >
+                                                {format!("Download {name}")}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()
+                            })}
+                    </li>
+                }
+            })
+            .collect_view();
+        let log = run
+            .targets
+            .get(shown)
+            .map(|t| {
+                if !t.log.is_empty() {
+                    t.log.clone()
+                } else if t.state.over() {
+                    "No output.".into()
+                } else {
+                    "Waiting for output\u{2026}".into()
+                }
+            })
+            .unwrap_or_default();
+        view! {
+            <div class="script-head">
+                <h2 id="run-title">{run.title.clone()}</h2>
+                <span id="run-outcome" class=format!("run-outcome {}", tone_class(o.tone()))>
+                    {o.label()}
+                </span>
+                {live
+                    .then(|| {
+                        view! {
+                            <button type="button" class="danger" id="run-cancel" on:click=move |_| cancel(ctx, id)>
+                                "Cancel"
+                            </button>
+                        }
+                    })}
+                {again
+                    .map(|s| {
+                        view! {
+                            <button
+                                type="button"
+                                class="secondary"
+                                id="run-again"
+                                on:click=move |_| {
+                                    PICKED.with(|p| p.set(Some(s)));
+                                    new_run.set(true);
+                                }
+                            >
+                                "Run again\u{2026}"
+                            </button>
+                        }
+                    })}
+                {(!live)
+                    .then(|| {
+                        view! {
+                            <button
+                                type="button"
+                                class="secondary"
+                                id="run-delete"
+                                on:click=move |_| {
+                                    delete(ctx, id);
+                                    picked.set(None);
+                                }
+                            >
+                                "Delete"
+                            </button>
+                        }
+                    })}
+            </div>
+            <p class="caption" id="run-facts">{facts}</p>
+            <ul class="run-targets" id="run-targets">{hosts}</ul>
+            <pre class="run-log mono" id="run-log">{log}</pre>
+        }
+        .into_any()
+    };
+    view! {
+        <div class="page-body scripts-page runs-page">
+            <aside class="scripts-side">
+                <h1>"Runs"</h1>
+                <div class="actions">
+                    <button type="button" id="run-new-button" on:click=move |_| new_run.set(true)>
+                        "New run"
+                    </button>
+                </div>
+                <ul class="script-list" id="run-list">{rows}</ul>
+            </aside>
+            <section class="scripts-main">
+                <Show when=move || new_run.get() fallback=detail>
+                    <NewRun on_started=move |id| {
+                        picked.set(Some(id));
+                        shown_host.set(0);
+                        new_run.set(false);
+                        PICKED.with(|p| p.set(None));
+                    } />
+                </Show>
+            </section>
+        </div>
+    }
+}

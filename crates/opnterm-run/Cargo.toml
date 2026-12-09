@@ -19,6 +19,8 @@ opnterm-core = { path = "../opnterm-core", default-features = false }
 opnterm-highlight = { path = "../opnterm-highlight", default-features = false }
 # Device scripts (#19). `sync`: a run can move between threads (the apps'
 # runtimes); `no_time`: no clock, so a script replays the same way (see
-# `device`); `no_module`: no `import` (scripts are single files).
-rhai = { version = "1.23", default-features = false, features = ["std", "sync", "no_time", "no_module"] }
+# `device`); `no_module`: no `import` (scripts are single files). The rest
+# keep the web client small: no optimizer pass, no custom syntax, no
+# closures (plain `fn` functions still work) and one integer type (i64).
+rhai = { version = "1.23", default-features = false, features = ["std", "sync", "no_time", "no_module", "no_optimize", "no_custom_syntax", "no_closure", "only_i64"] }
 zeroize.workspace = true

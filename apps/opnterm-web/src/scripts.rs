@@ -393,6 +393,18 @@ pub(crate) fn ScriptsPage() -> impl IntoView {
                 >
                     "Revert"
                 </button>
+                <button
+                    type="button"
+                    id="script-run"
+                    prop:disabled=move || !saved || dirty.get()
+                    on:click=move |_| {
+                        if let Some(d) = draft.get_untracked() {
+                            crate::runs::open(ctx, Some(d.base.id));
+                        }
+                    }
+                >
+                    "Run on\u{2026}"
+                </button>
                 <button type="button" class="secondary" prop:disabled=!saved on:click=duplicate>
                     "Duplicate"
                 </button>

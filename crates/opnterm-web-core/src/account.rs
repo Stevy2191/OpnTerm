@@ -271,6 +271,28 @@ impl<T: Transport> WebAccount<T> {
         self.vault.is_none()
     }
 
+    /// Seals `plaintext` with the account key, bound to `id`, as text to
+    /// keep on this device only (the run history, #19); `None` while
+    /// locked.
+    pub fn seal_local(&self, id: uuid::Uuid, plaintext: &str) -> Option<String> {
+        let v = self.vault.as_ref()?;
+        serde_json::to_string(&opnterm_proto::B64(v.encrypt_item(
+            id,
+            0,
+            plaintext.as_bytes(),
+        )))
+        .ok()
+    }
+
+    /// Opens what [`Self::seal_local`] sealed under `id`; `None` while
+    /// locked or when it does not open.
+    pub fn open_local(&self, id: uuid::Uuid, sealed: &str) -> Option<zeroize::Zeroizing<String>> {
+        let v = self.vault.as_ref()?;
+        let b: opnterm_proto::B64 = serde_json::from_str(sealed).ok()?;
+        let plain = v.decrypt_item(id, 0, &b.0).ok()?;
+        String::from_utf8(plain).ok().map(zeroize::Zeroizing::new)
+    }
+
     /// The decrypted vault; empty while locked.
     pub fn view(&self) -> &VaultView {
         &self.view

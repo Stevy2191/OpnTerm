@@ -114,6 +114,12 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         "Your script library: import, edit, export",
         Target::Pane(Pane::Scripts),
     ));
+    v.push(page(
+        Kind::Page,
+        "Runs",
+        "Run a script on hosts; the runs and their output",
+        Target::Pane(Pane::Runs),
+    ));
     for (title, sec) in [
         ("General", Section::General),
         ("Appearance", Section::Appearance),
