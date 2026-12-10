@@ -11,6 +11,7 @@
 mod account;
 mod address;
 mod admin_recovery;
+pub mod approvals;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
 mod client;

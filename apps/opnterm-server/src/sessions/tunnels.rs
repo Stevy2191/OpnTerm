@@ -392,6 +392,7 @@ pub async fn put(
         }
     }
     let range = state.tunnels.config.tunnel_ports;
+    let approval = req.approval;
     let (uid, h) = (user.uid.clone(), host.to_string());
     state
         .db
@@ -417,6 +418,22 @@ pub async fn put(
                 .query_map(params![uid, h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<Result<_, _>>()?;
             drop(st);
+            // Starting a tunnel may need an approval (#110); removing
+            // one never does.
+            let adds = wanted.iter().any(|w| {
+                !have
+                    .iter()
+                    .any(|(_, th, tp)| th == &w.to_host && *tp == w.to_port)
+            });
+            if adds {
+                crate::approvals::consume(
+                    &tx,
+                    &uid,
+                    host,
+                    opnterm_proto::approvals::ActionKind::Tunnel,
+                    approval,
+                )?;
+            }
             for (id, to_host, to_port) in &have {
                 let stays = wanted
                     .iter()

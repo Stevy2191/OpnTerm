@@ -313,7 +313,10 @@ impl Core {
                 &client,
                 &shared,
                 uuid,
-                &TunnelRequest { forwards },
+                &TunnelRequest {
+                    forwards,
+                    approval: None,
+                },
             ))
             .map(|_| ());
         if let Some(mut e) = entry {

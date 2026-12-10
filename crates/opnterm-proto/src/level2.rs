@@ -98,6 +98,10 @@ impl TunnelForward {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelRequest {
     pub forwards: Vec<TunnelForward>,
+    /// An approved request (#110), when an approval rule holds the host's
+    /// tunnels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<uuid::Uuid>,
 }
 
 /// Forwards a host may have on the server.

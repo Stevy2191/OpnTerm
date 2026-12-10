@@ -126,6 +126,7 @@ pub async fn start<T: Transport>(
         kind: s.kind,
         size: s.size,
         command: s.command,
+        approval: None,
     };
     match crate::start_server_session(client, shared, &req).await {
         Ok(StartResponse::Started { session }) => Ok(session),

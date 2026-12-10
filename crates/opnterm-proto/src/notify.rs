@@ -244,6 +244,7 @@ pub mod link {
     pub const RUNS: &str = "opnterm://runs";
     pub const ACCOUNT: &str = "opnterm://account";
     pub const NOTICES: &str = "opnterm://notices";
+    pub const APPROVALS: &str = "opnterm://approvals";
 }
 
 #[cfg(test)]

@@ -219,6 +219,12 @@ pub async fn identity(
                     "this admin holds the recovery key: the identity stays",
                 ));
             }
+            // Approval requests (#110) sealed to the identity it replaces.
+            if crate::approvals::sealed_to_other(&tx, &uid, &req.public_key.0)? {
+                return Err(AppError::bad_request(
+                    "requests sealed to this identity are waiting: the identity stays",
+                ));
+            }
             tx.execute(
                 "INSERT INTO admin_identities (user_id, public_key, sealed, created_at)
                  VALUES (?1, ?2, ?3, ?4)

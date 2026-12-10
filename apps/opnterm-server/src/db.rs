@@ -465,6 +465,87 @@ CREATE TABLE notify_settings (
     unified_push TEXT
 );
 ",
+    // Approvals (#110). Every account may now have an identity in
+    // `admin_identities` (the name stays). Rules are kept in plain text (the
+    // body is the proto `Rule` as JSON); a request's details are sealed on
+    // the asking device (`sealed`, its key in `own` and `approval_boxes`), so
+    // the server sees who asked, the rule, the kind, the times, the votes and
+    // the outcome. A box row lets its person read the request; `voter` says
+    // whether they may vote on it (decided from the rule when it was asked).
+    // `use_by` is when an approved request no longer lets the action run;
+    // `bound` is a hash of what a held scheduled run would do. `approval_held`
+    // is the rules the apps matched for a host. Times in Unix ms.
+    "
+CREATE TABLE approval_rules (
+    id TEXT PRIMARY KEY,
+    owner TEXT REFERENCES users(id) ON DELETE CASCADE,
+    ord INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    updated INTEGER NOT NULL
+);
+CREATE INDEX approval_rules_owner ON approval_rules(owner, ord);
+CREATE TABLE approval_requests (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT,
+    device_name TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    rule_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    risky INTEGER NOT NULL DEFAULT 0,
+    host TEXT,
+    sealed BLOB NOT NULL,
+    own BLOB,
+    asked_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    self_ok INTEGER NOT NULL DEFAULT 0,
+    other_device INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    updated INTEGER NOT NULL,
+    by_server INTEGER NOT NULL DEFAULT 0,
+    schedule_id TEXT,
+    approved_at INTEGER,
+    use_by INTEGER,
+    bound TEXT
+);
+CREATE INDEX approval_requests_user ON approval_requests(user_id, updated);
+CREATE INDEX approval_requests_updated ON approval_requests(updated);
+CREATE INDEX approval_requests_state ON approval_requests(state, expires_at);
+CREATE TABLE approval_boxes (
+    request_id TEXT NOT NULL REFERENCES approval_requests(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key BLOB,
+    voter INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (request_id, user_id)
+);
+CREATE INDEX approval_boxes_user ON approval_boxes(user_id);
+CREATE TABLE approval_votes (
+    request_id TEXT NOT NULL REFERENCES approval_requests(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id TEXT,
+    device_name TEXT NOT NULL,
+    yes INTEGER NOT NULL,
+    reason TEXT,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (request_id, user_id)
+);
+CREATE TABLE approvals_log (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    event TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX approvals_log_at ON approvals_log(at);
+CREATE TABLE approval_held (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    rules TEXT NOT NULL,
+    PRIMARY KEY (user_id, host)
+);
+",
 ];
 
 /// The newest schema version this server knows.

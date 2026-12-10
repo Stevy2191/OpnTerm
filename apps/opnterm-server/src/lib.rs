@@ -4,6 +4,7 @@
 
 pub mod admin_cli;
 mod api;
+mod approvals;
 mod backup;
 pub mod capture;
 pub mod config;
@@ -156,6 +157,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     sessions::schedules::spawn(state.clone());
     api::history::spawn(state.clone());
     notify::spawn(state.clone());
+    approvals::spawn(state.clone());
     discovery::spawn(state.clone());
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let app = api::router(state.clone());

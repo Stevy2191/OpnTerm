@@ -35,6 +35,9 @@ serde_json.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 chacha20poly1305.workspace = true
+# Approvals (#110): a held scheduled run's details are sealed to the
+# approvers' identities, as the apps seal them.
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
 subtle = "2.6"
 # Sign-in passkeys (#70): their signatures (ES256, EdDSA, RS256). Already
 # in the build through russh.

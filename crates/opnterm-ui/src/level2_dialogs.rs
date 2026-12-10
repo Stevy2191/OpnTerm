@@ -207,7 +207,10 @@ pub fn set_server_tunnels(
     done: impl FnOnce(Result<(), String>, &mut App) + 'static,
 ) -> bool {
     let entry = server_tunnels_entry(ws, host, name, &forwards);
-    let req = TunnelRequest { forwards };
+    let req = TunnelRequest {
+        forwards,
+        approval: None,
+    };
     let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
         opnterm_sync::level2::set_tunnels(&client, &shared, host, &req).await
     }) else {

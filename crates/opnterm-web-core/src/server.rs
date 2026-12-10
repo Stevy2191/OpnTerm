@@ -507,7 +507,10 @@ pub async fn set_tunnels(
     host: Uuid,
     forwards: Vec<opnterm_proto::level2::TunnelForward>,
 ) -> Result<(), String> {
-    let req = opnterm_proto::level2::TunnelRequest { forwards };
+    let req = opnterm_proto::level2::TunnelRequest {
+        forwards,
+        approval: None,
+    };
     opnterm_sync::level2::set_tunnels(&net.client, &net.shared, host, &req)
         .await
         .map(|_| ())

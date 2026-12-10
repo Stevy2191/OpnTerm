@@ -34,7 +34,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 const BOX_INFO: &[u8] = b"opnterm admin recovery box v1";
-const IDENTITY_AAD: &[u8] = b"opnterm admin identity v1";
+pub(crate) const IDENTITY_AAD: &[u8] = b"opnterm admin identity v1";
 const GRANT_AAD: &[u8] = b"opnterm admin recovery key v1";
 const ESCROW_AAD: &[u8] = b"opnterm admin recovery escrow v1";
 
@@ -63,7 +63,7 @@ impl KeyPair {
         PublicKey::from(&self.0).to_bytes()
     }
 
-    fn from_secret(bytes: &[u8]) -> Result<Self, VaultError> {
+    pub(crate) fn from_secret(bytes: &[u8]) -> Result<Self, VaultError> {
         let b: Zeroizing<[u8; 32]> =
             Zeroizing::new(bytes.try_into().map_err(|_| VaultError::Malformed)?);
         Ok(Self(StaticSecret::from(*b)))
@@ -75,6 +75,16 @@ impl KeyPair {
 
     /// Opens what [`seal_to`] sealed to this pair's public key.
     fn open(&self, aad: &[u8], boxed: &[u8]) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        self.open_with(BOX_INFO, aad, boxed)
+    }
+
+    /// Opens what [`seal_to_with`] sealed with HKDF info `info`.
+    pub(crate) fn open_with(
+        &self,
+        info: &[u8],
+        aad: &[u8],
+        boxed: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
         if boxed.len() < 32 {
             return Err(VaultError::Malformed);
         }
@@ -84,24 +94,34 @@ impl KeyPair {
         if !shared.was_contributory() {
             return Err(VaultError::Malformed);
         }
-        let key = box_key(shared.as_bytes(), &eph, &self.public());
+        let key = box_key(info, shared.as_bytes(), &eph, &self.public());
         open(&key, aad, rest).map(Zeroizing::new)
     }
 }
 
-fn box_key(shared: &[u8; 32], eph: &[u8; 32], to: &[u8; 32]) -> Key32 {
+fn box_key(info: &[u8], shared: &[u8; 32], eph: &[u8; 32], to: &[u8; 32]) -> Key32 {
     let mut salt = [0u8; 64];
     salt[..32].copy_from_slice(eph);
     salt[32..].copy_from_slice(to);
     let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(Some(&salt), shared)
-        .expand(BOX_INFO, out.as_mut())
+        .expand(info, out.as_mut())
         .expect("32 bytes is a valid HKDF-SHA256 output length");
     Key32::from_bytes(*out)
 }
 
 /// Seals `plaintext` to the public key `to`.
 fn seal_to(to: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, VaultError> {
+    seal_to_with(BOX_INFO, to, aad, plaintext)
+}
+
+/// [`seal_to`] with HKDF info `info` (each use has its own).
+pub(crate) fn seal_to_with(
+    info: &[u8],
+    to: &[u8; 32],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, VaultError> {
     let eph = KeyPair::generate();
     let eph_pub = eph.public();
     let shared = eph.0.diffie_hellman(&PublicKey::from(*to));
@@ -109,7 +129,7 @@ fn seal_to(to: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Vault
     if !shared.was_contributory() {
         return Err(VaultError::Malformed);
     }
-    let key = box_key(shared.as_bytes(), &eph_pub, to);
+    let key = box_key(info, shared.as_bytes(), &eph_pub, to);
     let mut out = Vec::with_capacity(32 + 24 + plaintext.len() + 16);
     out.extend_from_slice(&eph_pub);
     out.extend_from_slice(&seal(&key, aad, plaintext));

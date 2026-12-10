@@ -23,6 +23,7 @@ base64 = "0.22"
 ipnet = { version = "2", features = ["serde"] }
 rusqlite = { workspace = true, optional = true }
 opnterm-vault = { path = "../opnterm-vault" }
+opnterm-proto = { path = "../opnterm-proto" }
 bytes.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 

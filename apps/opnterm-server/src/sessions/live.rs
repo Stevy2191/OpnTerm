@@ -668,6 +668,18 @@ pub async fn start(
             "a command is only for SSH terminals, and at most 4096 bytes",
         ));
     }
+    // An approval rule may hold opening this host (#110).
+    let kind = match req.kind {
+        Kind::Files => opnterm_proto::approvals::ActionKind::Files,
+        _ => opnterm_proto::approvals::ActionKind::Terminal,
+    };
+    // Checked now, used up only once the session opened, so a failed
+    // start keeps the approval.
+    let (uid, approval) = (user.uid.clone(), req.approval);
+    state
+        .db
+        .call(move |c| crate::approvals::check(c, &uid, host, kind, approval).map(|_| ()))
+        .await?;
     let addrs = route(&state, &user.uid, host, level, &target).await?;
     let reserved = state
         .live
@@ -700,6 +712,18 @@ pub async fn start(
             return Ok(Json(f.into()));
         }
     };
+    let uid = user.uid.clone();
+    let used = state
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            crate::approvals::consume(&tx, &uid, host, kind, approval)?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await;
+    // If another start used it meanwhile, the opened session is dropped.
+    used?;
     let (stop, _) = watch::channel(None);
     let (ended, _) = watch::channel(None);
     let now = now();

@@ -576,8 +576,8 @@ pub fn again_plan(run: &RunEntry, lookup: &dyn AgainLookup) -> Option<Result<Aga
     }))
 }
 
-/// Runs a screen can delete: not scheduled ones (the server keeps those
-/// by its own rules) and not ones still running.
+/// Runs a screen can delete: not scheduled runs or approval requests (the
+/// server keeps those by its own rules) and not ones still running.
 pub fn deletable(run: &RunEntry) -> bool {
-    run.kind != RunKind::Scheduled && run.outcome() != Outcome::Running
+    !matches!(run.kind, RunKind::Scheduled | RunKind::Approval) && run.outcome() != Outcome::Running
 }

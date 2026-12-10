@@ -10,6 +10,7 @@ pub const API_VERSION: u32 = 1;
 /// Sent by the client on every /v1 request except GET /v1/info.
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 
+pub mod approvals;
 pub mod discovery;
 pub mod history;
 pub mod level2;
@@ -170,6 +171,22 @@ pub mod paths {
     pub const NOTIFY_TEST: &str = "/v1/notify/test";
     /// The admin's ntfy settings (#111).
     pub const ADMIN_PUSH: &str = "/v1/admin/push";
+    /// `GET`/`PUT` the caller's identity key pair (#110).
+    pub const IDENTITY: &str = "/v1/identity";
+    /// `GET` the server's rules and the caller's own; `PUT`/`DELETE` one at
+    /// `/v1/approvals/rules/{id}`; `GET .../{id}/approvers` (#110).
+    pub const APPROVAL_RULES: &str = "/v1/approvals/rules";
+    /// `PUT` the order of the server's rules or the caller's own.
+    pub const APPROVAL_RULES_ORDER: &str = "/v1/approvals/rules/order";
+    /// `GET` everyone, to pick approvers (admins).
+    pub const APPROVAL_PEOPLE: &str = "/v1/approvals/people";
+    /// `GET` the list, `POST` a new one; `POST .../{id}/vote`, `.../cancel`,
+    /// `.../done` (#110).
+    pub const APPROVAL_REQUESTS: &str = "/v1/approvals/requests";
+    /// `PUT` the rules that hold a kept host, at `/v1/approvals/held/{host}`.
+    pub const APPROVAL_HELD: &str = "/v1/approvals/held";
+    /// `GET` the newest rule changes (admins; #110).
+    pub const ADMIN_APPROVALS_LOG: &str = "/v1/admin/approvals/log";
     /// `GET`: every account's tunnels (admins).
     pub const ADMIN_TUNNELS: &str = "/v1/admin/tunnels";
     /// `GET`: the latest status and metrics the server collected, with
@@ -1344,6 +1361,9 @@ pub enum ErrorCode {
     ServerSessionsBusy,
     /// Another account has this user name.
     UsernameTaken,
+    /// An approval rule holds this action (#110): ask for approval and
+    /// send the approved request's id.
+    ApprovalNeeded,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -1375,6 +1395,7 @@ impl ErrorCode {
             Self::SessionsKeyChanged => 409,
             Self::ServerSessionsBusy => 429,
             Self::UsernameTaken => 409,
+            Self::ApprovalNeeded => 403,
             Self::Unknown => 500,
         }
     }

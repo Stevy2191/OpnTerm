@@ -51,6 +51,12 @@ pub enum SyncError {
     TwoFactorCodeNeeded,
     /// The server's answer did not make sense.
     Protocol(String),
+    /// A rule holds the action, but nobody who may approve it has set up
+    /// approvals yet (#110): nothing was sent.
+    NobodyCanApprove,
+    /// A request's details do not open on this device (not sealed to this
+    /// account, or damaged).
+    ApprovalUnreadable,
     /// A synced item was written by a newer OpnTerm (a format this app
     /// does not know). It is left alone; this device keeps its own copy.
     NewerFormat {
@@ -167,6 +173,13 @@ impl SyncError {
             Self::TwoFactorCodeNeeded => "Two-factor sign-in is on for this account: enter a \
                  code from your authenticator app, or one of your recovery codes."
                 .into(),
+            Self::NobodyCanApprove => "A rule holds this for approval, but nobody who may \
+                 approve it has set up approvals yet: they need to sign in to this server with \
+                 an up-to-date OpnTerm first. Nothing was run."
+                .into(),
+            Self::ApprovalUnreadable => "This request\u{2019}s details do not open on this \
+                 device, so it cannot be shown or approved here."
+                .into(),
             Self::Protocol(_) => {
                 "The server sent an answer OpnTerm does not understand. Is this an OpnTerm \
                  server?"
@@ -227,6 +240,7 @@ fn api_text(e: &ApiError) -> String {
             "An account with this email already exists. Sign in instead.".into()
         }
         ErrorCode::UsernameTaken => "Another account has this user name. Choose another.".into(),
+        ErrorCode::ApprovalNeeded => "An approval rule holds this. Ask for approval first.".into(),
         ErrorCode::AccountDisabled => {
             "This account is disabled. Ask the server\u{2019}s admin.".into()
         }

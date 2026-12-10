@@ -30,7 +30,8 @@ desktop app and the web page to offer the same features.
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
 | #111 ntfy push | **Done.** Server notice log and push through ntfy, the web page (bell, Notifications, settings, admin), the desktop (system notifications, push choices) and the phone (Settings > Notifications, UnifiedPush, links); docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
-| #113, #110 (needs #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
+| #110 approvals | Phase 1 of 5 done: server, proto, sealing, rule matching and the sync client. Next: desktop, web page, phone, docs. Decisions below. |
+| #113, #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
 
@@ -203,6 +204,42 @@ desktop app and the web page to offer the same features.
     `tests/web/w33_history.py`. The desktop screens were not looked at, Run again of
     Docker, Services, snippets, server tunnels and scheduled runs has no automated
     test, and the Kotlin builds only in CI.
+
+### #110: decisions and where the code is
+
+Plan: `~/Documents/OpnTerm-plans/110-approvals-plan.md` (contributor's notes).
+
+- Decisions (asked 2026-12-10):
+  - The apps hold what a device runs (a guard against mistakes, not against someone
+    with another SSH client); the server blocks what it runs itself: scheduled
+    snippets, server tunnels, server session starts on kept hosts.
+  - End to end: a request's details (host, snippet text) are sealed under a random key,
+    sealed with the account key for the asker's devices and to each approver's X25519
+    identity. The server sees who, from which sign-in, the rule, the kind, the times,
+    the votes (reasons in plain text) and the outcome.
+  - Admins set server rules; anyone sets personal ones. Rules are plain text on the
+    server and checked by the apps (tags, folders and workspaces live in the vaults).
+  - Phone: an Approvals screen in Tools and a banner on Home until #109 and #102.
+- Taken while building (say if not):
+  - "Another device" is another sign-in than the one that asked.
+  - Personal rules approve only by their owner (from another device) or the admins:
+    no list of the server's accounts for non-admins. Folder and workspace scopes are
+    personal only (ids are per vault).
+  - An account's identity is the admin identity table (admins keep theirs).
+  - Tag-scoped server rules reach the server through `PUT /v1/approvals/held/{host}`
+    from the apps; a recorded server rule stays until an admin changes or deletes it.
+    Until the first report a tag rule does not hold the server's own actions.
+- Code (phase 1):
+  - proto `approvals.rs` (rules, requests, votes, `check_rule`), `ErrorCode::ApprovalNeeded`,
+    `approval` on `TunnelRequest` and `StartRequest`.
+  - vault `approvals.rs` (identity, `seal_request`, open), core `approvals.rs`
+    (`Details`, `matches`, `holding`, `held_by`, `risky`, `request_entry`), sync
+    `approvals.rs` (calls, `ask`, `open`, `ApprovalsInbox`).
+  - server `approvals.rs` and migration 21. Votes count only from approvers fixed when
+    asked; a No denies; an approval must be used within the rule's wait; server-held
+    scheduled runs are bound to a hash of host, schedule and commands, and editing the
+    schedule cancels its requests. Rule changes: `GET /v1/admin/approvals/log`.
+  - Tests: `tests/approvals.rs`, `tests/approvals_client.rs`.
 
 ### #111: decisions and where the code is
 

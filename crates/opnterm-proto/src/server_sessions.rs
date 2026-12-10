@@ -238,6 +238,10 @@ pub struct StartRequest {
     /// to a tmux session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// An approved request (#110), when an approval rule holds opening this
+    /// host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Uuid>,
 }
 
 /// How a start went. Refusals by the server itself (server sessions off,

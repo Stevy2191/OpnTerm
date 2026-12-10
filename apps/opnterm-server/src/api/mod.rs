@@ -273,6 +273,46 @@ pub fn router(state: State) -> Router {
             paths::ADMIN_PUSH,
             get(crate::notify::get_push).put(crate::notify::put_push),
         )
+        .route(
+            paths::IDENTITY,
+            get(crate::approvals::get_identity).put(crate::approvals::put_identity),
+        )
+        .route(paths::APPROVAL_RULES, get(crate::approvals::list_rules))
+        .route(
+            paths::APPROVAL_RULES_ORDER,
+            put(crate::approvals::order_rules),
+        )
+        .route(
+            "/v1/approvals/rules/{id}",
+            put(crate::approvals::put_rule).delete(crate::approvals::delete_rule),
+        )
+        .route(
+            "/v1/approvals/rules/{id}/approvers",
+            get(crate::approvals::approvers),
+        )
+        .route(paths::APPROVAL_PEOPLE, get(crate::approvals::people))
+        .route(
+            paths::APPROVAL_REQUESTS,
+            get(crate::approvals::list)
+                .post(crate::approvals::ask)
+                .layer(DefaultBodyLimit::max(
+                    opnterm_proto::approvals::MAX_SEALED * 2 + 64 * 1024,
+                )),
+        )
+        .route(
+            "/v1/approvals/requests/{id}/vote",
+            post(crate::approvals::vote),
+        )
+        .route(
+            "/v1/approvals/requests/{id}/cancel",
+            post(crate::approvals::cancel),
+        )
+        .route(
+            "/v1/approvals/requests/{id}/done",
+            post(crate::approvals::done),
+        )
+        .route("/v1/approvals/held/{host}", put(crate::approvals::put_held))
+        .route(paths::ADMIN_APPROVALS_LOG, get(crate::approvals::read_log))
         .route(paths::HISTORY, get(history::list).delete(history::clear))
         .route(
             "/v1/history/{id}",

@@ -37,6 +37,8 @@ pub enum RunKind {
     Service,
     Tunnel,
     Scheduled,
+    /// An approval request (#110), listed from the server.
+    Approval,
     /// A kind a newer app wrote.
     #[serde(other)]
     Other,
@@ -51,6 +53,7 @@ impl RunKind {
             RunKind::Service => "Service",
             RunKind::Tunnel => "Tunnel",
             RunKind::Scheduled => "Scheduled",
+            RunKind::Approval => "Approval",
             RunKind::Other => "Other",
         }
     }

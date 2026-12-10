@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Path, State as S};
+use opnterm_proto::approvals::ServerDetails;
 use opnterm_proto::level2::{
     MAX_RUN_OUTPUT, MAX_SCHEDULES, MAX_SNIPPET_BODY, MAX_SNIPPET_NAME, RUN_TIMEOUT_SECS, RUNS_KEPT,
     RUNS_KEPT_SECS, Run, RunList, RunSummary, Schedule, ScheduleList, ScheduleRequest, Scheduled,
@@ -370,6 +371,8 @@ pub async fn update(
             if n == 0 {
                 return Err(AppError::code(ErrorCode::NotFound));
             }
+            // What was approved is not what it is now (#110).
+            crate::approvals::cancel_for_schedule(c, id)?;
             Ok(())
         })
         .await?;
@@ -387,10 +390,14 @@ pub async fn delete(
     let n = state
         .db
         .call(move |c| {
-            Ok(c.execute(
+            let n = c.execute(
                 "DELETE FROM scheduled_snippets WHERE id = ?1 AND user_id = ?2",
                 params![id.to_string(), uid],
-            )?)
+            )?;
+            if n > 0 {
+                crate::approvals::cancel_for_schedule(c, id)?;
+            }
+            Ok(n)
         })
         .await?;
     if n == 0 {
@@ -613,8 +620,72 @@ pub async fn due(state: &State) -> Result<usize, AppError> {
     Ok(started)
 }
 
-/// Runs schedule `id` once and records the run. [`begin`] was called.
+/// Starts schedule `id` now unless it is running (an approval let it
+/// through, #110).
+pub(crate) fn start_now(state: &State, uid: &str, id: Uuid, host: Uuid) -> bool {
+    if !begin(state, id) {
+        return false;
+    }
+    tokio::spawn(run(state.clone(), uid.to_string(), id, host));
+    true
+}
+
+/// What a held run would do (#110), for the approvers: the snippet's name
+/// and commands, and the host's address.
+pub(crate) async fn held_details(
+    state: &State,
+    uid: &str,
+    id: Uuid,
+    host: Uuid,
+) -> Result<ServerDetails, String> {
+    let key = the_key(state).map_err(|_| "server sessions are off".to_string())?;
+    let (u, i) = (uid.to_string(), id.to_string());
+    let row: Option<(String, Vec<u8>, String, Option<String>)> = state
+        .db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT s.name, s.body, s.key_fp, k.address FROM scheduled_snippets s
+                 LEFT JOIN stored_credentials k ON k.user_id = s.user_id AND k.host = s.host
+                 WHERE s.id = ?1 AND s.user_id = ?2",
+                params![i, u],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    let (name, sealed, fp, address) = row.ok_or("the schedule was removed")?;
+    if fp != key.fingerprint {
+        return Err("the snippet is sealed to an earlier sessions key: save it again".into());
+    }
+    let body = key
+        .open_data(&body_context(id), &sealed)
+        .ok_or("the snippet could not be read")?;
+    Ok(ServerDetails {
+        schedule: id,
+        name,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        host,
+        address: address.unwrap_or_default(),
+    })
+}
+
+/// Runs schedule `id` once and records the run. [`begin`] was called. A
+/// rule may hold it for approval first (#110).
 async fn run(state: State, uid: String, id: Uuid, host: Uuid) {
+    let approval = match crate::approvals::schedule_gate(&state, &uid, id, host).await {
+        crate::approvals::Gate::Run(a) => a,
+        crate::approvals::Gate::Wait => {
+            lock(&state.runs.running).remove(&id);
+            return;
+        }
+        crate::approvals::Gate::Refused(why) => {
+            let _ = record(&state, id, now(), 0, None, Some(why), &[]).await;
+            failed_notice(&state, &uid, id, host).await;
+            lock(&state.runs.running).remove(&id);
+            return;
+        }
+    };
     let permit = state.runs.slots.clone().acquire_owned().await;
     let started = Instant::now();
     let at = now();
@@ -625,6 +696,10 @@ async fn run(state: State, uid: String, id: Uuid, host: Uuid) {
         Err(e) => (None, Some(e), Vec::new()),
     };
     let _ = record(&state, id, at, duration_ms, exit, error.clone(), &output).await;
+    if let Some(request) = approval {
+        let ok = error.is_none() && exit.is_none_or(|e| e == 0);
+        crate::approvals::ran(&state, request, ok).await;
+    }
     if error.is_some() || exit.is_some_and(|e| e != 0) {
         failed_notice(&state, &uid, id, host).await;
     }
