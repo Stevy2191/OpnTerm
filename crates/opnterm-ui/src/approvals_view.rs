@@ -67,6 +67,8 @@ pub struct ApprovalsView {
     log: Option<Result<Log, String>>,
     asking_log: bool,
     note: Option<(String, bool)>,
+    /// The approvers' keys were asked for (Keys).
+    keys_asked: bool,
     _sub: gpui::Subscription,
 }
 
@@ -184,6 +186,7 @@ impl ApprovalsView {
             log: None,
             asking_log: false,
             note: None,
+            keys_asked: false,
             _sub: sub,
         }
     }
@@ -472,6 +475,8 @@ impl ApprovalsView {
                             approvals::set_rules(a, list, cx);
                         }
                         v.log = None;
+                        // The approvers may have changed: read their keys again.
+                        v.keys_asked = false;
                     }
                     Err(e) => v.note = Some((e.user_message(), true)),
                 }
@@ -482,7 +487,152 @@ impl ApprovalsView {
         .detach();
     }
 
+    /// Pins a changed key after the person confirms they compared it.
+    fn trust(&mut self, k: &sa::PersonKey, cx: &mut Context<Self>) {
+        let Some(key) = k.key else { return };
+        let (id, email, fp) = (k.id, k.email.clone(), k.fingerprint.clone());
+        let a = self.account;
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                format!("Trust the new key of {email}?"),
+                format!(
+                    "Only if {email} confirms that OpnTerm shows them {fp}. Requests are \
+                     sealed to this key from now on."
+                ),
+                "Trust",
+                move |cx| {
+                    approvals::trust_key(a, id, &email, &key, cx);
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     // ----- rendering -----
+
+    /// Keys: this person's own fingerprint, and the approvers' keys of the
+    /// rules that apply to them, as pinned on this device.
+    fn keys_part(&mut self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        if !self.keys_asked && approvals::rules(self.account, cx).is_some() {
+            self.keys_asked = true;
+            approvals::load_keys(&self.data, self.account, cx);
+        }
+        let mono = |t: String| {
+            div()
+                .font_family(theme.mono_font.clone())
+                .text_size(px(12.0))
+                .child(t)
+        };
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(14.0))
+            .child(title("Keys"))
+            .child(caption(KEYS_INTRO, theme));
+        if let Some(fp) = approvals::my_fingerprint(self.account, cx) {
+            out = out.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Your approval key"),
+                    )
+                    .child(mono(fp))
+                    .child(caption(
+                        "Others compare this with what their OpnTerm shows for you.",
+                        theme,
+                    )),
+            );
+        }
+        for k in approvals::keys(self.account, cx) {
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(8.0))
+                .rounded(px(6.0))
+                .bg(theme.bg_input)
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(k.email.clone()),
+                );
+            if !k.fingerprint.is_empty() {
+                row = row.child(mono(k.fingerprint.clone()));
+            }
+            let n = k.id.as_u128() as usize;
+            let id = k.id;
+            let a = self.account;
+            match &k.state {
+                sa::KeyState::NoKey => {
+                    row = row.child(caption("Has not set up approvals yet", theme));
+                }
+                sa::KeyState::New => {
+                    row = row.child(caption("Not used yet", theme));
+                }
+                sa::KeyState::Pinned { checked } => {
+                    let checked = *checked;
+                    let line = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(caption(
+                            if checked {
+                                "Compared"
+                            } else {
+                                "Seen on this device"
+                            },
+                            theme,
+                        ))
+                        .child(
+                            button(
+                                ("key-check", n),
+                                if checked {
+                                    "Unmark"
+                                } else {
+                                    "Mark as compared"
+                                },
+                                ButtonKind::Secondary,
+                                theme,
+                            )
+                            .h(px(26.0))
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    approvals::set_key_checked(a, id, !checked, cx);
+                                },
+                            )),
+                        );
+                    row = row.child(line);
+                }
+                sa::KeyState::Changed { pinned } => {
+                    row = row.child(error_text(
+                        changed_text(pinned, &k.fingerprint, &k.email),
+                        theme,
+                    ));
+                    let kk = k.clone();
+                    row = row.child(
+                        button(
+                            ("key-trust", n),
+                            "Trust the new key",
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .h(px(26.0))
+                        .on_click(cx.listener(move |v, _, _, cx| v.trust(&kk, cx))),
+                    );
+                }
+            }
+            out = out.child(row);
+        }
+        out
+    }
 
     fn request_card(
         &mut self,
@@ -1158,6 +1308,19 @@ impl ApprovalsView {
     }
 }
 
+/// The line at the top of Keys.
+pub const KEYS_INTRO: &str = "Requests are sealed to these keys. Compare each fingerprint with \
+     its owner (in person or by phone); a key that changes without reason may mean the server \
+     was tampered with.";
+
+/// What a changed key says.
+pub fn changed_text(pinned: &str, now: &str, email: &str) -> String {
+    format!(
+        "This key changed: it was {pinned}, the server now shows {now}. Compare with {email} \
+         before trusting it."
+    )
+}
+
 fn title(t: &str) -> gpui::Div {
     div()
         .text_size(px(15.0))
@@ -1258,7 +1421,8 @@ impl Render for ApprovalsView {
             });
         }
         let rules = self.rules_part(user.id, user.is_admin, &theme, cx);
-        out.child(rules)
+        let keys = self.keys_part(&theme, cx);
+        out.child(rules).child(keys)
     }
 }
 
@@ -1304,5 +1468,12 @@ mod tests {
         let mut s = blank_rule(None);
         s.name = "Prod".into();
         assert_eq!(check_rule(&s), Ok(()));
+    }
+
+    #[test]
+    fn a_changed_key_names_both_fingerprints() {
+        let t = changed_text("AAAA", "BBBB", "ann@x");
+        assert!(t.contains("it was AAAA") && t.contains("now shows BBBB"));
+        assert!(t.contains("Compare with ann@x"));
     }
 }

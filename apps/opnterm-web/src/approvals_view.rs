@@ -7,8 +7,8 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 use opnterm_web_core::approvals::{
-    EMPTY_TEXT, RECENT, UNREADABLE_TEXT, WAITS, ago_text, blank_rule, expires_text, moved,
-    rule_summary,
+    EMPTY_TEXT, RECENT, UNREADABLE_TEXT, WAITS, ago_text, blank_rule, expires_text, key_text,
+    moved, rule_summary,
 };
 use opnterm_web_core::browser;
 use opnterm_web_core::core::approvals::Details;
@@ -44,6 +44,7 @@ pub(crate) fn ApprovalsSection() -> impl IntoView {
         <Show when=move || supported.get()>
             <Requests />
             <Rules />
+            <Keys />
         </Show>
     }
 }
@@ -852,6 +853,99 @@ pub(crate) fn WaitingBar() -> impl IntoView {
             </div>
         </Show>
     }
+}
+
+/// The keys requests are sealed to: this person's own, to compare with
+/// others, and the approvers' keys as the server shows them, pinned here.
+#[component]
+fn Keys() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let mine = RwSignal::from(crate::approvals::my_fingerprint());
+    let pins = RwSignal::from(crate::approvals::pins());
+    let rules = RwSignal::from(rules());
+    let people: RwSignal<Option<Vec<Person>>> = RwSignal::new(None);
+    // Read again whenever the rules change.
+    Effect::new(move |_| {
+        rules.track();
+        leptos::task::spawn_local(async move {
+            let list = crate::approvals::approver_people(ctx).await;
+            let _ = people.try_set(Some(list));
+        });
+    });
+    let trust = move |id: Uuid, email: String, key: [u8; 32], fp: String| {
+        let q = Ask::new(
+            &format!("Trust the new key of {email}?"),
+            &format!(
+                "Only if {email} confirms their key is now {fp}. Requests from this browser \
+                 are then sealed to it."
+            ),
+            "Trust the new key",
+            true,
+        );
+        ask_then(q, move || crate::approvals::trust(ctx, id, &email, &key));
+    };
+    view! {
+        <section class="approval-keys">
+            <h3 class="settings-sub">"Keys"</h3>
+            <p class="muted small">
+                "Requests are sealed to these keys. Compare each fingerprint with its owner (in \
+                 person or by phone); a key that changes without reason may mean the server was \
+                 tampered with."
+            </p>
+            <div class="key-row" id="my-key">
+                <strong>"Your approval key"</strong>
+                <div class="mono key-fp">{move || mine.get().unwrap_or_else(|| "\u{2026}".into())}</div>
+                <div class="muted small">"Others compare this with what their OpnTerm shows for you."</div>
+            </div>
+            <ul class="key-list">
+                {move || {
+                    let known = pins.get();
+                    people
+                        .get()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .zip(known.view(&people.get().unwrap_or_default()))
+                        .map(|(p, k)| {
+                            let (text, warn, button) = key_text(&k.state, &k.email, &k.fingerprint);
+                            let checked = matches!(k.state, sa::KeyState::Pinned { checked: true });
+                            let id = p.id;
+                            let email = p.email.clone();
+                            let fp = k.fingerprint.clone();
+                            let key = k.key;
+                            view! {
+                                <li class="key-row" data-email=p.email.clone()>
+                                    <strong>{p.email.clone()}</strong>
+                                    <div class="mono key-fp">{k.fingerprint.clone()}</div>
+                                    <div class=if warn { "error small key-state" } else { "muted small key-state" }>{text}</div>
+                                    {button.map(|label| view! {
+                                        <button
+                                            type="button"
+                                            class="ghost small key-action"
+                                            on:click=move |_| {
+                                                if label == "Trust the new key" {
+                                                    if let Some(key) = key {
+                                                        trust(id, email.clone(), key, fp.clone());
+                                                    }
+                                                } else {
+                                                    crate::approvals::set_checked(ctx, id, !checked);
+                                                }
+                                            }
+                                        >
+                                            {label}
+                                        </button>
+                                    })}
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ul>
+            <Show when=move || people.get().is_some_and(|p| p.is_empty())>
+                <p class="muted small">"No one approves your requests yet."</p>
+            </Show>
+        </section>
+    }
+    .into_any()
 }
 
 /// Admin > Activity: the changes to the approval rules, newest first.

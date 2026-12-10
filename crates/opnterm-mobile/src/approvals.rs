@@ -31,7 +31,7 @@ use opnterm_core::ids::{AccountId, HostId, WorkspaceId};
 use opnterm_core::run_history::{Again, RunEntry};
 use opnterm_proto::approvals::{ActionKind, Request, Rule, RuleList, Scope, State};
 use opnterm_sync::SyncError;
-use opnterm_sync::approvals::{self as sa, ApprovalsInbox, Ask};
+use opnterm_sync::approvals::{self as sa, ApprovalsInbox, Ask, KeyPins, KeyState};
 use opnterm_vault::admin_recovery::KeyPair;
 use uuid::Uuid;
 
@@ -58,6 +58,9 @@ struct Book {
     last_rules: Option<RuleList>,
     /// The server has no approvals (404).
     unsupported: bool,
+    /// Approvers' keys this phone pinned (saved): requests are never sealed
+    /// to another key until the person trusts it.
+    pins: KeyPins,
     /// This account's identity, in memory only (forgotten on lock).
     identity: Option<Arc<KeyPair>>,
     /// Each request's details, opened here (`None`: they do not open).
@@ -83,11 +86,12 @@ pub(crate) struct Approvals {
 impl Approvals {
     fn book(&mut self, dir: &Path, a: AccountId) -> &mut Book {
         self.books.entry(a).or_insert_with(|| {
-            let (inbox, last_rules) =
+            let (inbox, last_rules, pins) =
                 saved_from_text(std::fs::read_to_string(path(dir, a)).ok().as_deref());
             Book {
                 inbox,
                 last_rules,
+                pins,
                 ..Default::default()
             }
         })
@@ -95,7 +99,7 @@ impl Approvals {
 
     fn save(&mut self, dir: &Path, a: AccountId) {
         let b = self.book(dir, a);
-        if let Some(text) = saved_text(&b.inbox, b.last_rules.as_ref()) {
+        if let Some(text) = saved_text(&b.inbox, b.last_rules.as_ref(), &b.pins) {
             let _ = std::fs::write(path(dir, a), text);
         }
     }
@@ -124,22 +128,29 @@ fn path(dir: &Path, a: AccountId) -> PathBuf {
 }
 
 /// What is saved per account: the inbox, with the last rules read in its
-/// `rules` field. A missing or damaged file reads as empty.
-fn saved_from_text(text: Option<&str>) -> (ApprovalsInbox, Option<RuleList>) {
+/// `rules` field and the pinned approver keys in `pins`. A missing or
+/// damaged file reads as empty.
+fn saved_from_text(text: Option<&str>) -> (ApprovalsInbox, Option<RuleList>, KeyPins) {
     let Some(v) = text.and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()) else {
-        return (ApprovalsInbox::default(), None);
+        return (ApprovalsInbox::default(), None, KeyPins::default());
     };
     let rules = v
         .get("rules")
         .and_then(|r| serde_json::from_value(r.clone()).ok());
-    (serde_json::from_value(v).unwrap_or_default(), rules)
+    let pins = v
+        .get("pins")
+        .and_then(|p| serde_json::from_value(p.clone()).ok())
+        .unwrap_or_default();
+    (serde_json::from_value(v).unwrap_or_default(), rules, pins)
 }
 
-fn saved_text(inbox: &ApprovalsInbox, rules: Option<&RuleList>) -> Option<String> {
+fn saved_text(inbox: &ApprovalsInbox, rules: Option<&RuleList>, pins: &KeyPins) -> Option<String> {
     let mut v = serde_json::to_value(inbox).ok()?;
-    if let (Some(o), Some(r)) = (v.as_object_mut(), rules) {
+    let o = v.as_object_mut()?;
+    if let Some(r) = rules {
         o.insert("rules".into(), serde_json::to_value(r).ok()?);
     }
+    o.insert("pins".into(), serde_json::to_value(pins).ok()?);
     serde_json::to_string(&v).ok()
 }
 
@@ -431,6 +442,71 @@ pub struct ApprovalRuleRow {
 }
 
 /// An Android notification about approvals.
+/// How an approver's key stands on this phone.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ApproverKeyState {
+    /// Not used yet: pinned when a request is first sealed to it.
+    New,
+    /// Pinned here, not compared with its owner yet.
+    Seen,
+    /// Pinned and compared with its owner.
+    Compared,
+    /// The server shows another key than the pinned one (`pinned`'s
+    /// fingerprint): nothing is sealed to it until trusted.
+    Changed { pinned: String },
+    /// The person has not set up approvals yet.
+    NoKey,
+}
+
+/// An approver's key, for Approvals > Keys.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ApproverKey {
+    pub id: String,
+    pub email: String,
+    /// The key the server shows now (empty without one).
+    pub fingerprint: String,
+    pub state: ApproverKeyState,
+}
+
+/// Approvals > Keys for one account.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ApprovalKeys {
+    /// This account's own key (empty until it was opened this unlock).
+    pub mine: String,
+    pub people: Vec<ApproverKey>,
+}
+
+/// Whether `key` is the one whose fingerprint the person compared.
+fn trusted_matches(key: &[u8; 32], compared: &str) -> bool {
+    sa::fingerprint(key) == compared.trim()
+}
+
+fn key_state(s: KeyState) -> ApproverKeyState {
+    match s {
+        KeyState::New => ApproverKeyState::New,
+        KeyState::Pinned { checked: false } => ApproverKeyState::Seen,
+        KeyState::Pinned { checked: true } => ApproverKeyState::Compared,
+        KeyState::Changed { pinned } => ApproverKeyState::Changed { pinned },
+        KeyState::NoKey => ApproverKeyState::NoKey,
+    }
+}
+
+/// The people who may approve the rules that apply to `me`, once each,
+/// without `me`.
+fn approver_people(
+    lists: Vec<opnterm_proto::approvals::People>,
+    me: Option<Uuid>,
+) -> Vec<opnterm_proto::approvals::Person> {
+    let mut out: Vec<opnterm_proto::approvals::Person> = Vec::new();
+    for p in lists.into_iter().flat_map(|l| l.people) {
+        if Some(p.id) != me && !out.iter().any(|o| o.id == p.id) {
+            out.push(p);
+        }
+    }
+    out.sort_by(|a, b| a.email.cmp(&b.email));
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ApprovalNotice {
     pub account_id: String,
@@ -826,11 +902,16 @@ impl Core {
                 host,
                 details,
             } = h;
+            let pins = {
+                let dir = self.approvals_dir();
+                self.approvals_state().book(&dir, account).pins.clone()
+            };
             let r = self.with_session(account, async |c, s| {
                 sa::ask(
                     c,
                     s,
                     &vault,
+                    &pins,
                     Ask {
                         rule: &rule,
                         kind,
@@ -842,9 +923,15 @@ impl Core {
                 .await
             });
             match r {
-                Ok(req) => {
-                    asked.push((account, req.id));
-                    self.took(account, vec![req]);
+                Ok(done) => {
+                    if !done.new_pins.is_empty() {
+                        let dir = self.approvals_dir();
+                        let mut st = self.approvals_state();
+                        st.book(&dir, account).pins.add_new(done.new_pins);
+                        st.save(&dir, account);
+                    }
+                    asked.push((account, done.request.id));
+                    self.took(account, vec![done.request]);
                 }
                 Err(e) => {
                     self.cancel_ids(&asked);
@@ -1102,6 +1189,123 @@ impl Core {
         Ok(())
     }
 
+    /// Approvals > Keys for `account_id`: this account's own key and the
+    /// keys of everyone who may approve its rules, as the server shows them
+    /// now, against what this phone pinned. Blocks.
+    pub fn approval_keys(&self, account_id: String) -> Result<ApprovalKeys, MobileError> {
+        let a = AccountId(parse_id(&account_id)?);
+        let dir = self.approvals_dir();
+        let user = me(&self.data(), a).map(|m| m.0);
+        let (rules, mine) = {
+            let mut s = self.approvals_state();
+            let b = s.book(&dir, a);
+            let rules = rules_in_force(b.rules.as_ref(), b.last_rules.as_ref(), b.unsupported)
+                .cloned()
+                .unwrap_or_default();
+            let mine = b
+                .identity
+                .as_deref()
+                .map(sa::my_fingerprint)
+                .unwrap_or_default();
+            (rules, mine)
+        };
+        let ids: Vec<Uuid> = rules.rules.iter().filter(|r| r.on).map(|r| r.id).collect();
+        let lists = self
+            .with_session(a, async move |c, s| {
+                let mut out = Vec::new();
+                for id in ids {
+                    // A rule that does not apply to this person is not found.
+                    if let Ok(p) = sa::approvers(c, s, id).await {
+                        out.push(p);
+                    }
+                }
+                Ok(out)
+            })
+            .map_err(mobile)?;
+        let people = approver_people(lists, user);
+        let s = self.approvals_state();
+        let pins = s.books.get(&a).map(|b| b.pins.clone()).unwrap_or_default();
+        Ok(ApprovalKeys {
+            mine,
+            people: pins
+                .view(&people)
+                .into_iter()
+                .map(|k| ApproverKey {
+                    id: k.id.to_string(),
+                    email: k.email,
+                    fingerprint: k.fingerprint,
+                    state: key_state(k.state),
+                })
+                .collect(),
+        })
+    }
+
+    /// Marks an approver's pinned key as compared with its owner (or not).
+    pub fn mark_key_compared(
+        &self,
+        account_id: String,
+        person_id: String,
+        compared: bool,
+    ) -> Result<(), MobileError> {
+        let a = AccountId(parse_id(&account_id)?);
+        let id = parse_id(&person_id)?;
+        let dir = self.approvals_dir();
+        let mut s = self.approvals_state();
+        s.book(&dir, a).pins.set_checked(id, compared);
+        s.save(&dir, a);
+        Ok(())
+    }
+
+    /// Trusts an approver's new key after the person compared it with its
+    /// owner: `fingerprint` is the one the screen showed. Requests are
+    /// sealed to it again. Refused when the server shows another key by
+    /// now. Blocks.
+    pub fn trust_new_key(
+        &self,
+        account_id: String,
+        person_id: String,
+        fingerprint: String,
+    ) -> Result<(), MobileError> {
+        let a = AccountId(parse_id(&account_id)?);
+        let id = parse_id(&person_id)?;
+        let dir = self.approvals_dir();
+        let ids: Vec<Uuid> = {
+            let mut s = self.approvals_state();
+            let b = s.book(&dir, a);
+            rules_in_force(b.rules.as_ref(), b.last_rules.as_ref(), b.unsupported)
+                .map(|r| r.rules.iter().filter(|r| r.on).map(|r| r.id).collect())
+                .unwrap_or_default()
+        };
+        // The served key itself, read again (a fingerprint can't be pinned).
+        let served = self
+            .with_session(a, async move |c, s| {
+                for rid in ids {
+                    if let Ok(people) = sa::approvers(c, s, rid).await
+                        && let Some(p) = people.people.into_iter().find(|x| x.id == id)
+                    {
+                        return Ok(Some(p));
+                    }
+                }
+                Ok(None)
+            })
+            .map_err(mobile)?
+            .ok_or_else(|| MobileError::Invalid("That person no longer approves here.".into()))?;
+        let key = served
+            .public_key
+            .as_ref()
+            .and_then(|k| <[u8; 32]>::try_from(k.as_bytes()).ok())
+            .ok_or_else(|| MobileError::Invalid("This person has no key to trust.".into()))?;
+        if !trusted_matches(&key, &fingerprint) {
+            return Err(MobileError::Invalid(
+                "The key changed again since you compared it. Look at it again.".into(),
+            ));
+        }
+        let mut s = self.approvals_state();
+        s.book(&dir, a).pins.trust(id, &served.email, &key);
+        s.save(&dir, a);
+        Ok(())
+    }
+
     /// New approval notifications from the last reads, oldest first: those
     /// waiting for this person's vote, and how this person's own ended.
     /// Accounts that push through UnifiedPush are left out (theirs arrive
@@ -1355,9 +1559,9 @@ mod tests {
             })
         );
         // An older file without rules, or a damaged one.
-        let (inbox, r) = saved_from_text(Some(r#"{"requests":[]}"#));
-        assert!(inbox.requests.is_empty() && r.is_none());
-        let (_, r) = saved_from_text(Some("junk"));
+        let (inbox, r, pins) = saved_from_text(Some(r#"{"requests":[]}"#));
+        assert!(inbox.requests.is_empty() && r.is_none() && pins.pins.is_empty());
+        let (_, r, _) = saved_from_text(Some("junk"));
         assert!(r.is_none());
     }
 
@@ -1413,5 +1617,79 @@ mod tests {
         assert_eq!(title_of(&r, Some(&d), None), "Restart nginx on 10.0.0.5");
         assert_eq!(title_of(&r, None, None), "Service (Prod)");
         assert!(rule_summary(&rules().rules[0]).contains("hosts tagged prod"));
+    }
+
+    fn person(id: Uuid, email: &str, key: Option<[u8; 32]>) -> opnterm_proto::approvals::Person {
+        opnterm_proto::approvals::Person {
+            id,
+            email: email.into(),
+            admin: false,
+            public_key: key.map(|k| B64(k.to_vec())),
+        }
+    }
+
+    #[test]
+    fn keys_list_each_approver_once_without_me_and_map_their_state() {
+        let me = Uuid::new_v4();
+        let alice = Uuid::new_v4();
+        let bob = Uuid::new_v4();
+        let lists = vec![
+            opnterm_proto::approvals::People {
+                people: vec![
+                    person(bob, "bob@x", None),
+                    person(me, "me@x", Some([9; 32])),
+                ],
+            },
+            opnterm_proto::approvals::People {
+                people: vec![
+                    person(alice, "alice@x", Some([1; 32])),
+                    person(bob, "bob@x", None),
+                ],
+            },
+        ];
+        let people = approver_people(lists, Some(me));
+        let emails: Vec<&str> = people.iter().map(|p| p.email.as_str()).collect();
+        assert_eq!(emails, vec!["alice@x", "bob@x"]);
+
+        let mut pins = KeyPins::default();
+        let v = pins.view(&people);
+        assert_eq!(key_state(v[0].state.clone()), ApproverKeyState::New);
+        assert_eq!(key_state(v[1].state.clone()), ApproverKeyState::NoKey);
+        pins.trust(alice, "alice@x", &[1; 32]);
+        assert_eq!(
+            key_state(pins.view(&people)[0].state.clone()),
+            ApproverKeyState::Seen
+        );
+        pins.set_checked(alice, true);
+        assert_eq!(
+            key_state(pins.view(&people)[0].state.clone()),
+            ApproverKeyState::Compared
+        );
+        let swapped = vec![person(alice, "alice@x", Some([2; 32]))];
+        assert_eq!(
+            key_state(pins.view(&swapped)[0].state.clone()),
+            ApproverKeyState::Changed {
+                pinned: sa::fingerprint(&[1; 32])
+            }
+        );
+        // Only the compared fingerprint's key is trusted.
+        assert!(trusted_matches(&[2; 32], &sa::fingerprint(&[2; 32])));
+        assert!(!trusted_matches(&[2; 32], &sa::fingerprint(&[1; 32])));
+    }
+
+    #[test]
+    fn pins_are_saved_with_the_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = AccountId(Uuid::new_v4());
+        let alice = Uuid::new_v4();
+        let mut s = Approvals::default();
+        s.book(dir.path(), a).pins.trust(alice, "alice@x", &[1; 32]);
+        s.book(dir.path(), a).pins.set_checked(alice, true);
+        s.save(dir.path(), a);
+        let mut again = Approvals::default();
+        assert_eq!(
+            again.book(dir.path(), a).pins.check(alice, Some(&[1; 32])),
+            KeyState::Pinned { checked: true }
+        );
     }
 }

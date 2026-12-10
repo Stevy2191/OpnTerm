@@ -11,13 +11,14 @@ use opnterm_core::approvals::Details;
 use opnterm_core::ids::HostId;
 use opnterm_core::run_history::Again;
 use opnterm_proto::approvals::{
-    ActionKind, DoneRequest, HeldBy, Identity, IdentityState, KeyBox, NewRequest, People, Request,
-    RequestList, Rule, RuleList, RuleOrder, ServerDetails, State, VoteRequest,
+    ActionKind, DoneRequest, HeldBy, Identity, IdentityState, KeyBox, NewRequest, People, Person,
+    Request, RequestList, Rule, RuleList, RuleOrder, ServerDetails, State, VoteRequest,
 };
 use opnterm_proto::{B64, paths};
 use opnterm_vault::admin_recovery::KeyPair;
 use opnterm_vault::{UnlockedVault, VaultError};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::transport::Method;
@@ -254,27 +255,190 @@ pub struct Ask<'a> {
     pub details: &'a Details,
 }
 
+/// One approver's key as this device first saw it (#110).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPin {
+    pub key: B64,
+    pub email: String,
+    /// The person compared the fingerprint with its owner.
+    #[serde(default)]
+    pub checked: bool,
+}
+
+/// Approvers' keys this device pinned, by person: like an SSH host key, the
+/// first key seen is kept, and a request is never sealed to another one
+/// until the person compares fingerprints and trusts it. Kept with the
+/// device's copy of the account's approvals.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPins {
+    #[serde(default)]
+    pub pins: BTreeMap<Uuid, KeyPin>,
+}
+
+/// How a key the server shows compares with the pinned one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyState {
+    /// Not seen before on this device: it will be pinned when first used.
+    New,
+    /// The pinned key; `checked` once the person compared it.
+    Pinned { checked: bool },
+    /// Another key than the pinned one: nothing is sealed to it.
+    Changed { pinned: String },
+    /// The person has not set up approvals yet (no key).
+    NoKey,
+}
+
+/// A person's key, for the apps' Keys list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonKey {
+    pub id: Uuid,
+    pub email: String,
+    /// The served key's fingerprint (empty without a key).
+    pub fingerprint: String,
+    pub key: Option<[u8; 32]>,
+    pub state: KeyState,
+}
+
+/// A key's fingerprint, to compare on two screens: SHA-256, the first 16
+/// bytes as 8 groups of 4 hex digits.
+pub fn fingerprint(key: &[u8; 32]) -> String {
+    opnterm_vault::admin_recovery::fingerprint(key)
+}
+
+/// This account's own key's fingerprint, for others to compare with.
+pub fn my_fingerprint(identity: &KeyPair) -> String {
+    fingerprint(&identity.public())
+}
+
+impl KeyPins {
+    /// How `key` compares with what is pinned for `id`.
+    pub fn check(&self, id: Uuid, key: Option<&[u8; 32]>) -> KeyState {
+        let Some(key) = key else {
+            return KeyState::NoKey;
+        };
+        match self.pins.get(&id) {
+            None => KeyState::New,
+            Some(p) if p.key.as_bytes() == key.as_slice() => {
+                KeyState::Pinned { checked: p.checked }
+            }
+            Some(p) => KeyState::Changed {
+                pinned: key32(&p.key).map(|k| fingerprint(&k)).unwrap_or_default(),
+            },
+        }
+    }
+
+    /// The Keys list for these people.
+    pub fn view(&self, people: &[Person]) -> Vec<PersonKey> {
+        people
+            .iter()
+            .map(|p| {
+                let key = p.public_key.as_ref().and_then(key32);
+                PersonKey {
+                    id: p.id,
+                    email: p.email.clone(),
+                    fingerprint: key.map(|k| fingerprint(&k)).unwrap_or_default(),
+                    key,
+                    state: self.check(p.id, key.as_ref()),
+                }
+            })
+            .collect()
+    }
+
+    /// Pins `key` for `id` (a new one, or the new key after comparing),
+    /// not yet marked checked.
+    pub fn trust(&mut self, id: Uuid, email: &str, key: &[u8; 32]) {
+        self.pins.insert(
+            id,
+            KeyPin {
+                key: B64(key.to_vec()),
+                email: email.to_string(),
+                checked: false,
+            },
+        );
+    }
+
+    /// Marks the pinned key of `id` as compared (or not). Nothing when no
+    /// key is pinned.
+    pub fn set_checked(&mut self, id: Uuid, checked: bool) {
+        if let Some(p) = self.pins.get_mut(&id) {
+            p.checked = checked;
+        }
+    }
+
+    /// Adds keys first seen while asking ([`Asked::new_pins`]); a key pinned
+    /// meanwhile is kept.
+    pub fn add_new(&mut self, new: Vec<(Uuid, KeyPin)>) {
+        for (id, pin) in new {
+            self.pins.entry(id).or_insert(pin);
+        }
+    }
+
+    /// Who to seal to: each approver with a key, the keys first seen here
+    /// to pin, or the first approver whose key changed.
+    fn recipients(&self, people: &[Person]) -> Result<Sealing, SyncError> {
+        let mut out = Sealing::default();
+        for p in people {
+            let Some(key) = p.public_key.as_ref().and_then(key32) else {
+                continue;
+            };
+            match self.check(p.id, Some(&key)) {
+                KeyState::Changed { pinned } => {
+                    return Err(SyncError::ApproverKeyChanged {
+                        email: p.email.clone(),
+                        pinned,
+                        served: fingerprint(&key),
+                    });
+                }
+                KeyState::New => out.new_pins.push((
+                    p.id,
+                    KeyPin {
+                        key: B64(key.to_vec()),
+                        email: p.email.clone(),
+                        checked: false,
+                    },
+                )),
+                _ => {}
+            }
+            out.to.push((p.id, key));
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Default)]
+struct Sealing {
+    to: Vec<(Uuid, [u8; 32])>,
+    new_pins: Vec<(Uuid, KeyPin)>,
+}
+
+/// What [`ask`] did: the request, and the approvers' keys it saw for the
+/// first time (to keep with [`KeyPins::add_new`]).
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pub request: Request,
+    pub new_pins: Vec<(Uuid, KeyPin)>,
+}
+
 /// Asks for approval: seals the details for this account's own devices and
 /// to everyone who may approve the rule, and sends the request. Fails when
-/// nobody who may approve has an identity yet.
+/// nobody who may approve has an identity yet, and when the server shows
+/// another key for an approver than the one pinned in `pins` (nothing is
+/// sealed or sent then).
 pub async fn ask<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,
     vault: &UnlockedVault,
+    pins: &KeyPins,
     a: Ask<'_>,
-) -> Result<Request, SyncError> {
+) -> Result<Asked, SyncError> {
     let people = approvers(client, shared, a.rule.id).await?;
-    let recipients: Vec<(Uuid, [u8; 32])> = people
-        .people
-        .iter()
-        .filter_map(|p| Some((p.id, key32(p.public_key.as_ref()?)?)))
-        .collect();
-    if recipients.is_empty() {
+    let Sealing { to, new_pins } = pins.recipients(&people.people)?;
+    if to.is_empty() {
         return Err(SyncError::NobodyCanApprove);
     }
     let id = Uuid::new_v4();
     let s = vault
-        .seal_request(id, &a.details.to_bytes(), &recipients)
+        .seal_request(id, &a.details.to_bytes(), &to)
         .map_err(vault_err)?;
     let req = NewRequest {
         id,
@@ -293,14 +457,15 @@ pub async fn ask<T: Transport>(
             })
             .collect(),
     };
-    call(
+    let request = call(
         client,
         shared,
         Method::Post,
         paths::APPROVAL_REQUESTS,
         Some(json(&req)?),
     )
-    .await
+    .await?;
+    Ok(Asked { request, new_pins })
 }
 
 async fn act<T: Transport>(
@@ -648,5 +813,82 @@ mod tests {
         assert_eq!(d.kind, ActionKind::Schedule);
         assert_eq!(d.text.as_deref(), Some("tar czf /b.tgz /etc"));
         assert_eq!(d.host_name, "10.0.0.5");
+    }
+
+    fn person(email: &str, key: Option<[u8; 32]>) -> Person {
+        Person {
+            id: Uuid::new_v4(),
+            email: email.into(),
+            admin: false,
+            public_key: key.map(|k| B64(k.to_vec())),
+        }
+    }
+
+    #[test]
+    fn approver_keys_are_pinned_on_first_use_and_a_changed_one_is_refused() {
+        let mut pins = KeyPins::default();
+        let alice = person("alice@example.com", Some([1; 32]));
+        let nokey = person("new@example.com", None);
+        let people = vec![alice.clone(), nokey.clone()];
+
+        // First use: Alice's key is new, sealed to and pinned; no key, skipped.
+        let s = pins.recipients(&people).unwrap();
+        assert_eq!(s.to, vec![(alice.id, [1; 32])]);
+        assert_eq!(s.new_pins.len(), 1);
+        pins.add_new(s.new_pins);
+        let v = pins.view(&people);
+        assert_eq!(v[0].state, KeyState::Pinned { checked: false });
+        assert_eq!(v[0].fingerprint, fingerprint(&[1; 32]));
+        assert_eq!(v[1].state, KeyState::NoKey);
+        assert!(pins.recipients(&people).unwrap().new_pins.is_empty());
+
+        // Compared with Alice.
+        pins.set_checked(alice.id, true);
+        assert_eq!(
+            pins.check(alice.id, Some(&[1; 32])),
+            KeyState::Pinned { checked: true }
+        );
+
+        // The server shows another key for her: nothing is sealed.
+        let mut swapped_alice = person("alice@example.com", Some([2; 32]));
+        swapped_alice.id = alice.id;
+        let err = pins.recipients(&[swapped_alice.clone()]).err().unwrap();
+        assert_eq!(
+            err,
+            SyncError::ApproverKeyChanged {
+                email: "alice@example.com".into(),
+                pinned: fingerprint(&[1; 32]),
+                served: fingerprint(&[2; 32]),
+            }
+        );
+        assert!(err.to_string().contains("compromised"));
+
+        // A key pinned meanwhile is not replaced by one seen while asking.
+        pins.add_new(vec![(
+            alice.id,
+            KeyPin {
+                key: B64(vec![2; 32]),
+                email: "alice@example.com".into(),
+                checked: false,
+            },
+        )]);
+        assert!(matches!(
+            pins.check(alice.id, Some(&[2; 32])),
+            KeyState::Changed { .. }
+        ));
+
+        // Trusting the new key after comparing: it seals again, unchecked.
+        pins.trust(alice.id, "alice@example.com", &[2; 32]);
+        assert_eq!(
+            pins.check(alice.id, Some(&[2; 32])),
+            KeyState::Pinned { checked: false }
+        );
+        assert_eq!(pins.recipients(&[swapped_alice]).unwrap().to.len(), 1);
+
+        // Pins survive a save and load; an old file without them loads.
+        let back: KeyPins = serde_json::from_str(&serde_json::to_string(&pins).unwrap()).unwrap();
+        assert_eq!(back, pins);
+        let empty: KeyPins = serde_json::from_str("{}").unwrap();
+        assert!(empty.pins.is_empty());
     }
 }

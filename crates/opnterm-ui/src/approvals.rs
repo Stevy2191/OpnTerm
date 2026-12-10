@@ -28,10 +28,10 @@ use opnterm_core::approvals::{Action, Details, HostPlace, folder_chain, held_by,
 use opnterm_core::ids::{AccountId, HostId, WorkspaceId};
 use opnterm_core::run_history::{Again, RunEntry};
 use opnterm_proto::ErrorCode;
-use opnterm_proto::approvals::{ActionKind, Request, Rule, RuleList, State};
+use opnterm_proto::approvals::{ActionKind, Person, Request, Rule, RuleList, State};
 use opnterm_state::{AppData, ServerStatus, now_ms};
 use opnterm_sync::SyncError;
-use opnterm_sync::approvals::{self as sa, ApprovalsInbox, Ask};
+use opnterm_sync::approvals::{self as sa, ApprovalsInbox, Ask, KeyPins, PersonKey};
 use opnterm_vault::admin_recovery::KeyPair;
 use uuid::Uuid;
 
@@ -71,6 +71,11 @@ struct Book {
     last_rules: Option<RuleList>,
     /// This account's identity, opened (memory only).
     identity: Option<Arc<KeyPair>>,
+    /// Approvers' keys pinned on this device (saved with the inbox).
+    pins: KeyPins,
+    /// The approvers of the rules that apply to this person, for Keys.
+    keys: Vec<Person>,
+    keys_busy: bool,
     /// Each request's details as this device opened them (`None`: they do
     /// not open here).
     opened: HashMap<Uuid, Option<Details>>,
@@ -169,6 +174,8 @@ fn path(a: AccountId) -> Option<PathBuf> {
 pub struct Saved {
     pub inbox: ApprovalsInbox,
     pub rules: Option<RuleList>,
+    /// Approvers' keys pinned here (`pins`; none in older files).
+    pub pins: KeyPins,
 }
 
 /// A saved account; a missing or damaged one reads as empty.
@@ -180,6 +187,10 @@ pub fn saved_from_text(text: Option<&str>) -> Saved {
         rules: v
             .get("rules")
             .and_then(|r| serde_json::from_value(r.clone()).ok()),
+        pins: v
+            .get("pins")
+            .and_then(|r| serde_json::from_value(r.clone()).ok())
+            .unwrap_or_default(),
         inbox: serde_json::from_value(v).unwrap_or_default(),
     }
 }
@@ -189,6 +200,11 @@ pub fn saved_text(s: &Saved) -> Option<String> {
     let mut v = serde_json::to_value(&s.inbox).ok()?;
     if let (Some(o), Some(r)) = (v.as_object_mut(), &s.rules) {
         o.insert("rules".into(), serde_json::to_value(r).ok()?);
+    }
+    if let Some(o) = v.as_object_mut()
+        && !s.pins.pins.is_empty()
+    {
+        o.insert("pins".into(), serde_json::to_value(&s.pins).ok()?);
     }
     serde_json::to_string(&v).ok()
 }
@@ -203,6 +219,7 @@ fn save(a: AccountId, cx: &mut App) {
     let saved = Saved {
         inbox: b.inbox.clone(),
         rules: b.last_rules.clone(),
+        pins: b.pins.clone(),
     };
     let Some(p) = path(a) else { return };
     if let Some(dir) = p.parent() {
@@ -315,6 +332,7 @@ fn book(a: AccountId, cx: &mut App) -> &mut Book {
         let saved = saved_from_text(text.as_deref());
         b.inbox = saved.inbox;
         b.last_rules = saved.rules;
+        b.pins = saved.pins;
     }
     b
 }
@@ -701,11 +719,13 @@ fn check(data: &Entity<AppData>, id: u64, cx: &mut App) {
         let is_risky = risky(item.kind, item.again.as_ref());
         let host = item.host;
         let kind = item.kind;
+        let pins = book(a, cx).pins.clone();
         let rx = account_call(data, a, cx, move |client, shared| async move {
             sa::ask(
                 &client,
                 &shared,
                 &vault,
+                &pins,
                 Ask {
                     rule: &rule,
                     kind,
@@ -726,6 +746,14 @@ fn check(data: &Entity<AppData>, id: u64, cx: &mut App) {
                 .await
                 .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
             cx.update(|cx| {
+                // Keys seen for the first time are pinned from now on.
+                let r = r.map(|asked| {
+                    if !asked.new_pins.is_empty() {
+                        book(a, cx).pins.add_new(asked.new_pins);
+                        save(a, cx);
+                    }
+                    asked.request
+                });
                 results.borrow_mut().push((a, r));
                 if results.borrow().len() == wanted {
                     let done = std::mem::take(&mut *results.borrow_mut());
@@ -1106,6 +1134,103 @@ pub fn set_rules(a: AccountId, rules: RuleList, cx: &mut App) {
     bump(cx);
 }
 
+// --- Keys (approvers' fingerprints) ---
+
+/// The rules whose approvers matter to `me`: those that apply to me (a
+/// personal rule of mine, or a server rule for everyone or naming me).
+pub fn rules_for_me(rules: &[Rule], me: Uuid) -> Vec<Uuid> {
+    rules
+        .iter()
+        .filter(|r| match r.owner {
+            Some(owner) => owner == me,
+            None => r.applies_to.is_empty() || r.applies_to.contains(&me),
+        })
+        .map(|r| r.id)
+        .collect()
+}
+
+/// The approvers of several rules, once each, without `me`, by email.
+pub fn key_people(lists: Vec<Vec<Person>>, me: Uuid) -> Vec<Person> {
+    let mut out: Vec<Person> = Vec::new();
+    for p in lists.into_iter().flatten() {
+        if p.id != me && !out.iter().any(|o| o.id == p.id) {
+            out.push(p);
+        }
+    }
+    out.sort_by(|a, b| a.email.cmp(&b.email));
+    out
+}
+
+/// This account's own key's fingerprint, once its identity is open.
+pub fn my_fingerprint(a: AccountId, cx: &App) -> Option<String> {
+    let b = cx.try_global::<Approvals>()?.books.get(&a)?;
+    b.identity.as_deref().map(sa::my_fingerprint)
+}
+
+/// The Keys list of account `a`: the approvers read by [`load_keys`],
+/// compared with the keys pinned here.
+pub fn keys(a: AccountId, cx: &App) -> Vec<PersonKey> {
+    let Some(b) = cx.try_global::<Approvals>().and_then(|s| s.books.get(&a)) else {
+        return Vec::new();
+    };
+    b.pins.view(&b.keys)
+}
+
+/// Reads the approvers of the rules that apply to this person, for Keys.
+pub fn load_keys(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
+    let Some(user) = me(a, cx) else { return };
+    let Some(rules) = book(a, cx).rules.clone().or(book(a, cx).last_rules.clone()) else {
+        return;
+    };
+    let ids = rules_for_me(&rules.rules, user.id);
+    let b = book(a, cx);
+    if b.keys_busy {
+        return;
+    }
+    b.keys_busy = true;
+    let rx = account_call(data, a, cx, move |client, shared| async move {
+        let mut lists = Vec::new();
+        for id in ids {
+            match sa::approvers(&client, &shared, id).await {
+                Ok(p) => lists.push(p.people),
+                Err(e) if e.code() == Some(ErrorCode::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok::<_, SyncError>(lists)
+    });
+    let Some(rx) = rx else {
+        book(a, cx).keys_busy = false;
+        return;
+    };
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let r = rx.recv().await;
+        cx.update(|cx| {
+            let b = book(a, cx);
+            b.keys_busy = false;
+            if let Ok(Ok(lists)) = r {
+                b.keys = key_people(lists, user.id);
+            }
+            bump(cx);
+        });
+    })
+    .detach();
+}
+
+/// Pins `key` for person `id` after the person compared it.
+pub fn trust_key(a: AccountId, id: Uuid, email: &str, key: &[u8; 32], cx: &mut App) {
+    book(a, cx).pins.trust(id, email, key);
+    save(a, cx);
+    bump(cx);
+}
+
+/// Marks person `id`'s pinned key as compared, or not.
+pub fn set_key_checked(a: AccountId, id: Uuid, checked: bool, cx: &mut App) {
+    book(a, cx).pins.set_checked(id, checked);
+    save(a, cx);
+    bump(cx);
+}
+
 /// Whether a request's failure is the server asking for approval first.
 pub fn approval_needed(e: &SyncError) -> bool {
     e.code() == Some(ErrorCode::ApprovalNeeded)
@@ -1279,6 +1404,7 @@ mod tests {
         let saved = Saved {
             inbox: i.clone(),
             rules: Some(RuleList::default()),
+            pins: KeyPins::default(),
         };
         let text = saved_text(&saved).unwrap();
         assert_eq!(saved_from_text(Some(&text)), saved);
@@ -1291,5 +1417,76 @@ mod tests {
         let text = serde_json::to_string(&i).unwrap();
         assert_eq!(inbox_from_text(Some(&text)), i);
         assert_eq!(inbox_from_text(Some("{x")), ApprovalsInbox::default());
+    }
+
+    #[test]
+    fn keys_come_from_the_rules_that_apply_to_me_once_each() {
+        let me = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let rule = |owner: Option<Uuid>, applies_to: Vec<Uuid>| Rule {
+            id: Uuid::new_v4(),
+            name: "r".into(),
+            on: true,
+            order: 0,
+            owner,
+            kinds: vec![ActionKind::Snippet],
+            risky_only: false,
+            scope: opnterm_proto::approvals::Scope::All,
+            applies_to,
+            approvers: Default::default(),
+            count: 1,
+            self_ok: false,
+            other_device: false,
+            wait_secs: 3600,
+        };
+        let everyone = rule(None, vec![]);
+        let named = rule(None, vec![me]);
+        let not_me = rule(None, vec![other]);
+        let mine = rule(Some(me), vec![]);
+        let theirs = rule(Some(other), vec![]);
+        let ids = rules_for_me(
+            &[
+                everyone.clone(),
+                named.clone(),
+                not_me,
+                mine.clone(),
+                theirs,
+            ],
+            me,
+        );
+        assert_eq!(ids, vec![everyone.id, named.id, mine.id]);
+
+        let p = |id: Uuid, email: &str| Person {
+            id,
+            email: email.into(),
+            admin: false,
+            public_key: None,
+        };
+        let bob = Uuid::new_v4();
+        let people = key_people(
+            vec![
+                vec![p(bob, "bob@x"), p(me, "me@x")],
+                vec![p(other, "ann@x"), p(bob, "bob@x")],
+            ],
+            me,
+        );
+        let emails: Vec<&str> = people.iter().map(|p| p.email.as_str()).collect();
+        assert_eq!(emails, vec!["ann@x", "bob@x"]);
+    }
+
+    #[test]
+    fn pinned_keys_are_saved_and_old_files_still_load() {
+        let mut pins = KeyPins::default();
+        pins.trust(Uuid::new_v4(), "ann@x", &[7; 32]);
+        let saved = Saved {
+            inbox: ApprovalsInbox::default(),
+            rules: None,
+            pins: pins.clone(),
+        };
+        let back = saved_from_text(Some(&saved_text(&saved).unwrap()));
+        assert_eq!(back.pins, pins);
+        // A file from before pins: none.
+        let old = serde_json::to_string(&ApprovalsInbox::default()).unwrap();
+        assert!(saved_from_text(Some(&old)).pins.pins.is_empty());
     }
 }

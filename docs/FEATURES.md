@@ -634,6 +634,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   optional reason. Approvers get a notification (with push, see above); on the phone
   it has Approve and Deny buttons, which ask to unlock first.
 - An approval is good for as long as the rule's wait; unused, it expires.
+- **Keys:** requests are sealed to each approver's key. Approvals > **Keys** shows your
+  own key's fingerprint and those of the people who approve your requests; compare
+  them with their owners and mark them **Compared**. Each device keeps the first key it
+  sees for each person, and if the server later shows another one, nothing is sent
+  until you compare and **Trust the new key**.
 - **On the server:** scheduled snippets, server tunnels and server sessions on kept
   hosts are held by the server itself. A scheduled run waits for approval each time;
   if the snippet or its host is changed after it was approved, it doesn't run.

@@ -114,6 +114,7 @@ fn an_admin_opens_and_approves_a_request_and_a_phone_approves_its_own() {
                 details: d,
             }
         }
+        let mut pins = approvals::KeyPins::default();
         let listed = approvals::rules(&cu, &ush).await.unwrap();
         let held = listed
             .rules
@@ -122,7 +123,7 @@ fn an_admin_opens_and_approves_a_request_and_a_phone_approves_its_own() {
             .expect("the coworker sees the server rule")
             .clone();
         assert!(!listed.admin);
-        let err = approvals::ask(&cu, &ush, &user.vault, ask(&held, host, &d))
+        let err = approvals::ask(&cu, &ush, &user.vault, &pins, ask(&held, host, &d))
             .await
             .unwrap_err();
         assert_eq!(err, SyncError::NobodyCanApprove);
@@ -147,9 +148,17 @@ fn an_admin_opens_and_approves_a_request_and_a_phone_approves_its_own() {
             .unwrap();
         let admin_uid = admin.session.user.id;
         let _ = admin_inbox.take(first, admin_uid);
-        let req = approvals::ask(&cu, &ush, &user.vault, ask(&held, host, &d))
+        let asked = approvals::ask(&cu, &ush, &user.vault, &pins, ask(&held, host, &d))
             .await
             .unwrap();
+        // The admin's key was seen for the first time: pinned now.
+        assert_eq!(asked.new_pins.len(), 1);
+        assert_eq!(
+            approvals::fingerprint(&asked.new_pins[0].1.key.as_bytes().try_into().unwrap()),
+            approvals::my_fingerprint(&admin_id)
+        );
+        pins.add_new(asked.new_pins);
+        let req = asked.request;
         assert_eq!(req.state, State::Waiting);
 
         // The coworker opens their own request with the account key.
@@ -203,9 +212,10 @@ fn an_admin_opens_and_approves_a_request_and_a_phone_approves_its_own() {
         )
         .await
         .unwrap();
-        let req = approvals::ask(&cu, &ush, &user.vault, ask(&personal, host, &d))
+        let req = approvals::ask(&cu, &ush, &user.vault, &pins, ask(&personal, host, &d))
             .await
-            .unwrap();
+            .unwrap()
+            .request;
         // Not from the PC that asked.
         assert!(
             approvals::vote(&cu, &ush, req.id, true, None)

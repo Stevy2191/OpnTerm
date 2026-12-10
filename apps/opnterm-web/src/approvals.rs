@@ -32,9 +32,10 @@ use opnterm_web_core::browser;
 use opnterm_web_core::core::approvals::{Details, held_by, request_entry, risky};
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::run_history::{Again, RunEntry};
+use opnterm_web_core::proto::approvals::Person;
 use opnterm_web_core::proto::approvals::{ActionKind, Request, Rule, RuleList};
 use opnterm_web_core::sync::SharedSession;
-use opnterm_web_core::sync::approvals::{self as sa, ApprovalsInbox, Ask};
+use opnterm_web_core::sync::approvals::{self as sa, ApprovalsInbox, Ask, KeyPins};
 use opnterm_web_core::vault::UnlockedVault;
 use opnterm_web_core::vault::admin_recovery::KeyPair;
 use uuid::Uuid;
@@ -92,6 +93,18 @@ thread_local! {
     /// The server has approvals (it answered once).
     static SUPPORTED: ArcRwSignal<bool> = ArcRwSignal::new(false);
     static WAITS: ArcRwSignal<Vec<Waiting>> = ArcRwSignal::new(Vec::new());
+    /// The approvers' keys this browser pinned (saved with the requests).
+    static PINS: ArcRwSignal<KeyPins> = ArcRwSignal::new(KeyPins::default());
+    /// This account's key's fingerprint, once the identity is open.
+    static MINE: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
+}
+
+pub(crate) fn pins() -> ArcRwSignal<KeyPins> {
+    PINS.with(Clone::clone)
+}
+
+pub(crate) fn my_fingerprint() -> ArcRwSignal<Option<String>> {
+    MINE.with(Clone::clone)
 }
 
 pub(crate) fn inbox() -> ArcRwSignal<ApprovalsInbox> {
@@ -145,6 +158,8 @@ fn reset() {
     opened().set(HashMap::new());
     supported().set(false);
     waits().set(Vec::new());
+    pins().set(KeyPins::default());
+    my_fingerprint().set(None);
 }
 
 /// Locking: the identity, the opened details and the fresh rules go (the
@@ -155,6 +170,7 @@ pub(crate) fn locked() {
         s.identity = None;
         s.loaded = false;
     });
+    my_fingerprint().set(None);
     opened().set(HashMap::new());
     rules().set(None);
 }
@@ -172,6 +188,7 @@ fn save(vault: &UnlockedVault, user: Uuid) {
     let saved = Saved {
         inbox: inbox().get_untracked(),
         rules: STATE.with(|s| s.borrow().last_rules.clone()),
+        pins: pins().get_untracked(),
     };
     let text = saved.seal(vault, SAVED_ID);
     leptos::task::spawn_local(async move {
@@ -246,6 +263,12 @@ async fn read(ctx: Ctx) {
                 *i = saved.inbox;
             }
         });
+        // Keys pinned here this session (none before the first load) win.
+        pins().update(|p| {
+            let mut loaded = saved.pins;
+            loaded.pins.extend(std::mem::take(&mut p.pins));
+            *p = loaded;
+        });
     }
     let need_identity = STATE.with(|s| s.borrow().identity.is_none());
     let after = inbox().with_untracked(ApprovalsInbox::after);
@@ -268,6 +291,7 @@ async fn read(ctx: Ctx) {
         let mut s = s.borrow_mut();
         s.busy = false;
         if let Some(Ok(pair)) = identity {
+            my_fingerprint().set(Some(sa::my_fingerprint(&pair)));
             s.identity = Some(Rc::new(pair));
         }
         match read_rules {
@@ -512,10 +536,12 @@ pub(crate) async fn gate(ctx: Ctx, items: Vec<Item>) -> Result<Vec<Uuid>, String
             device: crate::run_book::DEVICE.into(),
             workspace: Some(i.workspace),
         };
+        let known = pins().get_untracked();
         let r = sa::ask(
             &c,
             &shared,
             &vault,
+            &known,
             Ask {
                 rule: &rule,
                 kind: i.kind,
@@ -526,7 +552,12 @@ pub(crate) async fn gate(ctx: Ctx, items: Vec<Item>) -> Result<Vec<Uuid>, String
         )
         .await;
         match r {
-            Ok(r) => asked.push(r),
+            Ok(a) => {
+                if !a.new_pins.is_empty() {
+                    pins().update(|p| p.add_new(a.new_pins));
+                }
+                asked.push(a.request);
+            }
             Err(e) => {
                 // Nothing is asked or run: take back what was asked.
                 for r in &asked {
@@ -683,6 +714,53 @@ pub(crate) fn me(ctx: Ctx) -> Option<Uuid> {
     STATE
         .with(|s| s.borrow().user)
         .or_else(|| ctx.account.with_value(|a| a.as_ref().map(|a| a.user().id)))
+}
+
+/// The people who may approve the rules that apply to this person (as the
+/// server names them, with the keys it shows), this person included when
+/// they approve their own from another device.
+pub(crate) async fn approver_people(ctx: Ctx) -> Vec<Person> {
+    let Some((_, shared, _)) = account_soon(ctx).await else {
+        return Vec::new();
+    };
+    let ids: Vec<Uuid> = rules().with_untracked(|r| {
+        r.as_ref()
+            .map(|r| r.rules.iter().map(|r| r.id).collect())
+            .unwrap_or_default()
+    });
+    let c = client();
+    let mut out: Vec<Person> = Vec::new();
+    for id in ids {
+        // A rule that does not apply to this person answers NotFound.
+        let Ok(people) = sa::approvers(&c, &shared, id).await else {
+            continue;
+        };
+        for p in people.people {
+            if !out.iter().any(|o| o.id == p.id) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.email.cmp(&b.email));
+    out
+}
+
+/// Marks an approver's pinned key as compared (or not), and saves.
+pub(crate) fn set_checked(ctx: Ctx, id: Uuid, checked: bool) {
+    pins().update(|p| p.set_checked(id, checked));
+    save_now(ctx);
+}
+
+/// Pins an approver's new key after the person compared it, and saves.
+pub(crate) fn trust(ctx: Ctx, id: Uuid, email: &str, key: &[u8; 32]) {
+    pins().update(|p| p.trust(id, email, key));
+    save_now(ctx);
+}
+
+fn save_now(ctx: Ctx) {
+    if let Some((user, _, vault)) = account(ctx) {
+        save(&vault, user);
+    }
 }
 
 /// Takes a changed rule list (after a change in the editor), and reads the

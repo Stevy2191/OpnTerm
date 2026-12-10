@@ -49,9 +49,15 @@ import io.github.stevy2191.opnterm.Screen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.opnterm_mobile.ApprovalKeys
 import uniffi.opnterm_mobile.ApprovalRow
 import uniffi.opnterm_mobile.ApprovalRuleRow
 import uniffi.opnterm_mobile.ApprovalsInfo
+import uniffi.opnterm_mobile.ApproverKey
+import uniffi.opnterm_mobile.ApproverKeyState
+
+/** One linked server's keys: its id, its email (the account) and what the phone knows. */
+private data class AccountKeys(val accountId: String, val email: String, val keys: ApprovalKeys?, val error: String?)
 
 /** "in 40 min", as the desktop shows when a request expires. */
 private fun expiresText(nowMs: Long, atMs: Long): String {
@@ -86,6 +92,9 @@ fun ApprovalsScreen(state: AppState) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<ApprovalRuleRow?>(null) }
+    var showKeys by rememberSaveable { mutableStateOf(false) }
+    var keys by remember { mutableStateOf<List<AccountKeys>>(emptyList()) }
+    var trusting by remember { mutableStateOf<Pair<String, ApproverKey>?>(null) }
     val syncing by state.syncing.collectAsStateWithLifecycle()
     val changed by state.approvalsChanged.collectAsStateWithLifecycle()
 
@@ -109,6 +118,29 @@ fun ApprovalsScreen(state: AppState) {
             busy = false
             error = r.exceptionOrNull()?.let { it.message ?: it.toString() }
             load(fresh = false)
+        }
+    }
+
+    /** Approvals > Keys: reads the approvers' keys from each signed-in server. */
+    fun loadKeys() {
+        scope.launch {
+            keys = withContext(Dispatchers.IO) {
+                state.core.linkedServers().filter { it.status == "signed_in" }.map { s ->
+                    val r = runCatching { state.core.approvalKeys(s.id) }
+                    AccountKeys(s.id, s.email, r.getOrNull(), r.exceptionOrNull()?.let { it.message ?: it.toString() })
+                }
+            }
+        }
+    }
+
+    /** Runs a blocking key call, then reads the keys again. */
+    fun keyAct(call: () -> Unit) {
+        busy = true
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { call() } }
+            busy = false
+            error = r.exceptionOrNull()?.let { it.message ?: it.toString() }
+            loadKeys()
         }
     }
 
@@ -225,7 +257,57 @@ fun ApprovalsScreen(state: AppState) {
                     },
                 )
             }
+            item(key = "h-keys") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Heading("Keys")
+                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        showKeys = !showKeys
+                        if (showKeys) loadKeys()
+                    }) { Text(if (showKeys) "Hide" else "Show") }
+                }
+            }
+            if (showKeys) {
+                item(key = "keys-note") {
+                    Text(
+                        "Requests are sealed to these keys. Compare each fingerprint with its owner (in person or by phone); a key that changes without reason may mean the server was tampered with.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                for (a in keys) {
+                    item(key = "keys-" + a.accountId) {
+                        KeysCard(
+                            a,
+                            busy,
+                            onCompared = { k, on -> keyAct { state.core.markKeyCompared(a.accountId, k.id, on) } },
+                            onTrust = { k -> trusting = a.accountId to k },
+                        )
+                    }
+                }
+            }
         }
+    }
+
+    trusting?.let { (accountId, k) ->
+        AlertDialog(
+            onDismissRequest = { trusting = null },
+            title = { Text("Trust the new key for ${k.email}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Only if ${k.email} confirmed that their OpnTerm shows this fingerprint:")
+                    Text(k.fingerprint, fontFamily = FontFamily.Monospace)
+                    Text("Requests are then sealed to this key.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    trusting = null
+                    keyAct { state.core.trustNewKey(accountId, k.id, k.fingerprint) }
+                }) { Text("Trust") }
+            },
+            dismissButton = { TextButton(onClick = { trusting = null }) { Text("Cancel") } },
+        )
     }
 
     deleting?.let { r ->
@@ -317,6 +399,62 @@ private fun RequestCard(r: ApprovalRow, actions: @Composable () -> Unit) {
             RequestFacts(r)
             Commands(r)
             if (r.open) actions()
+        }
+    }
+}
+
+/** One server's keys: this person's own, then each approver's. */
+@Composable
+private fun KeysCard(
+    a: AccountKeys,
+    busy: Boolean,
+    onCompared: (ApproverKey, Boolean) -> Unit,
+    onTrust: (ApproverKey) -> Unit,
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(a.email, style = MaterialTheme.typography.titleSmall)
+            a.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            val k = a.keys ?: return@Column
+            Text("Your approval key", style = MaterialTheme.typography.labelLarge)
+            if (k.mine.isEmpty()) {
+                Text("Not opened yet: it shows after the next sync.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text(k.mine, fontFamily = FontFamily.Monospace)
+            }
+            Text(
+                "Others compare this with what their OpnTerm shows for you.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (k.people.isEmpty()) {
+                Text("Nobody approves your requests here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            for (p in k.people) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(p.email, style = MaterialTheme.typography.labelLarge)
+                    if (p.fingerprint.isNotEmpty()) Text(p.fingerprint, fontFamily = FontFamily.Monospace)
+                    when (val st = p.state) {
+                        is ApproverKeyState.New -> Text("Not used yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        is ApproverKeyState.Seen -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Seen on this device", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton(enabled = !busy, onClick = { onCompared(p, true) }) { Text("Mark as compared") }
+                        }
+                        is ApproverKeyState.Compared -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Compared", Modifier.weight(1f))
+                            TextButton(enabled = !busy, onClick = { onCompared(p, false) }) { Text("Unmark") }
+                        }
+                        is ApproverKeyState.Changed -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "This key changed: it was ${st.pinned}, the server now shows ${p.fingerprint}. Compare with ${p.email} before trusting it.",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            OutlinedButton(enabled = !busy, onClick = { onTrust(p) }) { Text("Trust the new key") }
+                        }
+                        is ApproverKeyState.NoKey -> Text("Has not set up approvals yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
     }
 }

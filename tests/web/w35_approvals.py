@@ -5,7 +5,9 @@ inline) holds snippets, and changing it round-trips through a reload; a
 snippet sent to a terminal waits for approval ("Waiting for approval",
 with a count on the Server button of another device of the same account),
 is approved from that other browser and then runs; sent again, it is
-denied there with a reason, and nothing runs while the page says why."""
+denied there with a reason, and nothing runs while the page says why.
+Keys: the asker pinned the approver's key, which matches the approver's
+own fingerprint; Mark as compared is kept after a reload."""
 import json
 import os
 import sys
@@ -128,6 +130,12 @@ with Browser(1400, 950) as a:
         a.wait("!document.querySelector('#approval-wait')", "the waiting bar gone")
         print("5 approved: the snippet ran")
 
+        # The approver's own key, to compare with what the asker pinned.
+        o.wait("/^[0-9A-F]{4}( [0-9A-F]{4}){7}$/.test("
+               "document.querySelector('#my-key .key-fp')?.innerText.trim() || '')", "the approver's own key", 30)
+        own = o.js("document.querySelector('#my-key .key-fp').innerText.trim()")
+        print("6 the approver's own key:", own)
+
         # Sent again: denied, with a reason.
         send()
         a.wait("(%s).includes('Waiting for approval')" % WAIT_BAR, "waiting again", 30)
@@ -138,7 +146,7 @@ with Browser(1400, 950) as a:
         o.wait("!document.querySelector('#approvals-waiting')", "the request denied", 30)
         o.wait("(document.querySelector('#approvals-recent')?.innerText || '').includes('Denied')",
                "the denial in Recent", 30)
-        o.assert_clean(6)
+        o.assert_clean(7)
 
     note = a.wait("(() => { const t = document.querySelector('aside.snippets .note')?.innerText || '';"
                   " return t.includes('denied by') ? t : ''; })()", "why it did not run", 40)
@@ -146,13 +154,35 @@ with Browser(1400, 950) as a:
     a.wait("!document.querySelector('#approval-wait')", "the waiting bar gone")
     screen = a.js("window.__screen(0)")
     assert screen.count("held-42") == 1 and screen.count("echo held-") == 1, screen
-    print("7 denied with a reason: nothing ran, and the page says why:", note)
+    print("8 denied with a reason: nothing ran, and the page says why:", note)
 
     # Admin > Activity has the rule changes' section.
     a.admin("Activity")
     a.wait("[...document.querySelectorAll('.modal.settings h3')].some(h => h.textContent.trim() == 'Approval rules')",
            "Approval rules in Activity", 30)
     a.close_settings()
-    print("8 Admin, Activity lists Approval rules")
+    print("9 Admin, Activity lists Approval rules")
 
-    a.assert_clean(9)
+    # Keys: the asker pinned the approver's key (here its own, approved from
+    # the other browser): the same fingerprint, then marked compared.
+    server_page(a)
+    a.wait("!!document.querySelector('.approval-keys .key-list .key-row')", "the Keys list", 30)
+    k = a.js("""(() => { const r = document.querySelector('.approval-keys .key-list .key-row');
+        return {fp: r.querySelector('.key-fp').innerText.trim(),
+                state: r.querySelector('.key-state').innerText.trim()}; })()""")
+    assert k["state"] == "Seen on this device", k
+    assert k["fp"] == own, (k, own)
+    a.js("document.querySelector('.approval-keys .key-list .key-action').click()")
+    a.wait("document.querySelector('.approval-keys .key-list .key-state')?.innerText.trim() == 'Compared'",
+           "marked as compared")
+    a.shot("w35-4-keys.png")
+
+    # Compared survives a reload (kept in the sealed copy).
+    a.open()
+    a.sign_in()
+    server_page(a)
+    a.wait("document.querySelector('.approval-keys .key-list .key-state')?.innerText.trim() == 'Compared'",
+           "Compared after a reload", 30)
+    print("10 Keys: the pinned fingerprint matches the approver's own; Compared is kept after a reload")
+
+    a.assert_clean(11)

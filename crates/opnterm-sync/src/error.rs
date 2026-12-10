@@ -54,6 +54,13 @@ pub enum SyncError {
     /// A rule holds the action, but nobody who may approve it has set up
     /// approvals yet (#110): nothing was sent.
     NobodyCanApprove,
+    /// The server shows another key for an approver than the one this
+    /// device pinned (#110): nothing was sealed or sent.
+    ApproverKeyChanged {
+        email: String,
+        pinned: String,
+        served: String,
+    },
     /// A request's details do not open on this device (not sealed to this
     /// account, or damaged).
     ApprovalUnreadable,
@@ -173,6 +180,16 @@ impl SyncError {
             Self::TwoFactorCodeNeeded => "Two-factor sign-in is on for this account: enter a \
                  code from your authenticator app, or one of your recovery codes."
                 .into(),
+            Self::ApproverKeyChanged {
+                email,
+                pinned,
+                served,
+            } => format!(
+                "The server shows another approval key for {email}, so nothing was sent. It \
+                 was {pinned} and is now {served}. If {email} did not set up approvals again, \
+                 the server may be compromised. Compare with {email}, then trust the new key \
+                 under Approvals \u{203a} Keys."
+            ),
             Self::NobodyCanApprove => "A rule holds this for approval, but nobody who may \
                  approve it has set up approvals yet: they need to sign in to this server with \
                  an up-to-date OpnTerm first. Nothing was run."

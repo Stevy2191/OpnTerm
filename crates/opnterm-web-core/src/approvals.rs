@@ -10,7 +10,7 @@ use opnterm_proto::B64;
 use opnterm_proto::approvals::{
     ActionKind, Approvers, DEFAULT_WAIT, Request, Rule, RuleList, Scope, State,
 };
-use opnterm_sync::approvals::ApprovalsInbox;
+use opnterm_sync::approvals::{ApprovalsInbox, KeyPins, KeyState};
 use opnterm_vault::UnlockedVault;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,6 +41,9 @@ pub struct Saved {
     pub inbox: ApprovalsInbox,
     #[serde(default)]
     pub rules: Option<RuleList>,
+    /// The approvers' keys this browser pinned.
+    #[serde(default)]
+    pub pins: KeyPins,
 }
 
 impl Saved {
@@ -67,6 +70,33 @@ impl Saved {
             .and_then(|p| String::from_utf8(p).ok())
             .map(|t| Saved::from_json(&t))
             .unwrap_or_default()
+    }
+}
+
+/// What the Keys list says about one approver's key, and the button it
+/// offers: `(text, warning, button)`.
+pub fn key_text(
+    state: &KeyState,
+    email: &str,
+    fingerprint: &str,
+) -> (String, bool, Option<&'static str>) {
+    match state {
+        KeyState::New => ("Not used yet".into(), false, None),
+        KeyState::Pinned { checked: false } => (
+            "Seen on this device".into(),
+            false,
+            Some("Mark as compared"),
+        ),
+        KeyState::Pinned { checked: true } => ("Compared".into(), false, Some("Unmark")),
+        KeyState::Changed { pinned } => (
+            format!(
+                "This key changed: it was {pinned}, the server now shows {fingerprint}. \
+                 Compare with {email} before trusting it."
+            ),
+            true,
+            Some("Trust the new key"),
+        ),
+        KeyState::NoKey => ("Has not set up approvals yet".into(), false, None),
     }
 }
 
@@ -363,9 +393,38 @@ mod tests {
         s.inbox.filled = true;
         assert_eq!(Saved::from_json(&s.to_json()), s);
         assert_eq!(Saved::from_json("not json"), Saved::default());
-        // An inbox kept on its own (no rules) still reads.
+        // An inbox kept on its own (no rules, no pins) still reads.
         let only = serde_json::json!({ "inbox": { "requests": [], "filled": true } });
         assert!(Saved::from_json(&only.to_string()).inbox.filled);
+        // Pinned keys are kept.
+        let mut s = Saved::default();
+        s.pins.trust(Uuid::new_v4(), "a@example.com", &[7; 32]);
+        assert_eq!(Saved::from_json(&s.to_json()).pins, s.pins);
+    }
+
+    #[test]
+    fn key_texts() {
+        let (t, warn, b) = key_text(&KeyState::Pinned { checked: false }, "a@x", "F");
+        assert_eq!(
+            (t.as_str(), warn, b),
+            ("Seen on this device", false, Some("Mark as compared"))
+        );
+        let (t, warn, b) = key_text(&KeyState::Pinned { checked: true }, "a@x", "F");
+        assert_eq!((t.as_str(), warn, b), ("Compared", false, Some("Unmark")));
+        let (t, warn, b) = key_text(
+            &KeyState::Changed {
+                pinned: "OLD".into(),
+            },
+            "a@x",
+            "NEW",
+        );
+        assert!(warn && t.contains("it was OLD") && t.contains("now shows NEW"));
+        assert_eq!(b, Some("Trust the new key"));
+        assert_eq!(key_text(&KeyState::New, "a", "F").0, "Not used yet");
+        assert_eq!(
+            key_text(&KeyState::NoKey, "a", "F").0,
+            "Has not set up approvals yet"
+        );
     }
 
     #[test]

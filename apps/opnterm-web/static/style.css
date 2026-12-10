@@ -1795,6 +1795,13 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 }
 .approval-wait-row { display: flex; align-items: center; gap: 16px; }
 .approvals, .approval-rules { margin-bottom: 24px; }
+.approval-keys { margin-bottom: 24px; }
+.key-list { list-style: none; padding: 0; margin: 8px 0 12px; }
+.key-row {
+  display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px; margin-bottom: 8px;
+}
+.key-row .key-action { align-self: flex-start; margin-top: 4px; }
 .approval-list, .rule-list, .approval-recent { list-style: none; padding: 0; margin: 0 0 12px; }
 .approval, .rule-row {
   border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px;

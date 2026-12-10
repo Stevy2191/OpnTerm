@@ -383,11 +383,15 @@ Approvals (#110) are rules on the server that hold actions until people say yes.
   one No denies it. The person who asked votes only when the rule allows it, and
   when the rule asks for another device, only from another sign-in. Notification
   buttons on the phone vote only with a one-time code the app made, after unlocking.
-- **Trusting the server's keys.** The apps take approvers' public keys from the
-  server, and the apps don't yet show key fingerprints to compare. A hacked server can
-  hand out its own key instead of an approver's and read the details of requests made
-  after that, and it can mark any request approved or denied. Approvals depend on the
-  server being honest.
+- **Approvers' keys are pinned.** The apps take approvers' public keys from the
+  server, so each device keeps the first key it sees for each approver, like an SSH
+  host key, and never seals a request to another one: when the server shows a
+  different key, nothing is sent until the person compares fingerprints with the
+  approver and trusts the new key (Approvals > Keys, which also shows your own key's
+  fingerprint and lets you mark keys you compared). A hacked server can still hand out
+  its own key to a device that never saw the real one, so compare fingerprints once,
+  and it can mark any request approved or denied: approvals depend on the server
+  being honest.
 
 ## Network discovery
 
@@ -438,7 +442,7 @@ above it.
 
 | | A copy of the database or a backup | The running server |
 |---|---|---|
-| **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times), each user's notifications (titles such as new sign-ins and their device names) and ntfy topic, the approval rules and, for each request, who asked and voted, from which device, the rule, the kind of action, the times and the reasons (not what would run). With a backup and its backup key, also the server's secret key and so the two-factor secrets and the ntfy token or password. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores, send any notification to your topic, mark approval requests approved or denied, and hand out its own key instead of an approver's to read the details of later requests. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
+| **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times), each user's notifications (titles such as new sign-ins and their device names) and ntfy topic, the approval rules and, for each request, who asked and voted, from which device, the rule, the kind of action, the times and the reasons (not what would run). With a backup and its backup key, also the server's secret key and so the two-factor secrets and the ntfy token or password. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores, send any notification to your topic, mark approval requests approved or denied, and hand out its own key instead of an approver's to a device that never pinned the real one, to read the details of that device's requests. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
 | **Hosts not set to server sessions** | Nothing about them beyond their encrypted items (and, for the web client, the relay log). | Nothing from the apps. Through the web client, the address, port, time and amount of traffic of each connection, and what a Telnet session carries. |
 | **Level 1 (server sessions)** | Nothing more: the credential, the session's screen and what is typed are never written (a test runs a session and checks every file). Only the log's metadata. | The credential of each host as a session starts, and everything those sessions show and everything typed in them. It can keep the credential and use it later, for as long as it stays valid on the host. |
 | **Level 2 (kept on the server)** | The kept hosts' address, port and protocol, their tunnels (where they go, which ports), their Dashboard samples (status, OS, uptime, load, memory, disks, containers) the names and timing of scheduled snippets, and when each run was, its exit status or why it failed. The credentials, the snippets' commands and their output only sealed: they open only with the sessions key, which is in `.env`, never in the database or backups. A copy of the whole disk with `.env` opens them all. | Every kept credential at any time, with none of your devices on: it can sign in to those hosts whenever it wants, run anything, and reach whatever their tunnels reach. |

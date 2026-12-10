@@ -235,6 +235,11 @@ Plan: `~/Documents/OpnTerm-plans/110-approvals-plan.md` (contributor's notes).
   - vault `approvals.rs` (identity, `seal_request`, open), core `approvals.rs`
     (`Details`, `matches`, `holding`, `held_by`, `risky`, `request_entry`), sync
     `approvals.rs` (calls, `ask`, `open`, `ApprovalsInbox`).
+  - Approver keys (follow-up): sync `KeyPins` pins each approver's key on first use
+    (trust on first use); `ask` refuses with `ApproverKeyChanged` when the server shows
+    another one. Each app keeps the pins with its copy of the approvals and has
+    Approvals > Keys (own fingerprint; approvers' fingerprints, Mark as compared, Trust
+    the new key).
   - server `approvals.rs` and migration 21. Votes count only from approvers fixed when
     asked; a No denies; an approval must be used within the rule's wait; server-held
     scheduled runs are bound to a hash of host, schedule and commands, and editing the
