@@ -903,7 +903,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 <crate::notices::Bell />
                 <button
                     type="button"
-                    class="icon-btn"
+                    class="icon-btn hide-side"
                     title="Hide the sidebar"
                     aria-label="Hide the sidebar"
                     on:click=move |_| ctx.side_open.set(false)

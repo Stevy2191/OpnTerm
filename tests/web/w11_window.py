@@ -96,7 +96,7 @@ with Browser(1400, 860) as b:
     print("4 the page tab and the tab's menu")
 
     # Hiding the sidebar, and back.
-    b.js("document.querySelector('.sidebar .hide-side, .sidebar .icon-btn').click()")
+    b.js("document.querySelector('.sidebar .hide-side').click()")
     b.wait("document.querySelector('.sidebar').classList.contains('hidden') && !!document.querySelector('.show-side')",
            "the sidebar hidden")
     assert rect(b, ".main")[0] == 1400, rect(b, ".main")
