@@ -1783,3 +1783,35 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .notify-settings .topic { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .notify-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 4px 12px; }
 .notify-settings .row-actions, .push-admin .row-actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+
+/* Approvals (#110) */
+.approvals-count { background: var(--warn, #c08a1e); margin-left: 4px; }
+.approval-wait {
+  position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 61;
+  display: flex; flex-direction: column; gap: 6px; max-width: calc(100vw - 32px);
+  padding: 8px 14px; border-radius: 10px; background: var(--card);
+  border: 1px solid var(--accent); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: calc(13px * var(--z));
+}
+.approval-wait-row { display: flex; align-items: center; gap: 16px; }
+.approvals, .approval-rules { margin-bottom: 24px; }
+.approval-list, .rule-list, .approval-recent { list-style: none; padding: 0; margin: 0 0 12px; }
+.approval, .rule-row {
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px;
+}
+.approval-title { font-weight: 600; }
+.approval-meta { font-size: 0.9em; opacity: 0.8; }
+.approval-votes { margin: 4px 0; padding-left: 18px; font-size: 0.9em; }
+.approval-votes:empty { display: none; }
+.approval-text {
+  max-height: 260px; overflow: auto; padding: 8px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); white-space: pre-wrap;
+}
+.approval-vote, .rule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.approval-reason { flex: 1; min-width: 160px; }
+.rule-editor {
+  display: flex; flex-direction: column; gap: 8px; max-width: 560px;
+  border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+}
+.rule-editor h4 { margin: 8px 0 0; }
+.rule-kinds, .rule-people { display: flex; flex-wrap: wrap; gap: 4px 14px; }

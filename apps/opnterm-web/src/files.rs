@@ -32,6 +32,8 @@ use crate::terminal::{Place, Tab, TabState, Terms, page_ask};
 thread_local! {
     /// The SFTP connection of each Files tab that has one.
     static CONNS: RefCell<HashMap<u32, Rc<SftpConn>>> = RefCell::new(HashMap::new());
+    /// Approved requests (#110) of Files tabs not connected yet.
+    static APPROVED: RefCell<HashMap<u32, Vec<uuid::Uuid>>> = RefCell::new(HashMap::new());
 }
 
 fn conn(id: u32) -> Option<Rc<SftpConn>> {
@@ -60,6 +62,29 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
         return;
     };
     ctx.error.set(None);
+    // A rule may hold opening Files until someone approves (#110).
+    let item = crate::approvals::Item::new(
+        workspace,
+        host,
+        opnterm_web_core::proto::approvals::ActionKind::Files,
+        "Open Files",
+    );
+    leptos::task::spawn_local(async move {
+        match crate::approvals::gate(ctx, vec![item]).await {
+            Ok(ids) => add_files_tab(terms, workspace, host, name, place, ids),
+            Err(why) => ctx.error.set(Some(why)),
+        }
+    });
+}
+
+fn add_files_tab(
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    name: String,
+    place: Place,
+    approved: Vec<uuid::Uuid>,
+) {
     terms.add_tab(
         Tab {
             id: 0,
@@ -76,7 +101,11 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
             server: None,
         },
         place,
-        |_| {},
+        move |id| {
+            if !approved.is_empty() {
+                APPROVED.with(|m| m.borrow_mut().insert(id, approved));
+            }
+        },
     );
 }
 
@@ -253,9 +282,13 @@ impl Fx {
             shared,
         };
         let ask = page_ask(self.ctx, self.terms, self.workspace, self.id);
+        let approved = APPROVED
+            .with(|m| m.borrow_mut().remove(&self.id))
+            .unwrap_or_default();
+        let approval = approved.first().copied();
         leptos::task::spawn_local(async move {
             let opened = if p.server_sessions.is_on() {
-                match server::open_sftp(&net, &p, ask.clone()).await {
+                match server::open_sftp(&net, &p, ask.clone(), approval).await {
                     Ok(Ok(c)) => {
                         self.note
                             .set(Some("Runs on the server (server sessions).".into()));
@@ -276,6 +309,9 @@ impl Fx {
                     c.close().await;
                 }
                 return;
+            }
+            if opened.is_ok() {
+                crate::approvals::ran(self.ctx, approved);
             }
             let c = match opened {
                 Ok(c) => Rc::new(c),

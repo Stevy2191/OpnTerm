@@ -172,6 +172,57 @@ fn snippet_entries(
 /// Run again (#108): types snippet `snippet` (`bytes`) into terminal tabs
 /// `ids`, recorded as when it was sent from the panel; `wanted` hosts were
 /// asked for (those without a connected terminal are counted as skipped).
+/// Waits, when a rule holds sending snippet `name` (`text`) to the hosts of
+/// tabs `ids`, until it is approved (#110); then `go` runs. Denied,
+/// expired or cancelled: `say` tells why and nothing is sent.
+#[allow(clippy::too_many_arguments)]
+fn when_approved(
+    ctx: Ctx,
+    terms: Terms,
+    ids: &[u32],
+    name: &str,
+    text: &str,
+    snippet: SnippetId,
+    say: impl Fn(String) + 'static,
+    go: impl FnOnce() + 'static,
+) {
+    let mut seen = Vec::new();
+    let items: Vec<crate::approvals::Item> = ids
+        .iter()
+        .filter_map(|id| {
+            terms.tabs.with_untracked(|t| {
+                t.iter()
+                    .find(|t| t.id == *id)
+                    .map(|t| (t.workspace, t.host))
+            })
+        })
+        .filter(|h| {
+            let new = !seen.contains(h);
+            seen.push(*h);
+            new
+        })
+        .map(|(ws, host)| {
+            crate::approvals::Item::new(
+                ws,
+                host,
+                opnterm_web_core::proto::approvals::ActionKind::Snippet,
+                &format!("Run snippet {name}"),
+            )
+            .text(text)
+            .again(Again::Snippet { snippet })
+        })
+        .collect();
+    leptos::task::spawn_local(async move {
+        match crate::approvals::gate(ctx, items).await {
+            Ok(approved) => {
+                crate::approvals::ran(ctx, approved);
+                go();
+            }
+            Err(why) => say(why),
+        }
+    });
+}
+
 pub(crate) fn typed_again(
     ctx: Ctx,
     ids: &[u32],
@@ -438,7 +489,10 @@ pub fn SnippetsPanel() -> impl IntoView {
         let count = plan.send_to.len();
         let needs_confirm = plan.needs_confirm;
         let question = format!("Send \u{201c}{name}\u{201d} to {count} tabs?");
-        let go = move || {
+        let ids: Vec<u32> = plan.send_to.iter().map(|t| t.0 as u32).collect();
+        let held_text = text.clone();
+        let held_name = name.clone();
+        let send_now = move || {
             let sent: Vec<u32> = plan
                 .send_to
                 .iter()
@@ -456,6 +510,11 @@ pub fn SnippetsPanel() -> impl IntoView {
                 crate::run_book::log(ctx, e);
             }
             say(send_summary(sent.len(), plan.skipped_disconnected));
+        };
+        let go = move || {
+            when_approved(
+                ctx, terms, &ids, &held_name, &held_text, snippet, say, send_now,
+            )
         };
         if needs_confirm {
             let q = Ask::new(
@@ -650,7 +709,17 @@ pub fn SnippetsPanel() -> impl IntoView {
                                     }
                                     remember_dest(n.id, &to);
                                     naming.set(None);
-                                    save_from(n.clone(), p, d);
+                                    let ids: Vec<u32> = terms.bench.with_untracked(|b| {
+                                        plan_send(b, target.get_untracked(), &|t| terms.has_session(t.0 as u32))
+                                    })
+                                    .send_to
+                                    .iter()
+                                    .map(|t| t.0 as u32)
+                                    .collect();
+                                    let held = n.clone();
+                                    when_approved(ctx, terms, &ids, &n.name, &n.text, n.id, say, move || {
+                                        save_from(held, p, d)
+                                    });
                                 }
                             >
                                 <strong>{format!("Save the output of {title}")}</strong>

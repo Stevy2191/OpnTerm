@@ -27,6 +27,7 @@ use opnterm_web_core::core::docker::{
 };
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::run_history::{Again, RunKind};
+use opnterm_web_core::proto::approvals::ActionKind;
 use opnterm_web_core::session::{self, CommandConn, Net};
 
 use crate::app::Ctx;
@@ -440,6 +441,10 @@ impl Dk {
     ) {
         self.busy.set(true);
         self.note.set(Some((working, false)));
+        // A rule may hold it until someone approves (#110).
+        let item =
+            crate::approvals::Item::new(self.workspace, self.host, ActionKind::Docker, &title)
+                .again(again.clone());
         let mut entry = crate::run_book::action(
             self.ctx,
             RunKind::Docker,
@@ -449,9 +454,18 @@ impl Dk {
             Some(again),
         );
         leptos::task::spawn_local(async move {
+            let approved = match crate::approvals::gate(self.ctx, vec![item]).await {
+                Ok(ids) => ids,
+                Err(why) => {
+                    self.note.set(Some((why, true)));
+                    self.busy.set(false);
+                    return;
+                }
+            };
             let Some(r) = self.run(make).await else {
                 return;
             };
+            crate::approvals::ran(self.ctx, approved);
             entry.action_result(&r, opnterm_web_core::browser::unix_ms());
             crate::run_book::log(self.ctx, entry);
             self.note.set(Some(match r {

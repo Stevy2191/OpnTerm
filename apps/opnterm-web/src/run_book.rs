@@ -236,7 +236,35 @@ pub(crate) async fn set_server_tunnels(
         e.detail = texts.join(", ");
         e
     });
-    let r = opnterm_web_core::server::set_tunnels(net, host, forwards).await;
+    // Starting tunnels may wait for approval (#110); stopping them never.
+    let mut approved = Vec::new();
+    if let (Some(ws), false) = (ws, forwards.is_empty()) {
+        let item = crate::approvals::Item::new(
+            ws,
+            opnterm_web_core::core::ids::HostId(host),
+            opnterm_web_core::proto::approvals::ActionKind::Tunnel,
+            "Tunnels on the server",
+        )
+        .detail(&texts.join(", "))
+        .again(Again::ServerTunnels {
+            forwards: texts.clone(),
+        });
+        match crate::approvals::gate(ctx, vec![item]).await {
+            Ok(ids) => approved = ids,
+            Err(why) => {
+                if let Some(mut e) = entry {
+                    e.action_ended(Some(&why), browser::unix_ms());
+                    log(ctx, e);
+                }
+                return Err(why);
+            }
+        }
+    }
+    let r =
+        opnterm_web_core::server::set_tunnels(net, host, forwards, approved.first().copied()).await;
+    if r.is_ok() {
+        crate::approvals::ran(ctx, approved);
+    }
     if let Some(mut e) = entry {
         e.action_ended(r.as_ref().err().map(String::as_str), browser::unix_ms());
         log(ctx, e);

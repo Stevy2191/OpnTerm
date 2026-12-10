@@ -30,7 +30,7 @@ desktop app and the web page to offer the same features.
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
 | #111 ntfy push | **Done.** Server notice log and push through ntfy, the web page (bell, Notifications, settings, admin), the desktop (system notifications, push choices) and the phone (Settings > Notifications, UnifiedPush, links); docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
-| #110 approvals | Phases 1-2 of 5 done: server, proto, sealing, rule matching, the sync client and the desktop. Next: web page, phone, docs. Decisions below. |
+| #110 approvals | Phases 1-3 of 5 done: server, proto, sealing, rule matching, the sync client, the desktop and the web page. Next: phone, docs. Decisions below. |
 | #113, #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -258,6 +258,18 @@ Plan: `~/Documents/OpnTerm-plans/110-approvals-plan.md` (contributor's notes).
     the Server tab. Run history shows requests.
   - Not checked here: the GPUI screens and real notifications (clicking one does not
     open the view: the notification code has no click handler).
+- Web page (phase 3):
+  - `opnterm-web-core` `approvals.rs` (the logic, unit-tested), `opnterm-web`
+    `approvals.rs` (runner and gate, as on the desktop) and `approvals_view.rs` (Server
+    page: Approvals, Rules; Admin > Activity > Approval rules). The inbox and the last
+    rules read are kept in the browser under `approvals:{user}`, sealed with the account
+    key, so a held action stays held after a reload.
+  - Wired: snippets (Send, Send and save output), scripts, Run again, Docker, Services,
+    terminals (server sessions get the approval in `StartRequest`), Files (`open_sftp`),
+    server tunnels. Not held: image paste over SFTP (the server refuses it when Files
+    is held on a kept host), reconnects, quick hosts, attaching to a running session.
+  - `opnterm://approvals` opens Approvals; requests show in Run history. Browser test
+    `tests/web/w35_approvals.py`. Bundle budget 3008 -> 3136 KiB (3100 KiB gzipped).
 
 ### #111: decisions and where the code is
 

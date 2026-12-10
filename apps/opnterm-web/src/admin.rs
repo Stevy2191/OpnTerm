@@ -215,6 +215,7 @@ pub(crate) fn ServerSection(which: Server) -> impl IntoView {
                     <Logs />
                     <h3 class="settings-sub">"Tunnels"</h3>
                     <Tunnels />
+                    <crate::approvals_view::RuleLog />
                 }
                 .into_any(),
                 Server::Backups => view! { <Backups /> }.into_any(),

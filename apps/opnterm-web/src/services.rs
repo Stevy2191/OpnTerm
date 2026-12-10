@@ -423,21 +423,40 @@ impl Sv {
         self.busy.set(true);
         self.note
             .set(Some((format!("{}\u{2026}", action.label()), false)));
+        let title = format!("{} {}", action.label(), s.name());
+        let again = Again::Service {
+            unit: s.unit.clone(),
+            action,
+        };
+        // A rule may hold it until someone approves (#110).
+        let item = crate::approvals::Item::new(
+            self.workspace,
+            self.host,
+            opnterm_web_core::proto::approvals::ActionKind::Service,
+            &title,
+        )
+        .again(again.clone());
         let mut entry = crate::run_book::action(
             self.ctx,
             RunKind::Service,
-            &format!("{} {}", action.label(), s.name()),
+            &title,
             self.workspace,
             self.host,
-            Some(Again::Service {
-                unit: s.unit.clone(),
-                action,
-            }),
+            Some(again),
         );
         leptos::task::spawn_local(async move {
+            let approved = match crate::approvals::gate(self.ctx, vec![item]).await {
+                Ok(ids) => ids,
+                Err(why) => {
+                    self.note.set(Some((why, true)));
+                    self.busy.set(false);
+                    return;
+                }
+            };
             let Some(r) = self.run(cmd).await else {
                 return;
             };
+            crate::approvals::ran(self.ctx, approved);
             entry.action_result(&r, opnterm_web_core::browser::unix_ms());
             crate::run_book::log(self.ctx, entry);
             self.note.set(Some(match r {

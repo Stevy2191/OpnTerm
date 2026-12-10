@@ -1005,6 +1005,21 @@ fn open_host_as(
                 return;
             }
         }
+        // A rule may hold opening a terminal until someone approves (#110).
+        let item = crate::approvals::Item::new(
+            workspace,
+            host,
+            opnterm_web_core::proto::approvals::ActionKind::Terminal,
+            "Open a terminal",
+        )
+        .detail(p.run.as_deref().unwrap_or_default());
+        let approved = match crate::approvals::gate(ctx, vec![item]).await {
+            Ok(ids) => ids,
+            Err(why) => {
+                ctx.error.set(Some(why));
+                return;
+            }
+        };
         let tab = Tab {
             id: 0,
             title: title.unwrap_or_else(|| p.target.name.clone()),
@@ -1022,6 +1037,9 @@ fn open_host_as(
         // The terminal view starts the connection once it is on the page.
         terms.add_tab(tab, place, |id| {
             PENDING.with(|m| m.borrow_mut().insert(id, p));
+            if !approved.is_empty() {
+                APPROVED.with(|m| m.borrow_mut().insert(id, approved));
+            }
         });
     });
 }
@@ -1085,7 +1103,7 @@ fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'stat
     });
     leptos::task::spawn_local(async move {
         let opened = if p.server_sessions.is_on() {
-            match server::open_sftp(&net, &p, ask.clone()).await {
+            match server::open_sftp(&net, &p, ask.clone(), None).await {
                 Ok(Ok(c)) => Ok(c),
                 Ok(Err(_)) => session::open_sftp(&net, &p, ask).await,
                 Err(e) => Err(e),
@@ -1114,6 +1132,10 @@ fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'stat
 thread_local! {
     /// Plans of tabs whose terminal is not on the page yet.
     static PENDING: std::cell::RefCell<HashMap<u32, ConnectPlan>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Approved requests (#110) of tabs not connected yet: used by their
+    /// first connection only.
+    static APPROVED: std::cell::RefCell<HashMap<u32, Vec<uuid::Uuid>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -1220,8 +1242,16 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
         .iter()
         .find(|t| t.id == id)
         .and_then(|t| t.server);
+    let approved = APPROVED
+        .with(|m| m.borrow_mut().remove(&id))
+        .unwrap_or_default();
     leptos::task::spawn_local(async move {
-        match open_somewhere(&net, &p, size, ask, events, terms, id, server).await {
+        let approval = approved.first().copied();
+        let r = open_somewhere(&net, &p, size, ask, events, terms, id, server, approval).await;
+        if r.is_ok() {
+            crate::approvals::ran(ctx, approved);
+        }
+        match r {
             Ok(s) => {
                 let still_open = terms
                     .live
@@ -1344,6 +1374,7 @@ async fn open_somewhere(
     terms: Terms,
     id: u32,
     server: Option<uuid::Uuid>,
+    approval: Option<uuid::Uuid>,
 ) -> Result<session::Session, String> {
     if let Some(sid) = server {
         match server::attach(net, sid, size, events.clone()).await {
@@ -1392,7 +1423,7 @@ async fn open_somewhere(
         }
     }
     if p.server_sessions.is_on() {
-        match server::start(net, p, Kind::Terminal, Some(size), &ask).await? {
+        match server::start(net, p, Kind::Terminal, Some(size), &ask, approval).await? {
             StartOutcome::Running(r) => {
                 set_server(terms, id, Some(r.id));
                 return server::attach(net, r.id, size, events)

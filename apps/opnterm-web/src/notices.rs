@@ -164,6 +164,8 @@ fn follow(ctx: Ctx, n: &Notice) {
         crate::runs::open(ctx, None);
     } else if l == link::ACCOUNT {
         ctx.settings(crate::settings::Section::Account);
+    } else if l == link::APPROVALS {
+        crate::server_page::open(ctx);
     }
 }
 

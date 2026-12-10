@@ -494,6 +494,7 @@ impl Ctx {
         crate::runs::load(self);
         crate::run_book::kick(self);
         crate::notices::kick(self);
+        crate::approvals::kick(self);
     }
 
     pub(crate) async fn sync(self) {
@@ -511,6 +512,7 @@ impl Ctx {
                     .set((!codes.is_empty()).then(|| rejected_text(&codes)));
                 self.put_back(a);
                 crate::notices::kick(self);
+                crate::approvals::kick(self);
             }
             Err(e) if a.is_signed_out() || e.is_signed_out() => {
                 self.forget(a).await;
@@ -528,6 +530,7 @@ impl Ctx {
     pub(crate) fn lock(&self) {
         self.clear_clipboard_now();
         self.reset_view();
+        crate::approvals::locked();
         self.shown.set_value(None);
         match self
             .account
@@ -706,6 +709,7 @@ impl Ctx {
         browser::remove(&cache_key(a.user().id)).await;
         crate::runs::forget(a.user().id).await;
         crate::notices::forget();
+        crate::approvals::forget(a.user().id).await;
         drop(a);
         self.clear_clipboard_now();
         self.reset_view();
@@ -822,6 +826,8 @@ fn watch_activity(ctx: Ctx) {
     crate::run_book::start(ctx);
     // Notifications (#111): read every minute while unlocked.
     crate::notices::start(ctx);
+    // Approvals (#110): read every minute while unlocked.
+    crate::approvals::start(ctx);
     // Changes from other devices, as the apps pick them up (every minute
     // while unlocked).
     set_interval(
@@ -949,6 +955,7 @@ pub fn App() -> impl IntoView {
             </Show>
             <crate::modal::Dialogs />
             <crate::toast::Toast />
+            <crate::approvals_view::WaitingBar />
             <crate::frame::MenuView />
             <Questions />
             <crate::join::TwoFactorDialog />

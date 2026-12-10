@@ -17,6 +17,7 @@ use opnterm_web_core::core::ids::{HostId, ScriptId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::run_book::{AgainLookup, AgainPlan, again_plan};
 use opnterm_web_core::core::run_history::{Again, RunEntry, RunKind};
 use opnterm_web_core::core::snippets::{placeholders, render, to_wire};
+use opnterm_web_core::proto::approvals::ActionKind;
 use opnterm_web_core::session::{self, Net};
 use opnterm_web_core::view::VaultView;
 
@@ -141,7 +142,26 @@ fn act(ctx: Ctx, title: String, ws: WorkspaceId, host: HostId, again: Again) {
     };
     ctx.note.set(Some(format!("{title}\u{2026}")));
     let ask = page_ask(ctx, ctx.terms, ws, 0);
+    // A rule may hold it until someone approves (#110).
+    let item = crate::approvals::Item::new(
+        ws,
+        host,
+        match kind {
+            RunKind::Service => ActionKind::Service,
+            _ => ActionKind::Docker,
+        },
+        &title,
+    )
+    .again(again.clone());
     leptos::task::spawn_local(async move {
+        let approved = match crate::approvals::gate(ctx, vec![item]).await {
+            Ok(ids) => ids,
+            Err(why) => {
+                ctx.note.set(Some(why));
+                return;
+            }
+        };
+        crate::approvals::ran(ctx, approved);
         let c = match session::open_commands(&n, &p, ask).await {
             Ok(c) => c,
             Err(e) => return finish(ctx, entry, Err(e)),
@@ -255,6 +275,43 @@ pub(crate) fn snippet(ctx: Ctx, ws: WorkspaceId, id: SnippetId, hosts: Vec<HostI
         false,
     );
     ask_then(q, move || {
+        // A rule may hold it until someone approves (#110).
+        let items: Vec<crate::approvals::Item> = hosts
+            .iter()
+            .map(|h| {
+                crate::approvals::Item::new(
+                    ws,
+                    *h,
+                    ActionKind::Snippet,
+                    &format!("Run snippet {}", sn.name),
+                )
+                .text(&sn.body)
+                .again(Again::Snippet { snippet: id })
+            })
+            .collect();
+        leptos::task::spawn_local(async move {
+            match crate::approvals::gate(ctx, items).await {
+                Ok(ids) => {
+                    crate::approvals::ran(ctx, ids);
+                    send_snippet(ctx, ws, id, sn, hosts, asks);
+                }
+                Err(why) => ctx.note.set(Some(why)),
+            }
+        });
+    });
+}
+
+/// Types snippet `sn` into a terminal on each of `hosts` (opened when
+/// none is), once approved.
+fn send_snippet(
+    ctx: Ctx,
+    ws: WorkspaceId,
+    id: SnippetId,
+    sn: opnterm_web_core::core::model::Snippet,
+    hosts: Vec<HostId>,
+    asks: bool,
+) {
+    {
         let text = (!asks)
             .then(|| render(&sn.body, &std::collections::BTreeMap::new()).ok())
             .flatten();
@@ -299,5 +356,5 @@ pub(crate) fn snippet(ctx: Ctx, ws: WorkspaceId, id: SnippetId, hosts: Vec<HostI
             let ids: Vec<u32> = tabs.iter().filter_map(|(_, t)| *t).collect();
             crate::snippets::typed_again(ctx, &ids, &name, id, &bytes, hosts.len());
         });
-    });
+    }
 }

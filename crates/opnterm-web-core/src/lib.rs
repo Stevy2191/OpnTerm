@@ -9,6 +9,8 @@
 //!   15 s timeout (60 s to start a server session), size cap).
 //! - [`account`]: sign-in, sync, lock and unlock.
 //! - [`anim`]: the sign-in animations, and which one plays.
+//! - [`approvals`]: approvals (#110): which rules hold an action, and
+//!   whether a held one may run.
 //! - [`join`]: creating an account in this tab (first set-up, invites),
 //!   and two-factor set-up.
 //! - [`cache`]: the encrypted items, kept between visits.
@@ -38,6 +40,7 @@
 
 pub mod account;
 pub mod anim;
+pub mod approvals;
 pub mod backup;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;

@@ -731,21 +731,44 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
         };
         sudo_password.set(String::new());
         error.set(None);
-        let id = start(
-            ctx,
-            Live {
-                workspace: ws,
-                script,
-                hosts,
-                values: vals,
-                sudo: with_sudo,
-                sudo_password: (with_sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
-                parallel: parallel.get_untracked(),
-                stop: Stop::default(),
-                destination,
-            },
-        );
-        on_started(id);
+        // A rule may hold it until someone approves (#110).
+        let items: Vec<crate::approvals::Item> = hosts
+            .iter()
+            .map(|h| {
+                crate::approvals::Item::new(
+                    ws,
+                    *h,
+                    opnterm_web_core::proto::approvals::ActionKind::Snippet,
+                    &format!("Run script {}", script.name),
+                )
+                .text(&script.body)
+            })
+            .collect();
+        leptos::task::spawn_local(async move {
+            let approved = match crate::approvals::gate(ctx, items).await {
+                Ok(ids) => ids,
+                Err(why) => {
+                    error.set(Some(why));
+                    return;
+                }
+            };
+            crate::approvals::ran(ctx, approved);
+            let id = start(
+                ctx,
+                Live {
+                    workspace: ws,
+                    script,
+                    hosts,
+                    values: vals,
+                    sudo: with_sudo,
+                    sudo_password: (with_sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
+                    parallel: parallel.get_untracked(),
+                    stop: Stop::default(),
+                    destination,
+                },
+            );
+            on_started(id);
+        });
     };
     view! {
         <section class="run-new" id="run-new">
@@ -1025,7 +1048,9 @@ pub(crate) fn RunsPage() -> impl IntoView {
         let local = hist.get().runs;
         let book = crate::run_book::runs();
         let sc = sched.get();
-        merged(&[&local, &book, &sc])
+        // Approval requests (#110), as the apps show them.
+        let asked = crate::approvals::entries();
+        merged(&[&local, &book, &sc, &asked])
             .into_iter()
             .cloned()
             .collect::<Vec<RunEntry>>()

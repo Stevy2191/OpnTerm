@@ -171,6 +171,9 @@ pub(crate) fn ServerButton() -> impl IntoView {
     let on = ctx.on_server;
     let current = move || ctx.terms.active.get().is_none() && ctx.pane.get() == Pane::Server;
     let count = move || on.running_count();
+    // Requests waiting for this person's vote (#110).
+    let approvals = crate::approvals::waiting_count;
+    let has_approvals = RwSignal::from(crate::approvals::supported());
     let title = move || match (count(), on.running_of()) {
         (0, _) | (_, None) => {
             "Server: sessions, kept hosts and scheduled snippets on the server".to_string()
@@ -178,7 +181,7 @@ pub(crate) fn ServerButton() -> impl IntoView {
         (_, Some(of)) => format!("Server: {of} on the server"),
     };
     view! {
-        <Show when=move || on.offered()>
+        <Show when=move || on.offered() || has_approvals.get()>
             <button
                 type="button"
                 class="titlebar-btn server-toggle"
@@ -192,6 +195,15 @@ pub(crate) fn ServerButton() -> impl IntoView {
                 <span class="server-label">"Server"</span>
                 <Show when=move || count() != 0>
                     <span class="badge server-count">{count}</span>
+                </Show>
+                <Show when=move || approvals() != 0>
+                    <span
+                        class="badge approvals-count"
+                        id="approvals-count"
+                        title="Waiting for your approval"
+                    >
+                        {approvals}
+                    </span>
                 </Show>
             </button>
         </Show>
@@ -305,6 +317,7 @@ pub(crate) fn ServerPage() -> impl IntoView {
                      Settings, Server sessions."
                 </p>
             </Show>
+            <crate::approvals_view::ApprovalsSection />
             <div class="server-cards">
                 {card(ListChoice::Running)}
                 {card(ListChoice::Kept)}

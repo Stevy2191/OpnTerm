@@ -103,12 +103,14 @@ pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String
 /// Hands `plan`'s host to the server and starts a session of `kind` there.
 /// A host key the server saw for the first time is asked about here, as
 /// when connecting from the tab, and the start tried once more with it.
+/// `approval`: an approved request (#110), for a host a rule holds.
 pub async fn start(
     net: &Net,
     plan: &ConnectPlan,
     kind: Kind,
     size: Option<TermSize>,
     ask: &Rc<dyn Ask>,
+    approval: Option<Uuid>,
 ) -> Result<StartOutcome, String> {
     let pinned = pinned_or_pin(net).await;
     let mut plan = plan.clone();
@@ -131,7 +133,7 @@ pub async fn start(
                 command: plan.command(),
                 level: plan.level(),
                 metrics: plan.metrics,
-                approval: None,
+                approval,
             },
         )
         .await;
@@ -344,13 +346,15 @@ pub async fn attach(
 
 /// Starts a Files session for `plan`'s host on the server and opens SFTP
 /// on it. `Ok(None)`: the server can't run it (why in the string), so the
-/// tab connects as usual.
+/// tab connects as usual. `approval`: an approved request (#110), for a
+/// host a rule holds.
 pub async fn open_sftp(
     net: &Net,
     plan: &ConnectPlan,
     ask: Rc<dyn Ask>,
+    approval: Option<Uuid>,
 ) -> Result<Result<SftpConn, String>, String> {
-    let running = match start(net, plan, Kind::Files, None, &ask).await? {
+    let running = match start(net, plan, Kind::Files, None, &ask, approval).await? {
         StartOutcome::Running(r) => r,
         // Files connect as usual, even at the limit.
         StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => return Ok(Err(why)),
@@ -503,15 +507,15 @@ pub async fn forget(net: &Net, host: Uuid) -> Result<(), String> {
         .map_err(|e| e.user_message())
 }
 
+/// Sets `host`'s tunnels on the server; `approval`: an approved request
+/// (#110), for a host a rule holds.
 pub async fn set_tunnels(
     net: &Net,
     host: Uuid,
     forwards: Vec<opnterm_proto::level2::TunnelForward>,
+    approval: Option<Uuid>,
 ) -> Result<(), String> {
-    let req = opnterm_proto::level2::TunnelRequest {
-        forwards,
-        approval: None,
-    };
+    let req = opnterm_proto::level2::TunnelRequest { forwards, approval };
     opnterm_sync::level2::set_tunnels(&net.client, &net.shared, host, &req)
         .await
         .map(|_| ())
