@@ -243,17 +243,35 @@ async fn open_ws(
             let _ = tx.unbounded_send(msg);
         })
     };
+    // Returned once the socket is open (or has closed, which `rx` then
+    // says): a send while it is still connecting would fail, and SFTP
+    // sends its first message straight away.
+    let (open_tx, open_rx) = futures::channel::oneshot::channel::<()>();
+    let open_tx = Rc::new(RefCell::new(Some(open_tx)));
+    let opened = move |o: &Rc<RefCell<Option<futures::channel::oneshot::Sender<()>>>>| {
+        if let Some(t) = o.borrow_mut().take() {
+            let _ = t.send(());
+        }
+    };
+    let on_open = {
+        let o = open_tx.clone();
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| opened(&o))
+    };
     let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| {
         let _ = tx.unbounded_send(Incoming::Closed(e.code(), e.reason()));
         tx.close_channel();
+        opened(&open_tx);
     });
+    ws.set_onopen(Some(on_open.as_ref().unchecked_ref()));
     ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
-    Ok((ws, rx, Handlers(on_message, on_close)))
+    let _ = open_rx.await;
+    Ok((ws, rx, Handlers(on_open, on_message, on_close)))
 }
 
 /// Keeps the WebSocket's handlers alive for as long as it is used.
 struct Handlers(
+    #[allow(dead_code)] Closure<dyn FnMut(web_sys::Event)>,
     #[allow(dead_code)] Closure<dyn FnMut(MessageEvent)>,
     #[allow(dead_code)] Closure<dyn FnMut(CloseEvent)>,
 );

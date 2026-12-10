@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin w23_signin_passkey w24_quick_connect w25_palette w26_clipboard w27_account_unlock w28_services w29_docker w30_scripts w31_runs w32_destinations w33_history w34_notifications w35_approvals)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin w23_signin_passkey w24_quick_connect w25_palette w26_clipboard w27_account_unlock w28_services w29_docker w30_scripts w31_runs w32_destinations w33_history w34_notifications w35_approvals w36_files_server)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -70,10 +70,11 @@ for t in "${TESTS[@]}"; do
   if [ "$t" = w7_passkey ] || [ "$t" = w23_signin_passkey ] || [ "$t" = w26_clipboard ] || [ "$t" = w27_account_unlock ]; then host=localhost; fi
   url="http://$host:$port"
   secret="$(head -c 32 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')"
-  # Server sessions (w17_dead_ends's tunnels, w21_metrics's monitoring)
+  # Server sessions (w17_dead_ends's tunnels, w21_metrics's monitoring,
+  # w36_files_server's Files)
   # and unlock with the account (w27_account_unlock) need their own key.
   sessions_key=""
-  if [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ] || [ "$t" = w27_account_unlock ]; then sessions_key="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; fi
+  if [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ] || [ "$t" = w27_account_unlock ] || [ "$t" = w36_files_server ]; then sessions_key="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"; fi
   OPNTERM_SESSIONS_KEY="$sessions_key" OPNTERM_DATA="$data" OPNTERM_PORT="$port" OPNTERM_SECRET_KEY="$secret" OPNTERM_PUBLIC_URL="$url" \
     OPNTERM_WEB_DIR="$WEB" OPNTERM_RELAY_ALLOW=127.0.0.1/32 "$SERVER" >"$data/server.log" 2>&1 &
   pid=$!
@@ -96,7 +97,7 @@ for t in "${TESTS[@]}"; do
     OPNTERM_TEMP_PASSWORD="$(OPNTERM_DATA="$data" OPNTERM_SECRET_KEY="$secret" "$SERVER" create-admin --username Admin --email admin@example.com |
       sed -n 's/^temporary password: //p')"
     export OPNTERM_TEMP_PASSWORD
-  elif [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ]; then
+  elif [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ] || [ "$t" = w36_files_server ]; then
     # Tunnels and monitoring need server sessions, off in the other tests.
     OPNTERM_SEED_SERVER_SESSIONS=1 "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
   else
