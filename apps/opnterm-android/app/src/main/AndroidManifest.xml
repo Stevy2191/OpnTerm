@@ -48,6 +48,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="opnterm" android:host="link" />
             </intent-filter>
+            <!-- A server notification's link (#111): a host, Run history, the account, notifications. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="opnterm" android:host="host" />
+                <data android:scheme="opnterm" android:host="runs" />
+                <data android:scheme="opnterm" android:host="account" />
+                <data android:scheme="opnterm" android:host="notices" />
+            </intent-filter>
             <!-- Share > OpnTerm: an image is pasted into a host's terminal. -->
             <intent-filter android:label="Paste in a terminal">
                 <action android:name="android.intent.action.SEND" />
@@ -60,6 +70,15 @@
         <receiver
             android:name=".update.InstallReceiver"
             android:exported="false" />
+
+        <!-- Notifications pushed through UnifiedPush (the ntfy app), #111. -->
+        <service
+            android:name=".notify.OpnTermPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".session.SessionService"

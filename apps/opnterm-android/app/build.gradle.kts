@@ -152,6 +152,8 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     // Passkey sign-in to a server (Android 14+: the system's passkey providers, no Play services).
     implementation("androidx.credentials:credentials:1.5.0")
+    // Notifications pushed through the ntfy app (#111). Apache-2.0, no Play services.
+    implementation("org.unifiedpush.android:connector:3.1.2")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

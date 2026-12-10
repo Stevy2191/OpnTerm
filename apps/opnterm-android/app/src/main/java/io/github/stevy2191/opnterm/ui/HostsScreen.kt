@@ -110,6 +110,14 @@ fun HostsScreen(state: AppState) {
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     val editing = editingId?.let { id -> hosts.find { it.id == id } }
     var adding by rememberSaveable { mutableStateOf(false) }
+    // A server notification's link (#111): open that host.
+    val openHost by state.openHost.collectAsStateWithLifecycle()
+    LaunchedEffect(openHost, hosts) {
+        val id = openHost ?: return@LaunchedEffect
+        if (hosts.isEmpty()) return@LaunchedEffect
+        if (hosts.any { it.id == id }) editingId = id
+        state.takeOpenHost()
+    }
     var deleting by remember { mutableStateOf<List<HostInfo>>(emptyList()) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     val pinned by state.pinned.collectAsStateWithLifecycle()

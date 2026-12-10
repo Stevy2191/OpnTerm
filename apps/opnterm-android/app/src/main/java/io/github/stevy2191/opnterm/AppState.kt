@@ -69,6 +69,10 @@ sealed interface Screen {
     data class Runs(val scriptId: String?) : Screen
     /** Backup destinations (#21); Back returns to Tools. */
     data object Destinations : Screen
+    /** Settings > Notifications (#111); Back returns to Settings. */
+    data object Notifications : Screen
+    /** The servers' notifications, newest first (#111). */
+    data object Notices : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */
@@ -329,8 +333,60 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (core.isUnlocked()) go(Screen.Servers)
     }
 
-    /** Home, or Servers when a Link a phone link is waiting. */
-    private fun afterUnlock(): Screen = if (_pendingPair.value != null) Screen.Servers else Screen.Home
+    /** Home, Servers when a Link a phone link is waiting, or a notification's link. */
+    private fun afterUnlock(): Screen {
+        if (_pendingPair.value != null) return Screen.Servers
+        val link = pendingLink?.also { pendingLink = null } ?: return Screen.Home
+        return linkScreen(Uri.parse(link)) ?: Screen.Home
+    }
+
+    /** A notification's link opened while the vault was locked (#111). */
+    private var pendingLink: String? = null
+
+    /** A host to open in Hosts, from a notification's link (#111). */
+    private val _openHost = MutableStateFlow<String?>(null)
+    val openHost: StateFlow<String?> = _openHost.asStateFlow()
+
+    fun takeOpenHost() {
+        _openHost.value = null
+    }
+
+    /**
+     * An opnterm:// link: opnterm://link (Link a phone), or a server
+     * notification's (#111) opnterm://host/<id>, runs, account or notices.
+     */
+    fun openLink(text: String) {
+        val uri = runCatching { Uri.parse(text) }.getOrNull() ?: return
+        if (uri.scheme != "opnterm") return
+        if (uri.host == "link") {
+            openPairLink(text)
+            return
+        }
+        if (!core.isUnlocked()) {
+            pendingLink = text
+            return
+        }
+        linkScreen(uri)?.let { go(it) }
+    }
+
+    private fun linkScreen(uri: Uri): Screen? = when (uri.host) {
+        "host" -> uri.pathSegments.firstOrNull()?.let {
+            _openHost.value = it
+            Screen.Hosts
+        }
+        "runs" -> Screen.Runs(null)
+        "account" -> Screen.Servers
+        "notices" -> Screen.Notices
+        else -> null
+    }
+
+    /** Server notifications not looked at yet (#111). */
+    private val _unreadNotices = MutableStateFlow(0)
+    val unreadNotices: StateFlow<Int> = _unreadNotices.asStateFlow()
+
+    fun reloadUnreadNotices() {
+        viewModelScope.launch(Dispatchers.IO) { _unreadNotices.value = core.unreadNotices().toInt() }
+    }
 
     fun takePair() {
         _pendingPair.value = null
@@ -657,6 +713,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val changed = withContext(Dispatchers.IO) { core.syncServers() }
+                // New server notifications (#111), except from servers that
+                // push them through UnifiedPush; then an endpoint not sent yet.
+                withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    core.takeNewNotices().forEach { io.github.stevy2191.opnterm.notify.Notifier.show(app, it.title, it.link) }
+                    _unreadNotices.value = core.unreadNotices().toInt()
+                    io.github.stevy2191.opnterm.notify.UnifiedPushSetup.flush(app, core)
+                }
                 withContext(Dispatchers.Default) {
                     _servers.value = core.linkedServers()
                     if (core.isUnlocked()) followAccountLook()

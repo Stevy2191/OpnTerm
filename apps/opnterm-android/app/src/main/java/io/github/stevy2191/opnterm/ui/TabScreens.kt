@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
@@ -262,6 +263,15 @@ fun SettingsScreen(state: AppState) {
                         else -> "${servers.size} servers"
                     },
                 ) { state.go(Screen.Servers) }
+            }
+            item {
+                val unread by state.unreadNotices.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) { state.reloadUnreadNotices() }
+                Row(
+                    Icons.Filled.Notifications,
+                    "Notifications",
+                    if (unread > 0) "$unread new" else "Push from your servers through ntfy",
+                ) { state.go(Screen.Notifications) }
             }
             item { Section("Security") }
             item { Row(Icons.Filled.Lock, "Lock now", "Open sessions keep running") { state.lock() } }

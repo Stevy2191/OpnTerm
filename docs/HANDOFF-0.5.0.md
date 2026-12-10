@@ -29,7 +29,7 @@ desktop app and the web page to offer the same features.
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
-| #111 ntfy push | **In progress.** Phase 1 (server and proto: the notice log, each user's settings, the admin's ntfy settings, the pusher and the event hooks) and phase 2 (web page and desktop) done; next: phase 3 phone (with UnifiedPush), phase 4 docs. Decisions below. |
+| #111 ntfy push | **In progress.** Phase 1 (server and proto: the notice log, each user's settings, the admin's ntfy settings, the pusher and the event hooks) phase 2 (web page and desktop) and phase 3 (phone, with UnifiedPush) done; next: phase 4 docs and "Closes #111". Decisions below. |
 | #113, #110 (needs #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -247,6 +247,25 @@ desktop app and the web page to offer the same features.
     notifications from the server", on by default; `notices-<account>.json`) and
     `workspace_settings/push.rs` (the user's topic, kinds, privacy and Send test). No
     list of notices on the desktop; admin push settings are on the web page.
+- Phone (phase 3):
+  - `opnterm-mobile` `notices.rs`: an inbox per account (`notices-<account>.json`, read
+    in each account's sync round), push choices per server, Send test, a new topic,
+    `set_unified_push`, `pushed_notice` (reads what the server posts to the UnifiedPush
+    endpoint; only `opnterm://` links are kept).
+  - Kotlin: `ui/NotificationsScreen.kt` (Settings > Notifications: a card per server,
+    Subscribe in the ntfy app with `ntfy://<server>/<topic>`, kinds, privacy, Send test,
+    Receive in OpnTerm; the notices list), `notify/OpnTermPushService.kt` and
+    `notify/UnifiedPushSetup.kt` (UnifiedPush connector 3.1.2, the ntfy app as
+    distributor; the endpoint goes to each server with push on), `notify/Notifier.kt`
+    (a "Server notifications" channel). Links `opnterm://host/<id>`, `runs`,
+    `account` and `notices` open the host, Run history, Servers and the list; one
+    opened while locked waits for the unlock.
+  - While the app runs, new notices from a sync show as notifications, except for
+    servers that push through UnifiedPush (nothing shows twice).
+  - Not checked here: the Kotlin builds only in CI. The server posts UnifiedPush
+    messages unencrypted (not RFC 8291); the code takes the connector to hand those to
+    `onMessage` with `decrypted = false`, which its docs imply but do not say. Needs a
+    try on a phone with the ntfy app.
 
 ## Release 0.5.0 (only when every issue is closed)
 

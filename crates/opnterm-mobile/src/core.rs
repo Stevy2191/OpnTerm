@@ -140,6 +140,8 @@ pub struct Core {
     runs: Mutex<crate::runs::Runs>,
     /// Server accounts' run history (#108).
     pub(crate) books: Mutex<crate::run_book::Books>,
+    /// Server accounts' notices (#111).
+    pub(crate) inboxes: Mutex<crate::notices::Inboxes>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -333,6 +335,7 @@ impl Core {
             quick_hosts: Mutex::default(),
             runs: Mutex::new(crate::runs::Runs::new(dir)),
             books: Mutex::default(),
+            inboxes: Mutex::default(),
         }))
     }
 

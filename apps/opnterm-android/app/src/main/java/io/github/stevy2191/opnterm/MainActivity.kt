@@ -65,9 +65,10 @@ class MainActivity : FragmentActivity() {
 
     /** Images shared to OpnTerm: pasted into a host's terminal (#94). */
     private fun receive(intent: Intent?) {
-        // opnterm://link?server=…: the server's Link a phone code.
+        // opnterm://link?server=…: the server's Link a phone code; other
+        // opnterm:// links come from server notifications (#111).
         if (intent?.action == Intent.ACTION_VIEW) {
-            intent.dataString?.let { state.openPairLink(it) }
+            intent.dataString?.let { state.openLink(it) }
             return
         }
         val uris: List<Uri> = when (intent?.action) {

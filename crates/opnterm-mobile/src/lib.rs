@@ -17,6 +17,7 @@ mod hosts_about;
 mod keys;
 mod look;
 mod networks;
+mod notices;
 mod quick;
 mod run_book;
 mod runs;

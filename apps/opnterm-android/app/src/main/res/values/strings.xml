@@ -3,4 +3,5 @@
 <resources>
     <string name="app_name">OpnTerm</string>
     <string name="sessions_channel">Open sessions</string>
+    <string name="notices_channel">Server notifications</string>
 </resources>
