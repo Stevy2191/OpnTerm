@@ -566,6 +566,41 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sent when the server is back; a server older than 0.5.0 keeps none, and the runs
   stay on the device.
 
+**Notifications and push with ntfy** (#111)
+- The server tells you about: hosts it monitors itself (level 2) needing attention and
+  getting back to normal, a scheduled snippet that failed, a new sign-in to your
+  account (with the device's name), two-factor turned on or off (or reset by an
+  admin), passkeys and vault unlocks added or removed, and a changed master password.
+  Approval requests and results come with approvals (#110).
+- **Web page:** a bell in the sidebar with the unread count opens **Notifications**;
+  a notice opens its host, Run history or your account. **Desktop:** new notices show
+  as system notifications while the app runs (Settings > General, **Show
+  notifications from the server**, on by default). **Phone:** Settings >
+  **Notifications** lists them, and they show as notifications while the app runs.
+  Each device keeps the last 200; the server keeps them 30 days.
+- **Push with ntfy** (off by default) sends them to your phone when OpnTerm is closed,
+  through [ntfy](https://ntfy.sh) or your own ntfy server, with no Google services.
+  An admin turns it on in Admin > **Push notifications** on the server's web page:
+  the ntfy server (`https://ntfy.sh` by default) and, for a protected one, an access
+  token or a user name and password (kept encrypted, never shown again). **Send
+  test** checks it.
+- Each person sets their own in Settings > **Notifications** (web page and phone) or
+  under **Notifications on your phone** in the server workspace's settings (desktop):
+  - **Topic:** a long random one is made for you, since anyone who knows a topic can
+    read it; **Make a new topic** replaces it, **Copy** copies it.
+  - **Subscribe in the ntfy app** (phone) opens the ntfy app on your topic; elsewhere,
+    subscribe to the address shown.
+  - Which kinds are pushed (all but "Hosts back to normal" at first), and **Only say
+    that something needs attention**, which pushes just "Something needs your
+    attention in OpnTerm" (for a public ntfy server).
+  - **Send test notification** says whether it got through, and if not, why.
+- **Receive in OpnTerm (UnifiedPush)** on the phone: with the ntfy app installed as
+  the distributor, notifications arrive in OpnTerm itself and a tap opens the right
+  screen. The ntfy app's default server must be the one your OpnTerm server uses.
+- A push carries a short title and the host's address (your devices show their own
+  name for the host), never output, commands or passwords. Each is sent once; if ntfy
+  is down it is not sent again, but it stays in the list.
+
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
 

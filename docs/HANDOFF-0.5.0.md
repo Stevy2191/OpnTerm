@@ -29,7 +29,7 @@ desktop app and the web page to offer the same features.
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
-| #111 ntfy push | **In progress.** Phase 1 (server and proto: the notice log, each user's settings, the admin's ntfy settings, the pusher and the event hooks) phase 2 (web page and desktop) and phase 3 (phone, with UnifiedPush) done; next: phase 4 docs and "Closes #111". Decisions below. |
+| #111 ntfy push | **Done.** Server notice log and push through ntfy, the web page (bell, Notifications, settings, admin), the desktop (system notifications, push choices) and the phone (Settings > Notifications, UnifiedPush, links); docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
 | #113, #110 (needs #111), #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
