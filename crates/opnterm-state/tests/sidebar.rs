@@ -402,3 +402,137 @@ fn hosts_show_under_their_parent_host_and_tags_filter() {
     };
     assert_eq!(look.tags, ["prod"]);
 }
+
+fn in_account(
+    mut v: WorkspaceView,
+    email: &str,
+    id: opnterm_core::ids::AccountId,
+) -> WorkspaceView {
+    v.account = Some(AccountLabel {
+        id,
+        email: email.into(),
+        host: "opnterm.example.org".into(),
+    });
+    v
+}
+
+/// Two Local workspaces, two of one server account (listed first) and a
+/// server workspace not tied to an account.
+fn mixed() -> Vec<WorkspaceView> {
+    let acct = opnterm_core::ids::AccountId(uuid::Uuid::new_v4());
+    let server = WorkspaceKind::Server {
+        url: "https://opnterm.example.org".into(),
+    };
+    let old = WorkspaceKind::Server {
+        url: "https://old.example.org/".into(),
+    };
+    let snap = WorkspaceSnapshot::default;
+    vec![
+        in_account(
+            view(&ws("Team", server.clone()), snap()),
+            "me@example.org",
+            acct,
+        ),
+        view(&ws("Home", WorkspaceKind::Local), snap()),
+        in_account(view(&ws("Lab", server), snap()), "me@example.org", acct),
+        view(&ws("Legacy", old), snap()),
+        view(&ws("Work", WorkspaceKind::Local), snap()),
+    ]
+}
+
+#[test]
+fn the_workspace_picker_groups_this_computer_then_accounts() {
+    let views = mixed();
+    let groups: Vec<(String, Vec<String>)> = workspace_groups(&views)
+        .into_iter()
+        .map(|g| (g.title, g.workspaces.into_iter().map(|(_, n)| n).collect()))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            (
+                opnterm_core::words::THIS_COMPUTER_TITLE.to_string(),
+                vec!["Home".to_string(), "Work".to_string()]
+            ),
+            (
+                "me@example.org \u{b7} opnterm.example.org".to_string(),
+                vec!["Team".to_string(), "Lab".to_string()]
+            ),
+            ("old.example.org".to_string(), vec!["Legacy".to_string()]),
+        ]
+    );
+}
+
+#[test]
+fn the_shown_workspace_falls_back_to_the_first_when_gone() {
+    let views = mixed();
+    let home = views[1].workspace.id;
+    let lab = views[2].workspace.id;
+    assert_eq!(shown_workspace(&views, Some(lab)), Some(lab));
+    // Deleted, or its account signed out: the picker's first.
+    assert_eq!(
+        shown_workspace(&views, Some(WorkspaceId::new())),
+        Some(home)
+    );
+    assert_eq!(shown_workspace(&views, None), Some(home));
+    assert_eq!(shown_workspace(&[], Some(lab)), None);
+}
+
+#[test]
+fn one_workspace_shows_only_it_but_search_looks_everywhere() {
+    let w1 = ws("Home", WorkspaceKind::Local);
+    let w2 = ws("Work", WorkspaceKind::Local);
+    let a = host(w1.id, None, "router", "10.0.0.1", 1);
+    let b = host(w2.id, None, "router-2", "10.0.1.1", 1);
+    let views = vec![
+        view(
+            &w1,
+            WorkspaceSnapshot {
+                hosts: vec![a],
+                ..Default::default()
+            },
+        ),
+        view(
+            &w2,
+            WorkspaceSnapshot {
+                hosts: vec![b],
+                ..Default::default()
+            },
+        ),
+    ];
+    let shown = |filter: &str, one: bool| {
+        let v = sidebar_views(views.clone(), one, Some(w2.id), SidebarScope::All, filter);
+        names(&build_rows(&v, filter, &HashSet::new()))
+    };
+    assert_eq!(shown("", true), vec!["W:Work", "0H:router-2"]);
+    // Searching: every workspace, under its header (which says where).
+    assert_eq!(
+        shown("router", true),
+        vec!["W:Home", "0H:router", "W:Work", "0H:router-2"]
+    );
+    // Off: the sidebar as before.
+    assert_eq!(
+        shown("", false),
+        vec!["W:Home", "0H:router", "W:Work", "0H:router-2"]
+    );
+    assert_eq!(
+        sidebar_views(views.clone(), false, Some(w2.id), SidebarScope::Local, "").len(),
+        2
+    );
+}
+
+#[test]
+fn new_hosts_go_into_the_shown_workspace() {
+    let (a, b, c) = (WorkspaceId::new(), WorkspaceId::new(), WorkspaceId::new());
+    let all = [a, b, c];
+    let unlocked = |w: WorkspaceId| w != c;
+    // A selection wins.
+    assert_eq!(target_workspace(Some(a), Some(b), &all, unlocked), Some(a));
+    // None: the shown workspace.
+    assert_eq!(target_workspace(None, Some(b), &all, unlocked), Some(b));
+    // The shown one is locked: the first unlocked one.
+    assert_eq!(target_workspace(None, Some(c), &all, unlocked), Some(a));
+    // A locked selection is passed over.
+    assert_eq!(target_workspace(Some(c), Some(b), &all, unlocked), Some(b));
+    assert_eq!(target_workspace(None, None, &all, |_| false), None);
+}

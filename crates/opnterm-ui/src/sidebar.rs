@@ -20,8 +20,8 @@ use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
     AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, SidebarScope, TabKind,
     TabStatus, Workbench, build_rows, drop_place, export_file_name, export_selection,
-    hidden_matches, new_folder, plan_move, scope_choices, scope_views, sort_label, subtree,
-    toggled_sort,
+    hidden_matches, new_folder, plan_move, scope_choices, shown_workspace, sidebar_views,
+    sort_label, subtree, target_workspace, toggled_sort, workspace_groups,
 };
 
 use crate::credentials::CredentialsView;
@@ -270,7 +270,44 @@ impl SidebarView {
         }
     }
 
-    /// Opens or closes the account switcher (⌘⇧A).
+    /// Settings > General > "Show one workspace at a time" (#101).
+    fn one_workspace(&self, cx: &App) -> bool {
+        AppSettings::get(cx).one_workspace
+    }
+
+    /// The workspace the picker shows (with one workspace at a time on):
+    /// the saved one while it is here, else the first.
+    fn shown(&self, cx: &App) -> Option<WorkspaceId> {
+        if !self.one_workspace(cx) {
+            return None;
+        }
+        shown_workspace(
+            &self.data.read(cx).views(),
+            AppSettings::get(cx).sidebar_workspace,
+        )
+    }
+
+    /// Picks the workspace the sidebar shows (remembered across restarts).
+    fn set_shown(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
+        self.scope_menu = false;
+        if self.selected.is_some_and(|(sw, _)| sw != w) {
+            self.selected = None;
+        }
+        AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
+        cx.notify();
+    }
+
+    /// Opens host `h` of `w`; with one workspace at a time, a host found by
+    /// searching another workspace switches the picker to it.
+    fn open_host(&mut self, w: WorkspaceId, h: HostId, cx: &mut Context<Self>) {
+        if self.one_workspace(cx) && self.shown(cx) != Some(w) {
+            AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
+        }
+        cx.emit(SidebarEvent::OpenHost(w, h));
+    }
+
+    /// Opens or closes the account switcher, or the workspace picker with
+    /// one workspace at a time (⌘⇧A).
     pub fn toggle_scope_menu(&mut self, cx: &mut Context<Self>) {
         self.scope_menu = !self.scope_menu;
         self.menu = None;
@@ -300,8 +337,15 @@ impl SidebarView {
     }
 
     fn rows(&self, cx: &App) -> Vec<(WorkspaceId, Row)> {
-        let views = scope_views(self.data.read(cx).views(), self.scope(cx));
-        let rows = build_rows(&views, &self.filter(cx), &self.expanded);
+        let filter = self.filter(cx);
+        let views = sidebar_views(
+            self.data.read(cx).views(),
+            self.one_workspace(cx),
+            self.shown(cx),
+            self.scope(cx),
+            &filter,
+        );
+        let rows = build_rows(&views, &filter, &self.expanded);
         let mut ws = None;
         rows.into_iter()
             .filter_map(|r| {
@@ -322,7 +366,7 @@ impl SidebarView {
         });
         if let Some((w, id)) = hit {
             self.selected = Some((w, NodeRef::Host(id)));
-            cx.emit(SidebarEvent::OpenHost(w, id));
+            self.open_host(w, id, cx);
             return;
         }
         // No host matches an address: quick connect to it.
@@ -369,7 +413,7 @@ impl SidebarView {
                 self.selected = Some(rows[next]);
             }
             "enter" => match self.selected {
-                Some((w, NodeRef::Host(h))) => cx.emit(SidebarEvent::OpenHost(w, h)),
+                Some((w, NodeRef::Host(h))) => self.open_host(w, h, cx),
                 Some((_, NodeRef::Folder(f))) => self.toggle_expanded(f),
                 None => {}
             },
@@ -914,18 +958,15 @@ impl SidebarView {
     }
 
     /// The workspace "New host" and "Credentials" act on: the selection's,
-    /// else the first unlocked one.
+    /// else the one the picker shows (one workspace at a time), else the
+    /// first unlocked one.
     fn current_workspace(&self, cx: &App) -> Option<WorkspaceId> {
+        let shown = self.shown(cx);
         let data = self.data.read(cx);
-        self.selected
-            .map(|(w, _)| w)
-            .filter(|w| data.is_unlocked(*w))
-            .or_else(|| {
-                data.workspaces()
-                    .iter()
-                    .map(|w| w.id)
-                    .find(|w| data.is_unlocked(*w))
-            })
+        let all: Vec<WorkspaceId> = data.workspaces().iter().map(|w| w.id).collect();
+        target_workspace(self.selected.map(|(w, _)| w), shown, &all, |w| {
+            data.is_unlocked(w)
+        })
     }
 
     /// The folder a new host goes into: the selected folder, or the
@@ -1031,9 +1072,7 @@ impl SidebarView {
                 let folder = self.current_folder(cx);
                 self.edit_host(w, None, folder, cx)
             }
-            (MenuItem::Connect, MenuTarget::Node(w, NodeRef::Host(h))) => {
-                cx.emit(SidebarEvent::OpenHost(w, h))
-            }
+            (MenuItem::Connect, MenuTarget::Node(w, NodeRef::Host(h))) => self.open_host(w, h, cx),
             (MenuItem::OpenFiles, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenFiles(w, h))
             }
@@ -1537,7 +1576,7 @@ impl SidebarView {
                             this.selected = Some((w, node));
                             this.menu = None;
                             if e.click_count() >= 2 {
-                                cx.emit(SidebarEvent::OpenHost(w, hid));
+                                this.open_host(w, hid, cx);
                             }
                             cx.notify();
                         }))
@@ -1598,7 +1637,7 @@ impl SidebarView {
                     .tooltip(tooltip("Open a terminal"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some((w, node));
-                        cx.emit(SidebarEvent::OpenHost(w, hid));
+                        this.open_host(w, hid, cx);
                         cx.notify();
                     })),
             );
@@ -1908,6 +1947,118 @@ impl SidebarView {
                         .child(text)
                         .on_click(cx.listener(move |this, _, _, cx| this.set_scope(choice, cx))),
                 );
+            }
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(28.0))
+                    .left_0()
+                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(1)),
+            );
+        }
+        root.into_any_element()
+    }
+
+    /// The workspace picker at the top of the sidebar (#101, one workspace
+    /// at a time): the shown workspace's name; a click (or ⌘⇧A) lists every
+    /// workspace, under "This computer" and each server account.
+    fn render_workspace_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let views = self.data.read(cx).views();
+        let shown = self.shown(cx);
+        let groups = workspace_groups(&views);
+        let label = groups
+            .iter()
+            .flat_map(|g| g.workspaces.iter())
+            .find(|(id, _)| Some(*id) == shown)
+            .map_or_else(|| "No workspace".to_string(), |(_, n)| n.clone());
+        let mut root = div().relative().child(
+            div()
+                .id("workspace-picker")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .text_color(theme.text)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.bg_input))
+                .tooltip(tooltip(if cfg!(target_os = "macos") {
+                    "Switch workspace (\u{21e7}\u{2318}A)"
+                } else {
+                    "Switch workspace (Ctrl+Shift+A)"
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(div().text_color(theme.text_muted).child("\u{25be}"))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_scope_menu(cx))),
+        );
+        if self.scope_menu {
+            let mut list = div()
+                .id("workspace-menu")
+                .occlude()
+                .flex()
+                .flex_col()
+                .min_w(px(220.0))
+                .max_h(px(420.0))
+                .overflow_y_scroll()
+                .p(px(4.0))
+                .rounded(px(8.0))
+                .bg(theme.bg_panel)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .text_color(theme.text)
+                .font_family(theme.ui_font.clone())
+                .text_size(theme.ui_size)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.scope_menu = false;
+                    cx.notify();
+                }));
+            let mut i = 0usize;
+            for g in groups {
+                list = list.child(
+                    div()
+                        .px(px(10.0))
+                        .pt(px(6.0))
+                        .pb(px(2.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .truncate()
+                        .child(g.title),
+                );
+                for (id, name) in g.workspaces {
+                    i += 1;
+                    let locked = !self.data.read(cx).is_unlocked(id);
+                    list = list.child(
+                        div()
+                            .id(("workspace-item", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.bg(theme.accent_soft))
+                            .child(div().w(px(12.0)).child(if Some(id) == shown {
+                                "\u{2713}"
+                            } else {
+                                ""
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(name))
+                            .when(locked, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child("locked"),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_shown(id, cx))),
+                    );
+                }
             }
             root = root.child(
                 div()
@@ -2264,11 +2415,16 @@ impl Render for SidebarView {
         }
         // The search leaves out hosts the switch hides (#90): say so, with
         // a way to show them.
-        let hidden = hidden_matches(
-            &self.data.read(cx).views(),
-            self.scope(cx),
-            &self.filter(cx),
-        );
+        // With one workspace at a time the search looks everywhere already.
+        let hidden = if self.one_workspace(cx) {
+            0
+        } else {
+            hidden_matches(
+                &self.data.read(cx).views(),
+                self.scope(cx),
+                &self.filter(cx),
+            )
+        };
         if hidden > 0 {
             list = list.child(
                 div()
@@ -2378,8 +2534,14 @@ impl Render for SidebarView {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .when(!self.data.read(cx).accounts().is_empty(), |d| {
-                        d.child(self.render_scope_switcher(&theme, cx))
+                    .map(|d| {
+                        if self.one_workspace(cx) {
+                            d.child(self.render_workspace_picker(&theme, cx))
+                        } else if !self.data.read(cx).accounts().is_empty() {
+                            d.child(self.render_scope_switcher(&theme, cx))
+                        } else {
+                            d
+                        }
                     })
                     .child(self.search.clone()),
             )

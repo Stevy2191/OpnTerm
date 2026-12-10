@@ -19,6 +19,7 @@ use crate::discovery::DiscoveryPrefs;
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
 use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
+use opnterm_core::ids::WorkspaceId;
 use opnterm_core::look::{Look, SYSTEM, clean_accent};
 use opnterm_skin::{Builtin, UnlockAnimation};
 pub use opnterm_sync::server_page::ListChoice as ServerPageList;
@@ -213,6 +214,12 @@ pub struct Settings {
     pub sidebar_collapsed: bool,
     /// What the sidebar shows (the account switcher).
     pub sidebar_scope: SidebarScope,
+    /// Settings > General > "Show one workspace at a time" (#101): the
+    /// sidebar shows only [`Self::sidebar_workspace`], picked at its top.
+    pub one_workspace: bool,
+    /// The workspace the sidebar shows when [`Self::one_workspace`] is on
+    /// (`None`, or one no longer here: the first workspace).
+    pub sidebar_workspace: Option<WorkspaceId>,
     pub update_check: bool,
     /// Updates found by a check are downloaded and verified on their own
     /// (and, on macOS, installed when OpnTerm quits).
@@ -269,6 +276,8 @@ impl Default for Settings {
             sidebar_width: None,
             sidebar_collapsed: false,
             sidebar_scope: SidebarScope::All,
+            one_workspace: false,
+            sidebar_workspace: None,
             update_check: true,
             auto_update: false,
             last_update_check: None,
@@ -385,6 +394,8 @@ const KNOWN: &[&str] = &[
     "sidebar_width",
     "sidebar_collapsed",
     "sidebar_scope",
+    "one_workspace",
+    "sidebar_workspace",
     "update_check",
     "auto_update",
     "last_update_check",
@@ -494,6 +505,11 @@ impl SettingsFile {
             sidebar_scope: get("sidebar_scope")
                 .and_then(Value::as_str)
                 .map_or(d.sidebar_scope, SidebarScope::from_key),
+            one_workspace: flag("one_workspace", d.one_workspace),
+            sidebar_workspace: get("sidebar_workspace")
+                .and_then(Value::as_str)
+                .and_then(|u| uuid::Uuid::parse_str(u).ok())
+                .map(WorkspaceId),
             update_check: flag("update_check", d.update_check),
             auto_update: flag("auto_update", d.auto_update),
             last_update_check: get("last_update_check").and_then(Value::as_u64),
@@ -581,6 +597,12 @@ impl SettingsFile {
         if let Value::Object(k) = known {
             obj.extend(k);
         }
+        // Outside `json!`, which has a recursion limit.
+        obj.insert("one_workspace".into(), json!(s.one_workspace));
+        obj.insert(
+            "sidebar_workspace".into(),
+            json!(s.sidebar_workspace.map(|w| w.0.to_string())),
+        );
         serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default()
     }
 

@@ -104,6 +104,100 @@ pub fn hidden_matches(views: &[WorkspaceView], scope: SidebarScope, filter: &str
         .count()
 }
 
+/// One group of the sidebar's workspace picker (#101): "This computer", or
+/// a server account ("email · host"), with its workspaces in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceGroup {
+    pub title: String,
+    pub workspaces: Vec<(WorkspaceId, String)>,
+}
+
+/// The workspace picker's list: the Local workspaces under "This
+/// computer" first, then each server account's (in the order the
+/// accounts first appear), then server workspaces not tied to an account
+/// under their server's host name.
+pub fn workspace_groups(views: &[WorkspaceView]) -> Vec<WorkspaceGroup> {
+    let mut groups: Vec<WorkspaceGroup> = Vec::new();
+    let mut add = |title: String, v: &WorkspaceView| {
+        let item = (v.workspace.id, v.workspace.name.clone());
+        match groups.iter_mut().find(|g| g.title == title) {
+            Some(g) => g.workspaces.push(item),
+            None => groups.push(WorkspaceGroup {
+                title,
+                workspaces: vec![item],
+            }),
+        }
+    };
+    for v in views
+        .iter()
+        .filter(|v| matches!(v.workspace.kind, WorkspaceKind::Local))
+    {
+        add(opnterm_core::words::THIS_COMPUTER_TITLE.to_string(), v);
+    }
+    for v in views.iter().filter(|v| v.account.is_some()) {
+        let a = v.account.as_ref().expect("filtered");
+        add(format!("{} \u{b7} {}", a.email, a.host), v);
+    }
+    for v in views
+        .iter()
+        .filter(|v| v.account.is_none() && !matches!(v.workspace.kind, WorkspaceKind::Local))
+    {
+        add(subtitle(&v.workspace.kind).unwrap_or_default(), v);
+    }
+    groups
+}
+
+/// The workspace the sidebar shows with "Show one workspace at a time" on:
+/// the saved one while it is still here, else the picker's first.
+pub fn shown_workspace(views: &[WorkspaceView], saved: Option<WorkspaceId>) -> Option<WorkspaceId> {
+    let groups = workspace_groups(views);
+    let mut all = groups
+        .iter()
+        .flat_map(|g| g.workspaces.iter().map(|(id, _)| *id));
+    match saved {
+        Some(w) if views.iter().any(|v| v.workspace.id == w) => Some(w),
+        _ => all.next(),
+    }
+}
+
+/// The workspaces the sidebar lists. With "Show one workspace at a time"
+/// on, only `shown`, except while searching, which looks across every
+/// workspace (the rows say which one a host is in). Off, the account
+/// switcher's `scope` (#90).
+pub fn sidebar_views(
+    views: Vec<WorkspaceView>,
+    one_workspace: bool,
+    shown: Option<WorkspaceId>,
+    scope: SidebarScope,
+    filter: &str,
+) -> Vec<WorkspaceView> {
+    if !one_workspace {
+        return scope_views(views, scope);
+    }
+    if !filter.trim().is_empty() {
+        return views;
+    }
+    views
+        .into_iter()
+        .filter(|v| Some(v.workspace.id) == shown)
+        .collect()
+}
+
+/// The workspace New host, New folder and Credentials act on: the
+/// selection's when it is unlocked; else, with one workspace at a time,
+/// the shown one when unlocked; else the first unlocked one.
+pub fn target_workspace(
+    selected: Option<WorkspaceId>,
+    shown: Option<WorkspaceId>,
+    workspaces: &[WorkspaceId],
+    unlocked: impl Fn(WorkspaceId) -> bool,
+) -> Option<WorkspaceId> {
+    selected
+        .filter(|w| unlocked(*w))
+        .or_else(|| shown.filter(|w| unlocked(*w)))
+        .or_else(|| workspaces.iter().copied().find(|w| unlocked(*w)))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
     /// Over the workspaces of one server account.

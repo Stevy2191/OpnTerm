@@ -20,6 +20,11 @@ fn settings_round_trip_and_defaults() {
     assert_eq!(d.auto_lock(), std::time::Duration::from_secs(900));
     assert!(d.lock_on_sleep, "locking on sleep is on by default");
     assert!(d.server_notices, "server notifications are on by default");
+    assert!(
+        !d.one_workspace,
+        "one workspace at a time is off by default"
+    );
+    assert_eq!(d.sidebar_workspace, None);
 
     let dir = tempfile::tempdir().unwrap();
     let path = settings_path(dir.path());
@@ -32,6 +37,8 @@ fn settings_round_trip_and_defaults() {
     s.auto_lock_minutes = 1;
     s.lock_on_sleep = false;
     s.server_notices = false;
+    s.one_workspace = true;
+    s.sidebar_workspace = Some(opnterm_core::ids::WorkspaceId::new());
     s.option_as_meta = false;
     s.auto_update = true;
     s.raise_browser = true;

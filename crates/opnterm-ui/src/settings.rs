@@ -910,6 +910,17 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row(
+                "Show one workspace at a time",
+                Some(
+                    "The sidebar lists only the workspace picked at its top; New host and New \
+                     folder go into it. Search still looks in every workspace.",
+                ),
+                switch("one-workspace", s.one_workspace, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| this.set(cx, |s| s.one_workspace = !s.one_workspace),
+                )),
+                theme,
+            ))
+            .child(Self::row(
                 "Show notifications from the server",
                 Some(
                     "Sign-ins, host alerts and other notices of your server accounts, shown by \
