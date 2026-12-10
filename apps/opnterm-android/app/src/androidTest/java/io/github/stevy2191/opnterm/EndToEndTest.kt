@@ -107,8 +107,19 @@ class EndToEndTest {
         }
     }
 
+    /**
+     * Waits for `text` on screen. While another activity is in front (the QR
+     * scanner just closing), the app has no Compose screen yet and the
+     * lookup throws: that counts as not there yet.
+     */
     private fun waitForText(text: String, timeoutMs: Long = 30_000) =
-        waitFor(timeoutMs) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+        waitFor(timeoutMs) {
+            try {
+                rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+            } catch (e: IllegalStateException) {
+                false
+            }
+        }
 
     @Test
     fun createVaultAddHostConnectAndRunACommand() {
