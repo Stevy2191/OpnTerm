@@ -314,8 +314,14 @@ impl Core {
                 &shared,
                 uuid,
                 &TunnelRequest {
+                    // An approved request (#110), when a rule held it;
+                    // stopping them is never held.
+                    approval: if forwards.is_empty() {
+                        None
+                    } else {
+                        self.take_armed(uuid, opnterm_proto::approvals::ActionKind::Tunnel)
+                    },
                     forwards,
-                    approval: None,
                 },
             ))
             .map(|_| ());

@@ -68,6 +68,7 @@ import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.session.SessionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.ContainerInfo
@@ -242,6 +243,27 @@ fun DockerScreen(state: AppState, host: HostInfo) {
         }
     }
 
+    /**
+     * A held action, once approved (#110): whether it worked; null when it
+     * could not run (the screen or its connection is gone).
+     */
+    suspend fun changeNow(working: String, work: suspend () -> String): Boolean? {
+        if (!scope.isActive || conn.session == null) return null
+        busy = true
+        note = working to false
+        val r = withContext(Dispatchers.IO) { runCatching { work() } }
+        note = r.fold({ it to false }, { err(it) })
+        busy = false
+        resources = null
+        if (scope.isActive) {
+            scope.launch {
+                reload()
+                if (selected != null) loadPane()
+            }
+        }
+        return r.isSuccess
+    }
+
     LaunchedEffect(status) {
         when (val st = status) {
             SessionStatus.Connected -> reload()
@@ -330,8 +352,13 @@ fun DockerScreen(state: AppState, host: HostInfo) {
                                 onPick = { select(it) },
                                 onProject = { p, a ->
                                     val go = {
-                                        change("${a.label} ${p.name}…") {
-                                            state.core.dockerProjectAction(conn.session!!, host.id, sudo, p, a.action)
+                                        // Once approved, when a rule holds it (#110).
+                                        val what = "${a.label} ${p.name}"
+                                        val item = uniffi.opnterm_mobile.ApprovalItem(host.id, uniffi.opnterm_mobile.ApprovalAction.Project(p.name, a.action), what, "Compose project", null)
+                                        state.guard(listOf(item), "$what on ${host.name}") {
+                                            changeNow("$what…") {
+                                                state.core.dockerProjectAction(conn.session!!, host.id, sudo, p, a.action)
+                                            }
                                         }
                                     }
                                     val t = a.confirmTitle
@@ -347,7 +374,11 @@ fun DockerScreen(state: AppState, host: HostInfo) {
                                 onPrune = {
                                     val q = dockerPruneQuestion(kind)
                                     asking = Asking(q.title, q.body, "Remove") {
-                                        change("Removing…") { state.core.dockerPrune(conn.session!!, host.id, sudo, kind) }
+                                        val what = "Remove unused ${kind.name.lowercase()}"
+                                        val item = uniffi.opnterm_mobile.ApprovalItem(host.id, uniffi.opnterm_mobile.ApprovalAction.Prune(kind), what, "", null)
+                                        state.guard(listOf(item), "$what on ${host.name}") {
+                                            changeNow("Removing…") { state.core.dockerPrune(conn.session!!, host.id, sudo, kind) }
+                                        }
                                     }
                                 },
                             )
@@ -365,7 +396,11 @@ fun DockerScreen(state: AppState, host: HostInfo) {
                                 dockerActions(s).forEach { a ->
                                     OutlinedButton(enabled = a.fits && !busy, onClick = {
                                         val go = {
-                                            change("${a.label}…") { state.core.dockerAction(conn.session!!, host.id, sudo, s, a.action) }
+                                            val what = "${a.label} ${s.name}"
+                                            val item = uniffi.opnterm_mobile.ApprovalItem(host.id, uniffi.opnterm_mobile.ApprovalAction.Container(s.name, a.action), what, s.image, null)
+                                            state.guard(listOf(item), "$what on ${host.name}") {
+                                                changeNow("${a.label}…") { state.core.dockerAction(conn.session!!, host.id, sudo, s, a.action) }
+                                            }
                                         }
                                         val t = a.confirmTitle
                                         if (t != null) asking = Asking(t, a.confirmBody ?: "", a.label, go) else go()

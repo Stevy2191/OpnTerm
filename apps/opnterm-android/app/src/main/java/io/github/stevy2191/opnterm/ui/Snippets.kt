@@ -202,8 +202,9 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
 
     fun send(sn: SnippetInfo) {
         if (sn.placeholders.isEmpty() && connected.count { it.id != current.id } == 0) {
-            val problem = state.sendSnippet(sn, emptyMap(), listOf(current))
-            if (problem == null) onClose() else state.showError(problem)
+            // Sent now, or once approved when a rule holds it (#110).
+            state.sendSnippet(sn, emptyMap(), listOf(current))
+            onClose()
         } else {
             sending = sn
         }
@@ -282,13 +283,9 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
             onDismiss = { sending = null },
             onSend = { values, all ->
                 val targets = if (all) connected else listOf(current)
-                val problem = state.sendSnippet(sn, values, targets)
-                if (problem == null) {
-                    sending = null
-                    onClose()
-                } else {
-                    state.showError(problem)
-                }
+                state.sendSnippet(sn, values, targets)
+                sending = null
+                onClose()
             },
         )
     }

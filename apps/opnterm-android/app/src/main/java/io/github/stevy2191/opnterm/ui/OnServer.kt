@@ -215,6 +215,25 @@ fun KeptOnServerSection(state: AppState, hostId: String) {
                 .onFailure { error = it.message ?: it.toString() }
         }
     }
+    // Kept tunnels, once approved when a rule holds them (#110); none
+    // kept (stopping them) is never held.
+    fun keep(targets: List<String>) {
+        if (targets.isEmpty()) {
+            call { state.core.setKeptTunnels(hostId, targets) }
+            return
+        }
+        val what = "Keep tunnels on the server"
+        val item = uniffi.opnterm_mobile.ApprovalItem(hostId, uniffi.opnterm_mobile.ApprovalAction.Tunnel, what, targets.joinToString(", "), null)
+        // Runs on the server, so it does not need this screen.
+        state.guard(listOf(item), what) {
+            busy = true
+            val r = withContext(Dispatchers.IO) { runCatching { state.core.setKeptTunnels(hostId, targets) } }
+            busy = false
+            r.onSuccess { error = null; loads += 1; state.serverChanged() }
+                .onFailure { error = it.message ?: it.toString() }
+            r.isSuccess
+        }
+    }
     HorizontalDivider()
     Text(k.line, style = MaterialTheme.typography.labelMedium)
     k.tunnels.forEach { t ->
@@ -231,7 +250,7 @@ fun KeptOnServerSection(state: AppState, hostId: String) {
                 enabled = !busy,
                 onClick = {
                     val rest = k.tunnels.filter { it.target != t.target }.map { it.target }
-                    call { state.core.setKeptTunnels(hostId, rest) }
+                    keep(rest)
                 },
             ) { Text("Remove") }
         }
@@ -249,7 +268,7 @@ fun KeptOnServerSection(state: AppState, hostId: String) {
                 enabled = !busy && input.isNotBlank(),
                 onClick = {
                     val all = k.tunnels.map { it.target } + input.trim()
-                    call { state.core.setKeptTunnels(hostId, all) }
+                    keep(all)
                     input = ""
                 },
             ) { Text("Add tunnel") }

@@ -31,6 +31,9 @@ import uniffi.opnterm_mobile.WorkspaceInfo
 import uniffi.opnterm_mobile.PastedImage
 import uniffi.opnterm_mobile.LookPrefs
 import uniffi.opnterm_mobile.defaultLook
+import uniffi.opnterm_mobile.ApprovalAction
+import uniffi.opnterm_mobile.ApprovalItem
+import uniffi.opnterm_mobile.ApprovalVerdict
 import io.github.stevy2191.opnterm.session.OpenSession
 import android.net.Uri
 import android.widget.Toast
@@ -73,6 +76,8 @@ sealed interface Screen {
     data object Notifications : Screen
     /** The servers' notifications, newest first (#111). */
     data object Notices : Screen
+    /** Requests a rule held for approval, and the rules (#110). */
+    data object Approvals : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */
@@ -336,6 +341,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** Home, Servers when a Link a phone link is waiting, or a notification's link. */
     private fun afterUnlock(): Screen {
         if (_pendingPair.value != null) return Screen.Servers
+        // Approve or Deny on a notification, tapped while locked (#110).
+        pendingVote?.let { v ->
+            pendingVote = null
+            castVote(v)
+            return Screen.Approvals
+        }
         val link = pendingLink?.also { pendingLink = null } ?: return Screen.Home
         return linkScreen(Uri.parse(link)) ?: Screen.Home
     }
@@ -377,6 +388,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         "runs" -> Screen.Runs(null)
         "account" -> Screen.Servers
         "notices" -> Screen.Notices
+        "approvals" -> Screen.Approvals
         else -> null
     }
 
@@ -481,14 +493,30 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     /** Opens the host's files: its open SSH terminal's, else a new terminal's once it connects. */
     fun openFiles(host: HostInfo) {
+        guard(listOf(filesItem(host.id)), "Open files on ${host.name}") { openFilesNow(host) }
+    }
+
+    /** Files of open terminal `open`, once approved when a rule holds it (#110). */
+    fun openFilesOf(open: OpenSession, fromTools: Boolean) {
+        guard(listOf(filesItem(open.host.id)), "Open files on ${open.host.name}") {
+            // The terminal may have closed while it waited.
+            if (open.status.value != io.github.stevy2191.opnterm.session.SessionStatus.Connected) return@guard null
+            go(Screen.Files(open.id, fromTools))
+            true
+        }
+    }
+
+    fun filesItem(hostId: String) = ApprovalItem(hostId, ApprovalAction.Files, "Open files", "", null)
+
+    private fun openFilesNow(host: HostInfo): Boolean {
         val open = sessions.sessions.value.firstOrNull {
             it.host.id == host.id && it.status.value == io.github.stevy2191.opnterm.session.SessionStatus.Connected
         }
         if (open != null) {
             go(Screen.Files(open.id, fromTools = false))
-            return
+            return true
         }
-        try {
+        return try {
             val s = sessions.open(host)
             noteConnected(host.id)
             go(Screen.Terminal(s.id))
@@ -498,8 +526,10 @@ class AppState(app: Application) : AndroidViewModel(app) {
                     go(Screen.Files(s.id, fromTools = false))
                 }
             }
+            true
         } catch (e: Exception) {
             _error.value = e.message ?: e.toString()
+            false
         }
     }
 
@@ -719,6 +749,10 @@ class AppState(app: Application) : AndroidViewModel(app) {
                     val app = getApplication<Application>()
                     core.takeNewNotices().forEach { io.github.stevy2191.opnterm.notify.Notifier.show(app, it.title, it.link) }
                     _unreadNotices.value = core.unreadNotices().toInt()
+                    // Approvals (#110): to vote on (with Approve and Deny),
+                    // and how this person's own requests ended.
+                    core.takeNewApprovals().forEach { io.github.stevy2191.opnterm.notify.Notifier.showApproval(app, it) }
+                    _approvalsWaiting.value = core.approvalsWaiting().toInt()
                     io.github.stevy2191.opnterm.notify.UnifiedPushSetup.flush(app, core)
                 }
                 withContext(Dispatchers.Default) {
@@ -915,10 +949,27 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Types `snippet` into each connected session in `targets`, once
+     * approved when a rule holds it (#110); a problem shows as the error.
+     */
+    fun sendSnippet(snippet: SnippetInfo, values: Map<String, String>, targets: List<io.github.stevy2191.opnterm.session.OpenSession>) {
+        val items = targets.filter { it.session != null }.map { snippetItem(snippet, it.host.id) }
+        guard(items, "Run snippet ${snippet.name}") {
+            if (targets.none { it.session != null }) return@guard null
+            val problem = typeSnippet(snippet, values, targets)
+            problem?.let { _error.value = it }
+            problem == null
+        }
+    }
+
+    private fun snippetItem(snippet: SnippetInfo, hostId: String) =
+        ApprovalItem(hostId, ApprovalAction.Snippet, "Run snippet ${snippet.name}", "", snippet.body)
+
+    /**
      * Types `snippet` into each connected session in `targets`. Returns an
      * error message (a missing value), or null when it was sent.
      */
-    fun sendSnippet(snippet: SnippetInfo, values: Map<String, String>, targets: List<io.github.stevy2191.opnterm.session.OpenSession>): String? {
+    private fun typeSnippet(snippet: SnippetInfo, values: Map<String, String>, targets: List<io.github.stevy2191.opnterm.session.OpenSession>): String? {
         val sent = mutableListOf<String>()
         var problem: String? = null
         for (t in targets) {
@@ -947,6 +998,13 @@ class AppState(app: Application) : AndroidViewModel(app) {
      * run history like any sent snippet.
      */
     fun sendSnippetAgain(snippet: SnippetInfo, values: Map<String, String>, hostIds: List<String>) {
+        guard(hostIds.map { snippetItem(snippet, it) }, "Run snippet ${snippet.name}") {
+            sendSnippetAgainNow(snippet, values, hostIds)
+        }
+    }
+
+    /** Whether it was typed (false: a problem); null when no terminal connected. */
+    private suspend fun sendSnippetAgainNow(snippet: SnippetInfo, values: Map<String, String>, hostIds: List<String>): Boolean? {
         val opened = mutableListOf<OpenSession>()
         val ready = mutableListOf<OpenSession>()
         for (id in hostIds) {
@@ -966,16 +1024,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
             }
         }
         opened.firstOrNull()?.let { go(Screen.Terminal(it.id)) }
-        viewModelScope.launch {
-            for (s in opened) {
-                val st = kotlinx.coroutines.withTimeoutOrNull(120_000) {
-                    s.status.first { it !is io.github.stevy2191.opnterm.session.SessionStatus.Connecting }
-                }
-                if (st == io.github.stevy2191.opnterm.session.SessionStatus.Connected) ready.add(s)
+        for (s in opened) {
+            val st = kotlinx.coroutines.withTimeoutOrNull(120_000) {
+                s.status.first { it !is io.github.stevy2191.opnterm.session.SessionStatus.Connecting }
             }
-            if (ready.isEmpty()) return@launch
-            sendSnippet(snippet, values, ready)?.let { _error.value = it }
+            if (st == io.github.stevy2191.opnterm.session.SessionStatus.Connected) ready.add(s)
         }
+        if (ready.isEmpty()) return null
+        val problem = typeSnippet(snippet, values, ready)
+        problem?.let { _error.value = it }
+        return problem == null
     }
 
     /** Opens a terminal; with "Start in tmux" on, the running sessions first. */
@@ -984,17 +1042,24 @@ class AppState(app: Application) : AndroidViewModel(app) {
             go(Screen.Tmux(host.id, pick = true))
             return
         }
+        guard(listOf(terminalItem(host)), "Open a terminal on ${host.name}") { connectNow(host) }
+    }
+
+    private fun terminalItem(host: HostInfo) =
+        ApprovalItem(host.id, ApprovalAction.Terminal, "Open a terminal", "", null)
+
+    /** Whether the terminal opened (or the attach offer showed). */
+    private suspend fun connectNow(host: HostInfo): Boolean {
         // A terminal of it on the server that nobody is attached to:
         // offer that one first (#116).
-        viewModelScope.launch {
-            val detached = withContext(Dispatchers.IO) {
-                runCatching { core.detachedOnServer(host.id) }.getOrNull()
-            }
-            if (detached != null) {
-                _reattach.value = Reattach(host, detached)
-            } else {
-                openTerminal(host)
-            }
+        val detached = withContext(Dispatchers.IO) {
+            runCatching { core.detachedOnServer(host.id) }.getOrNull()
+        }
+        return if (detached != null) {
+            _reattach.value = Reattach(host, detached)
+            true
+        } else {
+            openTerminal(host)
         }
     }
 
@@ -1074,35 +1139,198 @@ class AppState(app: Application) : AndroidViewModel(app) {
         openTerminal(host)
     }
 
-    private fun openTerminal(host: HostInfo) {
-        try {
-            val s = sessions.open(host)
-            noteConnected(host.id)
-            go(Screen.Terminal(s.id))
-        } catch (e: Exception) {
-            _error.value = e.message ?: e.toString()
-        }
+    private fun openTerminal(host: HostInfo): Boolean = try {
+        val s = sessions.open(host)
+        noteConnected(host.id)
+        go(Screen.Terminal(s.id))
+        true
+    } catch (e: Exception) {
+        _error.value = e.message ?: e.toString()
+        false
     }
 
     /** A terminal in tmux session `session`, or a new one apart from `existing`. */
     fun connectTmux(host: HostInfo, session: String?, existing: List<String>) {
+        guard(listOf(terminalItem(host)), "Open a terminal on ${host.name}") { connectTmuxNow(host, session, existing) }
+    }
+
+    private fun connectTmuxNow(host: HostInfo, session: String?, existing: List<String>): Boolean = try {
+        val s = sessions.openTmux(host, session, existing)
+        go(Screen.Terminal(s.id))
+        true
+    } catch (e: Exception) {
+        _error.value = e.message ?: e.toString()
+        false
+    }
+
+    /** A terminal running a shell in `container` (the Docker tool, #106). */
+    fun connectContainerShell(host: HostInfo, container: String, sudo: Boolean) {
+        val item = ApprovalItem(host.id, ApprovalAction.Terminal, "Open a shell in $container", "", null)
+        guard(listOf(item), "Open a shell in $container on ${host.name}") { connectContainerShellNow(host, container, sudo) }
+    }
+
+    private fun connectContainerShellNow(host: HostInfo, container: String, sudo: Boolean): Boolean = try {
+        val s = sessions.openContainerShell(host, container, sudo)
+        go(Screen.Terminal(s.id))
+        true
+    } catch (e: Exception) {
+        _error.value = e.message ?: e.toString()
+        false
+    }
+
+    // Approvals (#110).
+
+    /** An action a rule holds, waiting for its approvals (one at a time). */
+    data class HeldAction(val title: String, val ids: List<String>)
+
+    private val _held = MutableStateFlow<HeldAction?>(null)
+    val held: StateFlow<HeldAction?> = _held.asStateFlow()
+    private var heldJob: kotlinx.coroutines.Job? = null
+
+    /** Requests waiting for this person's vote, for Tools and Home. */
+    private val _approvalsWaiting = MutableStateFlow(0)
+    val approvalsWaiting: StateFlow<Int> = _approvalsWaiting.asStateFlow()
+
+    fun reloadApprovalsWaiting() {
+        viewModelScope.launch(Dispatchers.IO) { _approvalsWaiting.value = core.approvalsWaiting().toInt() }
+    }
+
+    /**
+     * The approvals gate: runs `action` (on the main thread) now when no
+     * rule holds `items`; else asks for approval, shows "Waiting for
+     * approval: <title>" with Cancel, and runs it once when every request
+     * is approved. Denied or expired says why and runs nothing. Without the
+     * rules (read failed), the last known ones hold it.
+     *
+     * `action` returns whether it ran and worked: true or false, reported
+     * to the server as done; null when it could not run at all (its screen
+     * was closed), and the requests are cancelled instead.
+     */
+    fun guard(items: List<ApprovalItem>, title: String, action: suspend () -> Boolean?) {
+        if (items.isEmpty()) {
+            viewModelScope.launch { runUnheld(action) }
+            return
+        }
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { core.askApprovals(items) } }
+            val ids = r.getOrElse {
+                _error.value = it.message ?: it.toString()
+                toast(it.message ?: it.toString())
+                return@launch
+            }
+            if (ids.isEmpty()) {
+                runUnheld(action)
+                return@launch
+            }
+            // A new held action replaces one still waiting.
+            _held.value?.let { old ->
+                heldJob?.cancel()
+                withContext(Dispatchers.IO) { runCatching { core.cancelApprovals(old.ids) } }
+            }
+            _held.value = HeldAction(title, ids)
+            heldJob = viewModelScope.launch { waitForApproval(ids, title, action) }
+        }
+    }
+
+    /** An action no rule holds: run now, its problems shown as the error. */
+    private suspend fun runUnheld(action: suspend () -> Boolean?) {
         try {
-            val s = sessions.openTmux(host, session, existing)
-            go(Screen.Terminal(s.id))
+            action()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             _error.value = e.message ?: e.toString()
         }
     }
 
-    /** A terminal running a shell in `container` (the Docker tool, #106). */
-    fun connectContainerShell(host: HostInfo, container: String, sudo: Boolean) {
-        try {
-            val s = sessions.openContainerShell(host, container, sudo)
-            go(Screen.Terminal(s.id))
-        } catch (e: Exception) {
-            _error.value = e.message ?: e.toString()
+    private suspend fun waitForApproval(ids: List<String>, title: String, action: suspend () -> Boolean?) {
+        while (true) {
+            kotlinx.coroutines.delay(HELD_POLL_MS)
+            if (!core.isUnlocked()) continue
+            val v = withContext(Dispatchers.IO) {
+                runCatching { core.refreshApprovals() }
+                core.approvalVerdict(ids)
+            }
+            when (v) {
+                is ApprovalVerdict.Run -> {
+                    _held.value = null
+                    var why = "the screen was closed"
+                    val ok = try {
+                        action()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: NotRun) {
+                        why = e.why
+                        null
+                    } catch (e: Exception) {
+                        _error.value = e.message ?: e.toString()
+                        false
+                    }
+                    if (ok == null) {
+                        // It never ran: withdrawn, not reported done.
+                        withContext(Dispatchers.IO) { runCatching { core.cancelApprovals(ids) } }
+                        toast("Not run: $title, $why")
+                    } else {
+                        if (ok) toast("Approved: $title")
+                        withContext(Dispatchers.IO) { runCatching { core.approvalDone(ids, ok) } }
+                    }
+                    return
+                }
+                is ApprovalVerdict.Stop -> {
+                    _held.value = null
+                    toast("Not run: $title, ${v.why}")
+                    return
+                }
+                else -> {}
+            }
         }
     }
+
+    /** Thrown by a held action that could not start: its requests are withdrawn with `why`. */
+    class NotRun(val why: String) : Exception(why)
+
+    /** Cancel on the waiting banner: the requests are withdrawn. */
+    fun cancelHeld() {
+        val h = _held.value ?: return
+        heldJob?.cancel()
+        heldJob = null
+        _held.value = null
+        viewModelScope.launch(Dispatchers.IO) { runCatching { core.cancelApprovals(h.ids) } }
+    }
+
+    /** Approve or Deny on a notification: cast once the vault is unlocked. */
+    data class NotificationVote(val accountId: String, val requestId: String, val yes: Boolean)
+
+    private var pendingVote: NotificationVote? = null
+
+    /**
+     * Approve or Deny tapped on a notification. Locked: it waits for the
+     * unlock (no vote from a locked phone); then Approvals opens.
+     */
+    fun voteFromNotification(accountId: String, requestId: String, yes: Boolean) {
+        val v = NotificationVote(accountId, requestId, yes)
+        if (!core.isUnlocked()) {
+            pendingVote = v
+            return
+        }
+        castVote(v)
+        go(Screen.Approvals)
+    }
+
+    private fun castVote(v: NotificationVote) {
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching { core.voteApproval(v.accountId, v.requestId, v.yes, null) }
+            }
+            toast(r.fold({ if (v.yes) "Approved" else "Denied" }, { it.message ?: it.toString() }))
+            reloadApprovalsWaiting()
+            _approvalsChanged.value += 1
+        }
+    }
+
+    /** Bumped when a vote went in: the Approvals screen reads its lists again. */
+    private val _approvalsChanged = MutableStateFlow(0)
+    val approvalsChanged: StateFlow<Int> = _approvalsChanged.asStateFlow()
 
     /** The daily check (or a forced one from the menu). */
     fun checkForUpdates(force: Boolean) {
@@ -1120,6 +1348,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     companion object {
         /** How long End waits for Undo (#117). */
         const val END_DELAY_MS = 5_000L
+        /** How often a held action asks how its approvals stand (#110). */
+        const val HELD_POLL_MS = 5_000L
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
         private const val KEY_HOST_STATS = "host_stats"

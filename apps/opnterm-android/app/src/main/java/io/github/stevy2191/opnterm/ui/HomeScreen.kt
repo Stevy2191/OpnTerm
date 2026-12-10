@@ -172,6 +172,8 @@ fun HomeScreen(state: AppState) {
     val servers by state.servers.collectAsStateWithLifecycle()
     var quick by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(Unit) { state.checkForUpdates(force = false) }
+    val approvalsWaiting by state.approvalsWaiting.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { state.reloadApprovalsWaiting() }
     // The networks that are up, and their traffic, as on the desktop's status bar.
     LaunchedEffect(Unit) {
         while (true) {
@@ -244,6 +246,26 @@ fun HomeScreen(state: AppState) {
             }
             error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) } }
             item { UpdateBanner(state, update) }
+            // Requests waiting for this person's vote (#110).
+            if (approvalsWaiting > 0) {
+                item(key = "approvals") {
+                    androidx.compose.material3.Card(
+                        onClick = { state.go(Screen.Approvals) },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        ),
+                    ) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Waiting for approval", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (approvalsWaiting == 1) "1 request waits for your vote." else "$approvalsWaiting requests wait for your vote.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
             networksLine?.let { line ->
                 item {
                     Row(

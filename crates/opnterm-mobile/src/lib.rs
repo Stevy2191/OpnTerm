@@ -6,6 +6,7 @@
 //! hands out and sends keys back; the terminal emulator, SSH, Telnet and the
 //! vault all stay in Rust, exactly as on the desktop.
 
+mod approvals;
 mod core;
 mod credentials;
 mod destinations;

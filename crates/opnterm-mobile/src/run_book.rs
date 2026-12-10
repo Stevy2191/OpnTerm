@@ -322,13 +322,14 @@ impl AgainLookup for Lookup<'_> {
     }
 }
 
-const KINDS: [RunKind; 7] = [
+const KINDS: [RunKind; 8] = [
     RunKind::Script,
     RunKind::Snippet,
     RunKind::Docker,
     RunKind::Service,
     RunKind::Tunnel,
     RunKind::Scheduled,
+    RunKind::Approval,
     RunKind::Other,
 ];
 
@@ -369,6 +370,8 @@ impl Core {
             lists.push(h.runs.clone());
         }
         lists.extend(self.books().scheduled.values().cloned());
+        // Approval requests (#110), as the server lists them.
+        lists.push(crate::approvals::history_entries(self));
         let refs: Vec<&[RunEntry]> = lists.iter().map(Vec::as_slice).collect();
         let all = merged(&refs).into_iter().cloned().collect();
         (all, live, more)
@@ -393,13 +396,25 @@ impl Core {
                 });
             }
         }
-        let b = self.books();
-        b.scheduled.iter().find_map(|(a, list)| {
-            list.iter().find(|r| r.id == id).map(|r| Found {
-                entry: r.clone(),
-                live: false,
-                scheduled_by: Some(*a),
+        let scheduled = {
+            let b = self.books();
+            b.scheduled.iter().find_map(|(a, list)| {
+                list.iter().find(|r| r.id == id).map(|r| Found {
+                    entry: r.clone(),
+                    live: false,
+                    scheduled_by: Some(*a),
+                })
             })
+        };
+        scheduled.or_else(|| {
+            crate::approvals::history_entries(self)
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|entry| Found {
+                    entry,
+                    live: false,
+                    scheduled_by: None,
+                })
         })
     }
 

@@ -124,6 +124,19 @@ impl From<ServiceActionKind> for ServiceAction {
     }
 }
 
+impl From<ServiceAction> for ServiceActionKind {
+    fn from(a: ServiceAction) -> Self {
+        match a {
+            ServiceAction::Start => ServiceActionKind::Start,
+            ServiceAction::Stop => ServiceActionKind::Stop,
+            ServiceAction::Restart => ServiceActionKind::Restart,
+            ServiceAction::Reload => ServiceActionKind::Reload,
+            ServiceAction::Enable => ServiceActionKind::Enable,
+            ServiceAction::Disable => ServiceActionKind::Disable,
+        }
+    }
+}
+
 const ACTIONS: [ServiceActionKind; 6] = [
     ServiceActionKind::Start,
     ServiceActionKind::Stop,

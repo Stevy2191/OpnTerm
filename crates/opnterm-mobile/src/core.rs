@@ -142,6 +142,8 @@ pub struct Core {
     pub(crate) books: Mutex<crate::run_book::Books>,
     /// Server accounts' notices (#111).
     pub(crate) inboxes: Mutex<crate::notices::Inboxes>,
+    /// Server accounts' approvals (#110).
+    pub(crate) approvals: Mutex<crate::approvals::Approvals>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -336,6 +338,7 @@ impl Core {
             runs: Mutex::new(crate::runs::Runs::new(dir)),
             books: Mutex::default(),
             inboxes: Mutex::default(),
+            approvals: Mutex::default(),
         }))
     }
 
@@ -396,6 +399,8 @@ impl Core {
     pub fn lock(&self) {
         self.data().lock_all();
         self.forget_sessions();
+        // The approvals identities and opened details (#110) go too.
+        self.approvals_state().forget();
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -936,7 +941,13 @@ impl Core {
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
             automatic: opnterm_state::server_route::automatic_check(&plan),
-            approval: None,
+            // An approved request for this terminal (#110), when a rule
+            // held it.
+            approval: if files {
+                None
+            } else {
+                self.take_armed(uuid, opnterm_proto::approvals::ActionKind::Terminal)
+            },
         }))
     }
 

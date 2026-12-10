@@ -209,7 +209,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                     if (open.host.protocol.equals("ssh", ignoreCase = true) && status == SessionStatus.Connected) {
                         DropdownMenuItem(text = { Text("Files") }, onClick = {
                             menu = false
-                            state.go(Screen.Files(open.id, fromTools = false))
+                            state.openFilesOf(open, fromTools = false)
                         })
                     }
                     DropdownMenuItem(text = { Text("Bigger text") }, onClick = { menu = false; view.zoom(1) })

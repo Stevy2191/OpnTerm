@@ -272,8 +272,13 @@ impl Core {
         let shown = acc.inbox.take(new);
         let read_at = acc.inbox.read_at;
         if !unified {
-            let items: Vec<NoticeItem> =
-                shown.iter().map(|n| item(a, n, &names, read_at)).collect();
+            // Approval notices show from the approvals round instead (#110),
+            // with Approve and Deny.
+            let items: Vec<NoticeItem> = shown
+                .iter()
+                .filter(|n| !matches!(n.kind, Kind::ApprovalRequest | Kind::ApprovalResult))
+                .map(|n| item(a, n, &names, read_at))
+                .collect();
             i.pending.extend(items);
         }
         i.save(&dir, a);
@@ -281,7 +286,7 @@ impl Core {
 
     /// Runs `call` with account `a`'s live session (holding the server
     /// work lock), within [`CALL`].
-    fn with_session<R>(
+    pub(crate) fn with_session<R>(
         &self,
         a: AccountId,
         call: impl AsyncFnOnce(
@@ -298,6 +303,12 @@ impl Core {
         });
         self.settle(a, &shared);
         r
+    }
+
+    /// Account `a` pushes to this phone through UnifiedPush.
+    pub(crate) fn pushes_through_unified(&self, a: AccountId) -> bool {
+        let dir = self.notices_dir();
+        self.inboxes().unified(&dir).contains(&a)
     }
 
     fn account_row(&self, a: AccountId) -> Result<(String, String), MobileError> {

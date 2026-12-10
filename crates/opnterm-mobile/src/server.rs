@@ -852,9 +852,11 @@ impl Core {
         for a in ready {
             match self.round(a) {
                 Ok(report) => {
-                    // Run history (#108) and notices (#111) go with each round.
+                    // Run history (#108), notices (#111) and approvals
+                    // (#110) go with each round.
                     self.history_round(a);
                     self.notices_round(a);
+                    self.approvals_round(a);
                     changed |= !report.changed.is_empty() || report.pulled > 0;
                     let mut s = self.servers();
                     let last = s.last.entry(a).or_default();

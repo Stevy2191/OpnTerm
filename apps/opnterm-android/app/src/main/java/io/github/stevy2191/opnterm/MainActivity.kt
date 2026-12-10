@@ -65,6 +65,25 @@ class MainActivity : FragmentActivity() {
 
     /** Images shared to OpnTerm: pasted into a host's terminal (#94). */
     private fun receive(intent: Intent?) {
+        // Approve or Deny on an approval notification (#110): votes once
+        // the vault is unlocked (the unlock screen shows first when locked).
+        // This activity is exported: only an intent carrying the nonce of a
+        // button this process showed votes; any other just opens Approvals.
+        if (intent?.action == io.github.stevy2191.opnterm.notify.Notifier.ACTION_VOTE) {
+            val n = io.github.stevy2191.opnterm.notify.Notifier
+            val vote = n.takeVote(
+                intent.getStringExtra(n.EXTRA_REQUEST),
+                intent.getBooleanExtra(n.EXTRA_YES, false),
+                intent.getStringExtra(n.EXTRA_NONCE),
+            )
+            if (vote == null) {
+                state.openLink("opnterm://approvals")
+                return
+            }
+            n.cancel(this, intent.getIntExtra(n.EXTRA_NOTIFICATION, 0))
+            state.voteFromNotification(vote.account, vote.request, vote.yes)
+            return
+        }
         // opnterm://link?server=…: the server's Link a phone code; other
         // opnterm:// links come from server notifications (#111).
         if (intent?.action == Intent.ACTION_VIEW) {

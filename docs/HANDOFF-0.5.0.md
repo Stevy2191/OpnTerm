@@ -30,7 +30,7 @@ desktop app and the web page to offer the same features.
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
 | #111 ntfy push | **Done.** Server notice log and push through ntfy, the web page (bell, Notifications, settings, admin), the desktop (system notifications, push choices) and the phone (Settings > Notifications, UnifiedPush, links); docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
-| #110 approvals | Phases 1-3 of 5 done: server, proto, sealing, rule matching, the sync client, the desktop and the web page. Next: phone, docs. Decisions below. |
+| #110 approvals | Phases 1-4 of 5 done: server, proto, sealing, rule matching, the sync client, the desktop, the web page and the phone. Next: docs. Decisions below. |
 | #113, #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -270,6 +270,22 @@ Plan: `~/Documents/OpnTerm-plans/110-approvals-plan.md` (contributor's notes).
     is held on a kept host), reconnects, quick hosts, attaching to a running session.
   - `opnterm://approvals` opens Approvals; requests show in Run history. Browser test
     `tests/web/w35_approvals.py`. Bundle budget 3008 -> 3136 KiB (3100 KiB gzipped).
+- Phone (phase 4):
+  - `opnterm-mobile` `approvals.rs`: read in each account's sync round, the last rules
+    saved per account (fail closed, as elsewhere), the gate, votes, cancel, done, and
+    `take_new_approvals` for notifications. Lock forgets the identity.
+  - Kotlin: `ui/ApprovalsScreen.kt` (Waiting for you, Mine, Recent; rules read-only,
+    own personal rules can be switched off or deleted), an Approvals row with a count
+    in Tools, a "Waiting for approval" card on Home, `opnterm://approvals`, and a
+    banner with Cancel while an action waits (one at a time: a new one replaces it).
+  - Gated: terminals (also Reconnect and tmux), container shells, Files, snippets,
+    Docker, Services, kept tunnels, script runs, Run again. Not held: connecting from
+    the phone at the session limit, attaching to a running session, quick hosts.
+    Done is reported only after the action ran; one that never ran is cancelled.
+  - Notifications: Approve and Deny buttons carry a random one-time nonce kept in
+    memory (MainActivity is exported, so a vote without the matching nonce, or from
+    before a restart, only opens Approvals). A vote while locked waits for the unlock.
+  - Not checked here: the Kotlin builds only in CI; nothing tried on a phone.
 
 ### #111: decisions and where the code is
 

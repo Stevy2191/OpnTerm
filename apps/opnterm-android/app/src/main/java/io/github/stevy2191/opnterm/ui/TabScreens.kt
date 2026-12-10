@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
@@ -133,15 +134,19 @@ fun ToolsScreen(state: AppState) {
     val hosts by state.hosts.collectAsStateWithLifecycle()
     var pickingServices by remember { mutableStateOf(false) }
     var pickingDocker by remember { mutableStateOf(false) }
+    val approvalsWaiting by state.approvalsWaiting.collectAsStateWithLifecycle()
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
-    LaunchedEffect(Unit) { state.reloadNetworksLine() }
+    LaunchedEffect(Unit) {
+        state.reloadNetworksLine()
+        state.reloadApprovalsWaiting()
+    }
     Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
             Row(Icons.Filled.Folder, "Files", "Browse, upload and download a host's files (SFTP)") {
                 val ssh = open.filter { it.host.protocol.equals("ssh", ignoreCase = true) && it.status.value == SessionStatus.Connected }
                 when (ssh.size) {
                     0 -> state.toast("Connect to an SSH host first: Files opens on an open session.")
-                    1 -> state.go(Screen.Files(ssh[0].id, fromTools = true))
+                    1 -> state.openFilesOf(ssh[0], fromTools = true)
                     else -> picking = ssh
                 }
             }
@@ -152,6 +157,17 @@ fun ToolsScreen(state: AppState) {
             Row(Icons.Filled.PlayArrow, "Runs", "Run a script on hosts; the runs and their output") {
                 state.go(Screen.Runs(null))
             }
+            // Requests a rule held for approval (#110), with how many wait for you.
+            Row(
+                Icons.Filled.CheckCircle,
+                "Approvals",
+                "Actions a rule holds until someone approves them, and the rules",
+                trailing = if (approvalsWaiting > 0) {
+                    { androidx.compose.material3.Badge { Text("$approvalsWaiting") } }
+                } else {
+                    null
+                },
+            ) { state.go(Screen.Approvals) }
             Row(Icons.Filled.Cloud, "Backup destinations", "Where Runs save files: SMB shares, SFTP folders, this phone") {
                 state.go(Screen.Destinations)
             }
@@ -184,7 +200,7 @@ fun ToolsScreen(state: AppState) {
                         ListItem(
                             headlineContent = { Text(o.host.name) },
                             supportingContent = { Text(o.host.address) },
-                            modifier = Modifier.clickable { picking = emptyList(); state.go(Screen.Files(o.id, fromTools = true)) },
+                            modifier = Modifier.clickable { picking = emptyList(); state.openFilesOf(o, fromTools = true) },
                         )
                     }
                 }

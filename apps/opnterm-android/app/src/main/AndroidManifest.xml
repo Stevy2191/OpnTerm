@@ -48,7 +48,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="opnterm" android:host="link" />
             </intent-filter>
-            <!-- A server notification's link (#111): a host, Run history, the account, notifications. -->
+            <!-- A server notification's link (#111): a host, Run history, the account, notifications, approvals (#110). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -57,6 +57,8 @@
                 <data android:scheme="opnterm" android:host="runs" />
                 <data android:scheme="opnterm" android:host="account" />
                 <data android:scheme="opnterm" android:host="notices" />
+                <!-- Approvals (#110). -->
+                <data android:scheme="opnterm" android:host="approvals" />
             </intent-filter>
             <!-- Share > OpnTerm: an image is pasted into a host's terminal. -->
             <intent-filter android:label="Paste in a terminal">

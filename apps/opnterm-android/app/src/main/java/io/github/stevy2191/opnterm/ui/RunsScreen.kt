@@ -218,31 +218,38 @@ fun RunsScreen(state: AppState, scriptId: String?) {
                 }
             }
             is RunAgain.Confirm -> asking = RunAsk(a.question, if (a.onHost) "Connects to the host to do it." else "The server changes them.", "Run again") {
-                if (a.onHost) {
-                    val host = state.hosts.value.find { it.id == a.hostId }
-                    if (host == null) {
-                        note = "The host no longer exists." to true
-                    } else {
-                        val conn = state.sessions.tmuxList(host)
-                        againConn = conn
-                        note = "Connecting to ${host.name}\u2026" to false
-                        scope.launch {
-                            val st = conn.status.first { it !is SessionStatus.Connecting }
-                            val session = conn.session
-                            note = if (st == SessionStatus.Connected && session != null) {
-                                withContext(Dispatchers.IO) { runCatching { state.core.runAgainOnHost(session, id) } }
-                                    .fold({ it to false }, { (it.message ?: it.toString()) to true })
-                            } else {
-                                ((st as? SessionStatus.Closed)?.reason ?: "Could not connect.") to true
+                // Once approved, when a rule holds it (#110).
+                scope.launch {
+                    val items = withContext(Dispatchers.IO) { runCatching { state.core.approvalItemsForRun(id) }.getOrDefault(emptyList()) }
+                    // Run in the gate's own coroutine: it needs no screen,
+                    // and reports how it went (#110).
+                    state.guard(items, d.run.title) {
+                        if (a.onHost) {
+                            val host = state.hosts.value.find { it.id == a.hostId }
+                                ?: throw AppState.NotRun("the host no longer exists")
+                            val conn = state.sessions.tmuxList(host)
+                            againConn = conn
+                            note = "Connecting to ${host.name}\u2026" to false
+                            try {
+                                val st = conn.status.first { it !is SessionStatus.Connecting }
+                                val session = conn.session
+                                if (st != SessionStatus.Connected || session == null) {
+                                    val why = (st as? SessionStatus.Closed)?.reason ?: "Could not connect."
+                                    note = why to true
+                                    throw AppState.NotRun(why)
+                                }
+                                val r = withContext(Dispatchers.IO) { runCatching { state.core.runAgainOnHost(session, id) } }
+                                note = r.fold({ it to false }, { (it.message ?: it.toString()) to true })
+                                r.isSuccess
+                            } finally {
+                                conn.session?.disconnect()
+                                againConn = null
                             }
-                            conn.session?.disconnect()
-                            againConn = null
+                        } else {
+                            val r = withContext(Dispatchers.IO) { runCatching { state.core.runAgainOnServer(id) } }
+                            note = r.fold({ it to false }, { (it.message ?: it.toString()) to true })
+                            r.isSuccess
                         }
-                    }
-                } else {
-                    scope.launch {
-                        note = withContext(Dispatchers.IO) { runCatching { state.core.runAgainOnServer(id) } }
-                            .fold({ it to false }, { (it.message ?: it.toString()) to true })
                     }
                 }
             }
@@ -483,15 +490,22 @@ fun RunsScreen(state: AppState, scriptId: String?) {
                                         destination?.takeIf { d -> usable.any { it.id == d } },
                                     )
                                     sudoPassword = ""
+                                    // Once approved, when a rule holds it (#110).
                                     scope.launch {
-                                        val r = withContext(Dispatchers.IO) { runCatching { state.core.startRun(input) } }
-                                        r.onSuccess { id ->
-                                            note = null
-                                            shown = id
-                                            host = 0
-                                            creating = false
-                                            detail = withContext(Dispatchers.IO) { state.core.runDetail(id) }
-                                        }.onFailure { note = (it.message ?: it.toString()) to true }
+                                        val items = withContext(Dispatchers.IO) { runCatching { state.core.approvalItemsForScript(current.id, ids) } }
+                                        items.onFailure { note = (it.message ?: it.toString()) to true }
+                                        // Started in the gate's own coroutine: it needs no screen.
+                                        state.guard(items.getOrNull() ?: return@launch, "Run ${current.name}") {
+                                            val r = withContext(Dispatchers.IO) { runCatching { state.core.startRun(input) } }
+                                            r.onSuccess { id ->
+                                                note = null
+                                                shown = id
+                                                host = 0
+                                                creating = false
+                                                detail = withContext(Dispatchers.IO) { state.core.runDetail(id) }
+                                            }.onFailure { note = (it.message ?: it.toString()) to true }
+                                            r.isSuccess
+                                        }
                                     }
                                 }
                             },

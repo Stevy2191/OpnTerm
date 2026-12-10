@@ -66,6 +66,7 @@ import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.session.SessionStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.HostInfo
@@ -206,20 +207,35 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
         scope.launch { loadPane() }
     }
 
-    fun act(choice: ServiceActionChoice) {
-        val s = selected ?: return
-        val session = conn.session ?: return
+    /**
+     * Once approved (#110): whether it worked; null when it could not run
+     * (the screen or its connection is gone).
+     */
+    suspend fun actNow(s: uniffi.opnterm_mobile.ServiceInfo, choice: ServiceActionChoice): Boolean? {
+        if (!scope.isActive) return null
+        val session = conn.session ?: return null
         busy = true
         note = "${choice.label}…" to false
-        scope.launch {
-            val r = withContext(Dispatchers.IO) {
-                runCatching { state.core.serviceAction(session, host.id, s, choice.action) }
-            }
-            note = r.fold({ it to false }, { (it.message ?: it.toString()) to true })
-            busy = false
-            reload()
-            loadPane()
+        val r = withContext(Dispatchers.IO) {
+            runCatching { state.core.serviceAction(session, host.id, s, choice.action) }
         }
+        note = r.fold({ it to false }, { (it.message ?: it.toString()) to true })
+        busy = false
+        if (scope.isActive) {
+            scope.launch {
+                reload()
+                loadPane()
+            }
+        }
+        return r.isSuccess
+    }
+
+    fun act(choice: ServiceActionChoice) {
+        val s = selected ?: return
+        // Once approved, when a rule holds it (#110).
+        val what = "${choice.label} ${s.name}"
+        val item = uniffi.opnterm_mobile.ApprovalItem(host.id, uniffi.opnterm_mobile.ApprovalAction.Service(s.unit, choice.action), what, s.unit, null)
+        state.guard(listOf(item), "$what on ${host.name}") { actNow(s, choice) }
     }
 
     LaunchedEffect(status) {

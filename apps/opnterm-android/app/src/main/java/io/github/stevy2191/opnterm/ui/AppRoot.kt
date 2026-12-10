@@ -10,6 +10,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,77 +22,87 @@ import io.github.stevy2191.opnterm.Screen
 @Composable
 fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        val shared by state.shared.collectAsStateWithLifecycle()
-        val pick = shared
-        if (pick != null && pick.hostId == null && state.core.isUnlocked()) {
-            ShareDialog(state)
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+            Screens(state, screen, activity)
+            // An action a rule holds for approval (#110), over every screen.
+            HeldBanner(state, Modifier.align(androidx.compose.ui.Alignment.TopCenter))
         }
-        ServerCloseDialogs(state)
-        ReattachDialog(state)
-        // The bottom bar's screens draw above it.
-        if (isTab(screen)) {
-            androidx.compose.material3.Scaffold(bottomBar = { TabBar(state, screen) }) { pad ->
-                androidx.compose.foundation.layout.Box(
-                    Modifier.padding(pad).consumeWindowInsets(pad),
-                ) { Tab(state, screen) }
-            }
-            return@Surface
+    }
+}
+
+@Composable
+private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity) {
+    val shared by state.shared.collectAsStateWithLifecycle()
+    val pick = shared
+    if (pick != null && pick.hostId == null && state.core.isUnlocked()) {
+        ShareDialog(state)
+    }
+    ServerCloseDialogs(state)
+    ReattachDialog(state)
+    // The bottom bar's screens draw above it.
+    if (isTab(screen)) {
+        androidx.compose.material3.Scaffold(bottomBar = { TabBar(state, screen) }) { pad ->
+            androidx.compose.foundation.layout.Box(
+                Modifier.padding(pad).consumeWindowInsets(pad),
+            ) { Tab(state, screen) }
         }
-        when (screen) {
-            Screen.Setup -> SetupScreen(state)
-            is Screen.Recovery -> RecoveryScreen(state, screen, activity)
-            Screen.Unlock -> UnlockScreen(state, activity)
-            Screen.Home, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers,
-            Screen.Sessions, Screen.Tools, Screen.Settings, Screen.Search -> {}
-            is Screen.Tmux -> {
-                val hosts by state.hosts.collectAsStateWithLifecycle()
-                val host = hosts.find { it.id == screen.hostId }
-                if (host != null) {
-                    TmuxScreen(state, host, screen.pick)
-                } else {
-                    LaunchedEffect(Unit) { state.go(Screen.Home) }
-                }
+        return
+    }
+    when (screen) {
+        Screen.Setup -> SetupScreen(state)
+        is Screen.Recovery -> RecoveryScreen(state, screen, activity)
+        Screen.Unlock -> UnlockScreen(state, activity)
+        Screen.Home, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers,
+        Screen.Sessions, Screen.Tools, Screen.Settings, Screen.Search -> {}
+        is Screen.Tmux -> {
+            val hosts by state.hosts.collectAsStateWithLifecycle()
+            val host = hosts.find { it.id == screen.hostId }
+            if (host != null) {
+                TmuxScreen(state, host, screen.pick)
+            } else {
+                LaunchedEffect(Unit) { state.go(Screen.Home) }
             }
-            is Screen.Services -> {
-                val hosts by state.hosts.collectAsStateWithLifecycle()
-                val host = hosts.find { it.id == screen.hostId }
-                if (host != null) {
-                    ServicesScreen(state, host)
-                } else {
-                    LaunchedEffect(Unit) { state.go(Screen.Tools) }
-                }
+        }
+        is Screen.Services -> {
+            val hosts by state.hosts.collectAsStateWithLifecycle()
+            val host = hosts.find { it.id == screen.hostId }
+            if (host != null) {
+                ServicesScreen(state, host)
+            } else {
+                LaunchedEffect(Unit) { state.go(Screen.Tools) }
             }
-            is Screen.Docker -> {
-                val hosts by state.hosts.collectAsStateWithLifecycle()
-                val host = hosts.find { it.id == screen.hostId }
-                if (host != null) {
-                    DockerScreen(state, host)
-                } else {
-                    LaunchedEffect(Unit) { state.go(Screen.Tools) }
-                }
+        }
+        is Screen.Docker -> {
+            val hosts by state.hosts.collectAsStateWithLifecycle()
+            val host = hosts.find { it.id == screen.hostId }
+            if (host != null) {
+                DockerScreen(state, host)
+            } else {
+                LaunchedEffect(Unit) { state.go(Screen.Tools) }
             }
-            Screen.Scripts -> ScriptsScreen(state)
-            is Screen.Runs -> RunsScreen(state, screen.scriptId)
-            Screen.Destinations -> DestinationsScreen(state)
-            Screen.Notifications -> NotificationsScreen(state, activity)
-            Screen.Notices -> NoticesScreen(state)
-            is Screen.Files -> {
-                val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
-                val open = sessions.find { it.id == screen.sessionId }
-                if (open != null) {
-                    FilesScreen(state, open, screen.fromTools)
-                } else {
-                    LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Tools else Screen.Unlock) }
-                }
+        }
+        Screen.Scripts -> ScriptsScreen(state)
+        is Screen.Runs -> RunsScreen(state, screen.scriptId)
+        Screen.Destinations -> DestinationsScreen(state)
+        Screen.Notifications -> NotificationsScreen(state, activity)
+        Screen.Notices -> NoticesScreen(state)
+        Screen.Approvals -> ApprovalsScreen(state)
+        is Screen.Files -> {
+            val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
+            val open = sessions.find { it.id == screen.sessionId }
+            if (open != null) {
+                FilesScreen(state, open, screen.fromTools)
+            } else {
+                LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Tools else Screen.Unlock) }
             }
-            is Screen.Terminal -> {
-                val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
-                val open = sessions.find { it.id == screen.sessionId }
-                if (open != null) {
-                    TerminalScreen(state, open)
-                } else {
-                    LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Home else Screen.Unlock) }
-                }
+        }
+        is Screen.Terminal -> {
+            val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
+            val open = sessions.find { it.id == screen.sessionId }
+            if (open != null) {
+                TerminalScreen(state, open)
+            } else {
+                LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Home else Screen.Unlock) }
             }
         }
     }
@@ -150,4 +163,35 @@ private fun ShareDialog(state: AppState) {
             }
         },
     )
+}
+
+/** "Waiting for approval: <title>" with Cancel, while a held action waits (#110). */
+@Composable
+private fun HeldBanner(state: AppState, modifier: Modifier) {
+    val held by state.held.collectAsStateWithLifecycle()
+    val h = held ?: return
+    androidx.compose.material3.Card(
+        modifier
+            .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.statusBars)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .fillMaxWidth(),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+        elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 6.dp),
+    ) {
+        androidx.compose.foundation.layout.Row(
+            Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.Text(
+                "Waiting for approval: ${h.title}",
+                modifier = Modifier.weight(1f).clickable { state.go(Screen.Approvals) },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            androidx.compose.material3.TextButton(onClick = { state.cancelHeld() }) {
+                androidx.compose.material3.Text("Cancel")
+            }
+        }
+    }
 }

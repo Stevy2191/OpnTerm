@@ -206,6 +206,19 @@ impl From<DockerAction> for ContainerAction {
     }
 }
 
+impl From<ContainerAction> for DockerAction {
+    fn from(a: ContainerAction) -> Self {
+        match a {
+            ContainerAction::Start => DockerAction::Start,
+            ContainerAction::Stop => DockerAction::Stop,
+            ContainerAction::Restart => DockerAction::Restart,
+            ContainerAction::Pause => DockerAction::Pause,
+            ContainerAction::Unpause => DockerAction::Unpause,
+            ContainerAction::Remove => DockerAction::Remove,
+        }
+    }
+}
+
 const ACTIONS: [DockerAction; 6] = [
     DockerAction::Start,
     DockerAction::Stop,
@@ -230,6 +243,17 @@ impl From<DockerProjectAction> for ProjectAction {
             DockerProjectAction::Down => ProjectAction::Down,
             DockerProjectAction::Restart => ProjectAction::Restart,
             DockerProjectAction::Pull => ProjectAction::Pull,
+        }
+    }
+}
+
+impl From<ProjectAction> for DockerProjectAction {
+    fn from(a: ProjectAction) -> Self {
+        match a {
+            ProjectAction::Up => DockerProjectAction::Up,
+            ProjectAction::Down => DockerProjectAction::Down,
+            ProjectAction::Restart => DockerProjectAction::Restart,
+            ProjectAction::Pull => DockerProjectAction::Pull,
         }
     }
 }
@@ -275,6 +299,16 @@ impl From<DockerResourceKind> for ResourceKind {
             DockerResourceKind::Images => ResourceKind::Images,
             DockerResourceKind::Volumes => ResourceKind::Volumes,
             DockerResourceKind::Networks => ResourceKind::Networks,
+        }
+    }
+}
+
+impl From<ResourceKind> for DockerResourceKind {
+    fn from(k: ResourceKind) -> Self {
+        match k {
+            ResourceKind::Images => DockerResourceKind::Images,
+            ResourceKind::Volumes => DockerResourceKind::Volumes,
+            ResourceKind::Networks => DockerResourceKind::Networks,
         }
     }
 }
