@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
@@ -172,7 +174,7 @@ private fun HeldBanner(state: AppState, modifier: Modifier) {
     val h = held ?: return
     androidx.compose.material3.Card(
         modifier
-            .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.statusBars)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .fillMaxWidth(),
         colors = androidx.compose.material3.CardDefaults.cardColors(
