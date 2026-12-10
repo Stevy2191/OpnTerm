@@ -651,6 +651,31 @@ pub fn copy_text(ws: &WorkspaceView, id: HostId, what: CopyWhat) -> Option<Zeroi
     (!text.is_empty()).then(|| Zeroizing::new(text))
 }
 
+/// The phone drawer's workspace choice (#99) as kept in the browser:
+/// "all", or a workspace's id.
+pub fn drawer_key(choice: Option<WorkspaceId>) -> String {
+    choice.map_or_else(|| "all".into(), |w| w.0.to_string())
+}
+
+/// The phone drawer's workspace from what the browser kept: `None` (All
+/// workspaces) for "all", nothing kept, or a workspace that is gone.
+pub fn drawer_choice(saved: Option<&str>, workspaces: &[WorkspaceId]) -> Option<WorkspaceId> {
+    let id = Uuid::parse_str(saved?.trim()).ok().map(WorkspaceId)?;
+    workspaces.contains(&id).then_some(id)
+}
+
+/// Whether workspace `ws` is listed in the sidebar: always on a wide
+/// screen; on a phone, the chosen one (or all), except while searching,
+/// which looks across every workspace.
+pub fn drawer_shows(
+    ws: WorkspaceId,
+    choice: Option<WorkspaceId>,
+    phone: bool,
+    filter: &str,
+) -> bool {
+    !phone || !filter.trim().is_empty() || choice.is_none_or(|c| c == ws)
+}
+
 #[cfg(test)]
 mod same_machine_tests {
     use super::*;
@@ -983,5 +1008,35 @@ mod tests {
         );
         // Nothing secret in what the details pane holds.
         assert!(!format!("{:?}", host_details(ws, h.id)).contains("hunter2"));
+    }
+}
+
+#[cfg(test)]
+mod drawer_tests {
+    use super::*;
+
+    #[test]
+    fn the_choice_round_trips_and_falls_back_to_all() {
+        let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+        let all = [a, b];
+        assert_eq!(drawer_choice(Some(&drawer_key(Some(b))), &all), Some(b));
+        assert_eq!(drawer_key(None), "all");
+        assert_eq!(drawer_choice(Some("all"), &all), None);
+        assert_eq!(drawer_choice(None, &all), None);
+        // A workspace that is gone, or something unreadable.
+        assert_eq!(drawer_choice(Some(&drawer_key(Some(a))), &[b]), None);
+        assert_eq!(drawer_choice(Some("nonsense"), &all), None);
+    }
+
+    #[test]
+    fn only_the_chosen_workspace_shows_on_a_phone_unless_searching() {
+        let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+        assert!(drawer_shows(a, Some(a), true, ""));
+        assert!(!drawer_shows(b, Some(a), true, ""));
+        assert!(!drawer_shows(b, Some(a), true, "  "));
+        assert!(drawer_shows(b, Some(a), true, "web"));
+        assert!(drawer_shows(b, None, true, ""));
+        // A wide screen lists every workspace, whatever was chosen.
+        assert!(drawer_shows(b, Some(a), false, ""));
     }
 }

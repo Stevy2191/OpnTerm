@@ -114,6 +114,26 @@ button:disabled { opacity: 0.6; cursor: default; }
 .side-search { padding: 12px 12px 4px; flex: none; }
 .side-search input { padding: 9px 12px; border-radius: var(--radius); }
 .side-tree { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; }
+/* The phone drawer's workspace button and list (#99). */
+.ws-picker { flex: none; padding: 4px 12px 0; }
+.ws-pick {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--input);
+  color: var(--text); font-size: calc(13px * var(--z)); text-align: left; cursor: pointer;
+}
+.ws-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.ws-pick-arrow { color: var(--muted); }
+.ws-choices {
+  list-style: none; margin: 4px 0 0; padding: 4px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--panel, var(--input)); max-height: 50vh; overflow: auto;
+}
+.ws-choice {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 6px;
+  font-size: calc(13px * var(--z)); cursor: pointer;
+}
+.ws-choice:hover { background: var(--hover); }
+.ws-choice.current { font-weight: 600; }
+.ws-check { width: 14px; flex: none; color: var(--accent); }
 /* Quick connect: the search reads as an address (user@host:port). */
 .quick-connect {
   display: flex; align-items: center; gap: 8px; width: 100%; margin: 4px 0 6px; padding: 7px 10px;

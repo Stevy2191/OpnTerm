@@ -96,11 +96,16 @@ fun SnippetsScreen(state: AppState) {
     BackHandler { state.go(Screen.Tools) }
     // These, or the ones the server runs on a schedule (#117).
     var scheduled by rememberSaveable { mutableStateOf(false) }
+    // One workspace when one is picked (#99), except while searching,
+    // which looks across all of them.
+    val shownWs = shownWorkspaceNow(state)
+    val oneWs = shownWs != null && query.isBlank()
+    val listed = if (oneWs) snippets.filter { it.workspaceId == shownWs } else snippets
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Snippets") },
+                title = { WorkspaceTitle(state, "Snippets") },
                 navigationIcon = {
                     IconButton(onClick = { state.go(Screen.Tools) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
@@ -136,7 +141,7 @@ fun SnippetsScreen(state: AppState) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
-            if (snippets.isEmpty()) {
+            if (listed.isEmpty()) {
                 Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
             }
             Text(
@@ -147,9 +152,9 @@ fun SnippetsScreen(state: AppState) {
             )
             LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
                 // A section per workspace once a server is linked.
-                val byWorkspace = filtered(snippets, query).groupBy { it.workspaceId }
+                val byWorkspace = filtered(listed, query).groupBy { it.workspaceId }
                 byWorkspace.forEach { (wsId, inWorkspace) ->
-                    if (byWorkspace.size > 1 || inWorkspace.first().synced) {
+                    if (byWorkspace.size > 1 || (inWorkspace.first().synced && !oneWs)) {
                         item(key = "w$wsId") {
                             WorkspaceHeader(inWorkspace.first(), label = AppState.workspaceLabel(inWorkspace.first().workspace, wsId, servers))
                         }

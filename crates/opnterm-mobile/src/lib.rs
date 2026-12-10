@@ -31,6 +31,7 @@ mod services;
 mod session;
 mod snippets;
 mod update;
+mod workspace_pick;
 
 pub use crate::core::{Core, DetachedSession, HostInfo, HostInput};
 pub use destinations::{DestinationInfo, DestinationInput, SmbUrl, destination_preview, smb_url};

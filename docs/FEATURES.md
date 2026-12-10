@@ -40,6 +40,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   remembered. New host and New folder go into it, search still finds hosts in every
   workspace and switches to the one you open, and tabs from other workspaces keep
   running.
+- **One workspace at a time on a phone** (#99): on Android, Hosts and Snippets have a
+  workspace button in the title that lists **All workspaces** and every workspace,
+  grouped under This phone and each server; picking one shows only it (remembered),
+  and new hosts and snippets go into it. The web page on a phone has the same button at
+  the top of its drawer. Filtering or searching still looks across every workspace.
 - **Workspaces on the web page** (#96): **Add workspace...** (under the workspaces in the
   sidebar, and in a workspace's menu) makes a new workspace of the account; Workspace
   settings has **Rename...** and **Delete workspace...**, which says how many hosts, folders

@@ -856,12 +856,23 @@ pub(crate) fn Sidebar() -> impl IntoView {
     crate::discovery::watch(ctx);
     crate::server_page::watch(ctx);
     let terms = ctx.terms;
+    // On a phone, the drawer lists one workspace at a time (#99).
+    let kept = RwSignal::new(kept_drawer_choice());
+    let picking = RwSignal::new(false);
+    let choice = move || {
+        let ids = ctx
+            .with_vault(|v| v.workspaces.iter().map(|w| w.id()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        view::drawer_choice(kept.get().as_deref(), &ids)
+    };
     let sections = move || {
         let filter = ctx.filter.get();
         let expanded = ctx.expanded.get();
+        let (chosen, phone) = (choice(), terms.phone.get());
         ctx.with_vault(|v| {
             v.workspaces
                 .iter()
+                .filter(|w| view::drawer_shows(w.id(), chosen, phone, &filter))
                 .map(|w| {
                     (
                         w.id(),
@@ -929,6 +940,9 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     }
                 />
             </div>
+            <Show when=move || terms.phone.get() && ctx.with_vault(|_| ()).is_some()>
+                <WorkspacePicker kept picking choice=Signal::derive(choice) />
+            </Show>
             <div class="side-tree" role="tree">
                 {move || {
                     quick_target(ctx).filter(|_| terminals()).map(|t| {
@@ -999,8 +1013,17 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     type="button"
                     class="new-host"
                     on:click=move |_| {
-                        ctx.open(Dialog::Host { id: None, folder: here() });
-                        leave_drawer(ctx);
+                        // On a phone, into the workspace the drawer shows.
+                        let shown = choice().filter(|_| terms.phone.get_untracked());
+                        match shown {
+                            Some(ws) if untrack(|| ctx.workspace_id()) != Some(ws) => {
+                                open_in(ctx, ws, Dialog::Host { id: None, folder: None });
+                            }
+                            _ => {
+                                ctx.open(Dialog::Host { id: None, folder: here() });
+                                leave_drawer(ctx);
+                            }
+                        }
                     }
                 >
                     {move || format!("+ {}", look.word("new_host"))}
@@ -1033,6 +1056,98 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 </button>
             </div>
         </aside>
+    }
+}
+
+/// Where the phone drawer's workspace choice is kept between visits.
+const DRAWER_KEY: &str = "opnterm.drawer-workspace";
+
+fn kept_drawer_choice() -> Option<String> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(DRAWER_KEY).ok().flatten())
+}
+
+/// The phone drawer's workspace button and its list: All workspaces, then
+/// each workspace, the shown one checked (#99).
+#[component]
+fn WorkspacePicker(
+    kept: RwSignal<Option<String>>,
+    picking: RwSignal<bool>,
+    choice: Signal<Option<WorkspaceId>>,
+) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let names = move || {
+        ctx.with_vault(|v| {
+            v.workspaces
+                .iter()
+                .map(|w| (Some(w.id()), w.name().to_string()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    };
+    let label = move || {
+        let c = choice.get();
+        names()
+            .into_iter()
+            .find(|(id, _)| c.is_some() && *id == c)
+            .map_or_else(|| "All workspaces".to_string(), |(_, n)| n)
+    };
+    let pick = move |c: Option<WorkspaceId>| {
+        let key = view::drawer_key(c);
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = s.set_item(DRAWER_KEY, &key);
+        }
+        kept.set(Some(key));
+        picking.set(false);
+        if let Some(ws) = c {
+            if untrack(|| ctx.workspace_id()) != Some(ws) {
+                ctx.selected.set(None);
+            }
+            ctx.workspace.set(Some(ws));
+        }
+    };
+    view! {
+        <div class="ws-picker">
+            <button
+                type="button"
+                class="ws-pick"
+                aria-haspopup="listbox"
+                aria-expanded=move || picking.get().to_string()
+                title="Show one workspace, or all of them"
+                on:click=move |_| picking.update(|p| *p = !*p)
+            >
+                <span class="ws-pick-name">{label}</span>
+                <span class="ws-pick-arrow" aria-hidden="true">"\u{25be}"</span>
+            </button>
+            <Show when=move || picking.get()>
+                <ul class="ws-choices" role="listbox" aria-label="Workspaces">
+                    {move || {
+                        let c = choice.get();
+                        std::iter::once((None, "All workspaces".to_string()))
+                            .chain(names())
+                            .map(|(id, name)| {
+                                let current = id == c;
+                                view! {
+                                    <li
+                                        class="ws-choice"
+                                        class:current=current
+                                        role="option"
+                                        aria-selected=current.to_string()
+                                        on:click=move |_| pick(id)
+                                    >
+                                        <span class="ws-check" aria-hidden="true">
+                                            {if current { "\u{2713}" } else { "" }}
+                                        </span>
+                                        {name}
+                                    </li>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </ul>
+            </Show>
+        </div>
     }
 }
 

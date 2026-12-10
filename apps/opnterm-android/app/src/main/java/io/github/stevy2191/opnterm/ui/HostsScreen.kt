@@ -151,11 +151,17 @@ fun HostsScreen(state: AppState) {
         }
     }
     val alerts = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.mapNotNull { cards[it.id] }.flatMap { it.alerts }
-    val inScope = hosts.filter { h -> state.inScope(scope, h.workspaceId, h.synced, servers) }
+    // One workspace when one is picked (#99), except while filtering,
+    // which looks across all of them.
+    val shownWs = shownWorkspaceNow(state)
+    val oneWs = shownWs != null && query.isBlank()
+    val inScope = hosts.filter { h ->
+        state.inScope(scope, h.workspaceId, h.synced, servers) && (!oneWs || h.workspaceId == shownWs)
+    }
     val several = inScope.map { it.workspaceId }.distinct().size > 1
     val rows = buildHostRows(
         inScope, folders, query, filter, sort, pinned, statuses, lastConnected, collapsed,
-    ) { h -> if (several || h.synced) AppState.workspaceLabel(h.workspace, h.workspaceId, servers) else null }
+    ) { h -> if (several || (h.synced && !oneWs)) AppState.workspaceLabel(h.workspace, h.workspaceId, servers) else null }
     val chosen = hosts.filter { it.id in selected }
     fun endSelect() {
         selecting = false
@@ -191,7 +197,7 @@ fun HostsScreen(state: AppState) {
                 )
             } else {
                 TopAppBar(
-                    title = { Text(if (reordering) "Reorder hosts" else "Hosts") },
+                    title = { if (reordering) Text("Reorder hosts") else WorkspaceTitle(state, "Hosts") },
                     navigationIcon = {
                         if (reordering) IconButton(onClick = { reordering = false }) { Icon(Icons.Filled.Check, "Done reordering") }
                     },

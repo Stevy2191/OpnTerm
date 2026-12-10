@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.HostInfo
+import uniffi.opnterm_mobile.WorkspaceGroupInfo
 import uniffi.opnterm_mobile.HostInput
 import uniffi.opnterm_mobile.FolderInfo
 import uniffi.opnterm_mobile.AddedNetwork
@@ -426,9 +427,31 @@ class AppState(app: Application) : AndroidViewModel(app) {
             else -> servers.firstOrNull { it.id == scope }?.workspaces?.any { it.id == workspaceId } ?: true
         }
 
-    /** Where a new host or snippet goes by default: the shown server's workspace. */
+    /**
+     * The workspace Hosts and Snippets show (#99), as last picked; "" for
+     * all of them. Only used while the switcher still offers it (see
+     * [shownWorkspace]).
+     */
+    private val _workspacePick = MutableStateFlow(uiPrefs.getString(KEY_WORKSPACE, "") ?: "")
+    val workspacePick: StateFlow<String> = _workspacePick.asStateFlow()
+
+    fun setWorkspacePick(id: String?) {
+        uiPrefs.edit().putString(KEY_WORKSPACE, id ?: "").apply()
+        _workspacePick.value = id ?: ""
+    }
+
+    /** The switcher's workspaces, grouped, for what `scope` shows. */
+    fun workspaceGroups(scope: String, servers: List<ServerInfo>, workspaces: List<WorkspaceInfo>): List<WorkspaceGroupInfo> =
+        uniffi.opnterm_mobile.workspaceGroups(workspaces, servers, scope)
+
+    /** The workspace Hosts and Snippets show, or null for all of them. */
+    fun shownWorkspace(groups: List<WorkspaceGroupInfo>, pick: String): String? =
+        uniffi.opnterm_mobile.shownWorkspace(groups, pick.ifEmpty { null })
+
+    /** Where a new host or snippet goes by default: the shown workspace, else the shown server's. */
     fun defaultWorkspace(): String? =
-        _servers.value.firstOrNull { it.id == _scope.value }?.workspaces?.firstOrNull()?.id
+        shownWorkspace(workspaceGroups(_scope.value, _servers.value, _workspaces.value), _workspacePick.value)
+            ?: _servers.value.firstOrNull { it.id == _scope.value }?.workspaces?.firstOrNull()?.id
 
     /** Hosts pinned to Home, by id (on this phone only). */
     private val _pinned = MutableStateFlow(uiPrefs.getStringSet(KEY_PINNED, emptySet())!!.toSet())
@@ -1374,6 +1397,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             "status" to "Status dot",
         )
         private const val KEY_SCOPE = "scope"
+        private const val KEY_WORKSPACE = "workspace_pick"
         const val SCOPE_ALL = "all"
         const val SCOPE_LOCAL = "local"
 
