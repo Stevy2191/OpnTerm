@@ -349,6 +349,46 @@ server unreachable they unlock, edit and connect directly from their own copy.
 - **Not yet reviewed by an outside party.** Server sessions need an external security
   review before they are used on servers other than the project's own.
 
+## Approvals
+
+Approvals (#110) are rules on the server that hold actions until people say yes.
+
+- **A guard against mistakes, not against a determined user.** Snippets, Docker and
+  Service actions, tunnels, terminals and Files run from your device straight to the
+  host, so only the OpnTerm apps hold them. Someone with the credentials and another
+  SSH client, or a changed app, is not stopped. What the server runs itself (scheduled
+  snippets, server tunnels, server sessions on kept hosts) the server blocks until a
+  request under the holding rule is approved; each approval is used once, and only
+  until the rule's wait runs out.
+- **The details are end to end.** What a request would run (the host's name, the
+  snippet's or script's text, the action) is sealed on the asking device under a
+  random key. That key is sealed with the account key for the asker's own devices and
+  to each approver's identity key (X25519; the private half is sealed by their account
+  key, the same pair an admin uses for admin recovery). The server can't read it. A
+  scheduled run's details are sealed by the server, which runs it and knows them
+  anyway. An app shows a request only if its sealed host and action match what the
+  server holds the asker to.
+- **What the server sees:** the rules in plain text (names, kinds, tag names, folder
+  and workspace ids, people, counts), and for each request who asked, the device name
+  of the sign-in, the rule, the kind of action, the host's id, the times, who voted,
+  how, from which device and the reason (in plain text), and how it ended. Requests
+  are kept 90 days.
+- **The rules are checked by the apps,** since tags, folders and workspaces live in
+  the encrypted vaults. For kept hosts, the apps tell the server which tag rules hold
+  each host so it can hold its own actions. A server rule the apps reported stays on
+  that host until an admin changes or deletes the rule, but until the first report a
+  tag rule does not hold the server's own actions. A rule for all hosts needs no
+  report. When a device can't read the rules, the last ones it read still hold.
+- **Votes:** only the approvers fixed when the request was made can vote, each once;
+  one No denies it. The person who asked votes only when the rule allows it, and
+  when the rule asks for another device, only from another sign-in. Notification
+  buttons on the phone vote only with a one-time code the app made, after unlocking.
+- **Trusting the server's keys.** The apps take approvers' public keys from the
+  server, and the apps don't yet show key fingerprints to compare. A hacked server can
+  hand out its own key instead of an approver's and read the details of requests made
+  after that, and it can mark any request approved or denied. Approvals depend on the
+  server being honest.
+
 ## Network discovery
 
 Discovery runs in the server, on the server's own network, while the admin leaves it
@@ -398,7 +438,7 @@ above it.
 
 | | A copy of the database or a backup | The running server |
 |---|---|---|
-| **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times), each user's notifications (titles such as new sign-ins and their device names) and ntfy topic. With a backup and its backup key, also the server's secret key and so the two-factor secrets and the ntfy token or password. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores, and send any notification to your topic. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
+| **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times), each user's notifications (titles such as new sign-ins and their device names) and ntfy topic, the approval rules and, for each request, who asked and voted, from which device, the rule, the kind of action, the times and the reasons (not what would run). With a backup and its backup key, also the server's secret key and so the two-factor secrets and the ntfy token or password. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores, send any notification to your topic, mark approval requests approved or denied, and hand out its own key instead of an approver's to read the details of later requests. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
 | **Hosts not set to server sessions** | Nothing about them beyond their encrypted items (and, for the web client, the relay log). | Nothing from the apps. Through the web client, the address, port, time and amount of traffic of each connection, and what a Telnet session carries. |
 | **Level 1 (server sessions)** | Nothing more: the credential, the session's screen and what is typed are never written (a test runs a session and checks every file). Only the log's metadata. | The credential of each host as a session starts, and everything those sessions show and everything typed in them. It can keep the credential and use it later, for as long as it stays valid on the host. |
 | **Level 2 (kept on the server)** | The kept hosts' address, port and protocol, their tunnels (where they go, which ports), their Dashboard samples (status, OS, uptime, load, memory, disks, containers) the names and timing of scheduled snippets, and when each run was, its exit status or why it failed. The credentials, the snippets' commands and their output only sealed: they open only with the sessions key, which is in `.env`, never in the database or backups. A copy of the whole disk with `.env` opens them all. | Every kept credential at any time, with none of your devices on: it can sign in to those hosts whenever it wants, run anything, and reach whatever their tunnels reach. |

@@ -571,7 +571,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   getting back to normal, a scheduled snippet that failed, a new sign-in to your
   account (with the device's name), two-factor turned on or off (or reset by an
   admin), passkeys and vault unlocks added or removed, and a changed master password.
-  Approval requests and results come with approvals (#110).
+  Approval requests and results (#110) come the same way.
 - **Web page:** a bell in the sidebar with the unread count opens **Notifications**;
   a notice opens its host, Run history or your account. **Desktop:** new notices show
   as system notifications while the app runs (Settings > General, **Show
@@ -600,6 +600,46 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - A push carries a short title and the host's address (your devices show their own
   name for the host), never output, commands or passwords. Each is sent once; if ntfy
   is down it is not sent again, but it stays in the list.
+
+**Approvals** (#110)
+- **Rules** hold actions until someone says yes, for example restarting a service on
+  a host tagged `prod`. They need a server account. A rule says:
+  - **What it holds:** running a snippet or script, Docker actions, Service actions,
+    starting a tunnel, scheduled snippets, opening a terminal, opening Files; all of
+    those, or only the risky ones (stop, restart, remove, disable and the like).
+  - **Which hosts:** all of them, or hosts with a tag. Personal rules can also name a
+    folder or a workspace.
+  - **Who it applies to:** everyone, or chosen people.
+  - **Who may approve:** the admins and/or chosen people, how many approvals are
+    needed, whether the person who asked may approve their own, and whether an
+    approval must come from **another device** (run from the computer, approve on the
+    phone).
+  - **How long a request waits** before it expires (up to a week).
+- **Server rules** are set by admins and apply to everyone they name. Anyone can add
+  **personal rules** for themselves, approved by themselves from another device or by
+  the admins. Rules can be turned off and put in order. Changes are listed in Admin >
+  Activity > **Approval rules** on the web page.
+- **Where:** the Server page on the desktop (with a count on the Server tab), the
+  server page on the web page (with a count on the Server button), and Tools >
+  **Approvals** on the phone, with a **Waiting for approval** card on Home. Rules are
+  edited on the desktop and the web page; the phone lists them and can turn your own
+  off or delete them.
+- **Asking:** an action a rule holds doesn't run. The app shows **Waiting for
+  approval** with Cancel, and runs it once when it is approved (then says how it
+  went). Denied or expired requests say why, and nothing runs. Sending to several
+  hosts waits until every held host is approved.
+- **Approving:** each request shows what exactly would run (the action, the host, a
+  snippet's or script's full text), who asked, from which device and when, which rule
+  held it, the approvals so far and when it expires. **Approve** or **Deny**, with an
+  optional reason. Approvers get a notification (with push, see above); on the phone
+  it has Approve and Deny buttons, which ask to unlock first.
+- An approval is good for as long as the rule's wait; unused, it expires.
+- **On the server:** scheduled snippets, server tunnels and server sessions on kept
+  hosts are held by the server itself. A scheduled run waits for approval each time;
+  if the snippet or its host is changed after it was approved, it doesn't run.
+- Every request shows in **Run history**, with who approved or denied it and from
+  which device.
+- Empty state: "Nothing is waiting. Actions a rule holds for approval show up here."
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
