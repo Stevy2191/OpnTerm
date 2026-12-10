@@ -545,6 +545,7 @@ impl RenderOnce for TabStrip {
         // Opens (or brings back) the window's Server tab (also View ›
         // Server), once there is a server workspace (#86).
         let has_server = crate::server_sessions::ServerSessions::any(cx);
+        let waiting = crate::approvals::waiting_count(cx);
         let on_server = active
             .and_then(|a| tabs.iter().find(|t| t.id == a))
             .is_some_and(|t| t.kind == TabKind::Server);
@@ -568,6 +569,18 @@ impl RenderOnce for TabStrip {
             .hover(|s| s.text_color(theme.text))
             .child(div().text_size(px(11.0)).child(SERVER_GLYPH))
             .child("Server")
+            .when(waiting > 0, |d| {
+                // Requests waiting for this person's approval (#110).
+                d.child(
+                    div()
+                        .px(px(5.0))
+                        .rounded(px(8.0))
+                        .bg(theme.accent)
+                        .text_color(theme.accent_text)
+                        .text_size(px(10.5))
+                        .child(waiting.to_string()),
+                )
+            })
             .tooltip(crate::widgets::tooltip(
                 "Sessions, kept hosts and scheduled snippets on the server",
             ))

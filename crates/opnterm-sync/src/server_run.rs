@@ -71,6 +71,8 @@ pub struct Start<'a> {
     pub level: Level,
     /// Level 2: collect the host's metrics on the server.
     pub metrics: bool,
+    /// An approved request for this start, when a rule holds it (#110).
+    pub approval: Option<Uuid>,
 }
 
 fn unavailable(e: SyncError) -> StartError {
@@ -126,7 +128,7 @@ pub async fn start<T: Transport>(
         kind: s.kind,
         size: s.size,
         command: s.command,
-        approval: None,
+        approval: s.approval,
     };
     match crate::start_server_session(client, shared, &req).await {
         Ok(StartResponse::Started { session }) => Ok(session),

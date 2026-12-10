@@ -494,7 +494,37 @@ impl ServicesView {
         }
     }
 
+    /// Does `action`, unless an approval rule holds it (#110): then it is
+    /// done once approved.
     fn act(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
+        let Some(s) = self.selected_service().cloned() else {
+            return;
+        };
+        let item = crate::approvals::Item::new(
+            self.workspace,
+            self.host,
+            opnterm_proto::approvals::ActionKind::Service,
+            &format!("{} {}", action.label(), s.name()),
+        )
+        .again(Again::Service {
+            unit: s.unit.clone(),
+            action,
+        });
+        let this = cx.weak_entity();
+        let unit = s.unit.clone();
+        crate::approvals::guard(&self.data.clone(), vec![item], cx, move |_, cx| {
+            this.update(cx, |v, cx| {
+                // The list may have moved on while it waited.
+                if v.selected_service().map(|x| x.unit.as_str()) != Some(unit.as_str()) {
+                    v.selected = Some(unit.clone());
+                }
+                v.act_now(action, cx)
+            })
+            .is_ok()
+        });
+    }
+
+    fn act_now(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
         let Some(s) = self.selected_service().cloned() else {
             return;
         };

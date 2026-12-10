@@ -285,7 +285,27 @@ impl RunDialog {
             destination,
         };
         self.sudo_password.update(cx, |f, cx| f.set_text("", cx));
-        start(&self.data, req, cx);
+        // An approval rule may hold it on some hosts (#110): then the whole
+        // run starts once every held host is approved.
+        let items: Vec<crate::approvals::Item> = req
+            .hosts
+            .iter()
+            .map(|h| {
+                crate::approvals::Item::new(
+                    req.workspace,
+                    *h,
+                    opnterm_proto::approvals::ActionKind::Snippet,
+                    &format!("Run script {}", req.script.name),
+                )
+                .detail(req.script.kind.label())
+                .text(&req.script.body)
+            })
+            .collect();
+        let data = self.data.clone();
+        crate::approvals::guard(&data.clone(), items, cx, move |_, cx| {
+            start(&data, req, cx);
+            true
+        });
         window.dispatch_action(Box::new(crate::OpenRuns), cx);
         cx.emit(Dismissed);
     }

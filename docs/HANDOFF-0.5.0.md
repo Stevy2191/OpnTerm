@@ -30,7 +30,7 @@ desktop app and the web page to offer the same features.
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
 | #111 ntfy push | **Done.** Server notice log and push through ntfy, the web page (bell, Notifications, settings, admin), the desktop (system notifications, push choices) and the phone (Settings > Notifications, UnifiedPush, links); docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
-| #110 approvals | Phase 1 of 5 done: server, proto, sealing, rule matching and the sync client. Next: desktop, web page, phone, docs. Decisions below. |
+| #110 approvals | Phases 1-2 of 5 done: server, proto, sealing, rule matching, the sync client and the desktop. Next: web page, phone, docs. Decisions below. |
 | #113, #105, #101, #104, #109, #102, #114, #99 | Not started. |
 
 #112's summary was posted on the issue when it was closed.
@@ -240,6 +240,24 @@ Plan: `~/Documents/OpnTerm-plans/110-approvals-plan.md` (contributor's notes).
     scheduled runs are bound to a hash of host, schedule and commands, and editing the
     schedule cancels its requests. Rule changes: `GET /v1/admin/approvals/log`.
   - Tests: `tests/approvals.rs`, `tests/approvals_client.rs`.
+- Desktop (phase 2):
+  - `opnterm-ui` `approvals.rs`: a runner per signed-in account (every minute, every
+    5 s while this computer waits; identity opened once per unlock, memory only;
+    `approvals-<account>.json` keeps the inbox and the last rules read), system
+    notifications, `held_by` uploads for kept hosts, and the gate `guard`: one request
+    per held host, the action runs when all are approved, one denial, expiry or cancel
+    stops it. When a read fails the last rules read still hold; only an account whose
+    rules were never read (or an older server) runs unheld.
+  - Wired into script runs (`run_dialog`), snippets (`send_to_tabs`), Docker, Services,
+    device tunnels (also at unlock), opening a terminal and Files, and server tunnels
+    (the approval id in `TunnelRequest`). A terminal tab to a held kept host carries its
+    approval in `StartRequest`. Not held: attaching to a running server session, quick
+    hosts. After `ApprovalNeeded` from the server the message shows; no automatic ask.
+  - `approvals_view.rs`: Server page > each account > Approvals (count; Waiting for
+    you, Mine, Recent), Rules and the editor, the admin's rule-change log; the count on
+    the Server tab. Run history shows requests.
+  - Not checked here: the GPUI screens and real notifications (clicking one does not
+    open the view: the notification code has no click handler).
 
 ### #111: decisions and where the code is
 

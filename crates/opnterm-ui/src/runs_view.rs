@@ -133,6 +133,7 @@ impl RunsView {
         let search = cx.new(|cx| TextField::new("", cx).placeholder("Search runs"));
         let subs = vec![
             cx.observe_global::<ScriptRuns>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::approvals::Approvals>(|_, cx| cx.notify()),
             cx.subscribe(&search, |this: &mut Self, f, e: &TextFieldEvent, cx| {
                 if matches!(e, TextFieldEvent::Changed) {
                     this.filter.search = f.read(cx).text().to_string();
@@ -231,7 +232,9 @@ impl RunsView {
             .map(|r| r.runs().to_vec())
             .unwrap_or_default();
         let scheduled: Vec<RunEntry> = self.scheduled.values().flatten().cloned().collect();
-        merged(&[&local, &self.book_runs, &scheduled])
+        // Approval requests (#110), as the server lists them.
+        let requests = crate::approvals::entries(cx);
+        merged(&[&local, &self.book_runs, &scheduled, &requests])
             .into_iter()
             .cloned()
             .collect()

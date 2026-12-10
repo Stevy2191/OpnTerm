@@ -566,7 +566,32 @@ impl DockerView {
 
     /// Runs a command that changes something, says how it went, lists again.
     /// `title` and `again` are what the run history keeps (#108).
+    /// An approval rule may hold it (#110): then it runs once approved.
     fn change(
+        &mut self,
+        make: impl Fn(&Access) -> Option<String> + 'static,
+        working: String,
+        done: impl FnOnce(&str) -> String + 'static,
+        (title, again): (String, Again),
+        cx: &mut Context<Self>,
+    ) {
+        let item = crate::approvals::Item::new(
+            self.workspace,
+            self.host,
+            opnterm_proto::approvals::ActionKind::Docker,
+            &title,
+        )
+        .again(again.clone());
+        let this = cx.weak_entity();
+        crate::approvals::guard(&self.data.clone(), vec![item], cx, move |_, cx| {
+            this.update(cx, |v, cx| {
+                v.change_now(make, working, done, (title, again), cx)
+            })
+            .is_ok()
+        });
+    }
+
+    fn change_now(
         &mut self,
         make: impl Fn(&Access) -> Option<String> + 'static,
         working: String,

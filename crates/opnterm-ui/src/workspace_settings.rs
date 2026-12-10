@@ -109,6 +109,8 @@ pub struct WorkspacesPane {
     kept_filter: Option<Entity<crate::text_field::TextField>>,
     /// The account's push choices (#111), per server workspace.
     push: HashMap<WorkspaceId, push::PushView>,
+    /// The Server tab's Approvals (#110), per account.
+    approvals: HashMap<opnterm_core::ids::AccountId, Entity<crate::approvals_view::ApprovalsView>>,
     _subs: Vec<Subscription>,
 }
 
@@ -185,6 +187,7 @@ impl WorkspacesPane {
             admin_tunnels: HashMap::new(),
             page: false,
             kept_filter: None,
+            approvals: HashMap::new(),
             push: HashMap::new(),
             busy: None,
             note: None,
@@ -290,6 +293,17 @@ impl WorkspacesPane {
                 out = out.child(caption(text, theme));
             }
             out = out.children(shown);
+            if let Some(a) = crate::server_sessions::account_of(&self.data, ws, cx) {
+                let (data, modals) = (self.data.clone(), self.modals.clone());
+                let view = self
+                    .approvals
+                    .entry(a)
+                    .or_insert_with(|| {
+                        cx.new(|cx| crate::approvals_view::ApprovalsView::new(data, modals, a, cx))
+                    })
+                    .clone();
+                out = out.child(view);
+            }
         }
         out.children(self.note.clone().map(|n| caption(n, theme).pt(px(8.0))))
             .children(self.error.clone().map(|e| error_text(e, theme)))

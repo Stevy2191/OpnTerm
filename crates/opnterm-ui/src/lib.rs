@@ -4,6 +4,8 @@
 //! only render it and dispatch actions.
 
 pub mod account_dialogs;
+pub mod approvals;
+pub mod approvals_view;
 pub mod backup_dialogs;
 pub mod backup_restore;
 pub mod chrome;

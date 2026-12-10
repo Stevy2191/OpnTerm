@@ -197,6 +197,9 @@ impl ServerTunnelsDialog {
 /// Sets host `host`'s tunnels on the server to `forwards` (none removes
 /// them) and keeps that in the run history (#108); `done` gets how it went.
 /// False when the workspace's account is not signed in (nothing sent).
+///
+/// An approval rule may hold starting tunnels on the host (#110): then they
+/// are set once approved, with the approval for the server to check.
 pub fn set_server_tunnels(
     data: &Entity<AppData>,
     ws: WorkspaceId,
@@ -206,11 +209,70 @@ pub fn set_server_tunnels(
     cx: &mut App,
     done: impl FnOnce(Result<(), String>, &mut App) + 'static,
 ) -> bool {
+    if crate::server_sessions::ServerSessions::live_for(data, ws, cx).is_none() {
+        return false;
+    }
+    if forwards.is_empty() {
+        return set_tunnels_now(data, ws, host, name, forwards, None, cx, done);
+    }
+    let item = crate::approvals::Item::new(
+        ws,
+        opnterm_core::ids::HostId(host),
+        opnterm_proto::approvals::ActionKind::Tunnel,
+        "Tunnels on the server",
+    )
+    .detail(
+        &forwards
+            .iter()
+            .map(|f| f.text())
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+    .again(opnterm_core::run_history::Again::ServerTunnels {
+        forwards: forwards.iter().map(|f| f.text()).collect(),
+    });
+    let (d, name) = (data.clone(), name.to_string());
+    crate::approvals::guard(data, vec![item], cx, move |ids, cx| {
+        let ids = ids.to_vec();
+        let d2 = d.clone();
+        let started = set_tunnels_now(
+            &d,
+            ws,
+            host,
+            &name,
+            forwards,
+            ids.first().copied(),
+            cx,
+            move |r, cx| {
+                // The server takes the approval when it needs it; else it
+                // is reported used here.
+                if r.is_ok() && !ids.is_empty() {
+                    crate::approvals::ran(&d2, ws, &ids, cx);
+                }
+                done(r, cx)
+            },
+        );
+        if !started {
+            crate::server_close::toast(not_signed_in(), None, cx);
+        }
+        false
+    });
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn set_tunnels_now(
+    data: &Entity<AppData>,
+    ws: WorkspaceId,
+    host: Uuid,
+    name: &str,
+    forwards: Vec<TunnelForward>,
+    approval: Option<Uuid>,
+    cx: &mut App,
+    done: impl FnOnce(Result<(), String>, &mut App) + 'static,
+) -> bool {
     let entry = server_tunnels_entry(ws, host, name, &forwards);
-    let req = TunnelRequest {
-        forwards,
-        approval: None,
-    };
+    let req = TunnelRequest { forwards, approval };
     let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
         opnterm_sync::level2::set_tunnels(&client, &shared, host, &req).await
     }) else {

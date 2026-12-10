@@ -205,6 +205,9 @@ pub struct ServerRoute {
     /// Connect from Automatic: where this device looks first (see
     /// [`automatic_check`]); `None`: Server.
     pub automatic: Option<Reach>,
+    /// An approved request for starting the session, when a rule holds it
+    /// (#110): the server takes it once.
+    pub approval: Option<uuid::Uuid>,
 }
 
 /// Where a device checks it can reach a host (Connect from Automatic).
@@ -316,6 +319,7 @@ impl ServerRoute {
                 command: self.command.clone().filter(|_| kind == ss::Kind::Terminal),
                 level: self.level,
                 metrics: self.metrics,
+                approval: self.approval,
             },
         )
         .await;

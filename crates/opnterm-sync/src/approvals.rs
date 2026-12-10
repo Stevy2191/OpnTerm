@@ -171,6 +171,21 @@ pub async fn people<T: Transport>(
     call(client, shared, Method::Get, paths::APPROVAL_PEOPLE, None).await
 }
 
+/// The newest changes to the rules (admins).
+pub async fn admin_log<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+) -> Result<opnterm_proto::approvals::Log, SyncError> {
+    call(
+        client,
+        shared,
+        Method::Get,
+        paths::ADMIN_APPROVALS_LOG,
+        None,
+    )
+    .await
+}
+
 /// Tells the server which rules hold a kept host (level 2).
 pub async fn put_held<T: Transport>(
     client: &ServerClient<T>,

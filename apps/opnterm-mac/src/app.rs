@@ -532,6 +532,10 @@ struct HostTab {
         std::sync::Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
         opnterm_sync::SharedSession,
     )>,
+    /// The approved requests this tab was opened with (#110): handed to
+    /// the server when it starts the session, and reported done once the
+    /// tab connects.
+    approval: Vec<uuid::Uuid>,
 }
 
 /// The port forwards running on a terminal tab's connection.
@@ -655,6 +659,8 @@ struct Shell {
     /// A short note at the bottom of the window ("… keeps running on the
     /// server: it runs tmux. End it").
     toast: Entity<opnterm_ui::server_close::Toast>,
+    /// The approvals' revision last shown (#110): the Server button's count.
+    approvals_rev: u64,
     /// Closing tabs that run on the server (#116).
     server_tabs: server_tabs::ServerTabs,
 }
@@ -826,6 +832,17 @@ impl Shell {
                     if AppSettings::get(cx).server_notices {
                         crate::notifications::show_texts(fresh);
                     }
+                    // Approvals (#110): rules, requests, held actions.
+                    opnterm_ui::approvals::tick(&shell.data.clone(), cx);
+                    let rev = opnterm_ui::approvals::rev(cx);
+                    if shell.approvals_rev != rev {
+                        shell.approvals_rev = rev;
+                        shell.workbench.update(cx, |_, cx| cx.notify());
+                    }
+                    let fresh = opnterm_ui::approvals::take_fresh(cx);
+                    if AppSettings::get(cx).server_notices {
+                        crate::notifications::show_texts(fresh);
+                    }
                     // Dashboard checks: start what is due, follow (un)locks.
                     opnterm_ui::collector_runner::collector_tick(&shell.data.clone(), cx);
                     shell.refresh_networks_line(cx);
@@ -914,6 +931,7 @@ impl Shell {
             connected_tabs: HashSet::new(),
             type_later: HashMap::new(),
             unlock_overlay: None,
+            approvals_rev: 0,
             toast: {
                 let t = cx.new(|_| opnterm_ui::server_close::Toast::default());
                 cx.set_global(opnterm_ui::server_close::ToastSlot(t.clone()));
@@ -1386,7 +1404,49 @@ impl Shell {
 
     /// Types a snippet into the plan's tabs, and keeps that in the run
     /// history (#108): typed, so no exit code.
+    /// Types a snippet into the plan's tabs, unless an approval rule holds
+    /// it on one of their hosts (#110): then into all of them once every
+    /// held host is approved.
     fn send_to_tabs(
+        &mut self,
+        plan: &opnterm_state::SendPlan,
+        bytes: Vec<u8>,
+        (name, snippet): (&str, Option<opnterm_core::ids::SnippetId>),
+        cx: &mut Context<Self>,
+    ) {
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let title = format!("Run snippet {name}");
+        let items: Vec<opnterm_ui::approvals::Item> = plan
+            .send_to
+            .iter()
+            .filter_map(|t| self.host_tabs.get(t))
+            .map(|h| {
+                let mut i = opnterm_ui::approvals::Item::new(
+                    h.workspace,
+                    h.host,
+                    opnterm_proto::approvals::ActionKind::Snippet,
+                    &title,
+                )
+                .detail("Typed into the terminal")
+                .text(&text);
+                if let Some(snippet) = snippet {
+                    i = i.again(opnterm_core::run_history::Again::Snippet { snippet });
+                }
+                i
+            })
+            .collect();
+        let this = cx.weak_entity();
+        let (plan, name) = (plan.clone(), name.to_string());
+        let data = self.data.clone();
+        opnterm_ui::approvals::guard(&data, items, cx, move |_, cx| {
+            this.update(cx, |shell, cx| {
+                shell.send_to_tabs_now(&plan, bytes, (&name, snippet), cx)
+            })
+            .is_ok()
+        });
+    }
+
+    fn send_to_tabs_now(
         &mut self,
         plan: &opnterm_state::SendPlan,
         bytes: Vec<u8>,
@@ -3115,7 +3175,8 @@ impl Shell {
     }
 
     /// [`Self::open_host_with`]; `run`: a command the tab runs instead of
-    /// the login shell (titled `title`).
+    /// the login shell (titled `title`). An approval rule may hold opening
+    /// it (#110); attaching to a session that runs already is not held.
     fn open_host_running(
         &mut self,
         workspace: WorkspaceId,
@@ -3123,6 +3184,45 @@ impl Shell {
         tmux: Option<String>,
         server: Option<uuid::Uuid>,
         run: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        if server.is_some() || self.quick_hosts.contains_key(&host) {
+            return self.open_host_now(workspace, host, tmux, server, run, Vec::new(), cx);
+        }
+        let title = match &run {
+            Some((command, _)) => format!("Run {command}"),
+            None => "Open a terminal".to_string(),
+        };
+        let mut item = opnterm_ui::approvals::Item::new(
+            workspace,
+            host,
+            opnterm_proto::approvals::ActionKind::Terminal,
+            &title,
+        );
+        if let Some((command, _)) = &run {
+            item = item.text(command);
+        }
+        let this = cx.weak_entity();
+        let data = self.data.clone();
+        opnterm_ui::approvals::guard(&data, vec![item], cx, move |ids, cx| {
+            let ids = ids.to_vec();
+            let _ = this.update(cx, |shell, cx| {
+                shell.open_host_now(workspace, host, tmux, server, run, ids, cx)
+            });
+            // Reported once the tab connects.
+            false
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_host_now(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        tmux: Option<String>,
+        server: Option<uuid::Uuid>,
+        run: Option<(String, String)>,
+        approval: Vec<uuid::Uuid>,
         cx: &mut Context<Self>,
     ) {
         let name = self
@@ -3153,6 +3253,7 @@ impl Shell {
                 run,
                 server,
                 server_exec: None,
+                approval,
             },
         );
         Rc::make_mut(&mut self.content)
@@ -3303,6 +3404,30 @@ impl Shell {
     /// (from "Files here"), else in the host's "Files open in" folder, else
     /// in the home folder.
     fn open_files(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        start_at: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        // An approval rule may hold opening Files (#110).
+        let item = opnterm_ui::approvals::Item::new(
+            workspace,
+            host,
+            opnterm_proto::approvals::ActionKind::Files,
+            "Open Files",
+        );
+        let this = cx.weak_entity();
+        let data = self.data.clone();
+        opnterm_ui::approvals::guard(&data, vec![item], cx, move |_, cx| {
+            this.update(cx, |shell, cx| {
+                shell.open_files_now(workspace, host, start_at, cx)
+            })
+            .is_ok()
+        });
+    }
+
+    fn open_files_now(
         &mut self,
         workspace: WorkspaceId,
         host: HostId,
@@ -3615,7 +3740,7 @@ impl Shell {
         plan: &ConnectPlan,
         cx: &App,
     ) -> Result<Option<ServerRoute>, String> {
-        self.route_with(plan, server_target(plan, false), None, None, cx)
+        self.route_with(plan, server_target(plan, false), None, None, None, cx)
             .map(Some)
     }
 
@@ -3625,6 +3750,7 @@ impl Shell {
         target: Result<opnterm_proto::server_sessions::Target, String>,
         command: Option<String>,
         attached: Option<uuid::Uuid>,
+        approval: Option<uuid::Uuid>,
         cx: &App,
     ) -> Result<ServerRoute, String> {
         let ws = plan.host.workspace;
@@ -3650,6 +3776,7 @@ impl Shell {
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
             automatic: opnterm_state::server_route::automatic_check(plan),
+            approval,
         })
     }
 
@@ -3684,7 +3811,11 @@ impl Shell {
             (Protocol::Ssh, Some(s)) => Some(opnterm_state::tmux_command(s)),
             _ => None,
         };
-        self.route_with(plan, target, command, attached, cx)
+        let approval = self
+            .host_tabs
+            .get(&tab)
+            .and_then(|h| h.approval.first().copied());
+        self.route_with(plan, target, command, attached, approval, cx)
             .map(Some)
     }
 
@@ -3958,6 +4089,13 @@ impl Shell {
         if status == TabStatus::Connected && target.is_some() {
             self.connected_tabs.insert(tab);
             self.type_waiting(tab, cx);
+            // An approved opening (#110) is used: say so once.
+            if let Some(h) = self.host_tabs.get_mut(&tab)
+                && !h.approval.is_empty()
+            {
+                let (ws, ids) = (h.workspace, std::mem::take(&mut h.approval));
+                opnterm_ui::approvals::ran(&self.data.clone(), ws, &ids, cx);
+            }
         } else {
             self.connected_tabs.remove(&tab);
         }

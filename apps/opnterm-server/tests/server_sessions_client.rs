@@ -158,6 +158,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                         command: None,
                         level: Level::PerSession,
                         metrics: false,
+                        approval: None,
                     },
                 )
                 .await
@@ -285,6 +286,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                 command: None,
                 level: Level::PerSession,
                 metrics: false,
+                approval: None,
             },
         )
         .await;
@@ -390,6 +392,7 @@ fn level_2_end_to_end_with_the_apps_client() {
                         command: None,
                         level,
                         metrics: true,
+                        approval: None,
                     },
                 )
                 .await
@@ -501,6 +504,7 @@ fn commands_run_on_a_files_session() {
                         command: None,
                         level: Level::PerSession,
                         metrics: false,
+                        approval: None,
                     },
                 )
                 .await
@@ -630,6 +634,7 @@ fn level_1_writes_nothing_of_a_session_to_disk() {
                 command: None,
                 level: Level::PerSession,
                 metrics: false,
+                approval: None,
             },
         )
         .await

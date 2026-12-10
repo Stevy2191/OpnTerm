@@ -176,13 +176,30 @@ impl Shell {
         )))
     }
 
-    /// Runs the host's forwards as a tunnel ("Start tunnels").
+    /// Runs the host's forwards as a tunnel ("Start tunnels"), unless an
+    /// approval rule holds it (#110): then once approved.
     pub(super) fn start_tunnel(
         &mut self,
         workspace: WorkspaceId,
         host: HostId,
         cx: &mut Context<Self>,
     ) {
+        let item = opnterm_ui::approvals::Item::new(
+            workspace,
+            host,
+            opnterm_proto::approvals::ActionKind::Tunnel,
+            "Start the tunnels",
+        )
+        .again(opnterm_core::run_history::Again::Tunnel);
+        let this = cx.weak_entity();
+        let data = self.data.clone();
+        opnterm_ui::approvals::guard(&data, vec![item], cx, move |_, cx| {
+            this.update(cx, |shell, cx| shell.start_tunnel_now(workspace, host, cx))
+                .is_ok()
+        });
+    }
+
+    fn start_tunnel_now(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
         if self
             .tunnels
             .runs

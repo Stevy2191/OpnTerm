@@ -131,6 +131,7 @@ pub async fn start(
                 command: plan.command(),
                 level: plan.level(),
                 metrics: plan.metrics,
+                approval: None,
             },
         )
         .await;
