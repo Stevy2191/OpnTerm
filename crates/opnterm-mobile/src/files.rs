@@ -4,8 +4,10 @@
 //! Blocking: call these off the main thread.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+
+use opnterm_core::archive::{self, Dest, Format};
 
 use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_ssh::sftp::{Sftp, file_name, join};
@@ -42,6 +44,44 @@ pub struct Files {
     cancel: AtomicBool,
     /// The host's name, for titles.
     host: String,
+    /// The terminal Files was opened from: Compress and Extract run their
+    /// commands on its command connection (direct, or on the server).
+    session: Weak<Session>,
+}
+
+/// What Compress makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ArchiveFormat {
+    Zip,
+    TarGz,
+}
+
+impl From<ArchiveFormat> for Format {
+    fn from(f: ArchiveFormat) -> Format {
+        match f {
+            ArchiveFormat::Zip => Format::Zip,
+            ArchiveFormat::TarGz => Format::TarGz,
+        }
+    }
+}
+
+/// What kind of archive a file is ("ZIP (.zip)"), or `None` when it is
+/// none OpnTerm can extract.
+#[uniffi::export]
+pub fn archive_kind(name: String) -> Option<String> {
+    Format::of(&name).map(|f| f.label().to_string())
+}
+
+/// The archive name Compress suggests for these items.
+#[uniffi::export]
+pub fn archive_suggest(names: Vec<String>, format: ArchiveFormat) -> String {
+    archive::archive_name(&names, format.into())
+}
+
+/// The folder "Extract to" makes for an archive ("logs.tar.gz": "logs").
+#[uniffi::export]
+pub fn extract_folder(name: String) -> String {
+    archive::folder_name(&name)
 }
 
 fn fail(e: impl std::fmt::Display) -> MobileError {
@@ -101,6 +141,7 @@ impl Session {
             handle: origin.handle.clone(),
             cancel: AtomicBool::new(false),
             host,
+            session: Arc::downgrade(&self),
         }))
     }
 }
@@ -200,6 +241,53 @@ impl Files {
     pub fn disconnect(&self) {
         self.handle.block_on(self.sftp.close());
     }
+
+    /// Packs `names` (entries of `dir`) into `dir/out` on the host, with
+    /// its own zip or tar. Never overwrites. Can take long: call it off the
+    /// main thread.
+    pub fn compress(
+        &self,
+        dir: String,
+        names: Vec<String>,
+        out: String,
+        format: ArchiveFormat,
+    ) -> Result<(), MobileError> {
+        let cmd = archive::compress_command(&dir, &names, out.trim(), format.into())
+            .map_err(|e| MobileError::Invalid(e.into()))?;
+        self.run_archive(&cmd)
+    }
+
+    /// Unpacks `dir/name` on the host: into `dir` itself, or into a new
+    /// folder `into_folder` next to it. Keeps files that are already there.
+    pub fn extract(
+        &self,
+        dir: String,
+        name: String,
+        into_folder: Option<String>,
+    ) -> Result<(), MobileError> {
+        let dest = match into_folder {
+            Some(f) => Dest::Folder(f.trim().to_string()),
+            None => Dest::Here,
+        };
+        let cmd = archive::extract_command(&dir, &name, &dest)
+            .map_err(|e| MobileError::Invalid(e.into()))?;
+        self.run_archive(&cmd)
+    }
+}
+
+impl Files {
+    fn run_archive(&self, cmd: &str) -> Result<(), MobileError> {
+        let session = self.session.upgrade().ok_or_else(|| {
+            MobileError::Invalid(
+                "The terminal Files was opened from is closed. Open Files again.".into(),
+            )
+        })?;
+        let (exit, stderr) = session.exec_archive(cmd)?;
+        match archive::outcome(exit, &stderr).message() {
+            None => Ok(()),
+            Some(m) => Err(MobileError::Invalid(m)),
+        }
+    }
 }
 
 /// A file or folder name: not empty, no "/", not "." or "..".
@@ -234,6 +322,26 @@ pub fn files_start(files_path: String, home: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_exports() {
+        assert_eq!(
+            archive_kind("a.tgz".into()).as_deref(),
+            Some("Gzipped tar (.tar.gz)")
+        );
+        assert_eq!(archive_kind("a.RAR".into()).as_deref(), Some("RAR (.rar)"));
+        assert_eq!(archive_kind("notes.txt".into()), None);
+        assert_eq!(
+            archive_suggest(vec!["site".into()], ArchiveFormat::Zip),
+            "site.zip"
+        );
+        assert_eq!(
+            archive_suggest(vec!["a".into(), "b".into()], ArchiveFormat::TarGz),
+            "Archive.tar.gz"
+        );
+        assert_eq!(extract_folder("logs.tar.gz".into()), "logs");
+        assert_eq!(Format::from(ArchiveFormat::TarGz), Format::TarGz);
+    }
 
     #[test]
     fn parents_and_names() {

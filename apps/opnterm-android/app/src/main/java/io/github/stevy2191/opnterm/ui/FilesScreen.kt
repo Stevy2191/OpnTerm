@@ -7,9 +7,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,7 +20,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
@@ -33,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -58,9 +65,13 @@ import io.github.stevy2191.opnterm.session.OpenSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.opnterm_mobile.ArchiveFormat
 import uniffi.opnterm_mobile.FileItem
 import uniffi.opnterm_mobile.Files
 import uniffi.opnterm_mobile.TransferListener
+import uniffi.opnterm_mobile.archiveKind
+import uniffi.opnterm_mobile.archiveSuggest
+import uniffi.opnterm_mobile.extractFolder
 import uniffi.opnterm_mobile.parentPath
 import uniffi.opnterm_mobile.remoteFileName
 
@@ -96,10 +107,21 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
     var newFolder by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<FileItem?>(null) }
     var saving by remember { mutableStateOf<FileItem?>(null) }
+    // Compress and Extract: the items chosen (paths), the dialog's items,
+    // what is running on the host, and why it failed.
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var compressing by remember { mutableStateOf<List<FileItem>?>(null) }
+    var working by remember { mutableStateOf<String?>(null) }
+    var archiveError by remember { mutableStateOf<String?>(null) }
+    val busy = transfer != null || working != null
     val back = { state.go(if (fromTools) Screen.Tools else Screen.Terminal(open.id)) }
     BackHandler {
         val p = path
-        if (p != null && p != "/" && transfer == null) path = parentPath(p) else back()
+        when {
+            selected.isNotEmpty() -> selected = emptySet()
+            p != null && p != "/" && !busy -> path = parentPath(p)
+            else -> back()
+        }
     }
 
     fun load(p: String) {
@@ -134,6 +156,28 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
         }
     }
     LaunchedEffect(files, path) { path?.let { load(it) } }
+    LaunchedEffect(path) { selected = emptySet() }
+
+    // Runs Compress or Extract on the host, then shows the folder again.
+    fun archiveRun(label: String, done: String, work: (Files) -> Unit) {
+        val f = files ?: return
+        working = label
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { work(f) } }
+            working = null
+            r.onSuccess { state.toast(done) }.onFailure { archiveError = it.message ?: it.toString() }
+            path?.let { load(it) }
+        }
+    }
+
+    fun extract(item: FileItem, folder: String?) {
+        val dir = path ?: return
+        archiveRun("Extracting ${item.name}", "${item.name} extracted") { it.extract(dir, item.name, folder) }
+    }
+
+    fun toggle(item: FileItem) {
+        selected = if (item.path in selected) selected - item.path else selected + item.path
+    }
 
     fun copy(name: String, total: Long?, work: (TransferListener) -> String) {
         transfer = Transfer(name, 0, total)
@@ -199,7 +243,11 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Files: ${open.host.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (selected.isNotEmpty()) "${selected.size} selected" else "Files: ${open.host.name}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         path?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -208,12 +256,17 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
                 navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     val p = path
-                    if (files != null && p != null) {
-                        IconButton(enabled = p != "/" && transfer == null, onClick = { path = parentPath(p) }) {
+                    if (files != null && selected.isNotEmpty()) {
+                        IconButton(enabled = !busy, onClick = {
+                            compressing = entries.filter { it.path in selected }
+                        }) { Icon(Icons.Filled.Archive, "Compress the selected items") }
+                        IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, "Clear the selection") }
+                    } else if (files != null && p != null) {
+                        IconButton(enabled = p != "/" && !busy, onClick = { path = parentPath(p) }) {
                             Icon(Icons.Filled.ArrowUpward, "Up a folder")
                         }
-                        IconButton(enabled = transfer == null, onClick = { newFolder = true }) { Icon(Icons.Filled.CreateNewFolder, "New folder") }
-                        IconButton(enabled = transfer == null, onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Filled.Upload, "Upload") }
+                        IconButton(enabled = !busy, onClick = { newFolder = true }) { Icon(Icons.Filled.CreateNewFolder, "New folder") }
+                        IconButton(enabled = !busy, onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Filled.Upload, "Upload") }
                     }
                 },
             )
@@ -235,7 +288,13 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
                     TextButton(onClick = { files?.cancel() }) { Text("Cancel") }
                 }
             }
-            if (loading && transfer == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            working?.let { w ->
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("$w on the host\u2026", style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+            if (loading && !busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
             LazyColumn(Modifier.fillMaxSize().testTag("files")) {
                 items(entries, key = { it.path }) { item ->
@@ -245,6 +304,7 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
                             leadingContent = {
                                 Icon(
                                     when {
+                                        item.path in selected -> Icons.Filled.CheckCircle
                                         item.folder -> Icons.Filled.Folder
                                         item.link -> Icons.Filled.Link
                                         else -> Icons.AutoMirrored.Filled.InsertDriveFile
@@ -259,9 +319,9 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
                                 null
                             },
                             modifier = Modifier.combinedClickable(
-                                enabled = transfer == null,
-                                onClick = { openItem(item) },
-                                onLongClick = { menu = true },
+                                enabled = !busy,
+                                onClick = { if (selected.isNotEmpty()) toggle(item) else openItem(item) },
+                                onLongClick = { if (selected.isNotEmpty()) toggle(item) else menu = true },
                             ),
                         )
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -271,6 +331,16 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
                                     saving = item
                                     saveTo.launch(item.name)
                                 })
+                            }
+                            DropdownMenuItem(text = { Text("Select") }, onClick = { menu = false; selected = setOf(item.path) })
+                            DropdownMenuItem(text = { Text("Compress\u2026") }, onClick = { menu = false; compressing = listOf(item) })
+                            if (!item.folder && archiveKind(item.name) != null) {
+                                DropdownMenuItem(text = { Text("Extract here") }, onClick = { menu = false; extract(item, null) })
+                                val folder = extractFolder(item.name)
+                                DropdownMenuItem(
+                                    text = { Text("Extract to \u201c$folder\u201d") },
+                                    onClick = { menu = false; extract(item, folder) },
+                                )
                             }
                             DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; naming = item })
                             DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; deleting = item })
@@ -317,7 +387,67 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
     }
+    compressing?.let { chosen ->
+        CompressDialog(chosen, onClose = { compressing = null }) { name, format ->
+            compressing = null
+            selected = emptySet()
+            val dir = path ?: return@CompressDialog
+            archiveRun("Compressing to $name", "$name made") { it.compress(dir, chosen.map { c -> c.name }, name, format) }
+        }
+    }
+    archiveError?.let { e ->
+        AlertDialog(
+            onDismissRequest = { archiveError = null },
+            title = { Text("It didn\u2019t work") },
+            text = { Text(e) },
+            confirmButton = { TextButton(onClick = { archiveError = null }) { Text("OK") } },
+        )
+    }
     prompts.firstOrNull()?.let { p -> PromptDialog(open, p) }
+}
+
+/** Compress: ZIP or gzipped tar, and the archive's name (made in the same folder). */
+@Composable
+private fun CompressDialog(items: List<FileItem>, onClose: () -> Unit, onDone: (String, ArchiveFormat) -> Unit) {
+    val names = items.map { it.name }
+    var format by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var name by remember { mutableStateOf(archiveSuggest(names, ArchiveFormat.ZIP)) }
+    var edited by remember { mutableStateOf(false) }
+    fun choose(f: ArchiveFormat) {
+        format = f
+        if (!edited) name = archiveSuggest(names, f)
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(if (items.size == 1) "Compress ${items[0].name}" else "Compress ${items.size} items") },
+        text = {
+            Column {
+                listOf(ArchiveFormat.ZIP to "ZIP (.zip)", ArchiveFormat.TAR_GZ to "Gzipped tar (.tar.gz)").forEach { (f, l) ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { choose(f) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = format == f, onClick = { choose(f) })
+                        Text(l)
+                    }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; edited = true },
+                    singleLine = true,
+                    label = { Text("Archive name") },
+                )
+                Text(
+                    "Made on the host with its own zip or tar, next to the items. Nothing is overwritten.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onDone(name.trim(), format) }) { Text("Compress") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }
 
 @Composable

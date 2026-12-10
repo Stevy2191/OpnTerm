@@ -3,7 +3,8 @@
 drop and by picker (hashes checked on the host), replace question, rename and
 a refused name, streamed and in-memory downloads (hashes checked), cancel of
 a large upload, tree and breadcrumbs, a dropped connection and Reconnect,
-recursive delete, and no sftp-server left once the tab is closed."""
+recursive delete, Compress and Extract, and no sftp-server left once the
+tab is closed."""
 import json
 import os
 import subprocess
@@ -209,6 +210,47 @@ with Browser(1300, 900) as b:
     b.js(F + ".querySelector('.nav-back').click()")
     b.wait(F + ".querySelector('.files-nav').dataset.path == '/home/opnterm/w5'", "back")
     print("9 breadcrumbs and Back")
+
+    # Compress and Extract (run with the host's zip, tar and unzip).
+    def compress(item, name, fmt=None):
+        rowbtn(item, 'Compress')
+        b.wait("!!" + F + ".querySelector('form.naming select.archive-format')", "the compress form")
+        if fmt is not None:
+            b.js("(() => { const s = " + F + ".querySelector('select.archive-format'); s.value = '%d';"
+                 " s.dispatchEvent(new Event('change', {bubbles: true})); })()" % fmt)
+        b.js("window.__name(%s)" % json.dumps(name))
+
+    rowbtn('greeting.txt', 'Compress')
+    b.wait("!!" + F + ".querySelector('form.naming select.archive-format')", "the compress form")
+    assert b.js(F + ".querySelector('form.naming input').value") == "greeting.txt.zip"
+    b.js("(() => { const s = " + F + ".querySelector('select.archive-format'); s.value = '1';"
+         " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
+    b.wait(F + ".querySelector('form.naming input').value == 'greeting.txt.tar.gz'", "the name follows the format")
+    b.js("[..." + F + ".querySelectorAll('form.naming button')].find(x => x.innerText == 'Cancel').click()")
+    compress('greeting.txt', 'pack.zip', 0)
+    wait_row("pack.zip", "the zip archive")
+    compress('greeting.txt', 'pack2.tar.gz', 1)
+    wait_row("pack2.tar.gz", "the tar.gz archive")
+    # Not overwritten.
+    compress('greeting.txt', 'pack.zip', 0)
+    b.wait("(" + F + ".querySelector('.err')?.innerText || '').includes('already there')", "already there")
+    b.js("[..." + F + ".querySelectorAll('form.naming button')].find(x => x.innerText == 'Cancel').click()")
+    rowbtn('pack.zip', 'Extract to \u201cpack\u201d')
+    wait_row("pack", "the extracted zip")
+    rowbtn('pack2.tar.gz', 'Extract to \u201cpack2\u201d')
+    wait_row("pack2", "the extracted tar.gz")
+    assert sh("cat /home/opnterm/w5/pack/greeting.txt") == "replaced"
+    assert sh("cat /home/opnterm/w5/pack2/greeting.txt") == "replaced"
+    assert b.js(F + ".querySelector('.ftable tbody tr.selected .fname')?.innerText.trim().endsWith('pack2')"), \
+        "the extracted folder selected"
+    # A format the host has no tool for says so.
+    sh("echo x > /home/opnterm/w5/old.7z")
+    b.js(F + ".querySelector('.nav-refresh').click()")
+    wait_row("old.7z", "the .7z file")
+    rowbtn('old.7z', 'Extract here')
+    b.wait("(" + F + ".querySelector('.err')?.innerText || '').includes(\"doesn't have an archive tool for .7z\")",
+           "no 7z on the host")
+    print("9b compress to .zip and .tar.gz, extract both, never overwrite, a missing tool said plainly")
 
     sh("pkill -u opnterm sftp-server; pkill -u opnterm sshd")
     time.sleep(1)

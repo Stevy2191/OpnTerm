@@ -5,6 +5,7 @@ pub mod about;
 pub mod accounts;
 pub mod algorithms;
 pub mod approvals;
+pub mod archive;
 pub mod backup;
 pub mod backup_flow;
 pub mod credentials;

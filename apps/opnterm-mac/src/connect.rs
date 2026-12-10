@@ -105,7 +105,9 @@ pub fn log_dir() -> PathBuf {
 
 /// A Files session on the server, with SFTP open on it. Closing the
 /// Files tab leaves it, and the server ends it a minute later.
-pub async fn open_files(route: ServerRoute) -> Result<opnterm_ssh::sftp::Sftp, String> {
+pub async fn open_files(
+    route: ServerRoute,
+) -> Result<(opnterm_ssh::sftp::Sftp, crate::host_stats::ServerExec), String> {
     let running = route.start(ss::Kind::Files, None).await?;
     let opened =
         match opnterm_sync::attach::attach_sftp(&route.client, &route.shared, running.id).await {
@@ -115,7 +117,14 @@ pub async fn open_files(route: ServerRoute) -> Result<opnterm_ssh::sftp::Sftp, S
             Err(e) => Err(e.user_message()),
         };
     match opened {
-        Ok(r) => Ok(opnterm_ssh::sftp::Sftp::over(r)),
+        Ok(r) => Ok((
+            opnterm_ssh::sftp::Sftp::over(r),
+            crate::host_stats::ServerExec {
+                client: route.client.clone(),
+                shared: route.shared.clone(),
+                session: running.id,
+            },
+        )),
         Err(why) => {
             let _ =
                 opnterm_sync::end_server_session(&route.client, &route.shared, running.id).await;

@@ -508,6 +508,85 @@ impl Session {
         }
     }
 
+    /// Runs a Compress or Extract command (`opnterm_core::archive`): its
+    /// exit status and stderr. On the server's command route, which stops
+    /// waiting after 30 seconds and keeps only stdout, the command runs in
+    /// the background on the host and is asked about every 2 seconds.
+    pub(crate) fn exec_archive(&self, command: &str) -> Result<(Option<i64>, String), MobileError> {
+        use opnterm_core::archive::{background_check, background_start, read_background};
+        /// Checks for up to an hour; a few failed checks in a row are let go.
+        const POLL: std::time::Duration = std::time::Duration::from_secs(2);
+        const CHECKS: u32 = 1800;
+        const MISSES: u32 = 5;
+        let (client, handle) = self
+            .state()
+            .client
+            .clone()
+            .ok_or_else(|| MobileError::Invalid("Not connected".into()))?;
+        match client {
+            Commands::Direct(client) => {
+                let out = handle
+                    .block_on(client.exec_output(command))
+                    .map_err(|e| MobileError::Invalid(e.to_string()))?;
+                Ok((
+                    out.status.map(i64::from),
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                ))
+            }
+            Commands::Server {
+                client,
+                shared,
+                session,
+            } => {
+                let run = |cmd: &str| {
+                    handle
+                        .block_on(opnterm_sync::server_session_exec(
+                            &client, &shared, session, cmd,
+                        ))
+                        .map_err(|e| MobileError::Invalid(e.user_message()))
+                };
+                let started = run(&background_start(command))?;
+                let dir = started
+                    .stdout
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if dir.is_empty() {
+                    return Err(MobileError::Invalid(
+                        "The host didn't start the job (no temporary folder).".into(),
+                    ));
+                }
+                let mut misses = 0;
+                for _ in 0..CHECKS {
+                    std::thread::sleep(POLL);
+                    match run(&background_check(&dir)) {
+                        Ok(out) => {
+                            misses = 0;
+                            match read_background(&out.stdout) {
+                                None => continue,
+                                Some(Ok(done)) => return Ok(done),
+                                Some(Err(m)) => return Err(MobileError::Invalid(m)),
+                            }
+                        }
+                        Err(e) => {
+                            misses += 1;
+                            if misses >= MISSES {
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+                Err(MobileError::Invalid(
+                    "Still running on the host after an hour; OpnTerm stopped waiting. Look in the \
+                     folder later."
+                        .into(),
+                ))
+            }
+        }
+    }
+
     async fn run(
         self: Arc<Self>,
         target: Target,

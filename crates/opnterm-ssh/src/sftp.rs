@@ -22,7 +22,7 @@ use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 #[cfg(feature = "client")]
-use crate::client::SshClient;
+use crate::client::{ExecOutput, SshClient};
 
 /// Bytes per read or write during a transfer.
 pub const CHUNK: usize = 256 * 1024;
@@ -361,8 +361,9 @@ impl Remote {
 #[cfg(feature = "client")]
 pub struct Sftp {
     remote: Remote,
-    /// Kept so the connection stays up; closed by [`Sftp::close`].
-    client: tokio::sync::Mutex<Option<SshClient>>,
+    /// Kept so the connection stays up; closed by [`Sftp::close`]. Also
+    /// runs commands next to SFTP ([`Sftp::exec_output`]).
+    client: tokio::sync::Mutex<Option<std::sync::Arc<SshClient>>>,
 }
 
 #[cfg(feature = "client")]
@@ -390,7 +391,7 @@ impl Sftp {
         match client.open_sftp().await {
             Ok(session) => Ok(Sftp {
                 remote: Remote::from_session(session),
-                client: tokio::sync::Mutex::new(Some(client)),
+                client: tokio::sync::Mutex::new(Some(std::sync::Arc::new(client))),
             }),
             Err(e) => {
                 client.close().await;
@@ -494,6 +495,25 @@ impl Sftp {
             self.discard(remote).await;
         }
         result
+    }
+
+    /// Whether commands can run on this SFTP's connection: it has its own
+    /// (not SFTP over a session on the OpnTerm server).
+    pub async fn can_exec(&self) -> bool {
+        self.client.lock().await.is_some()
+    }
+
+    /// Runs `command` on the same connection (Compress and Extract in the
+    /// Files tab).
+    pub async fn exec_output(&self, command: &str) -> Result<ExecOutput, SftpError> {
+        let client = self.client.lock().await.clone();
+        match client {
+            Some(c) => c
+                .exec_output(command)
+                .await
+                .map_err(|e| SftpError(e.to_string())),
+            None => Err(SftpError("Commands can't run over this connection.".into())),
+        }
     }
 
     /// Ends SFTP and the connection.

@@ -13,6 +13,7 @@ use crate::modal::{Ask, ask_then};
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::plan;
+use opnterm_web_core::core::archive::{self, Dest, Format};
 use opnterm_web_core::core::files::{
     Direction, FileEntry, FileKind, History, SortBy, TransferRow, TransferState, breadcrumbs,
     delete_question, items_text, mode_text, remote_join, remote_parent, remote_resolve,
@@ -122,6 +123,8 @@ enum Phase {
 enum Naming {
     NewFolder,
     Rename(String),
+    /// The name of the archive to make of this entry.
+    Compress(String),
 }
 
 /// A copy waiting for its turn.
@@ -177,6 +180,10 @@ struct Fx {
     editing_path: RwSignal<bool>,
     /// The right-click menu: where, and for which entry.
     menu: RwSignal<Option<(f64, f64, FileEntry)>>,
+    /// Compress's format.
+    archive_format: RwSignal<Format>,
+    /// "Compressing\u{2026}" while a Compress or Extract runs.
+    busy: RwSignal<Option<String>>,
 }
 
 impl Fx {
@@ -213,6 +220,8 @@ impl Fx {
             show_tree: RwSignal::new(true),
             editing_path: RwSignal::new(false),
             menu: RwSignal::new(None),
+            archive_format: RwSignal::new(archive::COMPRESS[0]),
+            busy: RwSignal::new(None),
         }
     }
 
@@ -465,7 +474,95 @@ impl Fx {
                 self.tree.update(|t| t.forget(&from));
                 self.op(move |c| async move { c.remote.rename(&from, &to).await.map_err(|e| e.0) });
             }
+            Some(Naming::Compress(item)) => {
+                match archive::compress_command(
+                    &cwd,
+                    std::slice::from_ref(&item),
+                    &name,
+                    self.archive_format.get_untracked(),
+                ) {
+                    Ok(cmd) => self.run_archive(cmd, "Compressing\u{2026}", Some(name)),
+                    Err(e) => self.error.set(Some(e.into())),
+                }
+            }
             None => {}
+        }
+    }
+
+    fn start_compress(self, e: &FileEntry) {
+        let f = self.archive_format.get_untracked();
+        self.name_text
+            .set(archive::archive_name(std::slice::from_ref(&e.name), f));
+        self.error.set(None);
+        self.naming.set(Some(Naming::Compress(e.name.clone())));
+    }
+
+    /// Another format chosen: the suggested name follows it, unless typed.
+    fn set_format(self, f: Format) {
+        let old = self.archive_format.get_untracked();
+        if let Some(Naming::Compress(item)) = self.naming.get_untracked() {
+            let item = std::slice::from_ref(&item);
+            if self.name_text.get_untracked() == archive::archive_name(item, old) {
+                self.name_text.set(archive::archive_name(item, f));
+            }
+        }
+        self.archive_format.set(f);
+    }
+
+    fn extract(self, e: &FileEntry, dest: Dest) {
+        let select = match &dest {
+            Dest::Folder(f) => Some(f.clone()),
+            Dest::Here => None,
+        };
+        match archive::extract_command(&self.cwd.get_untracked(), &e.name, &dest) {
+            Ok(cmd) => self.run_archive(cmd, "Extracting\u{2026}", select),
+            Err(e) => self.error.set(Some(e.into())),
+        }
+    }
+
+    /// Runs a Compress or Extract command, then refreshes the listing and
+    /// selects `select`; what went wrong is shown above the list.
+    fn run_archive(self, cmd: String, busy: &str, select: Option<String>) {
+        let Some(c) = self.conn() else { return };
+        self.error.set(None);
+        self.busy.set(Some(busy.to_string()));
+        leptos::task::spawn_local(async move {
+            let ended = c.archive(&cmd).await;
+            if !self.alive() {
+                return;
+            }
+            self.busy.set(None);
+            let why = ended.message();
+            if why.is_some() && self.check_lost(&c) {
+                return;
+            }
+            // Extracting may have written some files even when it failed.
+            self.relist(&c).await;
+            if !self.alive() {
+                return;
+            }
+            match why {
+                None => {
+                    self.naming.set(None);
+                    if select.is_some() {
+                        self.selected.set(select);
+                    }
+                }
+                // The name form stays open, to choose another name.
+                Some(why) => self.error.set(Some(why)),
+            }
+        });
+    }
+
+    /// Lists the open folder again, keeping the selection, the name form
+    /// and any error (unlike [`Self::go`]).
+    async fn relist(self, c: &SftpConn) {
+        let path = self.cwd.get_untracked();
+        if let Ok(entries) = c.remote.list(&path).await
+            && self.alive()
+        {
+            self.tree.update(|t| t.listed(&path, &entries));
+            self.entries.set(entries);
         }
     }
 
@@ -810,6 +907,10 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
             let close = move || fx.menu.set(None);
             let (open_e, dl_e, ren_e, del_e) = (e.clone(), e.clone(), e.clone(), e.clone());
             let is_file = e.kind == FileKind::File;
+            let (zip_e, here_e, into_e) = (e.clone(), e.clone(), e.clone());
+            let archive_file = is_file && Format::of(&e.name).is_some();
+            let folder = archive::folder_name(&e.name);
+            let into_label = format!("Extract to \u{201c}{folder}\u{201d}");
             view! {
                 <div class="menu-backdrop" on:click=move |_| close() on:contextmenu=move |ev| {
                     ev.prevent_default();
@@ -830,6 +931,28 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         close();
                         fx.start_rename(&ren_e);
                     }>"Rename\u{2026}"</button>
+                    {view! {
+                        <div class="menu-line" role="separator"></div>
+                        <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                            close();
+                            fx.start_compress(&zip_e);
+                        }>"Compress\u{2026}"</button>
+                        {archive_file.then(|| {
+                            let folder = folder.clone();
+                            let into_e = into_e.clone();
+                            let here_e = here_e.clone();
+                            view! {
+                                <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                                    close();
+                                    fx.extract(&here_e, Dest::Here);
+                                }>"Extract here"</button>
+                                <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                                    close();
+                                    fx.extract(&into_e, Dest::Folder(folder.clone()));
+                                }>{into_label.clone()}</button>
+                            }
+                        })}
+                    }}
                     <div class="menu-line" role="separator"></div>
                     <button type="button" role="menuitem" class="menu-item danger" on:click=move |_| {
                         close();
@@ -1165,6 +1288,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                                 <label>
                                     {move || match fx.naming.get() {
                                         Some(Naming::Rename(old)) => format!("New name for \u{201c}{old}\u{201d}"),
+                                        Some(Naming::Compress(item)) => format!("Archive of \u{201c}{item}\u{201d}"),
                                         _ => "New folder name".into(),
                                     }}
                                     <input
@@ -1173,10 +1297,41 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                                         on:input=move |ev| fx.name_text.set(event_target_value(&ev))
                                     />
                                 </label>
+                                <Show when=move || matches!(fx.naming.get(), Some(Naming::Compress(_)))>
+                                    <label>
+                                        "Format"
+                                        <select
+                                            class="archive-format"
+                                            on:change=move |ev| {
+                                                let i: usize = event_target_value(&ev).parse().unwrap_or(0);
+                                                if let Some(f) = archive::COMPRESS.get(i) {
+                                                    fx.set_format(*f);
+                                                }
+                                            }
+                                        >
+                                            {archive::COMPRESS
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(i, f)| {
+                                                    let f = *f;
+                                                    view! {
+                                                        <option
+                                                            value=i.to_string()
+                                                            selected=move || fx.archive_format.get() == f
+                                                        >
+                                                            {f.label()}
+                                                        </option>
+                                                    }
+                                                })
+                                                .collect_view()}
+                                        </select>
+                                    </label>
+                                </Show>
                                 <div class="actions">
-                                    <button type="submit">
+                                    <button type="submit" disabled=move || fx.busy.get().is_some()>
                                         {move || match fx.naming.get() {
                                             Some(Naming::Rename(_)) => "Rename",
+                                            Some(Naming::Compress(_)) => "Compress",
                                             _ => "Create",
                                         }}
                                     </button>
@@ -1192,6 +1347,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                                     </button>
                                 </div>
                             </form>
+                        </Show>
+                        <Show when=move || fx.busy.get().is_some()>
+                            <p class="muted small archive-busy" role="status">{move || fx.busy.get()}</p>
                         </Show>
                         <Show when=move || fx.error.get().is_some()>
                             <p class="err" role="alert">{move || fx.error.get()}</p>

@@ -3339,7 +3339,7 @@ impl Shell {
                 async move {
                     let sftp = match server {
                         Ok(Some(route)) => match crate::connect::open_files(route).await {
-                            Ok(s) => s,
+                            Ok((s, _)) => s,
                             Err(_) => {
                                 opnterm_connect::open_sftp(&target, prompter)
                                     .await
@@ -3524,12 +3524,16 @@ impl Shell {
             .spawn_bridged(
                 cx,
                 async move {
+                    // Over a server session, Compress and Extract run their
+                    // commands through it.
                     if let Ok(Some(route)) = server
-                        && let Ok(sftp) = crate::connect::open_files(route).await
+                        && let Ok((sftp, on)) = crate::connect::open_files(route).await
                     {
-                        return Ok((sftp, None));
+                        return Ok((sftp, crate::files::Exec::Server(on)));
                     }
-                    opnterm_connect::open_sftp(&target, prompter).await
+                    opnterm_connect::open_sftp(&target, prompter)
+                        .await
+                        .map(|(sftp, _)| (sftp, crate::files::Exec::Direct))
                 },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
@@ -3547,9 +3551,10 @@ impl Shell {
                             return;
                         }
                         match result {
-                            Ok((sftp, _)) => {
+                            Ok((sftp, exec)) => {
                                 let fs = Rc::new(crate::files::AppRemoteFs {
                                     sftp: Arc::new(sftp),
+                                    exec,
                                 });
                                 view.update(cx, |v, cx| v.connected(fs, cx));
                                 shell.set_status(tab, TabStatus::Connected, cx);

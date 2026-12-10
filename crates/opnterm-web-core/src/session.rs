@@ -834,6 +834,99 @@ impl SftpConn {
         matches!(self.backing, Backing::Server { .. })
     }
 
+    /// Runs one Compress or Extract command line
+    /// ([`opnterm_core::archive`]) on the host, as long as it takes, and
+    /// reads how it ended. On the tab's own SSH connection it waits on the
+    /// command; on a server session (whose command route stops waiting
+    /// after a short time and returns only stdout) it starts it in the
+    /// background and asks about it every 2 seconds, for up to an hour.
+    pub async fn archive(&self, command: &str) -> opnterm_core::archive::Outcome {
+        use opnterm_core::archive::{Outcome, outcome};
+        let ended = match &self.backing {
+            Backing::Direct(conn) => self.archive_direct(conn, command).await,
+            Backing::Server { net, id } => self.archive_on_server(net, *id, command).await,
+        };
+        match ended {
+            Ok((status, err)) => outcome(status, &err),
+            Err(e) => Outcome::Failed(e),
+        }
+    }
+
+    async fn archive_direct(
+        &self,
+        conn: &Conn,
+        command: &str,
+    ) -> Result<(Option<i64>, String), String> {
+        let fail = |e: russh::Error| ssh_error(&self.name, e.into());
+        let mut ch = conn.handle.channel_open_session().await.map_err(fail)?;
+        ch.exec(true, command.as_bytes()).await.map_err(fail)?;
+        let mut err = Vec::new();
+        let mut status = None;
+        while let Some(msg) = ch.wait().await {
+            match msg {
+                ChannelMsg::ExtendedData { data, .. } if err.len() < COMMAND_MAX_BYTES => {
+                    err.extend_from_slice(&data)
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(i64::from(exit_status)),
+                ChannelMsg::Failure => {
+                    return Err(format!("{} refused to run the command.", self.name));
+                }
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        Ok((status, String::from_utf8_lossy(&err).into_owned()))
+    }
+
+    async fn archive_on_server(
+        &self,
+        net: &Net,
+        id: uuid::Uuid,
+        command: &str,
+    ) -> Result<(Option<i64>, String), String> {
+        use opnterm_core::archive::{background_check, background_start, read_background};
+        /// Every 2 seconds, for up to an hour.
+        const POLL_MS: u32 = 2_000;
+        const POLLS: u32 = 1_800;
+        /// Failed asks in a row before giving up.
+        const MISSES: u32 = 5;
+        let exec = |cmd: String| async move {
+            opnterm_sync::server_session_exec(&net.client, &net.shared, id, &cmd)
+                .await
+                .map_err(|e| e.user_message())
+        };
+        let started = exec(background_start(command)).await?;
+        let dir = started.stdout.trim().to_string();
+        if started.status != Some(0) || !dir.starts_with('/') {
+            return Err(format!("{} could not start the command.", self.name));
+        }
+        let mut missed = 0;
+        for _ in 0..POLLS {
+            crate::browser::sleep_ms(POLL_MS).await;
+            if self.closed().is_some() {
+                return Err("The connection closed before it finished.".into());
+            }
+            match exec(background_check(&dir)).await {
+                Ok(o) => {
+                    missed = 0;
+                    if let Some(r) = read_background(&o.stdout) {
+                        return r;
+                    }
+                }
+                Err(e) => {
+                    missed += 1;
+                    if missed >= MISSES {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "It is still running on {} after an hour; refresh later to see the result.",
+            self.name
+        ))
+    }
+
     /// Why the connection is gone, once it is.
     pub fn closed(&self) -> Option<String> {
         let why = match &self.backing {

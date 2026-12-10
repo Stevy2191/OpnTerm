@@ -17,6 +17,7 @@ use gpui::{
     Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     anchored, deferred, div, prelude::*, px, relative, uniform_list,
 };
+use opnterm_core::archive::{self, Dest, Format};
 use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_core::words::{FILE_MANAGER, THIS_COMPUTER, THIS_COMPUTER_TITLE};
 use opnterm_state::{
@@ -81,6 +82,17 @@ pub trait RemoteFs {
     ) -> Arc<AtomicBool>;
     /// Ends the session (the tab closed).
     fn close(&self, cx: &mut App);
+    /// Whether [`Self::exec`] can run commands on the host (Compress and
+    /// Extract). Not over a session on the OpnTerm server.
+    fn can_exec(&self) -> bool {
+        false
+    }
+    /// Runs a shell command line on the host: its exit code and what it
+    /// wrote to stderr.
+    fn exec(&self, command: String, cx: &mut App, done: FsDone<(Option<i64>, String)>) {
+        let _ = command;
+        done(Err("Commands can't run over this connection.".into()), cx);
+    }
 }
 
 /// A server file open in a Mac app ("Edit on my Mac"): saves upload back.
@@ -202,6 +214,12 @@ pub struct FilesView {
     expanded: HashSet<String>,
     /// The right-click menu of a server item.
     item_menu: Option<(Point<Pixels>, FileEntry)>,
+    /// Compress or Extract is running (one at a time).
+    archiving: bool,
+    /// The item to select, and the note to show, once the server folder is
+    /// listed again (after Compress or Extract).
+    select_after: Option<String>,
+    note_after: Option<String>,
     /// Server files open in Mac apps.
     edits: Vec<EditSession>,
     next_edit: u64,
@@ -319,6 +337,9 @@ impl FilesView {
             tree: HashMap::new(),
             expanded: HashSet::new(),
             item_menu: None,
+            archiving: false,
+            select_after: None,
+            note_after: None,
             edits: Vec::new(),
             next_edit: 1,
             edit_poll: None,
@@ -440,9 +461,13 @@ impl FilesView {
                             v.server.path = canonical;
                             v.server.entries = entries;
                             v.server.error = None;
-                            v.server.select_one(None);
+                            let pick = v
+                                .select_after
+                                .take()
+                                .filter(|n| v.server.entries.iter().any(|e| &e.name == n));
+                            v.server.select_one(pick);
                             if !first {
-                                v.server.note = None;
+                                v.server.note = v.note_after.take();
                             }
                         }
                         // "Files here" pointed at a folder that cannot be
@@ -1375,6 +1400,106 @@ impl FilesView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    /// Compress and Extract run commands on the host: only over the tab's
+    /// own SSH connection.
+    fn can_archive(&self) -> bool {
+        self.remote.as_ref().is_some_and(|r| r.can_exec())
+    }
+
+    /// Asks for the archive's name, then packs the chosen server items.
+    fn compress(&mut self, format: Format, cx: &mut Context<Self>) {
+        let names = self.server.chosen_names();
+        if names.is_empty() || self.archiving {
+            return;
+        }
+        let this = cx.weak_entity();
+        let initial = archive::archive_name(&names, format);
+        let view = cx.new(|cx| {
+            NameDialog::new(
+                format!("Compress to {}", format.ext()),
+                "Compress",
+                &initial,
+                move |name, cx| {
+                    let name = name.trim().to_string();
+                    let names = names.clone();
+                    this.update(cx, |v, cx| v.start_compress(names, name, format, cx))
+                        .map_err(|_| "The tab is closed.".to_string())?
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn start_compress(
+        &mut self,
+        names: Vec<String>,
+        out: String,
+        format: Format,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let command = archive::compress_command(&self.server.path, &names, &out, format)
+            .map_err(str::to_string)?;
+        if self.server.entries.iter().any(|e| e.name == out) {
+            return Err(format!("\u{201c}{out}\u{201d} already exists."));
+        }
+        self.run_archive(command, format!("Compressing to {out}\u{2026}"), out, cx);
+        Ok(())
+    }
+
+    /// Unpacks the server file `name` here or into a new folder.
+    fn extract(&mut self, name: String, dest: Dest, cx: &mut Context<Self>) {
+        if self.archiving {
+            return;
+        }
+        let command = match archive::extract_command(&self.server.path, &name, &dest) {
+            Ok(c) => c,
+            Err(e) => {
+                self.server.note = Some(e.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let select = match &dest {
+            Dest::Folder(f) => f.clone(),
+            Dest::Here => name.clone(),
+        };
+        self.run_archive(command, format!("Extracting {name}\u{2026}"), select, cx);
+    }
+
+    fn run_archive(
+        &mut self,
+        command: String,
+        busy: String,
+        select: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = self.remote.clone() else {
+            return;
+        };
+        self.archiving = true;
+        self.server.note = Some(busy);
+        cx.notify();
+        let this = cx.weak_entity();
+        remote.exec(
+            command,
+            cx,
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    v.archiving = false;
+                    let failed = match r {
+                        Ok((exit, stderr)) => archive::outcome(exit, &stderr).message(),
+                        Err(e) => Some(e),
+                    };
+                    v.select_after = Some(select);
+                    v.note_after = failed;
+                    let p = v.server.path.clone();
+                    v.open_remote(p, cx);
+                });
+            }),
+        );
+    }
+
     fn after_remote_change(&mut self, r: Result<(), String>, cx: &mut Context<Self>) {
         if let Err(e) = r {
             self.server.note = Some(e);
@@ -2061,6 +2186,57 @@ impl FilesView {
                     this.download(cx);
                 },
             )))
+            .when(self.can_archive() && !self.archiving, |l| {
+                l.child(
+                    item("im-zip", "Compress to .zip\u{2026}", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.item_menu = None;
+                            this.compress(Format::Zip, cx);
+                        },
+                    )),
+                )
+                .child(
+                    item("im-targz", "Compress to .tar.gz\u{2026}", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.item_menu = None;
+                            this.compress(Format::TarGz, cx);
+                        },
+                    )),
+                )
+            })
+            .when(
+                self.can_archive()
+                    && !self.archiving
+                    && !entry.is_folder()
+                    && Format::of(&entry.name).is_some()
+                    && self.server.chosen_names().len() <= 1,
+                |l| {
+                    let (here, into) = (entry.name.clone(), entry.name.clone());
+                    let folder = archive::folder_name(&entry.name);
+                    l.child(
+                        item("im-extract", "Extract here", false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.item_menu = None;
+                                this.extract(here.clone(), Dest::Here, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .id("im-extract-to")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.accent_soft))
+                            .child(format!("Extract to \u{201c}{folder}\u{201d}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.item_menu = None;
+                                this.extract(into.clone(), Dest::Folder(folder.clone()), cx);
+                            })),
+                    )
+                },
+            )
             .child(
                 item("im-rename", "Rename\u{2026}", false).on_click(cx.listener(
                     |this, _, _, cx| {

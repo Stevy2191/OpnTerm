@@ -34,6 +34,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with its tunnels and **Forget**, and **Snippets** has **Scheduled on the server**.
 - The sidebar's switch shows All, one server account or This computer; a search
   that finds hosts in the hidden workspaces says how many, with **Show all**.
+- **One workspace at a time** (#101, desktop): Settings > General > **Show one workspace
+  at a time** (off by default) shows only the chosen workspace in the sidebar, with a
+  picker at the top (⇧⌘A) listing every workspace by account; the choice is
+  remembered. New host and New folder go into it, search still finds hosts in every
+  workspace and switches to the one you open, and tabs from other workspaces keep
+  running.
 - **Workspaces on the web page** (#96): **Add workspace...** (under the workspaces in the
   sidebar, and in a workspace's menu) makes a new workspace of the account; Workspace
   settings has **Rename...** and **Delete workspace...**, which says how many hosts, folders
@@ -692,6 +698,14 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   rename, delete (with a confirmation), hidden files. Upload picks files with the
   Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
   side-by-side view with your Mac's folders (remembered).
+- **Compress and Extract** on the server side, on the desktop, the web page and the
+  phone (right-click, or long-press on the phone): **Compress...** packs the selected
+  items into a .zip or .tar.gz (one item at a time on the web page); on an archive,
+  **Extract here** or **Extract to "<name>"** unpacks .zip, .tar, .tar.gz, .tar.bz2,
+  .tar.xz, .gz, and .7z or .rar when the host has 7z or unrar. They use the host's own
+  tools (tar, gzip, zip, unzip, 7z, unrar) and never overwrite: an existing archive or
+  folder is refused, and extracting keeps files already there. A missing tool is
+  named. Server-session hosts work too.
 - **On Android**, **Files** is on the terminal's menu, and under **Tools** (pick an open
   SSH session). It signs in like the terminal (a password asked every time comes up
   here too). Tap a folder to open it and a file to save it on the phone; long-press for

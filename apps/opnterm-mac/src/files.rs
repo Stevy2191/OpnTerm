@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use gpui::{App, AsyncApp};
 use opnterm_connect::Sftp;
@@ -12,12 +13,31 @@ use opnterm_core::files::FileEntry;
 use opnterm_state::Direction;
 use opnterm_ui::{FsDone, FsProgress, RemoteFs, TransferJob};
 
+use crate::host_stats::ServerExec;
 use crate::runtime::Runtime;
 
 /// A signed-in SFTP session for one Files tab.
 pub struct AppRemoteFs {
     pub sftp: Arc<Sftp>,
+    /// Where Compress and Extract run their commands.
+    pub exec: Exec,
 }
+
+/// How a Files tab runs a command on its host.
+pub enum Exec {
+    /// On the SFTP connection's own SSH client.
+    Direct,
+    /// Through the server session the tab's SFTP runs over.
+    Server(ServerExec),
+}
+
+/// How long Compress or Extract may run before the tab stops waiting.
+const EXEC_LIMIT: Duration = Duration::from_secs(60 * 60);
+/// How often a command started over a server session is checked on.
+const POLL_EVERY: Duration = Duration::from_secs(2);
+/// Failed checks in a row before the tab gives up on it.
+const POLL_TRIES: u32 = 5;
+const TOO_LONG: &str = "It took longer than an hour; the tab stopped waiting.";
 
 impl AppRemoteFs {
     fn run<T, F>(&self, cx: &mut App, f: impl FnOnce(Arc<Sftp>) -> F, done: FsDone<T>)
@@ -116,10 +136,82 @@ impl RemoteFs for AppRemoteFs {
         cancel
     }
 
+    fn can_exec(&self) -> bool {
+        true
+    }
+
+    fn exec(&self, command: String, cx: &mut App, done: FsDone<(Option<i64>, String)>) {
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> = match &self.exec {
+            Exec::Direct => {
+                let s = self.sftp.clone();
+                Box::pin(async move {
+                    let out = tokio::time::timeout(EXEC_LIMIT, s.exec_output(&command))
+                        .await
+                        .map_err(|_| TOO_LONG.to_string())?
+                        .map_err(|e| e.0)?;
+                    Ok((
+                        out.status.map(i64::from),
+                        String::from_utf8_lossy(&out.stderr).into_owned(),
+                    ))
+                })
+            }
+            Exec::Server(on) => {
+                let on = ServerExec {
+                    client: on.client.clone(),
+                    shared: on.shared.clone(),
+                    session: on.session,
+                };
+                Box::pin(async move { server_exec(&on, &command).await })
+            }
+        };
+        cx.global::<Runtime>()
+            .spawn_bridged(cx, fut, move |r, cx| done(r, cx))
+            .detach();
+    }
+
     fn close(&self, cx: &mut App) {
         let sftp = self.sftp.clone();
         cx.global::<Runtime>()
             .spawn(async move { sftp.close().await });
+    }
+}
+
+/// Runs `command` over a server session. The server waits only a short
+/// while for a command, so it starts detached on the host, writing its
+/// stderr and exit status to a temporary folder that is then checked on.
+async fn server_exec(on: &ServerExec, command: &str) -> Result<(Option<i64>, String), String> {
+    let run = |command: String| async move {
+        opnterm_sync::server_session_exec(&on.client, &on.shared, on.session, &command)
+            .await
+            .map_err(|e| e.user_message())
+    };
+    let out = run(opnterm_core::archive::background_start(command)).await?;
+    let dir = out.stdout.trim().to_string();
+    if out.status != Some(0) || !dir.starts_with('/') || dir.contains('\n') {
+        return Err("The command could not be started on the host.".into());
+    }
+    let check = opnterm_core::archive::background_check(&dir);
+    let started = std::time::Instant::now();
+    let mut failed = 0;
+    loop {
+        tokio::time::sleep(POLL_EVERY).await;
+        match run(check.clone()).await {
+            Ok(out) => {
+                failed = 0;
+                if let Some(r) = opnterm_core::archive::read_background(&out.stdout) {
+                    return r;
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                if failed >= POLL_TRIES {
+                    return Err(e);
+                }
+            }
+        }
+        if started.elapsed() > EXEC_LIMIT {
+            return Err(TOO_LONG.into());
+        }
     }
 }
 

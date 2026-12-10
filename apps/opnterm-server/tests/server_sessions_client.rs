@@ -553,6 +553,61 @@ fn commands_run_on_a_files_session() {
         .unwrap();
         assert_eq!(list.status, Some(0), "{list:?}");
 
+        // Compress and Extract on a server session: started in the
+        // background (the route stops waiting after a short time and returns
+        // only stdout), then asked about until it ends.
+        use opnterm_core::archive::{
+            Dest, Format, Outcome, background_check, background_start, compress_command,
+            extract_command, outcome, read_background,
+        };
+        let run = |command: String| {
+            let (c, shared) = (&c, &shared);
+            async move {
+                let started = server_session_exec(c, shared, files.id, &background_start(&command))
+                    .await
+                    .unwrap();
+                let dir = started.stdout.trim().to_string();
+                assert!(dir.starts_with('/'), "{started:?}");
+                for _ in 0..100 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    let o = server_session_exec(c, shared, files.id, &background_check(&dir))
+                        .await
+                        .unwrap();
+                    if let Some(r) = read_background(&o.stdout) {
+                        let (exit, err) = r.unwrap();
+                        return outcome(exit, &err);
+                    }
+                }
+                panic!("still running");
+            }
+        };
+        let home = server_session_exec(
+            &c,
+            &shared,
+            files.id,
+            "d=$(mktemp -d) && mkdir \"$d/it's\" && echo one > \"$d/it's/a.txt\" && echo \"$d\"",
+        )
+        .await
+        .unwrap()
+        .stdout
+        .trim()
+        .to_string();
+        let item = vec!["it's".to_string()];
+        let tgz = compress_command(&home, &item, "it.tar.gz", Format::TarGz).unwrap();
+        assert_eq!(run(tgz.clone()).await, Outcome::Done);
+        assert_eq!(run(tgz).await, Outcome::Exists("it.tar.gz".into()));
+        let x = extract_command(&home, "it.tar.gz", &Dest::Folder("out".into())).unwrap();
+        assert_eq!(run(x).await, Outcome::Done);
+        let got = server_session_exec(
+            &c,
+            &shared,
+            files.id,
+            &format!("cat \"{home}/out/it's/a.txt\"; rm -rf \"{home}\""),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got.stdout, "one\n");
+
         // Nothing to run it on: an unknown session, an empty command, a
         // Telnet session.
         assert!(
