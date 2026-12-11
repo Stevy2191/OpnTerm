@@ -29,6 +29,7 @@ pub fn to_wire(d: &DiscoveredDevice) -> Device {
         workgroup: d.workgroup.clone(),
         sys_descr: d.sys_descr.clone(),
         device_model: d.device_model.clone(),
+        os_version: d.os_version.clone(),
         ping: d.ping,
         rtt_us: d.rtt_us,
         open_ports: d.open_ports.clone(),
@@ -88,6 +89,7 @@ pub fn from_wire_as_sent(d: &Device) -> Option<DiscoveredDevice> {
         confidence: d.confidence.unwrap_or(0),
         os: d.os.clone(),
         os_detail: None,
+        os_version: None,
         why: d
             .why
             .split(" + ")
@@ -113,6 +115,7 @@ fn fields(d: &Device) -> Option<DiscoveredDevice> {
         workgroup: d.workgroup.clone(),
         sys_descr: d.sys_descr.clone(),
         device_model: d.device_model.clone(),
+        os_version: d.os_version.clone(),
         ping: d.ping,
         rtt_us: d.rtt_us,
         open_ports: d.open_ports.clone(),

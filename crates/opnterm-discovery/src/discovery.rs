@@ -76,6 +76,8 @@ pub struct DiscoveredDevice {
     pub sys_descr: Option<String>,
     /// The model it announces over Bonjour (`MacBookPro18,3`).
     pub device_model: Option<String>,
+    /// The OS version it announces over Bonjour (`15`, `15.1`).
+    pub os_version: Option<String>,
     /// It answered ping.
     pub ping: bool,
     /// Ping round-trip time in microseconds.
@@ -150,6 +152,7 @@ pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> Discovere
         workgroup: d.workgroup,
         sys_descr: d.sys_descr,
         device_model: d.model,
+        os_version: d.os_version,
         ping: d.ping,
         rtt_us: d
             .rtt
@@ -234,6 +237,7 @@ impl DiscoveredDevice {
             upnp_model: self.upnp_model.as_deref(),
             upnp_type: self.upnp_type.as_deref(),
             device_model: self.device_model.as_deref(),
+            os_version: self.os_version.as_deref(),
             open_ports: &self.open_ports,
             services: &self.services,
             names,
@@ -302,6 +306,7 @@ impl DiscoveredDevice {
         keep(&mut self.workgroup, newer.workgroup);
         keep(&mut self.sys_descr, newer.sys_descr);
         keep(&mut self.device_model, newer.device_model);
+        keep(&mut self.os_version, newer.os_version);
         if newer.mac.is_some() {
             self.mac_source = newer.mac_source;
         }
@@ -1369,6 +1374,7 @@ pub fn export_json(devices: &[DiscoveredDevice], rows: &[usize]) -> String {
                     "why": d.guess.why,
                     "os": d.guess.os,
                     "os_detail": d.guess.os_detail,
+                    "os_version": d.guess.os_version,
                 }),
             );
             o.insert("ssh_banner".into(), json!(d.ssh_banner));

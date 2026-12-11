@@ -21,6 +21,8 @@ struct Rec {
     ttl: Option<u8>,
     /// The model it announces over Bonjour.
     model: Option<&'static str>,
+    /// The OS version it announces over Bonjour.
+    os_version: Option<&'static str>,
     sys_descr: Option<&'static str>,
 }
 
@@ -51,6 +53,7 @@ fn device(r: Rec) -> DiscoveredDevice {
             .collect(),
         ttl: r.ttl,
         device_model: r.model.map(str::to_string),
+        os_version: r.os_version.map(str::to_string),
         sys_descr: r.sys_descr.map(str::to_string),
         ping: r.ttl.is_some(),
         answering: true,
@@ -243,6 +246,53 @@ fn apple_devices_from_their_announced_model() {
         ..Rec::default()
     });
     check(&phone, DeviceKind::Phone, Some("iOS/iPadOS"));
+}
+
+/// The OS version an Apple device announces over Bonjour (`osxvers=`,
+/// `osvers=`) shows with its OS, and only with an Apple OS (#55).
+#[test]
+fn apple_os_version_from_bonjour() {
+    let mac = device(Rec {
+        vendor: Some("Apple, Inc."),
+        services: &["_airplay._tcp", "_device-info._tcp"],
+        model: Some("MacBookPro18,3"),
+        os_version: Some("15"),
+        ..Rec::default()
+    });
+    check(&mac, DeviceKind::Mac, Some("macOS 15"));
+    assert_eq!(mac.guess.os_version.as_deref(), Some("15"));
+
+    let tv = device(Rec {
+        vendor: Some("Apple, Inc."),
+        services: &["_airplay._tcp"],
+        model: Some("AppleTV11,1"),
+        os_version: Some("18.1"),
+        ..Rec::default()
+    });
+    check(&tv, DeviceKind::MediaPlayer, Some("tvOS 18.1"));
+
+    // A Linux box that claims a version: the version is not shown.
+    let pi = device(Rec {
+        vendor: Some("Raspberry Pi Trading Ltd"),
+        ports: &[22],
+        ssh: Some("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"),
+        os_version: Some("15"),
+        ..Rec::default()
+    });
+    assert_eq!(pi.guess.os.as_deref(), Some("Linux"), "{:?}", pi.guess);
+    assert_eq!(pi.guess.os_version, None);
+    assert!(!pi.guess.os_text().unwrap().contains("15"));
+
+    // A version learned later guesses again.
+    let mut later = device(Rec {
+        vendor: Some("Apple, Inc."),
+        model: Some("MacBookPro18,3"),
+        ..Rec::default()
+    });
+    check(&later, DeviceKind::Mac, Some("macOS"));
+    later.os_version = Some("26".into());
+    later.refresh_guess();
+    check(&later, DeviceKind::Mac, Some("macOS 26"));
 }
 
 /// The MacBook from a real scan that came out as "TV / media player 41%":

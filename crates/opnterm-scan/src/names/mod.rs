@@ -235,6 +235,8 @@ pub enum Finding {
     Http(crate::banner::HttpInfo),
     /// The model it announces over Bonjour (`MacBookPro18,3`).
     Model(String),
+    /// The OS version it announces over Bonjour (`15.1`, #55).
+    OsVersion(String),
     /// Its MAC address and where it came from (#54); a better source
     /// replaces a worse one, and only a single device's address is kept.
     Mac(crate::MacAddr, crate::MacSource),
@@ -327,6 +329,14 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             let changed = m.is_some() && d.model != m;
             if changed {
                 d.model = m;
+            }
+            changed
+        }
+        Finding::OsVersion(v) => {
+            let v = clean_text(&v, 16);
+            let changed = v.is_some() && d.os_version != v;
+            if changed {
+                d.os_version = v;
             }
             changed
         }

@@ -3159,10 +3159,13 @@ impl DiscoveryView {
                 service_name(*p).unwrap_or("").to_string(),
             ));
         }
-        if !d.services.is_empty() || d.device_model.is_some() {
+        if !d.services.is_empty() || d.device_model.is_some() || d.os_version.is_some() {
             body = body.child(section("Bonjour services"));
             if let Some(m) = &d.device_model {
                 body = body.child(line("Model", m.clone()));
+            }
+            if let Some(v) = &d.os_version {
+                body = body.child(line("OS version", v.clone()));
             }
             for s in &d.services {
                 body = body.child(div().text_size(px(12.0)).child(s.clone()));

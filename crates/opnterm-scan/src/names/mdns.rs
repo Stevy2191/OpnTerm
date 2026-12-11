@@ -76,6 +76,34 @@ pub struct Reply {
     /// Models it announces in TXT records: `model=` of `_device-info`
     /// and `_airplay` (`MacBookPro18,3`, `AppleTV11,1`), `am=` of `_raop`.
     pub models: Vec<String>,
+    /// OS versions it announces in TXT records, best first by kind:
+    /// (0, `osvers=` of `_airplay`, as given: `15.1`) and (1, `osxvers=`
+    /// of `_device-info`, a Darwin major turned into a macOS version:
+    /// `24` is `15`).
+    pub os_versions: Vec<(u8, String)>,
+}
+
+/// The macOS version of a Darwin major version (`osxvers=24` is macOS
+/// 15). `None` for one that is not a number or older than Mac OS X 10.1.
+pub fn macos_version(darwin: &str) -> Option<String> {
+    let d: u32 = darwin.trim().parse().ok()?;
+    Some(match d {
+        // macOS 26 (2025) follows macOS 15 on Darwin 25.
+        25..=99 => (d + 1).to_string(),
+        20..=24 => (d - 9).to_string(),
+        5..=19 => format!("10.{}", d - 4),
+        _ => return None,
+    })
+}
+
+/// An OS version as announced (`15.1`): digits and dots only, at most 16
+/// characters.
+fn os_version(v: &[u8]) -> Option<String> {
+    let ok = !v.is_empty()
+        && v.len() <= 16
+        && v[0].is_ascii_digit()
+        && v.iter().all(|b| b.is_ascii_digit() || *b == b'.');
+    ok.then(|| label(v))
 }
 
 /// The TXT key that holds the model in a service type's records.
@@ -242,6 +270,18 @@ pub fn parse_reply(b: &[u8], from: Ipv4Addr) -> Option<Reply> {
                     {
                         push(&mut r.models, label(v));
                     }
+                    if t == "_airplay._tcp"
+                        && let Some(v) = s.strip_prefix(b"osvers=").and_then(os_version)
+                    {
+                        push(&mut r.os_versions, (0, v));
+                    }
+                    if t == "_device-info._tcp"
+                        && let Some(v) = s
+                            .strip_prefix(b"osxvers=")
+                            .and_then(|v| macos_version(&String::from_utf8_lossy(v)))
+                    {
+                        push(&mut r.os_versions, (1, v));
+                    }
                 }
             }
             _ => {}
@@ -307,6 +347,8 @@ struct Heard {
     asked: HashSet<String>,
     /// The model it announces (`MacBookPro18,3`), the first heard.
     model: Option<String>,
+    /// The OS version it announces, the best kind heard: (kind, version).
+    os_version: Option<(u8, String)>,
 }
 
 impl Heard {
@@ -352,6 +394,12 @@ impl Heard {
             self.model = Some(m.clone());
             changed = true;
         }
+        if let Some(v) = r.os_versions.iter().min_by_key(|(k, _)| *k)
+            && self.os_version.as_ref().is_none_or(|(k, _)| v.0 < *k)
+        {
+            self.os_version = Some(v.clone());
+            changed = true;
+        }
         changed
     }
 
@@ -368,6 +416,7 @@ impl Heard {
         ]
         .into_iter()
         .chain(self.model.clone().map(Finding::Model))
+        .chain(self.os_version.clone().map(|(_, v)| Finding::OsVersion(v)))
         .collect()
     }
 }

@@ -166,6 +166,9 @@ pub struct Signals<'a> {
     pub upnp_type: Option<&'a str>,
     /// The model it announces over Bonjour (`MacBookPro18,3`).
     pub device_model: Option<&'a str>,
+    /// The OS version it announces over Bonjour (`15.1`), shown with an
+    /// Apple OS (#55).
+    pub os_version: Option<&'a str>,
     /// Open TCP ports.
     pub open_ports: &'a [u16],
     /// Bonjour service types (`_airplay._tcp`).
@@ -573,6 +576,8 @@ pub struct Guess {
     pub os: Option<String>,
     /// "Ubuntu", for an OS that has one.
     pub os_detail: Option<String>,
+    /// "15.1": the version the device announces, for an Apple OS.
+    pub os_version: Option<String>,
     /// What decided the type, strongest first: "Synology (manufacturer)",
     /// "port 5000", "_smb".
     pub why: Vec<String>,
@@ -581,12 +586,15 @@ pub struct Guess {
 }
 
 impl Guess {
-    /// "Linux (Ubuntu)".
+    /// "Linux (Ubuntu)", "macOS 15".
     pub fn os_text(&self) -> Option<String> {
-        let os = self.os.as_ref()?;
+        let mut os = self.os.clone()?;
+        if let Some(v) = &self.os_version {
+            os = format!("{os} {v}");
+        }
         Some(match &self.os_detail {
             Some(d) => format!("{os} ({d})"),
-            None => os.clone(),
+            None => os,
         })
     }
 
@@ -698,10 +706,18 @@ pub fn identify_with(rules: &RuleSet, s: &Signals) -> Guess {
             guess.os_detail = d.into_iter().next().map(|(d, _)| d);
             guess.os_why = sorted(why);
         }
+        // Only Apple devices announce a version this way, so it is shown
+        // only with an Apple OS.
+        if APPLE_OSES.contains(&os.as_str()) {
+            guess.os_version = s.os_version.map(str::to_string);
+        }
         guess.os = Some(os);
     }
     guess
 }
+
+/// The OS names the rules give Apple's devices.
+const APPLE_OSES: &[&str] = &["macOS", "iOS/iPadOS", "tvOS", "watchOS"];
 
 /// The confidence in a type with `score` when the runner-up has `second`:
 /// how strong the score is (100 or more is full) times how clear the lead

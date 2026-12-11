@@ -255,6 +255,8 @@ pub struct Device {
     pub sys_descr: Option<String>,
     /// The model it announces over Bonjour (`MacBookPro18,3`), cleaned.
     pub model: Option<String>,
+    /// The OS version it announces over Bonjour (`15`, `15.1`), cleaned.
+    pub os_version: Option<String>,
     /// It answered ping.
     pub ping: bool,
     /// The round-trip time of its first ping reply.
@@ -295,6 +297,7 @@ impl Device {
             workgroup: None,
             sys_descr: None,
             model: None,
+            os_version: None,
             ping: false,
             rtt: None,
             ttl: None,

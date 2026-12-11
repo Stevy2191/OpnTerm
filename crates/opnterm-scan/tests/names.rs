@@ -950,7 +950,11 @@ mod mdns_packets {
         ));
         m.additionals.push(rec(
             "Steve’s MacBook Pro._airplay._tcp.local.",
-            txt(&[b"deviceid=AA:BB", b"model=MacBookPro18,3"]),
+            txt(&[
+                b"deviceid=AA:BB",
+                b"model=MacBookPro18,3",
+                b"srcvers=770.8.1",
+            ]),
         ));
         m.additionals.push(rec(
             "A1B2C3D4E5F6@Steve’s MacBook Pro._raop._tcp.local.",
@@ -1048,6 +1052,17 @@ fn mdns_replies() {
     let mac = ip("192.168.1.41");
     let r = mdns::parse_reply(&mdns_packets::macbook(mac), mac).unwrap();
     assert_eq!(r.models, ["MacBookPro18,3"]);
+    // `osxvers=24` is Darwin 24: macOS 15 (#55).
+    assert_eq!(r.os_versions, [(1, "15".to_string())]);
+    assert!(apply(
+        &mut Device::new(mac),
+        Finding::OsVersion("15".into())
+    ));
+    for (darwin, macos) in [("19", "10.15"), ("20", "11"), ("24", "15"), ("25", "26")] {
+        assert_eq!(mdns::macos_version(darwin).as_deref(), Some(macos));
+    }
+    assert_eq!(mdns::macos_version("x"), None);
+    assert_eq!(mdns::macos_version("4"), None);
     let mut d = Device::new(mac);
     assert!(apply(&mut d, Finding::Model("MacBookPro18,3".into())));
     assert!(!apply(&mut d, Finding::Model("MacBookPro18,3".into())));

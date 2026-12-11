@@ -369,6 +369,9 @@ pub fn detail_lines(item: &Item) -> Vec<(&'static str, String)> {
     if let Some(m) = &d.device_model {
         out.push(("Bonjour model", m.clone()));
     }
+    if let Some(v) = &d.os_version {
+        out.push(("Bonjour OS version", v.clone()));
+    }
     if let Some(m) = &d.upnp_model {
         out.push(("UPnP model", m.clone()));
     }
