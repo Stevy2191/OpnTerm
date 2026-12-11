@@ -1842,3 +1842,17 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 }
 .rule-editor h4 { margin: 8px 0 0; }
 .rule-kinds, .rule-people { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+
+/* Command history (#105), in the snippets panel. */
+.snippets .panel-tabs { width: 100%; }
+.history { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.history .hist-search { width: 100%; }
+.history .hist-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.history .hist-actions button { padding: 0 8px; font-size: calc(11.5px * var(--z)); }
+.history .hist-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.history .hist-row { display: flex; flex-direction: column; gap: 2px; padding: 5px 8px; border-radius: 6px; cursor: default; user-select: none; }
+.history .hist-row:hover { background: var(--input); }
+.history .hist-row.chosen { background: var(--selected); }
+.history .hist-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.history .hist-cmd { font-family: var(--mono, ui-monospace, monospace); font-size: calc(12px * var(--z)); white-space: pre-wrap; word-break: break-all; }
+.history .hist-when { color: var(--muted); font-size: calc(10.5px * var(--z)); }

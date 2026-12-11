@@ -25,6 +25,7 @@ fn settings_round_trip_and_defaults() {
         "one workspace at a time is off by default"
     );
     assert_eq!(d.sidebar_workspace, None);
+    assert!(d.keep_history, "command history is kept by default");
 
     let dir = tempfile::tempdir().unwrap();
     let path = settings_path(dir.path());
@@ -38,6 +39,7 @@ fn settings_round_trip_and_defaults() {
     s.lock_on_sleep = false;
     s.server_notices = false;
     s.one_workspace = true;
+    s.keep_history = false;
     s.sidebar_workspace = Some(opnterm_core::ids::WorkspaceId::new());
     s.option_as_meta = false;
     s.auto_update = true;

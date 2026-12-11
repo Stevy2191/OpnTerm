@@ -8,6 +8,7 @@ pub mod approvals;
 pub mod archive;
 pub mod backup;
 pub mod backup_flow;
+pub mod cmd_history;
 pub mod credentials;
 pub mod destinations;
 #[cfg(feature = "sqlite")]

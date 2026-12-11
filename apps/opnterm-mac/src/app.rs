@@ -912,7 +912,8 @@ impl Shell {
             install_target: None,
             prepared: None,
             banner_closed: false,
-            _install_on_quit: cx.on_app_quit(|shell: &mut Shell, _| {
+            _install_on_quit: cx.on_app_quit(|shell: &mut Shell, cx| {
+                opnterm_ui::cmd_history::flush(&shell.data, true, cx);
                 if let Some(p) = shell.prepared.take().filter(|p| p.applies_on_quit())
                     && let Err(e) = install::apply(p)
                 {
@@ -1143,6 +1144,9 @@ impl Shell {
         for v in discovery {
             v.update(cx, |v, cx| v.on_lock(cx));
         }
+        // Command history (#105) changed in the last moments is sealed
+        // while the vault is still open.
+        opnterm_ui::cmd_history::flush(&self.data, false, cx);
         self.data.update(cx, |d, cx| {
             if d.lock_all() {
                 cx.notify();
@@ -1200,8 +1204,14 @@ impl Shell {
             .active_tab()
             .and_then(|t| self.host_tabs.get(&t))
             .map(|h| h.host);
-        self.snippets
-            .update(cx, |p, cx| p.set_context(ws, profile, host, selected, cx));
+        let history = wb
+            .active_tab()
+            .and_then(|t| self.host_tabs.get(&t))
+            .map(|h| (h.workspace, h.host));
+        self.snippets.update(cx, |p, cx| {
+            p.set_context(ws, profile, host, selected, cx);
+            p.set_history_host(history, cx);
+        });
     }
 
     /// The command palette, over tabs, hosts, snippets, pages and actions.
@@ -1347,13 +1357,28 @@ impl Shell {
     /// Sends a snippet's text to the tabs it targets, asking first when it
     /// goes to more than one.
     fn snippets_event(&mut self, ev: &SnippetsEvent, cx: &mut Context<Self>) {
-        let SnippetsEvent::Send {
-            name,
-            text,
-            target,
-            save,
-            snippet,
-        } = ev;
+        let (name, text, target, save, snippet) = match ev {
+            SnippetsEvent::Send {
+                name,
+                text,
+                target,
+                save,
+                snippet,
+            } => (name, text, target, save, snippet),
+            // History's Type (#105): on the prompt, no Enter.
+            SnippetsEvent::Type(text) => {
+                let view = self
+                    .workbench
+                    .read(cx)
+                    .active_tab()
+                    .and_then(|t| self.content.terminals.get(&t))
+                    .cloned();
+                if let Some(v) = view {
+                    v.read(cx).send_text(text.clone().into_bytes());
+                }
+                return;
+            }
+        };
         let snippet = *snippet;
         let plan = {
             let terminals = &self.content.terminals;
@@ -2665,6 +2690,17 @@ impl Shell {
                 self.end_then_connect(tab, ids.clone(), cx);
             }
             TerminalEvent::CaptureDone { tag, outcome } => self.capture_done(*tag, outcome, cx),
+            // Command history (#105): kept for the tab's saved host.
+            TerminalEvent::CommandKept(line) => {
+                if let Some(h) = self.host_tabs.get(&tab) {
+                    let (ws, host) = (h.workspace, h.host);
+                    opnterm_ui::cmd_history::add(&self.data, ws, host, line, cx);
+                }
+            }
+            TerminalEvent::ShowHistory => {
+                AppSettings::update(cx, |s| s.snippets_open = true);
+                self.snippets.update(cx, |p, cx| p.show_history(cx));
+            }
             TerminalEvent::ConnectHere => {
                 self.server_tabs.direct_once.insert(tab);
                 let size = view.read(cx).size();

@@ -2175,6 +2175,26 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     .into_any()
 }
 
+thread_local! {
+    /// What a new snippet starts with: (name, text, hosts), from the
+    /// command history's "Add to snippets" (#105).
+    static SNIPPET_DRAFT: std::cell::RefCell<Option<(String, String, Vec<HostId>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Opens the snippet editor for a new snippet in `ws`, filled in.
+pub(crate) fn new_snippet_with(
+    ctx: Ctx,
+    ws: WorkspaceId,
+    name: String,
+    text: String,
+    hosts: Vec<HostId>,
+) {
+    SNIPPET_DRAFT.with(|d| *d.borrow_mut() = Some((name, text, hosts)));
+    ctx.workspace.set(Some(ws));
+    ctx.open(Dialog::Snippet(None));
+}
+
 #[component]
 fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -2191,8 +2211,14 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
         return gone(me, "snippet");
     }
     let snippet_id = base.as_ref().map_or_else(SnippetId::new, |b| b.id);
-    let name = RwSignal::new(base.as_ref().map(|b| b.name.clone()).unwrap_or_default());
-    let body_text = RwSignal::new(base.as_ref().map(|b| b.body.clone()).unwrap_or_default());
+    let draft = if id.is_none() {
+        SNIPPET_DRAFT.with(|d| d.borrow_mut().take())
+    } else {
+        None
+    };
+    let (draft_name, draft_text, draft_hosts) = draft.unwrap_or_default();
+    let name = RwSignal::new(base.as_ref().map_or(draft_name, |b| b.name.clone()));
+    let body_text = RwSignal::new(base.as_ref().map_or(draft_text, |b| b.body.clone()));
     let show_for = RwSignal::new(
         base.as_ref()
             .and_then(|b| b.profile.clone())
@@ -2211,7 +2237,7 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
         v
     };
     // Only for these hosts (#103); empty: every host.
-    let hosts = RwSignal::new(base.as_ref().map(|b| b.hosts.clone()).unwrap_or_default());
+    let hosts = RwSignal::new(base.as_ref().map_or(draft_hosts, |b| b.hosts.clone()));
     let save_output = RwSignal::new(base.as_ref().is_some_and(|b| b.save_output));
     let ws_hosts = move || {
         ctx.rev.track();

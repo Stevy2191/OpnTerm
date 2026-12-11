@@ -16,6 +16,7 @@ use opnterm_core::model::Snippet;
 use opnterm_state::{AppData, SendTarget, placeholders, preview_lines, render};
 
 use crate::dialogs::ConfirmDialog;
+use crate::history_panel::{HistoryEvent, HistoryList};
 use crate::modal::ModalLayer;
 use crate::profiles::Profiles;
 use crate::snippet_dialogs::{SnippetDialog, VariablesDialog};
@@ -42,6 +43,9 @@ pub enum SnippetsEvent {
         /// The snippet sent, for the run history's Run again (#108).
         snippet: Option<SnippetId>,
     },
+    /// Type this on the active tab's prompt, without Enter (History's
+    /// Type, #105).
+    Type(String),
 }
 
 pub struct SnippetsPanel {
@@ -58,6 +62,10 @@ pub struct SnippetsPanel {
     menu: Option<(SnippetId, Point<Pixels>)>,
     toast: Option<(String, Instant)>,
     _toast_timer: Task<()>,
+    /// The History tab (#105) shows instead of the snippets.
+    show_history: bool,
+    history: Entity<HistoryList>,
+    _history_sub: gpui::Subscription,
 }
 
 impl EventEmitter<SnippetsEvent> for SnippetsPanel {}
@@ -65,7 +73,23 @@ impl EventEmitter<SnippetsEvent> for SnippetsPanel {}
 impl SnippetsPanel {
     pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
         cx.observe(&data, |_, _, cx| cx.notify()).detach();
+        let history = cx.new(|cx| HistoryList::new(data.clone(), modals.clone(), cx));
+        let history_sub = cx.subscribe(&history, |_, _, e: &HistoryEvent, cx| match e {
+            // Like a snippet: on this tab, approvals (#110) and run
+            // history (#108) included.
+            HistoryEvent::Run(c) => cx.emit(SnippetsEvent::Send {
+                name: c.clone(),
+                text: c.clone(),
+                target: SendTarget::ThisTab,
+                save: None,
+                snippet: None,
+            }),
+            HistoryEvent::Type(c) => cx.emit(SnippetsEvent::Type(c.clone())),
+        });
         SnippetsPanel {
+            show_history: false,
+            history,
+            _history_sub: history_sub,
             data,
             modals,
             workspace: None,
@@ -104,6 +128,21 @@ impl SnippetsPanel {
         }
     }
 
+    /// The active terminal's saved host and its workspace, for History.
+    pub fn set_history_host(
+        &mut self,
+        host: Option<(WorkspaceId, HostId)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.history.update(cx, |h, cx| h.set_host(host, cx));
+    }
+
+    /// Shows the History tab ("History..." in the terminal's menu).
+    pub fn show_history(&mut self, cx: &mut Context<Self>) {
+        self.show_history = true;
+        cx.notify();
+    }
+
     /// Shows a short note at the bottom ("Sent to 3 tabs").
     pub fn show_toast(&mut self, text: String, cx: &mut Context<Self>) {
         self.toast = Some((text, Instant::now()));
@@ -119,7 +158,7 @@ impl SnippetsPanel {
         cx.notify();
     }
 
-    fn profile_choices(cx: &gpui::App) -> Vec<(Option<String>, String)> {
+    pub(crate) fn profile_choices(cx: &gpui::App) -> Vec<(Option<String>, String)> {
         let lib = Profiles::lib(cx);
         std::iter::once((None, "Any device".to_string()))
             .chain(
@@ -479,6 +518,52 @@ impl Render for SnippetsPanel {
             })
             .child("+");
 
+        let mut tabs = segments(&theme);
+        for (i, (label, history)) in [(title.clone(), false), ("History".to_string(), true)]
+            .into_iter()
+            .enumerate()
+        {
+            tabs = tabs.child(
+                segment(
+                    ("panel-tab", i),
+                    label,
+                    self.show_history == history,
+                    true,
+                    &theme,
+                )
+                .text_size(px(11.5))
+                .px(px(4.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_history = history;
+                    cx.notify();
+                })),
+            );
+        }
+        if self.show_history {
+            return div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .w(px(SNIPPETS_WIDTH))
+                .h_full()
+                .gap(px(10.0))
+                .p(px(12.0))
+                .bg(theme.bg_sidebar)
+                .border_l_1()
+                .border_color(theme.border)
+                .child(tabs)
+                .child(self.history.clone())
+                .children(self.toast.as_ref().map(|(t, _)| {
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(theme.accent_soft)
+                        .text_size(px(12.0))
+                        .child(t.clone())
+                }))
+                .into_any_element();
+        }
         div()
             .flex()
             .flex_col()
@@ -490,6 +575,7 @@ impl Render for SnippetsPanel {
             .bg(theme.bg_sidebar)
             .border_l_1()
             .border_color(theme.border)
+            .child(tabs)
             .child(
                 div()
                     .flex()
@@ -532,5 +618,6 @@ impl Render for SnippetsPanel {
                     .child(t.clone())
             }))
             .children(self.render_menu(cx, &theme))
+            .into_any_element()
     }
 }

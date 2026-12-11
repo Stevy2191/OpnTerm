@@ -27,6 +27,11 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   and the Dashboard's checks of your own hosts, the only network request OpnTerm makes
   by itself is a daily check for a newer GitHub release, which you can turn off in
   Settings.
+- Command history (#105) is kept per device, encrypted with the vault (in the browser,
+  with the account key), and never synced or sent anywhere. A typed line is kept only
+  once the host echoed it back, so input typed with echo off, such as a password, is
+  not kept; lines at a prompt that asks for a secret, and lines starting with a space,
+  are skipped too. It can be turned off (which clears it) in Settings > Terminal.
 - Dashboard status and metrics are kept on this computer only; they are never sent to
   a server or synced. Background checks never prompt and never trust an unknown or
   changed host key.

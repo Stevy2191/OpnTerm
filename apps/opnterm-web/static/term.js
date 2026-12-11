@@ -529,6 +529,29 @@ globalThis.opntermTerm = {
         const line = b.getLine(b.baseY + b.cursorY);
         return line ? line.translateToString(true) : "";
       },
+      // The cursor's logical line for the command history (#105): the text
+      // before the cursor and the whole line (wrapped rows joined, trailing
+      // spaces dropped).
+      cmdLine() {
+        const b = term.buffer.active;
+        const y = b.baseY + b.cursorY;
+        let start = y;
+        while (start > 0 && b.getLine(start)?.isWrapped) { start--; }
+        let end = y;
+        while (b.getLine(end + 1)?.isWrapped) { end++; }
+        let before = '';
+        let whole = '';
+        for (let r = start; r <= end; r++) {
+          const l = b.getLine(r);
+          if (!l) { continue; }
+          whole += l.translateToString(false);
+          if (r < y) { before += l.translateToString(false); }
+          if (r === y) { before += l.translateToString(false, 0, b.cursorX); }
+        }
+        return [before, whole.replace(/\s+$/, '')];
+      },
+      // A full-screen program (vim, less) is on the alternate screen.
+      isAlt() { return term.buffer.active.type === 'alternate'; },
       // fn([{ type, name, bytes }]) for pasted or dropped images; null: off.
       setImageHandler(fn) { clip.onImages = fn; },
       notice(text) { notice(el, text); },

@@ -680,6 +680,23 @@ impl SettingsView {
         .detach();
     }
 
+    /// "Clear all history" (#105): every host's commands on this device.
+    fn confirm_clear_history(&mut self, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| {
+            crate::dialogs::ConfirmDialog::new(
+                "Clear all command history?",
+                "Every host\u{2019}s commands kept on this device are deleted, in locked workspaces too.",
+                "Clear",
+                |cx| {
+                    crate::cmd_history::clear_all(cx);
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     fn confirm_delete_skin(&mut self, id: String, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let label = id.clone();
@@ -1501,6 +1518,27 @@ impl SettingsView {
                 switch("copy-on-select", s.copy_on_select, true, theme).on_click(cx.listener(
                     |this, _, _, cx| this.set(cx, |s| s.copy_on_select = !s.copy_on_select),
                 )),
+                theme,
+            ))
+            .child(Self::row(
+                "Keep command history",
+                Some("The commands you run in a saved host\u{2019}s terminal, for its History tab beside Snippets. Kept in the vault on this device, never synced. Nothing typed at a password prompt is kept. Turning it off deletes it."),
+                switch("keep-history", s.keep_history, true, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let on = !AppSettings::get(cx).keep_history;
+                        if !on {
+                            crate::cmd_history::clear_all(cx);
+                        }
+                        this.set(cx, |s| s.keep_history = on);
+                    },
+                )),
+                theme,
+            ))
+            .child(Self::row(
+                "Clear all history",
+                Some("Deletes every host\u{2019}s command history on this device."),
+                button("clear-history", "Clear\u{2026}", ButtonKind::Secondary, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm_clear_history(cx))),
                 theme,
             ))
             .child(Self::row(

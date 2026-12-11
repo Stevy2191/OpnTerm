@@ -290,6 +290,20 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   the server, and no Down is logged. This needs the server to monitor the host
   (credential kept on the server, Collect metrics on).
 
+**Command history** (#105, desktop and web page)
+- Each saved host keeps a list of the commands typed in its terminals, newest first:
+  the **History** tab beside Snippets (on the desktop also **History...** in the
+  terminal's right-click menu). Search, **Clear**, Enter or double-click to run one
+  again, **Type** to put it on the prompt to edit first; right-click for Run, Type,
+  **Add to snippets** (the editor opens filled in), Copy and Delete. Select several
+  with Shift or ⌘/Ctrl-click to make one snippet of them or delete them.
+- A line is kept only once the host has echoed it, so nothing typed with echo off (a
+  password prompt) is kept; neither are lines at a prompt asking for a password,
+  passphrase or code, lines starting with a space, or anything typed in full-screen
+  programs. Running a command again moves it to the top; at most 1000 per host.
+- Kept on each device, encrypted in the vault, never synced. Settings > Terminal:
+  **Keep command history** (on by default; off clears it) and **Clear all history**.
+
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
   often. Send to this tab, to tabs you picked with ⌘-click, or to all tabs; sending to

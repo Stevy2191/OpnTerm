@@ -187,6 +187,8 @@ pub struct Settings {
     /// Pasting or dropping an image on an SSH terminal copies it to the
     /// host and types its path (#94).
     pub paste_images: bool,
+    /// Settings > Terminal > "Keep command history" (#105).
+    pub keep_history: bool,
     /// Where pasted images go on the host; blank: the default folder.
     pub paste_folder: String,
     /// The Files tab shows this Mac next to the server (side by side).
@@ -264,6 +266,7 @@ impl Default for Settings {
             copy_on_select: false,
             right_click_paste: false,
             paste_images: true,
+            keep_history: true,
             paste_folder: String::new(),
             files_show_mac: false,
             files_grid: true,
@@ -382,6 +385,7 @@ const KNOWN: &[&str] = &[
     "copy_on_select",
     "right_click_paste",
     "paste_images",
+    "keep_history",
     "paste_folder",
     "files_show_mac",
     "files_grid",
@@ -478,6 +482,7 @@ impl SettingsFile {
             copy_on_select: flag("copy_on_select", d.copy_on_select),
             right_click_paste: flag("right_click_paste", d.right_click_paste),
             paste_images: flag("paste_images", d.paste_images),
+            keep_history: flag("keep_history", d.keep_history),
             paste_folder: get("paste_folder")
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -599,6 +604,7 @@ impl SettingsFile {
         }
         // Outside `json!`, which has a recursion limit.
         obj.insert("one_workspace".into(), json!(s.one_workspace));
+        obj.insert("keep_history".into(), json!(s.keep_history));
         obj.insert(
             "sidebar_workspace".into(),
             json!(s.sidebar_workspace.map(|w| w.0.to_string())),

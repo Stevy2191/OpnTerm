@@ -314,6 +314,8 @@ pub fn SnippetsPanel() -> impl IntoView {
     let values: RwSignal<BTreeMap<String, String>> = RwSignal::new(BTreeMap::new());
     let toast: RwSignal<Option<(u32, String)>> = RwSignal::new(None);
     let toasts = StoredValue::new(0u32);
+    // The History list (#105) instead of the snippets.
+    let history = RwSignal::new(false);
 
     // The shown tab's workspace, highlighting profile and host; with the
     // page shown, the sidebar's workspace (every snippet in it).
@@ -590,6 +592,34 @@ pub fn SnippetsPanel() -> impl IntoView {
                     "+"
                 </button>
             </div>
+            <div class="segments panel-tabs" role="tablist" aria-label="Snippets or history">
+                <button
+                    type="button"
+                    class="segment"
+                    id="panel-snippets"
+                    role="tab"
+                    class:current=move || !history.get()
+                    aria-selected=move || (!history.get()).to_string()
+                    on:click=move |_| history.set(false)
+                >
+                    {move || look.word("snippets")}
+                </button>
+                <button
+                    type="button"
+                    class="segment"
+                    id="panel-history"
+                    role="tab"
+                    class:current=move || history.get()
+                    aria-selected=move || history.get().to_string()
+                    on:click=move |_| history.set(true)
+                >
+                    "History"
+                </button>
+            </div>
+            <Show when=move || history.get()>
+                <crate::history::HistoryPanel />
+            </Show>
+            <div class="snippets-main" style:display=move || if history.get() { "none" } else { "contents" }>
             <span class="caption">"Send to"</span>
             <div
                 class="segments send-to"
@@ -865,6 +895,7 @@ pub fn SnippetsPanel() -> impl IntoView {
             >
                 "Script library\u{2026}"
             </button>
+            </div>
             <Show when=move || toast.get().is_some()>
                 <p class="note snippets-toast" role="status">{move || toast.get().map(|t| t.1)}</p>
             </Show>

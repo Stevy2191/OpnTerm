@@ -29,6 +29,7 @@ const CURSOR: &str = "opnterm.terminal-cursor";
 const BLINK: &str = "opnterm.terminal-cursor-blink";
 const PASTE_IMAGES: &str = "opnterm.paste-images";
 const HOST_STATS: &str = "opnterm.host-stats";
+const KEEP_HISTORY: &str = "opnterm.keep-history";
 const PASTE_FOLDER: &str = "opnterm.paste-folder";
 const CLOSE_SERVER_TAB: &str = "opnterm.close-server-tab";
 const SYSTEM_LIGHT: &str = "opnterm.system-light";
@@ -78,6 +79,8 @@ pub struct TermPrefs {
     pub paste_images: bool,
     /// The status bar shows the host's CPU, memory and `/` (#115).
     pub host_stats: bool,
+    /// Terminals record the commands typed, per host (#105).
+    pub history: bool,
     /// Where on the host; blank: the default folder.
     pub paste_folder: String,
     /// "When I close a server tab" (#116).
@@ -93,6 +96,7 @@ impl Default for TermPrefs {
             blink: true,
             paste_images: true,
             host_stats: true,
+            history: true,
             paste_folder: String::new(),
             close_server_tab: CloseServerTab::End,
         }
@@ -114,6 +118,7 @@ impl TermPrefs {
             blink: get(BLINK).is_none_or(|v| v != "0"),
             paste_images: get(PASTE_IMAGES).is_none_or(|v| v != "0"),
             host_stats: get(HOST_STATS).is_none_or(|v| v != "0"),
+            history: get(KEEP_HISTORY).is_none_or(|v| v != "0"),
             paste_folder: get(PASTE_FOLDER).unwrap_or_default(),
             close_server_tab: get(CLOSE_SERVER_TAB)
                 .map_or(CloseServerTab::End, |v| CloseServerTab::from_key(&v)),
@@ -133,6 +138,7 @@ impl TermPrefs {
         keep(BLINK, (!self.blink).then(|| "0".to_string()));
         keep(PASTE_IMAGES, (!self.paste_images).then(|| "0".to_string()));
         keep(HOST_STATS, (!self.host_stats).then(|| "0".to_string()));
+        keep(KEEP_HISTORY, (!self.history).then(|| "0".to_string()));
         keep(
             PASTE_FOLDER,
             (!self.paste_folder.trim().is_empty()).then(|| self.paste_folder.trim().to_string()),
@@ -194,6 +200,11 @@ fn keep(key: &str, value: Option<String>) {
             None => s.remove_item(key),
         };
     }
+}
+
+/// "Keep command history" in this browser (#105).
+pub fn keep_history() -> bool {
+    TermPrefs::stored().history
 }
 
 /// Minutes without activity before the page locks, kept in this browser.

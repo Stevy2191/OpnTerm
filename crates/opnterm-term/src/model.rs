@@ -488,6 +488,43 @@ impl TerminalModel {
         s
     }
 
+    /// The cursor's logical line (rows a long line wrapped onto joined), for
+    /// command history (#105): the text before the cursor, and the whole
+    /// line with trailing spaces dropped. Wide spacers are skipped.
+    pub fn cursor_logical_line(&self) -> opnterm_core::cmd_history::CursorLine {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let p = grid.cursor.point;
+        let wraps = |line: i32| {
+            cols > 0
+                && grid[Point::new(Line(line), Column(cols - 1))]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+        };
+        let (top, bottom) = (self.first_line(), self.last_line());
+        let mut start = p.line.0;
+        while start > top && wraps(start - 1) {
+            start -= 1;
+        }
+        let mut end = p.line.0;
+        while end < bottom && wraps(end) {
+            end += 1;
+        }
+        let mut before = String::new();
+        let mut whole = String::new();
+        for line in start..=end {
+            self.for_each_cell(line, |x, ch| {
+                if line < p.line.0 || (line == p.line.0 && usize::from(x) < p.column.0) {
+                    before.push(ch);
+                }
+                whole.push(ch);
+            });
+        }
+        let len = whole.trim_end().len();
+        whole.truncate(len);
+        opnterm_core::cmd_history::CursorLine { before, whole }
+    }
+
     pub fn title(&self) -> Option<String> {
         self.shared.lock().ok().and_then(|s| s.title.clone())
     }

@@ -45,6 +45,7 @@ pub mod backup;
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 pub mod cache;
+pub mod cmd_history;
 pub mod connect;
 #[cfg(target_arch = "wasm32")]
 pub mod dest;

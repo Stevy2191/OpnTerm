@@ -51,6 +51,13 @@ impl Focusable for SnippetDialog {
 }
 
 impl SnippetDialog {
+    /// Fills in the name and the text (a snippet made from the command
+    /// history, #105).
+    pub fn prefill(&mut self, name: &str, body: &str, cx: &mut Context<Self>) {
+        self.name.update(cx, |f, cx| f.set_text(name, cx));
+        self.body.update(cx, |f, cx| f.set_text(body, cx));
+    }
+
     /// `existing`: the snippet to edit (`None`: a new one, or a copy when
     /// `copy` is given). `for_host`: a new one starts as only for it.
     #[allow(clippy::too_many_arguments)]

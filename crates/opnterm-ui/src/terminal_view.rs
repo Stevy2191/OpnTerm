@@ -112,6 +112,11 @@ pub enum TerminalEvent {
         tag: u64,
         outcome: opnterm_highlight::capture::Outcome,
     },
+    /// A command line was run at the prompt (#105), for the host's
+    /// command history.
+    CommandKept(String),
+    /// "History..." from the terminal's menu: show the History panel.
+    ShowHistory,
 }
 
 /// How often a running capture is checked.
@@ -228,6 +233,10 @@ pub struct TerminalView {
     _quiet_timer: Task<()>,
     /// Bytes in and out per second, for the gauge and heartbeat status bars.
     meter: RefCell<ThroughputMeter>,
+    /// Watches what is typed and echoed for command history (#105).
+    recorder: RefCell<opnterm_core::cmd_history::Recorder>,
+    /// Lines the recorder kept, reported as [`TerminalEvent::CommandKept`].
+    kept: RefCell<Vec<String>>,
     /// The pointer is over the scroll bar's strip.
     bar_hover: bool,
     /// The scroll bar's thumb is being dragged: where the press was (y) and
@@ -416,6 +425,8 @@ impl TerminalView {
             alerted: false,
             _quiet_timer: Task::ready(()),
             meter: RefCell::new(ThroughputMeter::new(Duration::from_secs(5))),
+            recorder: RefCell::new(opnterm_core::cmd_history::Recorder::new()),
+            kept: RefCell::new(Vec::new()),
             bar_hover: false,
             bar_drag: None,
             bar_until: None,
@@ -1153,6 +1164,8 @@ impl TerminalView {
     pub fn attach(&mut self, session: SessionHandle, cx: &mut Context<Self>) {
         self.limit = None;
         let SessionHandle { events, input } = session;
+        // A new session: a half-typed line before it doesn't count.
+        *self.recorder.get_mut() = opnterm_core::cmd_history::Recorder::new();
         let (tx, rx) = async_channel::unbounded::<SessionInput>();
         // Writes go through an unbounded queue so the UI never waits on a
         // slow session; one task forwards them in order.
@@ -1233,7 +1246,7 @@ impl TerminalView {
 
     /// Types `bytes` into the session (a snippet). Ignored once it ended.
     pub fn send_text(&self, bytes: Vec<u8>) {
-        self.send_bytes(bytes);
+        self.send_typed(bytes);
     }
 
     /// Sends `command` (one or more lines) and saves what it prints (#17):
@@ -1268,7 +1281,7 @@ impl TerminalView {
             started: Instant::now(),
             _ticker: ticker,
         });
-        self.send_bytes(first);
+        self.send_typed(first);
         true
     }
 
@@ -1321,6 +1334,28 @@ impl TerminalView {
         }
     }
 
+    /// Sends what the user typed, pasted or ran (a snippet), watched for
+    /// command history (#105). Other bytes (mouse reports, the emulator's
+    /// replies, a filled-in sudo password) go straight to
+    /// [`Self::send_bytes`].
+    fn send_typed(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() && self.closed.is_none() {
+            let alt = self
+                .model
+                .mode()
+                .contains(opnterm_term::TermMode::ALT_SCREEN);
+            let model = &self.model;
+            if let Some(line) =
+                self.recorder
+                    .borrow_mut()
+                    .input(&bytes, || model.cursor_logical_line(), alt)
+            {
+                self.kept.borrow_mut().push(line);
+            }
+        }
+        self.send_bytes(bytes);
+    }
+
     fn send_bytes(&self, bytes: Vec<u8>) {
         if !bytes.is_empty() && self.closed.is_none() {
             self.meter
@@ -1366,6 +1401,12 @@ impl TerminalView {
                 .borrow_mut()
                 .record(Instant::now(), batch.data.len(), 0);
             self.model.feed(&batch.data);
+            if let Some(line) = self.recorder.get_mut().output(&batch.data) {
+                self.kept.get_mut().push(line);
+            }
+            for line in std::mem::take(self.kept.get_mut()) {
+                cx.emit(TerminalEvent::CommandKept(line));
+            }
             if let Some(run) = self.capture.as_mut() {
                 let now = run.now_ms();
                 let step = run.capture.feed(&batch.data, now);
@@ -1888,7 +1929,7 @@ impl TerminalView {
         cx.stop_propagation();
         self.selection = None;
         self.model.scroll_to_bottom();
-        self.send_bytes(bytes);
+        self.send_typed(bytes);
         cx.notify();
     }
 
@@ -1986,7 +2027,7 @@ impl TerminalView {
         if !typed.is_empty() && self.closed.is_none() {
             self.selection = None;
             self.model.scroll_to_bottom();
-            self.send_bytes(typed.into_bytes());
+            self.send_typed(typed.into_bytes());
         }
         self.show_note(note, cx);
     }
@@ -2010,7 +2051,7 @@ impl TerminalView {
     fn do_paste(&mut self, text: &str, cx: &mut Context<Self>) {
         self.selection = None;
         self.model.scroll_to_bottom();
-        self.send_bytes(paste_bytes(text, self.model.mode()));
+        self.send_typed(paste_bytes(text, self.model.mode()));
         cx.notify();
     }
 
@@ -2500,6 +2541,16 @@ impl TerminalView {
                 window.dispatch_action(Box::new(crate::ToggleSnippets), cx);
                 cx.notify();
             })),
+        );
+        // The command history of this tab's host (#105).
+        list = list.child(
+            item("menu-history", "History\u{2026}", true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.menu = None;
+                    cx.emit(TerminalEvent::ShowHistory);
+                    cx.notify();
+                },
+            )),
         );
         let act = |id: &'static str, label: &'static str, f: fn(&mut Self, &mut Context<Self>)| {
             item(id, label, true).on_click(cx.listener(move |this, _, _, cx| {

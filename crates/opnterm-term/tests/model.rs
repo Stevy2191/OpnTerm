@@ -182,3 +182,21 @@ fn a_reconnect_undoes_a_full_screen_programs_modes() {
     assert!(text[2].contains("Reconnected 18:22:39"), "{text:?}");
     assert_eq!(m.cursor(), (3, 0), "the new session starts below the line");
 }
+
+#[test]
+fn the_cursor_logical_line_joins_wrapped_rows() {
+    let mut m = TerminalModel::new(size(10, 5), 100);
+    m.feed(b"old\r\n$ echo 1234567890");
+    let l = m.cursor_logical_line();
+    assert_eq!(l.whole, "$ echo 1234567890");
+    assert_eq!(l.before, "$ echo 1234567890");
+    // The cursor moved back two cells: the rest is after it.
+    m.feed(b"\x08\x08");
+    let l = m.cursor_logical_line();
+    assert_eq!(l.before, "$ echo 12345678");
+    assert_eq!(l.whole, "$ echo 1234567890");
+    // A fresh prompt line.
+    m.feed(b"\r\n$ ");
+    let l = m.cursor_logical_line();
+    assert_eq!((l.before.as_str(), l.whole.as_str()), ("$ ", "$"));
+}

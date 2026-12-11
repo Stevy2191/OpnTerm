@@ -1214,6 +1214,27 @@ impl AppData {
         Ok(())
     }
 
+    /// Command history (#105) for `ws`, sealed with its vault; `None`
+    /// while it is locked.
+    pub fn seal_history(
+        &self,
+        ws: WorkspaceId,
+        history: &opnterm_core::cmd_history::CommandHistory,
+    ) -> Option<Vec<u8>> {
+        self.vault(ws)
+            .map(|v| crate::cmd_history::seal(v, ws, history))
+    }
+
+    /// A sealed command history file of `ws` read back; `None` while it is
+    /// locked or if the file doesn't open.
+    pub fn open_history(
+        &self,
+        ws: WorkspaceId,
+        sealed: &[u8],
+    ) -> Option<opnterm_core::cmd_history::CommandHistory> {
+        crate::cmd_history::open(self.vault(ws)?, ws, sealed)
+    }
+
     fn vault(&self, ws: WorkspaceId) -> Option<&UnlockedVault> {
         match self.account_of(ws) {
             Some(a) => self.account_vaults.get(&a),

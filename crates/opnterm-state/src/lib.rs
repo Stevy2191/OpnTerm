@@ -5,6 +5,7 @@ pub mod app_backup;
 pub mod appdata;
 pub mod approvals;
 pub mod backup;
+pub mod cmd_history;
 pub mod collector;
 pub mod copied_note;
 pub use opnterm_core::credentials;

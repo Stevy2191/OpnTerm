@@ -10,7 +10,7 @@
 # binaryen) is used when installed.
 #
 # Fails when the gzipped module is bigger than WEB_SIZE_BUDGET_KB (default
-# 3136, raised from 1536 for the server sessions screens, from 1664 for the
+# 3200, raised from 1536 for the server sessions screens, from 1664 for the
 # Dashboard and host metrics pages, from 1728 for the SSH config reader and
 # workspace import and export, from 1792 for the host editor's
 # algorithm sets, terminal settings and tunnels, from 1856 for the
@@ -33,7 +33,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 OUT="${1:-$ROOT/dist/web}"
-BUDGET_KB="${WEB_SIZE_BUDGET_KB:-3136}"
+BUDGET_KB="${WEB_SIZE_BUDGET_KB:-3200}"
 
 cd "$ROOT"
 WANT="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"

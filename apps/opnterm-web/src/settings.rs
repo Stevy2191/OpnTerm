@@ -414,6 +414,7 @@ fn theme_select(
 #[component]
 fn Appearance() -> impl IntoView {
     let look = expect_context::<Look>();
+    let ctx = expect_context::<Ctx>();
     let skins = move || {
         look.changed.track();
         opnterm_web_core::look::choices()
@@ -689,6 +690,46 @@ fn Appearance() -> impl IntoView {
                 move || look.term.get().host_stats,
                 move |on| look.set_term(|t| t.host_stats = on),
             ),
+        )}
+        {row(
+            "Keep command history",
+            Some(
+                "Commands typed in a saved host\u{2019}s terminals, for its History list. Kept in \
+                 this browser, encrypted with your vault, never synced. Nothing typed at a \
+                 password prompt is kept. Turning this off clears it."
+                    .to_string(),
+            ),
+            toggle(
+                "keep-history",
+                "Keep command history",
+                move || look.term.get().history,
+                move |on| {
+                    look.set_term(|t| t.history = on);
+                    crate::history::set_enabled(ctx, on);
+                },
+            ),
+        )}
+        {row(
+            "Clear all history",
+            Some("Forgets every host\u{2019}s command history in this browser.".to_string()),
+            view! {
+                <button
+                    type="button"
+                    class="secondary"
+                    id="clear-history"
+                    on:click=move |_| {
+                        let q = crate::modal::Ask::new(
+                            "Clear all command history?",
+                            "Every host\u{2019}s History list in this browser is emptied.",
+                            "Clear",
+                            true,
+                        );
+                        crate::modal::ask_then(q, move || crate::history::clear_all(ctx));
+                    }
+                >
+                    "Clear\u{2026}"
+                </button>
+            },
         )}
         {row(
             "Paste images",

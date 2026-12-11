@@ -80,6 +80,12 @@ extern "C" {
     /// The text of the line the cursor is on.
     #[wasm_bindgen(method, js_name = cursorLine)]
     fn cursor_line(this: &Term) -> String;
+    /// The cursor's logical line: `[before the cursor, the whole line]`.
+    #[wasm_bindgen(method, js_name = cmdLine)]
+    fn cmd_line(this: &Term) -> js_sys::Array;
+    /// Whether a full-screen program has the alternate screen.
+    #[wasm_bindgen(method, js_name = isAlt)]
+    fn is_alt(this: &Term) -> bool;
     /// `f([{ type, name, bytes }])` gets pasted or dropped images; `null`
     /// leaves them to the browser.
     #[wasm_bindgen(method, js_name = setImageHandler)]
@@ -518,6 +524,7 @@ impl Terms {
     }
 
     fn remove(&self, id: u32) {
+        crate::history::closed(id);
         crate::files::close(id);
         crate::tmux::close(id);
         crate::services::close(id);
@@ -575,6 +582,48 @@ impl Terms {
         self.show(Some(id));
     }
 
+    /// Keys about to go to tab `id`, for its command history (#105).
+    fn record_input(&self, id: u32, bytes: &[u8]) {
+        if !crate::history::enabled() {
+            return;
+        }
+        let mut kept = None;
+        self.with_term(id, |t| {
+            let screen = || {
+                let a = t.cmd_line();
+                opnterm_web_core::core::cmd_history::CursorLine {
+                    before: a.get(0).as_string().unwrap_or_default(),
+                    whole: a.get(1).as_string().unwrap_or_default(),
+                }
+            };
+            kept = crate::history::input(id, bytes, screen, t.is_alt());
+        });
+        if let Some(line) = kept {
+            self.keep_line(id, &line);
+        }
+    }
+
+    /// What the host sent tab `id`, for its command history (#105).
+    fn record_output(&self, id: u32, bytes: &[u8]) {
+        if !crate::history::enabled() {
+            return;
+        }
+        if let Some(line) = crate::history::output(id, bytes) {
+            self.keep_line(id, &line);
+        }
+    }
+
+    fn keep_line(&self, id: u32, line: &str) {
+        let tab = self.tabs.with_untracked(|t| {
+            t.iter()
+                .find(|t| t.id == id && t.is_terminal())
+                .map(|t| (t.workspace, t.host))
+        });
+        if let Some((ws, host)) = tab {
+            crate::history::keep(ws, host, line);
+        }
+    }
+
     /// Types `bytes` into terminal tab `id`; whether it had a session.
     pub fn send_to(&self, id: u32, bytes: &[u8]) -> bool {
         let s = self
@@ -582,6 +631,7 @@ impl Terms {
             .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
         match s {
             Some(s) => {
+                self.record_input(id, bytes);
                 s.send(bytes.to_vec());
                 true
             }
@@ -1214,6 +1264,7 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
     let events: Rc<dyn Fn(Event)> = Rc::new(move |e| match e {
         Event::Data(d) => {
             terms.with_term(id, |t| t.print(&d));
+            terms.record_output(id, &d);
             terms.capture_feed(id, &d);
         }
         Event::Closed(why) => {
@@ -1678,7 +1729,9 @@ fn TerminalView(id: u32) -> impl IntoView {
                 .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
             if let Some(s) = s {
                 let m = mods.get_untracked();
-                s.send(keys::with_mods(&d.to_vec(), m));
+                let bytes = keys::with_mods(&d.to_vec(), m);
+                terms.record_input(id, &bytes);
+                s.send(bytes);
                 if m.any() {
                     mods.set(m.used());
                 }

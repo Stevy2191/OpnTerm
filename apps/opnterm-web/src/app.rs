@@ -531,6 +531,7 @@ impl Ctx {
         self.clear_clipboard_now();
         self.reset_view();
         crate::approvals::locked();
+        crate::history::locked();
         self.shown.set_value(None);
         match self
             .account
@@ -710,6 +711,7 @@ impl Ctx {
         crate::runs::forget(a.user().id).await;
         crate::notices::forget();
         crate::approvals::forget(a.user().id).await;
+        crate::history::forget(a.user().id).await;
         drop(a);
         self.clear_clipboard_now();
         self.reset_view();
@@ -828,6 +830,7 @@ fn watch_activity(ctx: Ctx) {
     crate::notices::start(ctx);
     // Approvals (#110): read every minute while unlocked.
     crate::approvals::start(ctx);
+    crate::history::start(ctx);
     // Changes from other devices, as the apps pick them up (every minute
     // while unlocked).
     set_interval(
