@@ -172,6 +172,9 @@ fun ToolsScreen(state: AppState) {
             Row(Icons.Filled.Dns, "Services", "Start, stop and read logs") {
                 picking = HostTool("Services", "services")
             }
+            Row(Icons.Filled.Memory, "Host Metrics", "CPU, memory, disk and network") {
+                picking = HostTool("Host Metrics", "metrics")
+            }
 
             SectionTitle("Saved")
             Row(Icons.Filled.Code, "Snippets", "Saved commands to run on any host") { state.go(Screen.Snippets) }
@@ -220,6 +223,7 @@ fun ToolsScreen(state: AppState) {
                 "files" -> state.openFiles(h, fromTools = true)
                 "docker" -> state.go(Screen.Docker(h.id))
                 "services" -> state.go(Screen.Services(h.id))
+                "metrics" -> state.go(Screen.Metrics(h.id))
             }
         }
     }

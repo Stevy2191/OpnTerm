@@ -81,6 +81,8 @@ sealed interface Screen {
     data object Approvals : Screen
     /** The linked servers' alerts on the hosts they monitor (#109); Back returns to Tools. */
     data object Alerts : Screen
+    /** One host's metrics (#109); Back returns to Tools. */
+    data class Metrics(val hostId: String) : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */

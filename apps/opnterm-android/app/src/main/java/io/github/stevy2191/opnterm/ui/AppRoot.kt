@@ -90,6 +90,15 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
         Screen.Notices -> NoticesScreen(state)
         Screen.Approvals -> ApprovalsScreen(state)
         Screen.Alerts -> AlertsScreen(state)
+        is Screen.Metrics -> {
+            val hosts by state.hosts.collectAsStateWithLifecycle()
+            val host = hosts.find { it.id == screen.hostId }
+            if (host != null) {
+                MetricsScreen(state, host)
+            } else {
+                LaunchedEffect(Unit) { state.go(Screen.Tools) }
+            }
+        }
         is Screen.Files -> {
             val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
             val open = sessions.find { it.id == screen.sessionId }

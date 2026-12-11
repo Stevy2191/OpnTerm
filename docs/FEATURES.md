@@ -75,14 +75,20 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   you pinned (long-press a host, **Pin to top**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
-- The phone's **Tools** has two sections. **On a host**: Files, Docker and Services,
+- The phone's **Tools** has two sections. **On a host**: Files, Docker, Services and
+  **Host Metrics**,
   each opening on a host picked from a **Pick a host** sheet (search by name or
   address). The sheet lists the hosts in the account and workspace shown that have the
   tool turned on in the host editor, marks those with a session open, and connects
   first when needed. **Saved**: Snippets, Scripts, Approvals, Run history, Backup
   destinations and Networks. **From your server** (with a linked server): **Alerts**,
   the monitored hosts that need attention (host, what is wrong, since when), with a
-  count, a Refresh button, and a tap to open the host. The phone's **Snippets** screen
+  count, a Refresh button, and a tap to open the host's Metrics. **Host Metrics** shows
+  one host's CPU and load, memory and swap, disks, network interfaces, OS, uptime and
+  logins, read every 5 seconds while open over the host's own connection (from the
+  phone or through the server, as the host is set), with CPU and memory graphs of the
+  last day when the host's server monitors it, else of the reads since it opened.
+  Hosts with Metrics turned off in their editor are not listed. The phone's **Snippets** screen
   has **Sort** (saved order or name) and **New** in its top bar, and with none saved,
   **Create snippet**.
 - Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each

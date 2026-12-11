@@ -1189,3 +1189,27 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// Host Metrics (#109): one read over a command connection finds the
+/// host's CPU, memory, uptime and OS; a local host has no stored history.
+#[test]
+#[ignore = "needs docker"]
+fn host_metrics_reads_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, Some("opnterm"));
+    let (listener, events) = Listener::new();
+    let conn = core.clone().open_tmux(id.clone(), listener).unwrap();
+    connect(&conn, &events, None);
+
+    let m = core.host_metrics(conn.clone(), id.clone()).unwrap();
+    assert!(m.found_anything, "{m:?}");
+    assert!(m.memory.is_some(), "{m:?}");
+    assert!(m.uptime.is_some(), "{m:?}");
+    assert!(m.os.is_some(), "{m:?}");
+    assert!(!m.disks.is_empty(), "{m:?}");
+    assert!(m.point.mem.is_some(), "{m:?}");
+    assert!(core.host_metrics_history(id).unwrap().is_empty());
+    conn.disconnect();
+}

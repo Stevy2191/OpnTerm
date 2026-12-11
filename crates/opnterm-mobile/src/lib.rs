@@ -17,6 +17,7 @@ mod host_sections;
 mod hosts_about;
 mod keys;
 mod look;
+mod metrics;
 mod networks;
 mod notices;
 mod quick;

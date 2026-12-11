@@ -72,7 +72,7 @@ private fun ago(ms: Long): String =
 /**
  * Tools > Alerts (#109): the hosts the linked servers monitor that need
  * attention: host, what is wrong, since when. Refresh reads them again; a
- * tap opens the host.
+ * tap opens the host's Metrics.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -167,6 +167,9 @@ private fun AlertRow(state: AppState, a: ServerAlert) {
         supportingContent = {
             Text(a.sinceMs?.let { "${a.text} · started ${ago(it)}" } ?: a.text)
         },
-        modifier = Modifier.clickable { state.openLink("opnterm://host/${a.hostId}") },
+        // The host's Metrics when this phone has the host, else the host.
+        modifier = Modifier.clickable {
+            if (state.hosts.value.any { it.id == a.hostId }) state.go(Screen.Metrics(a.hostId)) else state.openLink("opnterm://host/${a.hostId}")
+        },
     )
 }
