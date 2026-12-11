@@ -286,6 +286,16 @@ impl Feature {
         }
     }
 
+    /// What the switch is for, where that is not plain: Metrics only
+    /// decides which hosts the phone's Host Metrics lists (#109); the
+    /// desktop and the web page show every host's metrics.
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            Feature::Metrics => Some("the phone's Host Metrics list"),
+            _ => None,
+        }
+    }
+
     /// Whether the protocol can offer it at all (Telnet has a terminal only).
     pub fn possible(self, protocol: Protocol) -> bool {
         match self {

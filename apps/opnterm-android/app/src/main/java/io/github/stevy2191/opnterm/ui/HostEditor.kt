@@ -506,7 +506,10 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(l)
-                            Caption(if (!possible) "not over Telnet" else if (k in features) "set here" else "automatic")
+                            Caption(
+                                (if (!possible) "not over Telnet" else if (k in features) "set here" else "automatic") +
+                                    (if (k == "metrics" && possible) ", lists it in Tools, Host Metrics" else ""),
+                            )
                         }
                         if (k in features) TextButton(onClick = { features = features - k }) { Text("Automatic") }
                         Switch(checked = on && possible, enabled = possible, onCheckedChange = { features = features + (k to it) })

@@ -308,12 +308,18 @@ impl HostEditor {
                     )
                     .child(div().w(px(90.0)).child(f.title()))
                     .child(caption(
-                        if !possible {
-                            "not over Telnet".to_string()
-                        } else if set {
-                            "set here".to_string()
-                        } else {
-                            "automatic".to_string()
+                        {
+                            let state = if !possible {
+                                "not over Telnet"
+                            } else if set {
+                                "set here"
+                            } else {
+                                "automatic"
+                            };
+                            match f.note() {
+                                Some(n) if possible => format!("{state}, {n}"),
+                                _ => state.to_string(),
+                            }
                         },
                         theme,
                     ))

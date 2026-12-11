@@ -239,12 +239,16 @@ pub(crate) fn about_tab(
                     </label>
                     <span class="caption">
                         {move || {
-                            if !possible() {
+                            let state = if !possible() {
                                 "not over Telnet"
                             } else if set() {
                                 "set here"
                             } else {
                                 "automatic"
+                            };
+                            match ft.note() {
+                                Some(n) if possible() => format!("{state}, {n}"),
+                                _ => state.to_string(),
                             }
                         }}
                     </span>
