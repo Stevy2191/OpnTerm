@@ -118,7 +118,9 @@ with Browser(1500, 900) as b:
     b.wait("!!document.querySelector('aside.snippets')", "Ctrl+Alt+S: the snippets")
     w = b.js("document.querySelector('aside.snippets').getBoundingClientRect().width")
     assert w == 250, w
-    segs = b.js("[...document.querySelectorAll('aside.snippets .segment')].map(s => s.innerText)")
+    tabs = b.js("[...document.querySelectorAll('aside.snippets .panel-tabs .segment')].map(s => s.innerText)")
+    assert tabs == ["Snippets", "History"], tabs
+    segs = b.js("[...document.querySelectorAll('aside.snippets .send-to .segment')].map(s => s.innerText)")
     assert segs == ["This tab", "Selected (0)", "All"], segs
     assert b.js("document.querySelector('aside.snippets .section-head').innerText.trim().toLowerCase()") == "snippets"
     b.shot("w13-2-snippets.png")
