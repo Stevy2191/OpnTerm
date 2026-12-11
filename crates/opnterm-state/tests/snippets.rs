@@ -150,3 +150,44 @@ fn escaped_placeholder_and_nested_json() {
     let j = r#"{"x": {"y": {"z": 1}}}"#;
     assert_eq!(render(j, &BTreeMap::new()).unwrap(), j);
 }
+
+#[test]
+fn folder_names_are_cleaned_and_kept_once() {
+    use opnterm_state::{clean_folder, folder_names, in_folder};
+    assert_eq!(clean_folder("  Cisco   core  "), "Cisco core");
+    assert_eq!(clean_folder("   "), "");
+    assert_eq!(clean_folder(&"x".repeat(80)).len(), 60);
+    assert_eq!(
+        folder_names(["juniper", "", "Cisco", "JUNIPER", " cisco "]),
+        vec!["Cisco".to_string(), "juniper".to_string()]
+    );
+    assert!(in_folder("Cisco  core", "cisco core"));
+    assert!(!in_folder("", "cisco"));
+}
+
+#[test]
+fn snippets_group_by_folder_with_loose_ones_first() {
+    use opnterm_state::by_folder;
+    let items = vec![
+        ("a", "Linux"),
+        ("b", ""),
+        ("c", "cisco"),
+        ("d", "linux"),
+        ("e", ""),
+    ];
+    let groups = by_folder(items, |(_, f)| f);
+    let names: Vec<(Option<&str>, Vec<&str>)> = groups
+        .iter()
+        .map(|(n, v)| (n.as_deref(), v.iter().map(|(i, _)| *i).collect()))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            (None, vec!["b", "e"]),
+            (Some("cisco"), vec!["c"]),
+            (Some("Linux"), vec!["a", "d"]),
+        ]
+    );
+    let only: Vec<(&str, &str)> = vec![("a", "Ops")];
+    assert_eq!(by_folder(only, |(_, f)| f)[0].0.as_deref(), Some("Ops"));
+}

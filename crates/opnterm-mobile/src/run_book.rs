@@ -753,6 +753,7 @@ mod tests {
                 body: "uptime".into(),
                 workspace_id: None,
                 host_ids: None,
+                folder: None,
             })
             .unwrap();
         core.snippet_sent(snippet, vec![host, "quick:10.0.0.2".into()]);

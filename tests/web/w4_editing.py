@@ -166,6 +166,20 @@ with Browser(1300, 900) as a:
     a.js("window.__set('Name', 'disk usage')")
     submit(a)
     a.wait(CARDS + ".includes('disk usage')", "renamed")
+    # Folders (#109): the card goes under its folder's heading, which closes
+    # and opens.
+    FOLDER = "document.querySelector('aside.snippets .snippet-folder button')"
+    a.js((card % json.dumps("disk usage")) + ".querySelector('.snippet-menu').click()")
+    a.wait("!!document.querySelector('.menu')", "the snippet's menu for its folder")
+    a.js("window.__item('Edit\u2026')")
+    heading(a, "Edit snippet", "the snippet editor for its folder")
+    a.js("window.__set('Folder', '  Disks ')")
+    submit(a)
+    a.wait("(" + FOLDER + "?.innerText || '').includes('Disks')", "the folder's heading")
+    a.js(FOLDER + ".click()")
+    a.wait("!" + CARDS + ".includes('disk usage')", "the folder closed")
+    a.js(FOLDER + ".click()")
+    a.wait(CARDS + ".includes('disk usage')", "the folder open again")
     # "Save output by default" (#17) makes saving the card's button.
     a.js((card % json.dumps("disk usage")) + ".querySelector('.snippet-menu').click()")
     a.wait("!!document.querySelector('.menu')", "the snippet's menu again")
@@ -180,7 +194,7 @@ with Browser(1300, 900) as a:
     a.wait("!" + CARDS + ".some(n => n.includes('disk'))", "deleted")
     assert a.js("window.__asked[window.__asked.length - 1]").startswith("Delete snippet?")
     a.js("document.querySelector('.snippets-toggle').click()")
-    print("7 snippet made, renamed, set to save output and deleted from the snippets panel")
+    print("7 snippet made, renamed, put in a folder, set to save output and deleted from the snippets panel")
 
     # Workspace defaults.
     section(a, "Workspace")

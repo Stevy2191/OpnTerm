@@ -519,6 +519,7 @@ fn snip(ws: WorkspaceId, id: u128, name: &str, body: &str) -> Snippet {
         body: body.into(),
         profile: None,
         order_key: OrderKey::first(),
+        folder: String::new(),
     }
 }
 

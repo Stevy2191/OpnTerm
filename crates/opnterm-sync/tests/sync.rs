@@ -346,6 +346,7 @@ fn fill(d: &Device, ws: WorkspaceId) {
         body: "show ip interface brief detail".into(),
         profile: None,
         order_key: OrderKey::first(),
+        folder: String::new(),
     })
     .unwrap();
     r.save_known_host(&KnownHostEntry {
@@ -645,6 +646,7 @@ async fn oversize_item_stays_local() {
         body: "x".repeat(300 * 1024),
         profile: None,
         order_key: OrderKey::first(),
+        folder: String::new(),
     };
     a.repo(ws).save_snippet(&big).unwrap();
     a.repo(ws).save_host(&host(ws, "web", "10.0.0.1")).unwrap();

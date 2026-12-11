@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -98,6 +99,9 @@ fun SnippetsScreen(state: AppState) {
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
     val sort by state.snippetSort.collectAsStateWithLifecycle()
     var sorting by remember { mutableStateOf(false) }
+    // The folder shown (#109): null every snippet, "" those in no folder.
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    var picking by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { state.reloadSnippets() }
     BackHandler { state.go(Screen.Tools) }
     // These, or the ones the server runs on a schedule (#117).
@@ -106,7 +110,11 @@ fun SnippetsScreen(state: AppState) {
     // which looks across all of them.
     val shownWs = shownWorkspaceNow(state)
     val oneWs = shownWs != null && query.isBlank()
-    val listed = if (oneWs) snippets.filter { it.workspaceId == shownWs } else snippets
+    val inWs = if (oneWs) snippets.filter { it.workspaceId == shownWs } else snippets
+    val folders = folderNames(inWs)
+    // A folder that is gone (its last snippet moved) shows everything again.
+    val folderNow = folder?.takeIf { f -> f.isEmpty() || folders.any { it.equals(f, true) } }
+    val listed = if (folderNow == null) inWs else inWs.filter { it.folder.equals(folderNow, true) }
 
     Scaffold(
         topBar = {
@@ -127,6 +135,22 @@ fun SnippetsScreen(state: AppState) {
                                         leadingIcon = { if (sort == key) Icon(Icons.Filled.Check, null) },
                                         onClick = { sorting = false; state.setSnippetSort(key) },
                                     )
+                                }
+                            }
+                        }
+                        if (folders.isNotEmpty()) {
+                            Box {
+                                IconButton(onClick = { picking = true }, modifier = Modifier.testTag("snippet-folders")) {
+                                    Icon(Icons.Filled.Folder, "Folders")
+                                }
+                                DropdownMenu(expanded = picking, onDismissRequest = { picking = false }) {
+                                    (listOf(null to "All folders", "" to "No folder") + folders.map { it to it }).forEach { (key, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label) },
+                                            leadingIcon = { if (folderNow == key) Icon(Icons.Filled.Check, null) },
+                                            onClick = { picking = false; folder = key },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -161,7 +185,15 @@ fun SnippetsScreen(state: AppState) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
-            if (listed.isEmpty() && query.isBlank()) {
+            if (folderNow != null) {
+                Text(
+                    if (folderNow.isEmpty()) "In no folder" else "Folder: $folderNow",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            if (inWs.isEmpty() && query.isBlank()) {
                 // Nothing saved here yet (#109).
                 Column(
                     Modifier.fillMaxWidth().padding(32.dp),
@@ -178,7 +210,9 @@ fun SnippetsScreen(state: AppState) {
                 }
                 return@Column
             }
-            if (filtered(listed, query).isEmpty()) {
+            if (filtered(listed, query).isEmpty() && query.isBlank()) {
+                Text("No snippets are in no folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+            } else if (filtered(listed, query).isEmpty()) {
                 Text("No snippet matches \u201c${query.trim()}\u201d.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
             }
             Text(
@@ -200,6 +234,7 @@ fun SnippetsScreen(state: AppState) {
                     items(inWorkspace, key = { it.id }) { sn ->
                         SnippetRow(
                             sn,
+                            showFolder = folderNow == null,
                             onClick = { editingId = sn.id },
                             menu = listOf("Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -344,8 +379,13 @@ fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boole
 }
 
 private fun filtered(list: List<SnippetInfo>, query: String) = list.filter {
-    query.isBlank() || it.name.contains(query.trim(), true) || it.body.contains(query.trim(), true)
+    query.isBlank() || it.name.contains(query.trim(), true) || it.body.contains(query.trim(), true) ||
+        it.folder.contains(query.trim(), true)
 }
+
+/** The folders in use (#109), each once whatever its case, by name. */
+internal fun folderNames(list: List<SnippetInfo>): List<String> =
+    list.map { it.folder.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -354,6 +394,7 @@ private fun SnippetRow(
     onClick: () -> Unit,
     menu: List<Pair<String, () -> Unit>>,
     modifier: Modifier = Modifier,
+    showFolder: Boolean = true,
 ) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -363,7 +404,18 @@ private fun SnippetRow(
                 .combinedClickable(onClick = onClick, onLongClick = { open = true })
                 .padding(vertical = 10.dp),
         ) {
-            Text(sn.name)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(sn.name, modifier = Modifier.weight(1f, fill = false))
+                if (showFolder && sn.folder.isNotBlank()) {
+                    Text(
+                        sn.folder,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Text(
                 sn.body.lineSequence().take(2).joinToString("\n"),
                 fontFamily = FontFamily.Monospace,
@@ -461,6 +513,8 @@ internal fun SnippetEditor(
     var workspaceId by rememberSaveable { mutableStateOf(forHost?.workspaceId ?: state.defaultWorkspace()) }
     val allHosts by state.hosts.collectAsStateWithLifecycle()
     var hostIds by rememberSaveable { mutableStateOf(snippet?.hostIds ?: listOfNotNull(forHost?.hostId)) }
+    var folder by rememberSaveable { mutableStateOf(snippet?.folder ?: "") }
+    val allSnippets by state.snippets.collectAsStateWithLifecycle()
     val ws = snippet?.workspaceId ?: workspaceId ?: workspaces.firstOrNull()?.id
     val wsHosts = allHosts.filter { it.workspaceId == ws }.sortedBy { it.name.lowercase() }
     AlertDialog(
@@ -493,6 +547,27 @@ internal fun SnippetEditor(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Its folder (#109): one in use, or a new name.
+                OutlinedTextField(
+                    folder, { folder = it },
+                    label = { Text("Folder") },
+                    placeholder = { Text("None") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("snippet-folder"),
+                )
+                val inUse = folderNames(allSnippets.filter { it.workspaceId == ws })
+                if (inUse.isNotEmpty()) {
+                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        inUse.forEach { f ->
+                            val on = folder.trim().equals(f, true)
+                            androidx.compose.material3.FilterChip(
+                                selected = on,
+                                onClick = { folder = if (on) "" else f },
+                                label = { Text(f) },
+                            )
+                        }
+                    }
+                }
                 // For hosts (#103): offered only in their terminals.
                 Text("For hosts", style = MaterialTheme.typography.labelMedium)
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -523,6 +598,7 @@ internal fun SnippetEditor(
                         body = body,
                         workspaceId = if (snippet == null) workspaceId ?: workspaces.firstOrNull()?.id else null,
                         hostIds = hostIds,
+                        folder = folder,
                     ),
                 )
             }) { Text("Save") }

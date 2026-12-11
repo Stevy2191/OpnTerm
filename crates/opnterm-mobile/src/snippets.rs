@@ -31,6 +31,8 @@ pub struct SnippetInfo {
     pub synced: bool,
     /// Only for these hosts (#103); empty: every host.
     pub host_ids: Vec<String>,
+    /// The folder it is listed in (#109); empty: none.
+    pub folder: String,
 }
 
 /// A new snippet (`id` empty) or changes to one.
@@ -46,6 +48,10 @@ pub struct SnippetInput {
     /// host), `Some([])`: every host.
     #[uniffi(default = None)]
     pub host_ids: Option<Vec<String>>,
+    /// Its folder (#109): `None` leaves it (a new snippet: none),
+    /// `Some("")`: none.
+    #[uniffi(default = None)]
+    pub folder: Option<String>,
 }
 
 fn info(s: &Snippet, workspace: &str, synced: bool) -> SnippetInfo {
@@ -59,6 +65,7 @@ fn info(s: &Snippet, workspace: &str, synced: bool) -> SnippetInfo {
         workspace: workspace.to_string(),
         synced,
         host_ids: s.hosts.iter().map(|h| h.0.to_string()).collect(),
+        folder: s.folder.clone(),
     }
 }
 
@@ -152,6 +159,7 @@ impl Core {
                 profile: None,
                 order_key: OrderKey::between(list.iter().map(|s| &s.order_key).max(), None),
                 hosts: Vec::new(),
+                folder: String::new(),
             },
         };
         snippet.name = name;
@@ -162,6 +170,9 @@ impl Core {
                 .map(|h| Uuid::parse_str(h).map(opnterm_core::ids::HostId))
                 .collect::<Result<_, _>>()
                 .map_err(|_| MobileError::NotFound)?;
+        }
+        if let Some(f) = &input.folder {
+            snippet.folder = opnterm_state::clean_folder(f);
         }
         data.save_snippet(&snippet)?;
         Ok(snippet.id.0.to_string())
@@ -213,6 +224,7 @@ mod tests {
                 body: "conf t\nint {port}\nshut\nno shut\nend".into(),
                 workspace_id: None,
                 host_ids: None,
+                folder: None,
             })
             .unwrap();
         core.save_snippet(SnippetInput {
@@ -221,6 +233,7 @@ mod tests {
             body: "uptime".into(),
             workspace_id: None,
             host_ids: None,
+            folder: None,
         })
         .unwrap();
         let list = core.snippets().unwrap();
@@ -233,6 +246,7 @@ mod tests {
             body: "int {port} {vlan}".into(),
             workspace_id: None,
             host_ids: None,
+            folder: Some("  Cisco   core ".into()),
         })
         .unwrap();
         let edited = core
@@ -245,6 +259,7 @@ mod tests {
             (edited.name.as_str(), edited.placeholders.len()),
             ("Bounce", 2)
         );
+        assert_eq!(edited.folder, "Cisco core");
         core.delete_snippet(id).unwrap();
         assert_eq!(core.snippets().unwrap().len(), 1);
         assert!(
@@ -254,6 +269,7 @@ mod tests {
                 body: "x".into(),
                 workspace_id: None,
                 host_ids: None,
+                folder: None,
             })
             .is_err()
         );

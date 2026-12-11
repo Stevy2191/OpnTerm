@@ -830,6 +830,9 @@ button.link:hover { text-decoration: underline; }
 .snippet-body > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .snippet-asks { font-size: calc(11.5px * var(--z)); color: var(--muted); }
 .snippets .show-all { font-size: calc(11.5px * var(--z)); padding: 0; }
+.snippet-folder { list-style: none; }
+.snippet-folder button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; font-weight: 600; color: var(--muted); text-align: left; }
+.snippet-folder .count { margin-left: auto; font-weight: 400; font-size: calc(11px * var(--z)); }
 .snippets-toast { margin: 0; padding: 6px 10px; border-radius: 6px; background: var(--selected); font-size: calc(12px * var(--z)); }
 .vars { gap: 8px; border: 1px solid var(--accent); border-radius: 8px; padding: 10px; }
 @media (max-width: 900px) { .snippets { width: 220px; } }

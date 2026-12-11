@@ -57,6 +57,7 @@ fn home(d: &mut AppData) -> opnterm_core::ids::WorkspaceId {
         body: "uptime\n".into(),
         profile: None,
         order_key: key(1),
+        folder: String::new(),
     })
     .unwrap();
     d.save_known_host(

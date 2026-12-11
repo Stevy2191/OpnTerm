@@ -64,6 +64,8 @@ pub struct SnippetsPanel {
     _toast_timer: Task<()>,
     /// The History tab (#105) shows instead of the snippets.
     show_history: bool,
+    /// Folders closed in the list (#109), by name in lower case.
+    closed: std::collections::HashSet<String>,
     history: Entity<HistoryList>,
     _history_sub: gpui::Subscription,
 }
@@ -88,6 +90,7 @@ impl SnippetsPanel {
         });
         SnippetsPanel {
             show_history: false,
+            closed: Default::default(),
             history,
             _history_sub: history_sub,
             data,
@@ -479,8 +482,48 @@ impl Render for SnippetsPanel {
                 &theme,
             ));
         }
-        for s in shown {
-            list = list.child(self.card(s, cx, &theme));
+        for (i, (folder, group)) in opnterm_state::by_folder(shown, |s| s.folder.as_str())
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(name) = folder {
+                let key = name.to_lowercase();
+                let open = !self.closed.contains(&key);
+                list = list.child(
+                    div()
+                        .id(("snippet-folder", i))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .child(if open { "\u{25be}" } else { "\u{25b8}" })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(name),
+                        )
+                        .child(group.len().to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.closed.remove(&key) {
+                                this.closed.insert(key.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
+                if !open {
+                    continue;
+                }
+            }
+            for s in group {
+                list = list.child(self.card(s, cx, &theme));
+            }
         }
         if hidden > 0 || self.show_all {
             let label = if self.show_all {

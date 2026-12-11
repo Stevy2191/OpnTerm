@@ -125,6 +125,7 @@ fn apply_synced_clears_dirty_and_sets_base() {
             body: "b".into(),
             profile: None,
             order_key: OrderKey::first(),
+            folder: String::new(),
         })
         .unwrap(),
         updated_at_ms: 1_700_000_000_123,

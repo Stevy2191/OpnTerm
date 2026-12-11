@@ -99,8 +99,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   connection drops, keeps the app running in the background (the notification counts
   tunnels, and **Disconnect all** stops them too), and is one Run history entry,
   Running until it stops. The phone's **Snippets** screen
-  has **Sort** (saved order or name) and **New** in its top bar, and with none saved,
-  **Create snippet**.
+  has **Sort** (saved order or name), **Folders** (all, no folder, or one folder; shown
+  once a snippet is in a folder) and **New** in its top bar, and with none saved,
+  **Create snippet**. Each row shows its folder, and search matches folder names.
 - Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each
   account's workspaces are sections of the host list, named with the server once there
   are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
@@ -341,6 +342,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sends the text `{port}`
 - A snippet can be shown for one device type only; snippets are stored in the
   encrypted vault and included in whole-workspace exports
+- **Folders** (#109): the snippet editor's **Folder** field (pick a folder in use or
+  type a new name; empty: none). The panel lists snippets in no folder first, then a
+  heading per folder with its count that closes and opens with a click. Folders are
+  part of the snippet, so they sync and are the same on the desktop, the web page
+  and the phone; a folder exists while a snippet is in it, and names match whatever
+  their case
 - **Send and save output** (#17), in a snippet's menu: sends it and saves what it
   prints to a file, one per tab when sent to several (a config backup of every switch
   at once). Choose the folder and a file name pattern with `{host}`, `{folder}` (the

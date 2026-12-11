@@ -20,7 +20,7 @@ use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::output_name::{DEFAULT_PATTERN, NameVars, download_name, expand};
 use opnterm_web_core::core::run_history::{Again, RunEntry, RunKind, RunTarget};
 use opnterm_web_core::core::snippets::{
-    SendTarget, placeholders, plan_send, preview_lines, render, send_summary, to_wire,
+    SendTarget, by_folder, placeholders, plan_send, preview_lines, render, send_summary, to_wire,
 };
 use opnterm_web_core::dest::DestFile;
 
@@ -362,6 +362,27 @@ pub fn SnippetsPanel() -> impl IntoView {
             .iter()
             .filter(|s| !fits(s, &profile, host))
             .count()
+    };
+    // Folders closed in the list (#109), by name in lower case.
+    let closed: RwSignal<Vec<String>> = RwSignal::new(Vec::new());
+    // The shown snippets by folder: loose ones, then a heading per folder
+    // and its snippets unless it is closed.
+    let rows = move || {
+        let shut = closed.get();
+        let mut out = Vec::new();
+        for (folder, list) in by_folder(shown(), |s: &Snippet| s.folder.as_str()) {
+            match folder {
+                None => out.extend(list.into_iter().map(Row::Card)),
+                Some(name) => {
+                    let open = !shut.contains(&name.to_lowercase());
+                    out.push(Row::Folder(name, list.len(), open));
+                    if open {
+                        out.extend(list.into_iter().map(Row::Card));
+                    }
+                }
+            }
+        }
+        out
     };
     let picked = move || terms.bench.with(|b| b.selected().len());
     // The shown terminal's device type, beside the title (as the app's).
@@ -800,9 +821,38 @@ pub fn SnippetsPanel() -> impl IntoView {
             }}
             <ul class="cards">
                 <For
-                    each=shown
-                    key=|s| (s.id, s.name.clone(), s.body.clone(), s.save_output)
-                    children=move |s| {
+                    each=rows
+                    key=Row::key
+                    children=move |row| {
+                        let s = match row {
+                            Row::Folder(name, count, open) => {
+                                let key = name.to_lowercase();
+                                return view! {
+                                    <li class="snippet-folder">
+                                        <button
+                                            type="button"
+                                            class="link"
+                                            aria-expanded=open.to_string()
+                                            on:click=move |_| {
+                                                closed.update(|c| {
+                                                    if let Some(i) = c.iter().position(|k| *k == key) {
+                                                        c.remove(i);
+                                                    } else {
+                                                        c.push(key.clone());
+                                                    }
+                                                })
+                                            }
+                                        >
+                                            {if open { "\u{25be} " } else { "\u{25b8} " }}
+                                            {name}
+                                            <span class="count">{count}</span>
+                                        </button>
+                                    </li>
+                                }
+                                .into_any();
+                            }
+                            Row::Card(s) => s,
+                        };
                         // Three lines, as the app's card; "…" when there are more.
                         let mut lines = preview_lines(&s.body, 3);
                         if s.body.lines().count() > 3
@@ -857,6 +907,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                                 {asks.map(|a| view! { <div class="snippet-asks">{a}</div> })}
                             </li>
                         }
+                        .into_any()
                     }
                 />
             </ul>
@@ -900,6 +951,31 @@ pub fn SnippetsPanel() -> impl IntoView {
                 <p class="note snippets-toast" role="status">{move || toast.get().map(|t| t.1)}</p>
             </Show>
         </aside>
+    }
+}
+
+/// A line of the snippet list: a folder's heading (name, how many, open)
+/// or a snippet.
+#[derive(Clone)]
+enum Row {
+    Folder(String, usize, bool),
+    Card(Snippet),
+}
+
+impl Row {
+    fn key(&self) -> (Option<SnippetId>, String, String, bool, String) {
+        match self {
+            Row::Folder(name, count, open) => {
+                (None, name.clone(), count.to_string(), *open, String::new())
+            }
+            Row::Card(s) => (
+                Some(s.id),
+                s.name.clone(),
+                s.body.clone(),
+                s.save_output,
+                s.folder.clone(),
+            ),
+        }
     }
 }
 

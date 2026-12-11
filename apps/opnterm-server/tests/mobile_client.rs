@@ -137,6 +137,7 @@ fn two_phones_link_and_sync() {
     // edit on B comes back, and the phone's own stays on the phone.
     a.save_snippet(SnippetInput {
         host_ids: None,
+        folder: None,
         id: None,
         name: "phone only".into(),
         body: "uptime".into(),
@@ -145,6 +146,7 @@ fn two_phones_link_and_sync() {
     .unwrap();
     a.save_snippet(SnippetInput {
         host_ids: None,
+        folder: None,
         id: None,
         name: "Bounce port".into(),
         body: "int {port}\nshut\nno shut".into(),
@@ -162,6 +164,7 @@ fn two_phones_link_and_sync() {
     );
     b.save_snippet(SnippetInput {
         host_ids: None,
+        folder: None,
         id: Some(on_b[0].id.clone()),
         name: "Bounce".into(),
         body: "int {port}".into(),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Snippets: `{name}` placeholders, the bytes sent, and which tabs a send
-//! goes to.
+//! Snippets: `{name}` placeholders, the bytes sent, which tabs a send goes
+//! to, and their folders.
 
 use std::collections::BTreeMap;
 
@@ -197,4 +197,59 @@ pub fn send_summary(sent: usize, skipped: usize) -> String {
 /// The first `n` lines of a body, for a snippet card.
 pub fn preview_lines(body: &str, n: usize) -> Vec<String> {
     body.lines().take(n).map(str::to_string).collect()
+}
+
+/// A folder name as saved: trimmed, with runs of spaces made one, and at
+/// most 60 characters. Empty: no folder.
+pub fn clean_folder(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect()
+}
+
+/// The folders in use, each once (the same name in another case is the
+/// same folder), by name.
+pub fn folder_names<'a>(folders: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in folders {
+        let f = clean_folder(f);
+        if !f.is_empty() && !out.iter().any(|o| o.to_lowercase() == f.to_lowercase()) {
+            out.push(f);
+        }
+    }
+    out.sort_by_key(|f| f.to_lowercase());
+    out
+}
+
+/// Whether `folder` (as saved) is the folder named `name`, case ignored.
+pub fn in_folder(folder: &str, name: &str) -> bool {
+    clean_folder(folder).to_lowercase() == clean_folder(name).to_lowercase()
+}
+
+/// Items grouped by folder for a list: the ones in no folder first (`None`),
+/// then each folder by name, each keeping the items' order. Empty groups
+/// are left out.
+pub fn by_folder<T>(items: Vec<T>, folder: impl Fn(&T) -> &str) -> Vec<(Option<String>, Vec<T>)> {
+    let names = folder_names(items.iter().map(&folder));
+    let mut groups: Vec<(Option<String>, Vec<T>)> = std::iter::once(None)
+        .chain(names.into_iter().map(Some))
+        .map(|n| (n, Vec::new()))
+        .collect();
+    for item in items {
+        let f = clean_folder(folder(&item));
+        let i = if f.is_empty() {
+            0
+        } else {
+            groups
+                .iter()
+                .position(|(n, _)| n.as_deref().is_some_and(|n| in_folder(n, &f)))
+                .unwrap_or(0)
+        };
+        groups[i].1.push(item);
+    }
+    groups.retain(|(_, v)| !v.is_empty());
+    groups
 }

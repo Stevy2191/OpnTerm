@@ -218,6 +218,7 @@ fn fill(d: &mut AppData, ws: WorkspaceId) {
         body: WORDS[7].into(),
         profile: None,
         order_key: OrderKey::first(),
+        folder: String::new(),
     })
     .unwrap();
     d.save_known_host(

@@ -1071,6 +1071,7 @@ mod tests {
             body: "uptime".into(),
             profile: None,
             order_key: OrderKey::first(),
+            folder: String::new(),
         };
         d.change(&v, Change::Snippet(Box::new(sn)), 1).unwrap();
         // A host of another workspace is refused.

@@ -38,6 +38,8 @@ pub struct SnippetDialog {
     save_output: bool,
     /// Types a host's name to add it.
     host_search: Entity<TextField>,
+    /// The folder it is listed in (#109); empty: none.
+    folder: Entity<TextField>,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -83,6 +85,8 @@ impl SnippetDialog {
         let hosts = start.map_or_else(|| for_host.into_iter().collect(), |s| s.hosts.clone());
         let host_search =
             cx.new(|cx| TextField::new("", cx).placeholder("Type a host\u{2019}s name to add it"));
+        let folder_text = start.map(|s| s.folder.clone()).unwrap_or_default();
+        let folder = cx.new(|cx| TextField::new(&folder_text, cx).placeholder("None"));
         let name = cx.new(|cx| TextField::new(&name_text, cx).placeholder("Interface status"));
         let body = cx.new(|cx| {
             TextField::new(&body_text, cx)
@@ -95,6 +99,11 @@ impl SnippetDialog {
                 TextFieldEvent::Submit => this.save(cx),
                 TextFieldEvent::Cancel => cx.emit(Dismissed),
                 TextFieldEvent::Changed => {}
+            }),
+            cx.subscribe(&folder, |this: &mut Self, _, e, cx| match e {
+                TextFieldEvent::Submit => this.save(cx),
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => cx.notify(),
             }),
             cx.subscribe(&host_search, |this: &mut Self, _, e, cx| match e {
                 TextFieldEvent::Submit => {
@@ -117,6 +126,7 @@ impl SnippetDialog {
             hosts,
             save_output,
             host_search,
+            folder,
             error: None,
             _subs: subs,
         }
@@ -158,6 +168,7 @@ impl SnippetDialog {
     fn save(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).text().trim().to_string();
         let body = self.body.read(cx).text().to_string();
+        let folder = opnterm_state::clean_folder(self.folder.read(cx).text());
         if name.is_empty() {
             self.error = Some("Enter a name.".into());
             cx.notify();
@@ -175,6 +186,7 @@ impl SnippetDialog {
                 body,
                 profile: self.profile.clone(),
                 hosts: self.hosts.clone(),
+                folder,
                 ..s.clone()
             },
             None => {
@@ -194,6 +206,7 @@ impl SnippetDialog {
                     profile: self.profile.clone(),
                     order_key: OrderKey::between(last.as_ref(), None),
                     hosts: self.hosts.clone(),
+                    folder,
                 }
             }
         };
@@ -306,6 +319,27 @@ impl Render for SnippetDialog {
             );
         }
         let vars = placeholders(self.body.read(cx).text());
+        // The workspace's folders, to pick one (the one typed is marked).
+        let typed = self.folder.read(cx).text().to_string();
+        let mut folder_chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
+        let folders = opnterm_state::folder_names(
+            self.data
+                .read(cx)
+                .snippets(self.workspace)
+                .iter()
+                .map(|s| s.folder.as_str()),
+        );
+        for (i, name) in folders.into_iter().enumerate() {
+            let on = opnterm_state::in_folder(&typed, &name);
+            folder_chips =
+                folder_chips.child(chip(("snippet-folder", i), name.clone(), on).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        let pick = if on { String::new() } else { name.clone() };
+                        this.folder.update(cx, |f, cx| f.set_text(&pick, cx));
+                        cx.notify();
+                    }),
+                ));
+        }
         backdrop().child(
             modal_panel(560.0, &theme)
                 .child(
@@ -332,6 +366,16 @@ impl Render for SnippetDialog {
                             } else {
                                 format!("Asks for: {}", vars.join(", "))
                             },
+                            &theme,
+                        ))
+                        .child(field(
+                            "Folder",
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(self.folder.clone())
+                                .child(folder_chips),
                             &theme,
                         ))
                         .child(field("Show for", chips, &theme))

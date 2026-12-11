@@ -175,6 +175,7 @@ fn the_app_made_export_for_the_browser_test() {
                 body: "df -h".into(),
                 profile: None,
                 order_key: OrderKey::between(None, None),
+                folder: String::new(),
             }],
             ..Default::default()
         };

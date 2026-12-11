@@ -532,6 +532,11 @@ pub struct Snippet {
     /// undone by the unknown-field overlay.
     #[serde(default)]
     pub save_output: bool,
+    /// The folder it is listed in (#109); empty: none. Always written, so
+    /// taking it out of a folder is not undone by the unknown-field
+    /// overlay.
+    #[serde(default)]
+    pub folder: String,
 }
 
 impl Snippet {

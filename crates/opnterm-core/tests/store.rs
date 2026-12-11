@@ -424,6 +424,7 @@ fn snippet(ws: WorkspaceId, name: &str, key: &OrderKey) -> Snippet {
         body: "show ip int brief".into(),
         profile: Some("cisco-ios".into()),
         order_key: key.clone(),
+        folder: String::new(),
     }
 }
 

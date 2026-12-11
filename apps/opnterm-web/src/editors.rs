@@ -2239,6 +2239,22 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
     // Only for these hosts (#103); empty: every host.
     let hosts = RwSignal::new(base.as_ref().map_or(draft_hosts, |b| b.hosts.clone()));
     let save_output = RwSignal::new(base.as_ref().is_some_and(|b| b.save_output));
+    // The folder it is listed in (#109); empty: none.
+    let folder = RwSignal::new(base.as_ref().map(|b| b.folder.clone()).unwrap_or_default());
+    let folder_options = move || {
+        ctx.rev.track();
+        let names = ctx
+            .with_ws(|w| {
+                opnterm_web_core::core::snippets::folder_names(
+                    w.snippets.iter().map(|s| s.folder.as_str()),
+                )
+            })
+            .unwrap_or_default();
+        names
+            .into_iter()
+            .map(|n| view! { <option value=n></option> })
+            .collect_view()
+    };
     let ws_hosts = move || {
         ctx.rev.track();
         let mut v: Vec<(HostId, String)> = ctx
@@ -2321,6 +2337,7 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
                 },
                 |s| s.order_key.clone(),
             ),
+            folder: opnterm_web_core::core::snippets::clean_folder(&folder.get_untracked()),
         };
         saving.set(true);
         ctx.change(Change::Snippet(Box::new(s)), move |r| {
@@ -2378,6 +2395,20 @@ fn SnippetEditor(id: Option<SnippetId>) -> impl IntoView {
             ></textarea>
         </label>
         <p class="caption">{asks}</p>
+        <label>
+            "Folder"
+            <input
+                type="text"
+                id="snippet-folder"
+                autocomplete="off"
+                list="snippet-folders"
+                placeholder="None"
+                prop:value=move || folder.get()
+                on:input=move |ev| folder.set(event_target_value(&ev))
+            />
+            <datalist id="snippet-folders">{folder_options}</datalist>
+        </label>
+        <p class="caption">"Snippets are listed by folder. Pick one or type a new name; empty: no folder."</p>
         {choice("Show for", show_for, show_for_options)}
         <p class="caption">
             "\u{201c}Show for\u{201d} limits a snippet to terminals highlighted as that device type."
