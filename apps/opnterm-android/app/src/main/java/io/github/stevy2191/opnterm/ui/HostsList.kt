@@ -344,7 +344,9 @@ internal fun HostRow(
                 if ("pills" in parts) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         FeaturePill(h.protocol.uppercase(), null)
-                        h.about.features.filter { it.on && it.possible }.forEach { f ->
+                        // Metrics (#109) is on for every SSH host, so it gets no pill:
+                        // it is reached from Tools.
+                        h.about.features.filter { it.on && it.possible && it.key != "metrics" }.forEach { f ->
                             FeaturePill(f.title, onFeature?.let { go -> { go(f.key) } })
                         }
                     }

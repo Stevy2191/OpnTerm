@@ -147,10 +147,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   under another one right under it. A folder can have a colour and an icon too.
   Searching the list matches tags; `#prod` or `tag:prod` matches tags only. Clicking a
   tag on a row searches for it.
-- **Features** (in About): Terminal, Files, tmux, Tunnels and Services, worked out from
-  the host (SSH has Files; Start in tmux turns tmux on; port forwards turn Tunnels on)
-  until you set one. Services is off until you turn it on. On the phone each shows as a
-  pill on the host's row that opens it.
+- **Features** (in About): Terminal, Files, tmux, Tunnels, Services, Docker and Metrics,
+  worked out from the host (SSH has Files and Metrics; Start in tmux turns tmux on; port
+  forwards turn Tunnels on) until you set one. Services and Docker are off until you
+  turn them on. On the phone each shows as a pill on the host's row that opens it
+  (Metrics has none: it is in Tools), and Tools lists only the hosts with the tool on.
 - **Snippets for some hosts** (#103): a snippet's **For hosts** limits it to the
   terminals of those hosts (empty: every host), on the desktop, the web page and the
   phone. On the phone, a host's editor lists its snippets and makes a new one for it.

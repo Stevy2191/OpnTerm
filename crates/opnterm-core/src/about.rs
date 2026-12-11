@@ -247,16 +247,19 @@ pub enum Feature {
     Services,
     /// The Docker tool (#106).
     Docker,
+    /// Host Metrics (#109): on for SSH hosts unless turned off.
+    Metrics,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 6] = [
+    pub const ALL: [Feature; 7] = [
         Feature::Terminal,
         Feature::Files,
         Feature::Tmux,
         Feature::Tunnels,
         Feature::Services,
         Feature::Docker,
+        Feature::Metrics,
     ];
 
     pub fn key(self) -> &'static str {
@@ -267,6 +270,7 @@ impl Feature {
             Feature::Tunnels => "tunnels",
             Feature::Services => "services",
             Feature::Docker => "docker",
+            Feature::Metrics => "metrics",
         }
     }
 
@@ -278,6 +282,7 @@ impl Feature {
             Feature::Tunnels => "Tunnels",
             Feature::Services => "Services",
             Feature::Docker => "Docker",
+            Feature::Metrics => "Metrics",
         }
     }
 
@@ -289,7 +294,8 @@ impl Feature {
             | Feature::Tmux
             | Feature::Tunnels
             | Feature::Services
-            | Feature::Docker => protocol == Protocol::Ssh,
+            | Feature::Docker
+            | Feature::Metrics => protocol == Protocol::Ssh,
         }
     }
 }
@@ -313,6 +319,9 @@ pub struct Features {
     /// Off unless turned on (#106).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<bool>,
+    /// On for SSH unless turned off (#109).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<bool>,
 }
 
 /// What a host has, for [`Features::shown`]'s defaults.
@@ -334,6 +343,7 @@ impl Features {
             Feature::Tunnels => self.tunnels,
             Feature::Services => self.services,
             Feature::Docker => self.docker,
+            Feature::Metrics => self.metrics,
         }
     }
 
@@ -345,18 +355,19 @@ impl Features {
             Feature::Tunnels => self.tunnels = on,
             Feature::Services => self.services = on,
             Feature::Docker => self.docker = on,
+            Feature::Metrics => self.metrics = on,
         }
     }
 
     /// Whether feature `f` shows, as set or else derived: Terminal on,
-    /// Files on for SSH, tmux on when Start in tmux is, Tunnels on when the
+    /// Files and Metrics on for SSH, tmux on when Start in tmux is, Tunnels on when the
     /// host has forwards. Never for a protocol that can't offer it.
     pub fn shows(&self, f: Feature, has: HostHas) -> bool {
         if !f.possible(has.protocol) {
             return false;
         }
         self.get(f).unwrap_or(match f {
-            Feature::Terminal | Feature::Files => true,
+            Feature::Terminal | Feature::Files | Feature::Metrics => true,
             Feature::Tmux => has.tmux,
             Feature::Tunnels => has.forwards,
             Feature::Services | Feature::Docker => false,
@@ -590,14 +601,27 @@ mod tests {
         let mut f = Features::default();
         assert_eq!(
             f.shown(ssh),
-            vec![Feature::Terminal, Feature::Files, Feature::Tunnels]
+            vec![
+                Feature::Terminal,
+                Feature::Files,
+                Feature::Tunnels,
+                Feature::Metrics
+            ]
         );
         f.set(Feature::Files, Some(false));
         f.set(Feature::Tmux, Some(true));
+        // Metrics is on for SSH until turned off (#109).
+        f.set(Feature::Metrics, Some(false));
         assert_eq!(
             f.shown(ssh),
             vec![Feature::Terminal, Feature::Tmux, Feature::Tunnels]
         );
+        // Only a switch that was set is written, so older versions read the
+        // record as before.
+        let json = serde_json::to_value(&f).unwrap();
+        assert_eq!(json["metrics"], false);
+        let plain = serde_json::to_value(Features::default()).unwrap();
+        assert!(plain.get("metrics").is_none());
         let telnet = HostHas {
             protocol: Protocol::Telnet,
             ..ssh
