@@ -1,6 +1,6 @@
 # Handoff: release 0.5.0 (issues #101–#117)
 
-Status on 2026-12-09, for whoever picks this up. Delete this file once 0.5.0 is out.
+Status on 2026-12-11, for whoever picks this up. Delete this file once 0.5.0 is out.
 
 ## The plan
 
@@ -25,15 +25,67 @@ desktop app and the web page to offer the same features.
 | #116, #117, #103, #115, #112, #106, #107, #18 | Done and closed. |
 | #30, #17, #100, #96, #119, #95, #13, #14 | Done and closed (outside the #101 to #117 range, but on main). |
 | #54 | Mostly done (`1cbff05`). Left: MAC from mDNS `_device-info`/HomeKit `id=`, and UPnP `<serialNumber>`. |
-| #55 | Mostly done (`7dcec1d`). Left: keep `osxvers=`/`srcvers=` for the OS version. |
+| #55 | **Done** (`7dcec1d`, then the OS version): `osxvers=` (`_device-info`, a Darwin major, so 24 is macOS 15) and AirPlay's `osvers=` (the exact version, preferred) are kept and shown with an Apple OS ("macOS 15") and in the details pane. `srcvers=` is AirPlay's own version, not the OS's, so it is not used. Code: `opnterm-scan` `names/mdns.rs` (`macos_version`), `Finding::OsVersion`, `DiscoveredDevice::os_version`, `Guess::os_version`, proto `Device::os_version`. |
 | #19 | Done and closed: desktop, web and phone (Runs). |
 | #21 (automation tier 4, #24) | Done and closed: the destinations, saving (folder, SFTP, SMB), and their screens on the desktop, web page and phone; Save output and Runs pick one. Jobs (#20) will use them. |
 | #108 run history | **Done.** Server and proto, client core, recording in every app, and the three Run history screens with filters, Load more, Run again, Delete, Clear and the admin `history_days` setting (web page). Decisions below. |
 | #111 ntfy push | **Done.** Server notice log and push through ntfy, the web page (bell, Notifications, settings, admin), the desktop (system notifications, push choices) and the phone (Settings > Notifications, UnifiedPush, links); docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
 | #110 approvals | **Done.** Server, proto, sealing, rule matching and the sync client; the desktop, the web page and the phone; docs in FEATURES.md and SECURITY-MODEL.md. Decisions below. |
-| #113, #105, #101, #104, #109, #102, #114, #99 | Not started. |
+| #101 one workspace at a time (desktop) | **Done and closed** (`faf59cb`). |
+| #99 workspace switcher (phone, web drawer) | **Done and closed** (`82d4b59`). |
+| #105 command history (desktop, web) | **Done and closed** (`d0c0a9f`). The phone's part is in #104 (its History tab), which reuses the same core. |
+| #104, #109, #102, #114 | Not started. All four are phone screens; the order agreed with the contributor is #109, #102, #104, #114. |
+| #113 server API keys | Not started; the owner's, not the contributor's. |
+
+Also on main, not tied to an issue: Compress and Extract in Files on all three apps
+(`81cb875`), and a fix for Files on a server session on the web page (`3a6a638`).
 
 #112's summary was posted on the issue when it was closed.
+
+### CI on 2026-12-11
+
+- The last runs that failed did not fail in our code: Integration on `82d4b59` died
+  installing system packages on the runner ("Unable to locate package
+  libxkbcommon-dev"), and Android on `8a6cfa6` timed out waiting for the Snippets sheet
+  in the emulator (the same Kotlin passed on `82d4b59`). Rerunning a failed job usually
+  gets a green run; the Release workflow needs one.
+- If the Android test fails again at the Snippets sheet, make that wait sturdier (as
+  `8a6cfa6` did for the QR scanner).
+
+### #101, #99, #105 and the Files additions: where the code is
+
+- #101 (desktop): `opnterm-state` `settings.rs` (the setting) and `sidebar.rs` (which
+  workspace shows), `opnterm-ui` `sidebar.rs` (the picker, Shift-Cmd-A) and
+  `settings.rs`. Tests: `opnterm-state/tests/sidebar.rs`, `tests/settings.rs`.
+- #99 (phone and web drawer): `opnterm-mobile` `workspace_pick.rs` (groups by account,
+  the shown workspace), Kotlin `ui/WorkspaceSwitch.kt` and the `workspace_pick`
+  preference in `AppState.kt` (empty = all workspaces); web `frame.rs` and
+  `opnterm-web-core` `view.rs`. Home's account switch stays until #102 replaces it.
+  Browser test `tests/web/w37_phone_workspaces.py`.
+- #105 (desktop, web):
+  - Core: `opnterm-core` `cmd_history.rs`. A `Recorder` is fed the keys and the
+    host's output, and keeps a line only once the host echoed it (so echo-off input,
+    such as a password, is never kept). It skips secret-looking prompts, lines that
+    start with a space, the alternate screen and lines over 4096 characters.
+    `CommandHistory` is per host, newest first, de-duplicated, 1000 at most.
+  - Storage: `opnterm-state` `cmd_history.rs`, sealed in the vault, on the device
+    only, never synced. Settings > Terminal turns it off and clears it.
+  - Desktop: `opnterm-ui` `cmd_history.rs`, `history_panel.rs` (Run, Type, Add to
+    snippets, Copy, Delete). Web: `apps/opnterm-web/src/history.rs`,
+    `opnterm-web-core` `cmd_history.rs`. Browser test `tests/web/w38_history.py`.
+  - The web page's History is not held by approvals (the desktop's goes through the
+    snippet path, which is), and the web terminal has no right-click History item.
+  - Web bundle budget now 3200 KiB gzipped.
+- Archives: `opnterm-core` `archive.rs` builds the commands (the host's own `tar`,
+  `zip`, `gzip`, `7z`, `unrar` over SSH exec; never overwrites). Over a server
+  session the command runs in the background on the host and is polled. UIs:
+  `opnterm-ui` `files.rs`, web `files.rs` (`SftpConn::archive` in
+  `opnterm-ssh` `sftp.rs`), phone `opnterm-mobile` `files.rs` and `FilesScreen.kt`.
+  Tests: core unit tests on real archives, `tests/web/w5_files.py`, server
+  `commands_run_on_a_files_session`.
+- Web Files on a server session: `opnterm-web-core` `server.rs` `open_ws` now waits
+  for the socket to open before SFTP uses it. Browser test
+  `tests/web/w36_files_server.py`.
 
 ### #19: where the code is
 
