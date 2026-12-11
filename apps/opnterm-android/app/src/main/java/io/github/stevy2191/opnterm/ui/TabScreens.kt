@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
@@ -56,7 +58,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
 import io.github.stevy2191.opnterm.BuildConfig
 import io.github.stevy2191.opnterm.Screen
-import io.github.stevy2191.opnterm.session.SessionStatus
 
 /** A row of a tab's list: icon, title, a line under it. */
 @Composable
@@ -124,16 +125,29 @@ fun SessionsScreen(state: AppState) {
     }
 }
 
-/** Tools: files, snippets, networks. */
+/** A tool that opens on a host picked first (#109). */
+private data class HostTool(val title: String, val feature: String)
+
+/** A section title in Tools. */
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+/**
+ * Tools (#109): On a host (each opens on a host picked from those with the
+ * tool on, connecting first if needed) and Saved.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolsScreen(state: AppState) {
     val networksLine by state.networksLine.collectAsStateWithLifecycle()
-    val open by state.sessions.sessions.collectAsStateWithLifecycle()
-    var picking by remember { mutableStateOf<List<io.github.stevy2191.opnterm.session.OpenSession>>(emptyList()) }
-    val hosts by state.hosts.collectAsStateWithLifecycle()
-    var pickingServices by remember { mutableStateOf(false) }
-    var pickingDocker by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf<HostTool?>(null) }
     val approvalsWaiting by state.approvalsWaiting.collectAsStateWithLifecycle()
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     LaunchedEffect(Unit) {
@@ -141,111 +155,52 @@ fun ToolsScreen(state: AppState) {
         state.reloadApprovalsWaiting()
     }
     Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
-        Column(Modifier.fillMaxSize().padding(pad)) {
-            Row(Icons.Filled.Folder, "Files", "Browse, upload and download a host's files (SFTP)") {
-                val ssh = open.filter { it.host.protocol.equals("ssh", ignoreCase = true) && it.status.value == SessionStatus.Connected }
-                when (ssh.size) {
-                    0 -> state.toast("Connect to an SSH host first: Files opens on an open session.")
-                    1 -> state.openFilesOf(ssh[0], fromTools = true)
-                    else -> picking = ssh
-                }
+        Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
+            SectionTitle("On a host")
+            Row(Icons.Filled.Folder, "Files", "Browse, edit and move files") {
+                picking = HostTool("Files", "files")
             }
-            Row(Icons.Filled.Code, "Snippets", "Commands to send to a session in one tap") { state.go(Screen.Snippets) }
+            Row(Icons.Filled.Widgets, "Docker", "Containers, logs and stats") {
+                picking = HostTool("Docker", "docker")
+            }
+            Row(Icons.Filled.Dns, "Services", "Start, stop and read logs") {
+                picking = HostTool("Services", "services")
+            }
+
+            SectionTitle("Saved")
+            Row(Icons.Filled.Code, "Snippets", "Saved commands to run on any host") { state.go(Screen.Snippets) }
             Row(Icons.Filled.Description, "Scripts", "Your script library: import, edit and export .sh, .ps1, .py and .rhai files") {
                 state.go(Screen.Scripts)
-            }
-            Row(Icons.Filled.PlayArrow, "Runs", "Run a script on hosts; the runs and their output") {
-                state.go(Screen.Runs(null))
             }
             // Requests a rule held for approval (#110), with how many wait for you.
             Row(
                 Icons.Filled.CheckCircle,
                 "Approvals",
-                "Actions a rule holds until someone approves them, and the rules",
+                "Actions waiting for a person to say yes",
                 trailing = if (approvalsWaiting > 0) {
                     { androidx.compose.material3.Badge { Text("$approvalsWaiting") } }
                 } else {
                     null
                 },
             ) { state.go(Screen.Approvals) }
+            Row(Icons.Filled.PlayArrow, "Run history", "Run a script on hosts; every action run, from any device") {
+                state.go(Screen.Runs(null))
+            }
             Row(Icons.Filled.Cloud, "Backup destinations", "Where Runs save files: SMB shares, SFTP folders, this phone") {
                 state.go(Screen.Destinations)
             }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
-            Row(Icons.Filled.Dns, "Services", "Start, stop and read the logs of a host's systemd services") {
-                val with = hosts.filter { it.hasServices() }
-                when (with.size) {
-                    0 -> state.toast("Turn on Services in a host's editor (Features) first.")
-                    1 -> state.go(Screen.Services(with[0].id))
-                    else -> pickingServices = true
-                }
-            }
-            Row(Icons.Filled.Widgets, "Docker", "Containers, Compose projects, logs, images and volumes of a host") {
-                val with = hosts.filter { it.hasDocker() }
-                when (with.size) {
-                    0 -> state.toast("Turn on Docker in a host's editor (Features) first.")
-                    1 -> state.go(Screen.Docker(with[0].id))
-                    else -> pickingDocker = true
-                }
-            }
         }
     }
-    if (picking.isNotEmpty()) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { picking = emptyList() },
-            title = { Text("Files of which host?") },
-            text = {
-                Column {
-                    for (o in picking) {
-                        ListItem(
-                            headlineContent = { Text(o.host.name) },
-                            supportingContent = { Text(o.host.address) },
-                            modifier = Modifier.clickable { picking = emptyList(); state.openFilesOf(o, fromTools = true) },
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { picking = emptyList() }) { Text("Cancel") } },
-        )
-    }
-    if (pickingServices) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pickingServices = false },
-            title = { Text("Services of which host?") },
-            text = {
-                Column {
-                    for (h in hosts.filter { it.hasServices() }) {
-                        ListItem(
-                            headlineContent = { Text(h.name) },
-                            supportingContent = { Text(h.address) },
-                            modifier = Modifier.clickable { pickingServices = false; state.go(Screen.Services(h.id)) },
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { pickingServices = false }) { Text("Cancel") } },
-        )
-    }
-    if (pickingDocker) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { pickingDocker = false },
-            title = { Text("Docker of which host?") },
-            text = {
-                Column {
-                    for (h in hosts.filter { it.hasDocker() }) {
-                        ListItem(
-                            headlineContent = { Text(h.name) },
-                            supportingContent = { Text(h.address) },
-                            modifier = Modifier.clickable { pickingDocker = false; state.go(Screen.Docker(h.id)) },
-                        )
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { pickingDocker = false }) { Text("Cancel") } },
-        )
+    picking?.let { tool ->
+        HostPickerSheet(state, tool.title, tool.feature, onDismiss = { picking = null }) { h ->
+            picking = null
+            when (tool.feature) {
+                "files" -> state.openFiles(h, fromTools = true)
+                "docker" -> state.go(Screen.Docker(h.id))
+                "services" -> state.go(Screen.Services(h.id))
+            }
+        }
     }
 }
 

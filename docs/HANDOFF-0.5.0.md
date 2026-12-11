@@ -34,7 +34,8 @@ desktop app and the web page to offer the same features.
 | #101 one workspace at a time (desktop) | **Done and closed** (`faf59cb`). |
 | #99 workspace switcher (phone, web drawer) | **Done and closed** (`82d4b59`). |
 | #105 command history (desktop, web) | **Done and closed** (`d0c0a9f`). The phone's part is in #104 (its History tab), which reuses the same core. |
-| #104, #109, #102, #114 | Not started. All four are phone screens; the order agreed with the contributor is #109, #102, #104, #114. |
+| #109 phone Tools | **In progress.** Slice 1: the On a host and Saved sections, and the shared **Pick a host** sheet (`ui/HostPicker.kt`: hosts with the tool on, in the account and workspace shown, open sessions marked) for Files (connects first), Docker and Services. Left: Host Metrics, Tunnels, the Snippets top bar (sort, folders, new, edit and delete), and From your server > Alerts. |
+| #104, #102, #114 | Not started. All three are phone screens; the order agreed with the contributor is #102, #104, #114. |
 | #113 server API keys | Not started; the owner's, not the contributor's. |
 
 Also on main, not tied to an issue: Compress and Extract in Files on all three apps

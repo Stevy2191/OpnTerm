@@ -514,9 +514,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _lastConnected.value = next
     }
 
-    /** Opens the host's files: its open SSH terminal's, else a new terminal's once it connects. */
-    fun openFiles(host: HostInfo) {
-        guard(listOf(filesItem(host.id)), "Open files on ${host.name}") { openFilesNow(host) }
+    /**
+     * Opens the host's files: its open SSH terminal's, else a new terminal's
+     * once it connects. From Tools (#109), Back goes to Tools.
+     */
+    fun openFiles(host: HostInfo, fromTools: Boolean = false) {
+        guard(listOf(filesItem(host.id)), "Open files on ${host.name}") { openFilesNow(host, fromTools) }
     }
 
     /** Files of open terminal `open`, once approved when a rule holds it (#110). */
@@ -531,12 +534,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun filesItem(hostId: String) = ApprovalItem(hostId, ApprovalAction.Files, "Open files", "", null)
 
-    private fun openFilesNow(host: HostInfo): Boolean {
+    private fun openFilesNow(host: HostInfo, fromTools: Boolean): Boolean {
         val open = sessions.sessions.value.firstOrNull {
             it.host.id == host.id && it.status.value == io.github.stevy2191.opnterm.session.SessionStatus.Connected
         }
         if (open != null) {
-            go(Screen.Files(open.id, fromTools = false))
+            go(Screen.Files(open.id, fromTools))
             return true
         }
         return try {
@@ -546,7 +549,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 val st = s.status.first { it !is io.github.stevy2191.opnterm.session.SessionStatus.Connecting }
                 if (st == io.github.stevy2191.opnterm.session.SessionStatus.Connected && _screen.value == Screen.Terminal(s.id)) {
-                    go(Screen.Files(s.id, fromTools = false))
+                    go(Screen.Files(s.id, fromTools))
                 }
             }
             true

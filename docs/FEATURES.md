@@ -70,11 +70,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   Snippets sync the same way: the Snippets screen and a terminal's </> panel list
   them by workspace, and a new snippet chooses its workspace.
 - The Android app's bottom bar has **Home**, **Hosts**, **Sessions**, **Tools**
-  (Snippets, Networks) and **Settings** (Servers, lock, paste images, updates). Home has **Quick connect** (type `user@host:port`, or
+  and **Settings** (Servers, lock, paste images, updates). Home has **Quick connect** (type `user@host:port`, or
   `telnet://switch`, to connect without saving the host), the open sessions, the hosts
   you pinned (long-press a host, **Pin to top**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
+- The phone's **Tools** has two sections. **On a host**: Files, Docker and Services,
+  each opening on a host picked from a **Pick a host** sheet (search by name or
+  address). The sheet lists the hosts in the account and workspace shown that have the
+  tool turned on in the host editor, marks those with a session open, and connects
+  first when needed. **Saved**: Snippets, Scripts, Approvals, Run history, Backup
+  destinations and Networks.
 - Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each
   account's workspaces are sections of the host list, named with the server once there
   are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
@@ -498,7 +504,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   the hosts (by folder; a folder's box checks all its hosts), fill in its parameters
   and choose how many hosts run at once (4 by default, up to 32). **Run** starts it and
   shows it in **Runs** (View > Runs on the desktop, the palette on the web page,
-  **Tools > Runs** on the phone).
+  **Tools > Run history** on the phone).
 - **Host scripts** (Shell, Bash, PowerShell, Python) run on SSH hosts: the script is
   copied over SFTP to a hidden file in the home folder, run with its interpreter
   (`sh`, `bash`, `pwsh` or `powershell`, `python3`) and removed when it ends.
@@ -725,8 +731,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   tools (tar, gzip, zip, unzip, 7z, unrar) and never overwrite: an existing archive or
   folder is refused, and extracting keeps files already there. A missing tool is
   named. Server-session hosts work too.
-- **On Android**, **Files** is on the terminal's menu, and under **Tools** (pick an open
-  SSH session). It signs in like the terminal (a password asked every time comes up
+- **On Android**, **Files** is on the terminal's menu, and under **Tools** (pick a host;
+  it connects first when no session is open). It signs in like the terminal (a password asked every time comes up
   here too). Tap a folder to open it and a file to save it on the phone; long-press for
   Rename and Delete; **Upload** copies a file from the phone into the folder shown, and
   **New folder** makes one. Copies show their progress and can be cancelled.
