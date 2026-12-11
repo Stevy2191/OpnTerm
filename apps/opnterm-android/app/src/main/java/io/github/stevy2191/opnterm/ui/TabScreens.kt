@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
@@ -175,6 +176,9 @@ fun ToolsScreen(state: AppState) {
             Row(Icons.Filled.Memory, "Host Metrics", "CPU, memory, disk and network") {
                 picking = HostTool("Host Metrics", "metrics")
             }
+            Row(Icons.Filled.SwapHoriz, "Tunnels", "Start and stop saved tunnels") {
+                picking = HostTool("Tunnels", "tunnels")
+            }
 
             SectionTitle("Saved")
             Row(Icons.Filled.Code, "Snippets", "Saved commands to run on any host") { state.go(Screen.Snippets) }
@@ -224,6 +228,7 @@ fun ToolsScreen(state: AppState) {
                 "docker" -> state.go(Screen.Docker(h.id))
                 "services" -> state.go(Screen.Services(h.id))
                 "metrics" -> state.go(Screen.Metrics(h.id))
+                "tunnels" -> state.go(Screen.Tunnels(h.id))
             }
         }
     }

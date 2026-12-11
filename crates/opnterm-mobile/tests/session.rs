@@ -1213,3 +1213,95 @@ fn host_metrics_reads_the_host() {
     assert!(core.host_metrics_history(id).unwrap().is_empty());
     conn.disconnect();
 }
+
+/// Tunnels (#109): once the host key is trusted, a host's saved forward
+/// runs with no terminal, carries a connection, and stops.
+#[test]
+#[ignore = "needs docker"]
+fn a_tunnel_runs_the_hosts_forwards_and_stops() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let id = core
+        .save_host(HostInput {
+            id: None,
+            name: "tunnel sshd".into(),
+            address: "127.0.0.1".into(),
+            port: Some(2222),
+            protocol: "ssh".into(),
+            username: "opnterm".into(),
+            password: Some("opnterm".into()),
+            network: NetworkChoice::Inherit,
+            workspace_id: None,
+            tmux: None,
+            private_key: None,
+            key_passphrase: None,
+            jump_host_id: None,
+            on_server: None,
+            about: None,
+            credential_id: None,
+            sections: Some(opnterm_mobile::HostSectionsInput {
+                keepalive: String::new(),
+                scrollback: String::new(),
+                font_size: String::new(),
+                log_session: None,
+                device_profile: String::new(),
+                sudo_autofill: None,
+                metrics: None,
+                // To the container's own sshd.
+                forwards: vec![opnterm_mobile::ForwardInfo {
+                    kind: "local".into(),
+                    listen_port: port,
+                    host: "127.0.0.1".into(),
+                    port: 2222,
+                    allow_others: false,
+                    text: String::new(),
+                }],
+                start_tunnels: false,
+            }),
+        })
+        .unwrap();
+    assert!(core.tunnel_approvals(id.clone()).unwrap().is_empty());
+
+    // Not started yet: the saved forward, stopped.
+    let t = core.host_tunnel(id.clone()).unwrap();
+    assert!(!t.running);
+    assert_eq!(t.forwards.len(), 1);
+
+    // Trust the host key once, as connecting does.
+    let (listener, events) = Listener::new();
+    let term = core.clone().connect(id.clone(), 80, 24, listener).unwrap();
+    connect(&term, &events, None);
+    term.disconnect();
+
+    core.clone().start_tunnel(id.clone(), false).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let t = core.host_tunnel(id.clone()).unwrap();
+        if t.phase == "Connected" && t.forwards[0].detail.starts_with("Listening") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never connected: {t:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(core.tunnels_active(), 1);
+    assert_eq!(core.tunnels_running().len(), 1);
+
+    // Through the forward: the sshd's greeting.
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    let mut buf = [0u8; 7];
+    s.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"SSH-2.0");
+
+    core.stop_tunnel(id.clone());
+    assert!(core.tunnels_running().is_empty());
+    assert_eq!(core.tunnels_active(), 0);
+    assert!(!core.host_tunnel(id).unwrap().running);
+}

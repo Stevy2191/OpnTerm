@@ -144,6 +144,8 @@ pub struct Core {
     pub(crate) inboxes: Mutex<crate::notices::Inboxes>,
     /// Server accounts' approvals (#110).
     pub(crate) approvals: Mutex<crate::approvals::Approvals>,
+    /// Tunnels this phone started (#109), by host id.
+    pub(crate) tunnels: Mutex<crate::tunnels::Tunnels>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -339,6 +341,7 @@ impl Core {
             books: Mutex::default(),
             inboxes: Mutex::default(),
             approvals: Mutex::default(),
+            tunnels: Mutex::default(),
         }))
     }
 

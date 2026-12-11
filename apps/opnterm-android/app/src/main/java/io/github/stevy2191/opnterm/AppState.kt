@@ -83,6 +83,8 @@ sealed interface Screen {
     data object Alerts : Screen
     /** One host's metrics (#109); Back returns to Tools. */
     data class Metrics(val hostId: String) : Screen
+    /** A host's tunnels, with every running one at the top (#109); Back returns to Tools. */
+    data class Tunnels(val hostId: String) : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */
@@ -546,6 +548,45 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     fun filesItem(hostId: String) = ApprovalItem(hostId, ApprovalAction.Files, "Open files", "", null)
+
+    /**
+     * Starts the host's tunnel (#109), once approved when a rule holds it
+     * (#110). `approved`: the user said yes to the forwards that need it.
+     */
+    fun startTunnel(host: HostInfo, approved: Boolean, done: () -> Unit = {}) {
+        val item = ApprovalItem(host.id, ApprovalAction.Tunnel, "Start tunnels", "", null)
+        guard(listOf(item), "Start tunnels on ${host.name}") {
+            val r = withContext(Dispatchers.IO) { runCatching { core.startTunnel(host.id, approved) } }
+            countTunnels()
+            r.onFailure { toast(it.message ?: it.toString()) }
+            done()
+            r.isSuccess
+        }
+    }
+
+    fun stopTunnel(hostId: String, done: () -> Unit = {}) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { core.stopTunnel(hostId) }
+            countTunnels()
+            done()
+        }
+    }
+
+    /** Waiting to reconnect: try now; stopped: start again. */
+    fun restartTunnel(hostId: String, done: () -> Unit = {}) {
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { core.restartTunnel(hostId) } }
+            countTunnels()
+            r.onFailure { toast(it.message ?: it.toString()) }
+            done()
+        }
+    }
+
+    /** Tells the background service how many tunnels run. */
+    suspend fun countTunnels() {
+        val n = withContext(Dispatchers.IO) { core.tunnelsActive().toInt() }
+        sessions.setTunnels(n)
+    }
 
     private fun openFilesNow(host: HostInfo, fromTools: Boolean): Boolean {
         val open = sessions.sessions.value.firstOrNull {

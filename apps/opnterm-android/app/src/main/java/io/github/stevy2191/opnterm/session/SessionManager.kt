@@ -205,6 +205,9 @@ class SessionManager(private val context: Context, private val core: Core) {
      * those running tmux; Ask each time keeps them, as nobody can be asked.
      */
     fun closeAll() {
+        // Tunnels (#109) too: the notification's Disconnect all.
+        core.stopAllTunnels()
+        tunnels = 0
         _sessions.value.forEach { s ->
             val rs = s.session
             val end = rs != null && rs.onServer() &&
@@ -216,12 +219,20 @@ class SessionManager(private val context: Context, private val core: Core) {
 
     val openCount: Int get() = _sessions.value.count { it.isOpen }
 
+    /** Tunnels running on this phone (#109): they keep the app running too. */
+    private var tunnels = 0
+
+    fun setTunnels(count: Int) {
+        tunnels = count
+        updateService()
+    }
+
     private companion object {
         const val KEY_CLOSE_SERVER_TAB = "close_server_tab"
     }
 
     private fun updateService() {
         val count = openCount
-        if (count > 0) SessionService.start(context, count) else SessionService.stop(context)
+        if (count + tunnels > 0) SessionService.start(context, count, tunnels) else SessionService.stop(context)
     }
 }

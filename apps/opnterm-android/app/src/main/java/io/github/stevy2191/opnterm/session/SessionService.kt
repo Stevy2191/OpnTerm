@@ -30,7 +30,8 @@ class SessionService : Service() {
             return START_NOT_STICKY
         }
         val count = intent?.getIntExtra(EXTRA_COUNT, 1) ?: 1
-        val notification = notification(count)
+        val tunnels = intent?.getIntExtra(EXTRA_TUNNELS, 0) ?: 0
+        val notification = notification(count, tunnels)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -39,7 +40,7 @@ class SessionService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun notification(count: Int): Notification {
+    private fun notification(count: Int, tunnels: Int): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
@@ -54,7 +55,18 @@ class SessionService : Service() {
             this, 1, Intent(this, SessionService::class.java).setAction(ACTION_DISCONNECT_ALL),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val text = if (count == 1) "1 session open" else "$count sessions open"
+        val text = listOfNotNull(
+            when (count) {
+                0 -> null
+                1 -> "1 session open"
+                else -> "$count sessions open"
+            },
+            when (tunnels) {
+                0 -> null
+                1 -> "1 tunnel running"
+                else -> "$tunnels tunnels running"
+            },
+        ).joinToString(", ")
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("OpnTerm")
@@ -69,10 +81,11 @@ class SessionService : Service() {
         private const val CHANNEL = "sessions"
         private const val NOTIFICATION_ID = 1
         private const val EXTRA_COUNT = "count"
+        private const val EXTRA_TUNNELS = "tunnels"
         private const val ACTION_DISCONNECT_ALL = "disconnect_all"
 
-        fun start(context: Context, count: Int) {
-            val intent = Intent(context, SessionService::class.java).putExtra(EXTRA_COUNT, count)
+        fun start(context: Context, count: Int, tunnels: Int = 0) {
+            val intent = Intent(context, SessionService::class.java).putExtra(EXTRA_COUNT, count).putExtra(EXTRA_TUNNELS, tunnels)
             try {
                 context.startForegroundService(intent)
             } catch (e: IllegalStateException) {

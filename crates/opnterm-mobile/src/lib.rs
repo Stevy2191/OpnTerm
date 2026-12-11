@@ -31,6 +31,7 @@ mod server_sessions;
 mod services;
 mod session;
 mod snippets;
+mod tunnels;
 mod update;
 mod workspace_pick;
 
@@ -45,6 +46,7 @@ pub use docker::{
 };
 pub use error::MobileError;
 pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
+pub use host_sections::{ForwardInfo, HostSectionsInput};
 pub use hosts_about::{FeatureSetting, HostAboutInput};
 pub use keys::{NewSshKey, check_ssh_key, generate_ssh_key};
 pub use networks::{
