@@ -79,6 +79,8 @@ sealed interface Screen {
     data object Notices : Screen
     /** Requests a rule held for approval, and the rules (#110). */
     data object Approvals : Screen
+    /** The linked servers' alerts on the hosts they monitor (#109); Back returns to Tools. */
+    data object Alerts : Screen
 }
 
 /** Navigation and the calls into the Rust core (off the main thread). */

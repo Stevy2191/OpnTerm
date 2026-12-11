@@ -89,6 +89,7 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
         Screen.Notifications -> NotificationsScreen(state, activity)
         Screen.Notices -> NoticesScreen(state)
         Screen.Approvals -> ApprovalsScreen(state)
+        Screen.Alerts -> AlertsScreen(state)
         is Screen.Files -> {
             val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
             val open = sessions.find { it.id == screen.sessionId }

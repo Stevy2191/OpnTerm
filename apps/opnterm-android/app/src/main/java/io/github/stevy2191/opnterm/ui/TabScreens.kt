@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -141,7 +142,7 @@ private fun SectionTitle(text: String) {
 
 /**
  * Tools (#109): On a host (each opens on a host picked from those with the
- * tool on, connecting first if needed) and Saved.
+ * tool on, connecting first if needed), Saved, and From your server.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,10 +150,15 @@ fun ToolsScreen(state: AppState) {
     val networksLine by state.networksLine.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf<HostTool?>(null) }
     val approvalsWaiting by state.approvalsWaiting.collectAsStateWithLifecycle()
+    val servers by state.servers.collectAsStateWithLifecycle()
+    val cards by state.serverCards.collectAsStateWithLifecycle()
+    val scope by state.scope.collectAsStateWithLifecycle()
+    val alerts = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.sumOf { cards[it.id]?.alerts?.size ?: 0 }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     LaunchedEffect(Unit) {
         state.reloadNetworksLine()
         state.reloadApprovalsWaiting()
+        state.reloadServerCards()
     }
     Scaffold(topBar = { TopAppBar(title = { Text("Tools") }, actions = { LockButton(state) }) }) { pad ->
         Column(Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState())) {
@@ -190,6 +196,21 @@ fun ToolsScreen(state: AppState) {
                 state.go(Screen.Destinations)
             }
             Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
+
+            // Only with a linked server.
+            if (servers.isNotEmpty()) {
+                SectionTitle("From your server")
+                Row(
+                    Icons.Filled.Warning,
+                    "Alerts",
+                    "Monitored hosts that need attention",
+                    trailing = if (alerts > 0) {
+                        { androidx.compose.material3.Badge { Text("$alerts") } }
+                    } else {
+                        null
+                    },
+                ) { state.go(Screen.Alerts) }
+            }
         }
     }
     picking?.let { tool ->
