@@ -27,7 +27,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -35,7 +37,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +59,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -92,6 +96,8 @@ fun SnippetsScreen(state: AppState) {
     val editing = editingId?.let { id -> snippets.find { it.id == id } }
     var adding by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
+    val sort by state.snippetSort.collectAsStateWithLifecycle()
+    var sorting by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { state.reloadSnippets() }
     BackHandler { state.go(Screen.Tools) }
     // These, or the ones the server runs on a schedule (#117).
@@ -109,11 +115,25 @@ fun SnippetsScreen(state: AppState) {
                 navigationIcon = {
                     IconButton(onClick = { state.go(Screen.Tools) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
-                actions = { ScopeSwitch(state) },
+                actions = {
+                    ScopeSwitch(state)
+                    if (!scheduled) {
+                        Box {
+                            IconButton(onClick = { sorting = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
+                            DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
+                                listOf("saved" to "Saved order", "name" to "Name").forEach { (key, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        leadingIcon = { if (sort == key) Icon(Icons.Filled.Check, null) },
+                                        onClick = { sorting = false; state.setSnippetSort(key) },
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New snippet") }
+                    }
+                },
             )
-        },
-        floatingActionButton = {
-            if (!scheduled) FloatingActionButton(onClick = { adding = true }) { Icon(Icons.Filled.Add, "New snippet") }
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -141,8 +161,25 @@ fun SnippetsScreen(state: AppState) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp)) }
-            if (listed.isEmpty()) {
-                Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+            if (listed.isEmpty() && query.isBlank()) {
+                // Nothing saved here yet (#109).
+                Column(
+                    Modifier.fillMaxWidth().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("No snippets yet", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Save a command you send often. Use {name} for a value you're asked for when sending, like  int {port}.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(onClick = { adding = true }, modifier = Modifier.testTag("create-snippet")) { Text("Create snippet") }
+                }
+                return@Column
+            }
+            if (filtered(listed, query).isEmpty()) {
+                Text("No snippet matches \u201c${query.trim()}\u201d.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
             }
             Text(
                 "Send them from a terminal with the </> button.",
@@ -152,7 +189,8 @@ fun SnippetsScreen(state: AppState) {
             )
             LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
                 // A section per workspace once a server is linked.
-                val byWorkspace = filtered(listed, query).groupBy { it.workspaceId }
+                val shown = filtered(listed, query).let { l -> if (sort == "name") l.sortedBy { it.name.lowercase() } else l }
+                val byWorkspace = shown.groupBy { it.workspaceId }
                 byWorkspace.forEach { (wsId, inWorkspace) ->
                     if (byWorkspace.size > 1 || (inWorkspace.first().synced && !oneWs)) {
                         item(key = "w$wsId") {

@@ -82,7 +82,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   first when needed. **Saved**: Snippets, Scripts, Approvals, Run history, Backup
   destinations and Networks. **From your server** (with a linked server): **Alerts**,
   the monitored hosts that need attention (host, what is wrong, since when), with a
-  count, a Refresh button, and a tap to open the host.
+  count, a Refresh button, and a tap to open the host. The phone's **Snippets** screen
+  has **Sort** (saved order or name) and **New** in its top bar, and with none saved,
+  **Create snippet**.
 - Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each
   account's workspaces are sections of the host list, named with the server once there
   are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This

@@ -495,6 +495,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private val _hostSort = MutableStateFlow(uiPrefs.getString(KEY_HOST_SORT, "name") ?: "name")
     val hostSort: StateFlow<String> = _hostSort.asStateFlow()
 
+    /** How the Snippets screen sorts (#109): "saved" (their saved order) or "name". */
+    private val _snippetSort = MutableStateFlow(uiPrefs.getString(KEY_SNIPPET_SORT, "saved") ?: "saved")
+    val snippetSort: StateFlow<String> = _snippetSort.asStateFlow()
+
+    fun setSnippetSort(sort: String) {
+        uiPrefs.edit().putString(KEY_SNIPPET_SORT, sort).apply()
+        _snippetSort.value = sort
+    }
+
     fun setHostSort(sort: String) {
         uiPrefs.edit().putString(KEY_HOST_SORT, sort).apply()
         _hostSort.value = sort
@@ -1390,6 +1399,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         private const val KEY_PINNED = "pinned_hosts"
         private const val KEY_ROW_PARTS = "host_row_parts"
         private const val KEY_HOST_SORT = "host_sort"
+        private const val KEY_SNIPPET_SORT = "snippet_sort"
         private const val KEY_LAST_CONNECTED = "host_last_connected"
 
         /** What a host row can show (Customize list), with its name. */
