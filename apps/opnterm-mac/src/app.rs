@@ -2760,11 +2760,21 @@ impl Shell {
     }
 
     fn sidebar_event(&mut self, ev: &SidebarEvent, cx: &mut Context<Self>) {
-        // Opening a terminal from the host list closes the drawer, so the
-        // terminal shows.
+        // Opening a tab from the host list (a terminal, Files, tmux,
+        // Metrics, Docker, Services) or its tunnels closes the drawer, so
+        // the new tab is not hidden behind it. Menus and dialogs keep it.
         if matches!(
             ev,
-            SidebarEvent::OpenHost(..) | SidebarEvent::OpenLocal | SidebarEvent::QuickConnect(..)
+            SidebarEvent::OpenHost(..)
+                | SidebarEvent::OpenLocal
+                | SidebarEvent::QuickConnect(..)
+                | SidebarEvent::OpenFiles(..)
+                | SidebarEvent::OpenTmux(..)
+                | SidebarEvent::OpenMetrics(..)
+                | SidebarEvent::OpenDocker(..)
+                | SidebarEvent::OpenServices(..)
+                | SidebarEvent::StartTunnels(..)
+                | SidebarEvent::StopTunnels(..)
         ) {
             self.drawer.on_terminal_focus();
         }
