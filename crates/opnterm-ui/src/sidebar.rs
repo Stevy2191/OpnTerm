@@ -18,10 +18,10 @@ use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
-    AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, SidebarScope, TabKind,
-    TabStatus, Workbench, build_rows, drop_place, export_file_name, export_selection,
-    hidden_matches, new_folder, plan_move, scope_choices, shown_workspace, sidebar_views,
-    sort_label, subtree, target_workspace, toggled_sort, workspace_groups,
+    AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, TabKind, TabStatus,
+    Workbench, build_rows, drop_place, export_file_name, export_selection, new_folder, plan_move,
+    shown_workspace, sidebar_views, sort_label, subtree, target_workspace, toggled_sort,
+    workspace_groups,
 };
 
 use crate::credentials::CredentialsView;
@@ -259,28 +259,9 @@ impl SidebarView {
         self.search.read(cx).text().to_string()
     }
 
-    /// What the sidebar shows (the account switcher's choice). An account
-    /// no longer on this computer falls back to "All".
-    fn scope(&self, cx: &App) -> SidebarScope {
-        match AppSettings::get(cx).sidebar_scope {
-            SidebarScope::Account(a) if self.data.read(cx).account(a).is_none() => {
-                SidebarScope::All
-            }
-            s => s,
-        }
-    }
-
-    /// Settings > General > "Show one workspace at a time" (#101).
-    fn one_workspace(&self, cx: &App) -> bool {
-        AppSettings::get(cx).one_workspace
-    }
-
-    /// The workspace the picker shows (with one workspace at a time on):
-    /// the saved one while it is here, else the first.
+    /// The workspace that is open: the saved one while it is here, else the
+    /// local one (or the first).
     fn shown(&self, cx: &App) -> Option<WorkspaceId> {
-        if !self.one_workspace(cx) {
-            return None;
-        }
         shown_workspace(
             &self.data.read(cx).views(),
             AppSettings::get(cx).sidebar_workspace,
@@ -300,7 +281,7 @@ impl SidebarView {
     /// Opens host `h` of `w`; with one workspace at a time, a host found by
     /// searching another workspace switches the picker to it.
     fn open_host(&mut self, w: WorkspaceId, h: HostId, cx: &mut Context<Self>) {
-        if self.one_workspace(cx) && self.shown(cx) != Some(w) {
+        if self.shown(cx) != Some(w) {
             AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
         }
         cx.emit(SidebarEvent::OpenHost(w, h));
@@ -314,37 +295,9 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// Shows everything, one account, or the Local workspaces. Signs
-    /// nothing out and needs no network.
-    fn set_scope(&mut self, scope: SidebarScope, cx: &mut Context<Self>) {
-        self.scope_menu = false;
-        self.selected = None;
-        AppSettings::update(cx, |s| s.sidebar_scope = scope);
-        cx.notify();
-    }
-
-    fn account_labels(&self, cx: &App) -> Vec<opnterm_state::AccountLabel> {
-        self.data
-            .read(cx)
-            .accounts()
-            .iter()
-            .map(|a| opnterm_state::AccountLabel {
-                id: a.id,
-                email: a.email.clone(),
-                host: opnterm_state::server_host(&a.url),
-            })
-            .collect()
-    }
-
     fn rows(&self, cx: &App) -> Vec<(WorkspaceId, Row)> {
         let filter = self.filter(cx);
-        let views = sidebar_views(
-            self.data.read(cx).views(),
-            self.one_workspace(cx),
-            self.shown(cx),
-            self.scope(cx),
-            &filter,
-        );
+        let views = sidebar_views(self.data.read(cx).views(), self.shown(cx), &filter);
         let rows = build_rows(&views, &filter, &self.expanded);
         let mut ws = None;
         rows.into_iter()
@@ -1875,90 +1828,6 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// The switcher at the top of the sidebar: the current scope; a click
-    /// (or ⌘⇧A) lists "All", every account and "Local".
-    fn render_scope_switcher(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let scope = self.scope(cx);
-        let choices = scope_choices(&self.account_labels(cx));
-        let label = choices
-            .iter()
-            .find(|(s, _)| *s == scope)
-            .map_or_else(|| "All".to_string(), |(_, l)| l.clone());
-        let mut root = div().relative().child(
-            div()
-                .id("scope-switcher")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(26.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .text_size(px(12.0))
-                .text_color(theme.text)
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(theme.bg_input))
-                .tooltip(tooltip(if cfg!(target_os = "macos") {
-                    "Show all, one account, or this Mac (\u{21e7}\u{2318}A)"
-                } else {
-                    "Show all, one account, or this computer (Ctrl+Shift+A)"
-                }))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .child(div().text_color(theme.text_muted).child("\u{25be}"))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_scope_menu(cx))),
-        );
-        if self.scope_menu {
-            let mut list = div()
-                .id("scope-menu")
-                .occlude()
-                .flex()
-                .flex_col()
-                .min_w(px(200.0))
-                .p(px(4.0))
-                .rounded(px(8.0))
-                .bg(theme.bg_panel)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_lg()
-                .text_color(theme.text)
-                .font_family(theme.ui_font.clone())
-                .text_size(theme.ui_size)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.scope_menu = false;
-                    cx.notify();
-                }));
-            for (i, (choice, text)) in choices.into_iter().enumerate() {
-                list = list.child(
-                    div()
-                        .id(("scope-item", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h(px(28.0))
-                        .px(px(10.0))
-                        .rounded(px(5.0))
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|s| s.bg(theme.accent_soft))
-                        .child(div().w(px(12.0)).child(if choice == scope {
-                            "\u{2713}"
-                        } else {
-                            ""
-                        }))
-                        .child(text)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(choice, cx))),
-                );
-            }
-            root = root.child(
-                div()
-                    .absolute()
-                    .top(px(28.0))
-                    .left_0()
-                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(1)),
-            );
-        }
-        root.into_any_element()
-    }
-
     /// The workspace picker at the top of the sidebar (#101, one workspace
     /// at a time): the shown workspace's name; a click (or ⌘⇧A) lists every
     /// workspace, under "This computer" and each server account.
@@ -2413,36 +2282,6 @@ impl Render for SidebarView {
                     .child("No hosts match."),
             );
         }
-        // The search leaves out hosts the switch hides (#90): say so, with
-        // a way to show them.
-        // With one workspace at a time the search looks everywhere already.
-        let hidden = if self.one_workspace(cx) {
-            0
-        } else {
-            hidden_matches(
-                &self.data.read(cx).views(),
-                self.scope(cx),
-                &self.filter(cx),
-            )
-        };
-        if hidden > 0 {
-            list = list.child(
-                div()
-                    .id("hidden-matches")
-                    .mx(px(8.0))
-                    .my(px(6.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
-                    .child(format!("{hidden} more in other workspaces \u{b7} Show all"))
-                    .on_click(cx.listener(|this, _, _, cx| this.set_scope(SidebarScope::All, cx))),
-            );
-        }
-
         let new_host = theme.strings.get("new_host", false).to_string();
         let creds = theme.strings.get("credentials", false).to_string();
         let settings_tip = format!(
@@ -2534,15 +2373,7 @@ impl Render for SidebarView {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .map(|d| {
-                        if self.one_workspace(cx) {
-                            d.child(self.render_workspace_picker(&theme, cx))
-                        } else if !self.data.read(cx).accounts().is_empty() {
-                            d.child(self.render_scope_switcher(&theme, cx))
-                        } else {
-                            d
-                        }
-                    })
+                    .child(self.render_workspace_picker(&theme, cx))
                     .child(self.search.clone()),
             )
             .child(list)

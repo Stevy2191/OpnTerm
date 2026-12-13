@@ -500,24 +500,68 @@ fn one_workspace_shows_only_it_but_search_looks_everywhere() {
             },
         ),
     ];
-    let shown = |filter: &str, one: bool| {
-        let v = sidebar_views(views.clone(), one, Some(w2.id), SidebarScope::All, filter);
+    let shown = |filter: &str| {
+        let v = sidebar_views(views.clone(), Some(w2.id), filter);
         names(&build_rows(&v, filter, &HashSet::new()))
     };
-    assert_eq!(shown("", true), vec!["W:Work", "0H:router-2"]);
+    assert_eq!(shown(""), vec!["W:Work", "0H:router-2"]);
     // Searching: every workspace, under its header (which says where).
     assert_eq!(
-        shown("router", true),
+        shown("router"),
         vec!["W:Home", "0H:router", "W:Work", "0H:router-2"]
     );
-    // Off: the sidebar as before.
+}
+
+#[test]
+fn menu_lists_local_workspaces_then_actions() {
+    let views = mixed();
+    let [team, home, lab, legacy, work] = [0, 1, 2, 3, 4].map(|i| &views[i]);
+    let item = |v: &WorkspaceView| WorkspaceMenuItem::Workspace {
+        id: v.workspace.id,
+        name: v.workspace.name.clone(),
+        locked: v.locked,
+    };
+    // Local stands for the local workspace (Home), which is not listed twice.
     assert_eq!(
-        shown("", false),
-        vec!["W:Home", "0H:router", "W:Work", "0H:router-2"]
+        workspace_menu(&views),
+        vec![
+            WorkspaceMenuItem::Local,
+            item(team),
+            item(lab),
+            item(legacy),
+            item(work),
+            WorkspaceMenuItem::NewWorkspace,
+            WorkspaceMenuItem::Manage,
+        ]
     );
+    assert!(!workspace_menu(&views).contains(&item(home)));
+    // No local workspace: no Local entry; the actions stay.
+    let server_only = vec![views[0].clone()];
     assert_eq!(
-        sidebar_views(views.clone(), false, Some(w2.id), SidebarScope::Local, "").len(),
-        2
+        workspace_menu(&server_only),
+        vec![
+            item(team),
+            WorkspaceMenuItem::NewWorkspace,
+            WorkspaceMenuItem::Manage
+        ]
+    );
+}
+
+#[test]
+fn missing_saved_workspace_falls_back() {
+    let views = mixed();
+    let menu = workspace_menu(&views);
+    assert_eq!(menu[0], WorkspaceMenuItem::Local);
+    // The local workspace when there is one.
+    assert_eq!(
+        shown_workspace(&views, Some(WorkspaceId::new())),
+        Some(views[1].workspace.id)
+    );
+    // Else the first workspace.
+    let server_only = vec![views[0].clone(), views[2].clone()];
+    assert_eq!(
+        shown_workspace(&server_only, Some(WorkspaceId::new())),
+        Some(views[0].workspace.id)
     );
 }
 

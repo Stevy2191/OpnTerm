@@ -20,10 +20,6 @@ fn settings_round_trip_and_defaults() {
     assert_eq!(d.auto_lock(), std::time::Duration::from_secs(900));
     assert!(d.lock_on_sleep, "locking on sleep is on by default");
     assert!(d.server_notices, "server notifications are on by default");
-    assert!(
-        !d.one_workspace,
-        "one workspace at a time is off by default"
-    );
     assert_eq!(d.sidebar_workspace, None);
     assert!(d.keep_history, "command history is kept by default");
 
@@ -38,7 +34,6 @@ fn settings_round_trip_and_defaults() {
     s.auto_lock_minutes = 1;
     s.lock_on_sleep = false;
     s.server_notices = false;
-    s.one_workspace = true;
     s.keep_history = false;
     s.sidebar_workspace = Some(opnterm_core::ids::WorkspaceId::new());
     s.option_as_meta = false;
@@ -502,4 +497,12 @@ fn folder_destinations_round_trip() {
             .len(),
         1
     );
+}
+
+#[test]
+fn old_one_workspace_key_still_loads() {
+    let f = SettingsFile::parse(r#"{"one_workspace": true, "auto_lock_minutes": 5}"#);
+    assert_eq!(f.settings.auto_lock_minutes, 5, "the rest still loads");
+    let json: serde_json::Value = serde_json::from_str(&f.to_json()).unwrap();
+    assert_eq!(json["one_workspace"], true, "the old key is kept");
 }

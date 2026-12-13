@@ -32,11 +32,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   server** (the running sessions of one signed-in account, with the same bar, End,
   Attach and End all detached). A kept host's page shows **Kept on the server**
   with its tunnels and **Forget**, and **Snippets** has **Scheduled on the server**.
-- The sidebar's switch shows All, one server account or This computer; a search
-  that finds hosts in the hidden workspaces says how many, with **Show all**.
-- **One workspace at a time** (#101, desktop): Settings > General > **Show one workspace
-  at a time** (off by default) shows only the chosen workspace in the sidebar, with a
-  picker at the top (⇧⌘A) listing every workspace by account; the choice is
+- **One workspace at a time** (#101, desktop): the sidebar shows only the open workspace,
+  with a picker at the top (⇧⌘A) listing every workspace by account; the choice is
   remembered. New host and New folder go into it, search still finds hosts in every
   workspace and switches to the one you open, and tabs from other workspaces keep
   running.

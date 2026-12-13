@@ -147,8 +147,8 @@ pub fn workspace_groups(views: &[WorkspaceView]) -> Vec<WorkspaceGroup> {
     groups
 }
 
-/// The workspace the sidebar shows with "Show one workspace at a time" on:
-/// the saved one while it is still here, else the picker's first.
+/// The workspace that is open: the saved one while it is still here, else
+/// the first of the menu's workspaces (the local one when there is one).
 pub fn shown_workspace(views: &[WorkspaceView], saved: Option<WorkspaceId>) -> Option<WorkspaceId> {
     let groups = workspace_groups(views);
     let mut all = groups
@@ -160,20 +160,54 @@ pub fn shown_workspace(views: &[WorkspaceView], saved: Option<WorkspaceId>) -> O
     }
 }
 
-/// The workspaces the sidebar lists. With "Show one workspace at a time"
-/// on, only `shown`, except while searching, which looks across every
-/// workspace (the rows say which one a host is in). Off, the account
-/// switcher's `scope` (#90).
+/// One entry of the workspace switcher's dropdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceMenuItem {
+    /// The local workspace, which works without a server.
+    Local,
+    Workspace {
+        id: WorkspaceId,
+        name: String,
+        locked: bool,
+    },
+    NewWorkspace,
+    Manage,
+}
+
+/// The switcher's dropdown: Local first (when there is a local workspace),
+/// then the other workspaces in their order, then "+ New workspace" and
+/// "Manage...". The local workspace is not listed twice.
+pub fn workspace_menu(views: &[WorkspaceView]) -> Vec<WorkspaceMenuItem> {
+    let local = views
+        .iter()
+        .find(|v| matches!(v.workspace.kind, WorkspaceKind::Local))
+        .map(|v| v.workspace.id);
+    let mut out = Vec::new();
+    if local.is_some() {
+        out.push(WorkspaceMenuItem::Local);
+    }
+    out.extend(
+        views
+            .iter()
+            .filter(|v| Some(v.workspace.id) != local)
+            .map(|v| WorkspaceMenuItem::Workspace {
+                id: v.workspace.id,
+                name: v.workspace.name.clone(),
+                locked: v.locked,
+            }),
+    );
+    out.push(WorkspaceMenuItem::NewWorkspace);
+    out.push(WorkspaceMenuItem::Manage);
+    out
+}
+
+/// The workspaces the sidebar lists: only `shown`, except while searching,
+/// which looks across every workspace (the rows say which one a host is in).
 pub fn sidebar_views(
     views: Vec<WorkspaceView>,
-    one_workspace: bool,
     shown: Option<WorkspaceId>,
-    scope: SidebarScope,
     filter: &str,
 ) -> Vec<WorkspaceView> {
-    if !one_workspace {
-        return scope_views(views, scope);
-    }
     if !filter.trim().is_empty() {
         return views;
     }
@@ -184,8 +218,7 @@ pub fn sidebar_views(
 }
 
 /// The workspace New host, New folder and Credentials act on: the
-/// selection's when it is unlocked; else, with one workspace at a time,
-/// the shown one when unlocked; else the first unlocked one.
+/// selection's when it is unlocked; else the shown one when unlocked; else the first unlocked one.
 pub fn target_workspace(
     selected: Option<WorkspaceId>,
     shown: Option<WorkspaceId>,

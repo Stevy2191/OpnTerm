@@ -216,11 +216,8 @@ pub struct Settings {
     pub sidebar_collapsed: bool,
     /// What the sidebar shows (the account switcher).
     pub sidebar_scope: SidebarScope,
-    /// Settings > General > "Show one workspace at a time" (#101): the
-    /// sidebar shows only [`Self::sidebar_workspace`], picked at its top.
-    pub one_workspace: bool,
-    /// The workspace the sidebar shows when [`Self::one_workspace`] is on
-    /// (`None`, or one no longer here: the first workspace).
+    /// The workspace that is open (`None`, or one no longer here: the local
+    /// workspace, else the first one).
     pub sidebar_workspace: Option<WorkspaceId>,
     pub update_check: bool,
     /// Updates found by a check are downloaded and verified on their own
@@ -279,7 +276,6 @@ impl Default for Settings {
             sidebar_width: None,
             sidebar_collapsed: false,
             sidebar_scope: SidebarScope::All,
-            one_workspace: false,
             sidebar_workspace: None,
             update_check: true,
             auto_update: false,
@@ -398,7 +394,6 @@ const KNOWN: &[&str] = &[
     "sidebar_width",
     "sidebar_collapsed",
     "sidebar_scope",
-    "one_workspace",
     "sidebar_workspace",
     "update_check",
     "auto_update",
@@ -510,7 +505,6 @@ impl SettingsFile {
             sidebar_scope: get("sidebar_scope")
                 .and_then(Value::as_str)
                 .map_or(d.sidebar_scope, SidebarScope::from_key),
-            one_workspace: flag("one_workspace", d.one_workspace),
             sidebar_workspace: get("sidebar_workspace")
                 .and_then(Value::as_str)
                 .and_then(|u| uuid::Uuid::parse_str(u).ok())
@@ -603,7 +597,6 @@ impl SettingsFile {
             obj.extend(k);
         }
         // Outside `json!`, which has a recursion limit.
-        obj.insert("one_workspace".into(), json!(s.one_workspace));
         obj.insert("keep_history".into(), json!(s.keep_history));
         obj.insert(
             "sidebar_workspace".into(),
